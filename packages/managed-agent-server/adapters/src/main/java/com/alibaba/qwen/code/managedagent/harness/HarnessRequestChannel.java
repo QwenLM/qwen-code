@@ -247,9 +247,12 @@ final class HarnessRequestChannel extends HttpClient {
                 }
                 long now = System.nanoTime();
                 if (outcome.delivered() != delivered) {
-                    // A delivery restarted the stored deadline before this read; a return to the queue kept it.
+                    // A delivery restarted the stored deadline up to one wait before this read, and a return to the
+                    // queue kept it. A dead holder's open poll also takes items, so waiting longer delays the retry.
                     delivered = outcome.delivered();
-                    deadline = now + timeoutNanos;
+                    long remainingMillis = requests.remainingMillis(tenant, requestId);
+                    now = System.nanoTime();
+                    deadline = now + TimeUnit.MILLISECONDS.toNanos(remainingMillis);
                     refused = false;
                 }
                 boolean renewing = !delivered && leased.getAsBoolean();

@@ -13,7 +13,10 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
-import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
+import {
+  openNoFollow,
+  readRangeAsync,
+} from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { runWithConcurrency } from './concurrency.js';
 
 const LEDGER_TAIL_BYTES = 64 * 1024;
@@ -70,29 +73,6 @@ export interface ScanRestartRecoveriesInput {
    * is running now, not interrupted by a restart, so it is omitted.
    */
   isSessionLiveActive?: (sessionId: string) => boolean;
-}
-
-async function readRangeAsync(
-  handle: FileHandle,
-  buffer: Buffer,
-  length: number,
-  position: number,
-  signal?: AbortSignal,
-): Promise<number> {
-  let totalRead = 0;
-  while (totalRead < length) {
-    signal?.throwIfAborted();
-    const { bytesRead } = await handle.read(
-      buffer,
-      totalRead,
-      length - totalRead,
-      position + totalRead,
-    );
-    if (bytesRead === 0) break;
-    totalRead += bytesRead;
-  }
-  signal?.throwIfAborted();
-  return totalRead;
 }
 
 /**

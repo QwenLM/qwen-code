@@ -1,0 +1,3054 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { EventEmitter } from 'node:events';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import { AuthType } from '../utils/auth-type.js';
+import {
+  getTokenUsageExecutionRecords,
+  getTokenUsageFilePath,
+  getTokenUsageSessionIds,
+  getTokenUsageUnidentifiedSessionIds,
+  isCompleteLedgerExecutionEvidence,
+  loadTokenUsageDailyByModel,
+  MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS,
+  type TokenUsageCompletedMonthCache,
+  type TokenUsageDailyByModel,
+  type TokenUsageRecord,
+} from './tokenUsageService.js';
+import {
+  _resetReplayCacheForTest,
+  loadUsageHistoryWithLive,
+} from './usageHistoryService.js';
+import {
+  aggregateTokenUsageMonthWithRust,
+  buildTranscriptSummaryFromRustData,
+  resetUsageScannerForTesting,
+  setUsageScannerBinaryResolverForTesting,
+  setUsageScannerSpawnForTesting,
+  summarizeUsageTranscriptsWithRust,
+} from './usage-scanner.js';
+import { buildUsageDashboard } from './usage-dashboard-service.js';
+import { resolveSessionScanner } from './session-scanner.js';
+
+const HAS_RUST_BINARY = resolveSessionScanner() !== undefined;
+const describeWithBinary = HAS_RUST_BINARY ? describe : describe.skip;
+
+function makeTranscriptHeader(
+  sessionId: string,
+  cwd: string,
+  timestamp: string,
+): string {
+  return JSON.stringify({
+    uuid: `${sessionId}-head`,
+    parentUuid: null,
+    sessionId,
+    timestamp,
+    type: 'user',
+    cwd,
+    message: { role: 'user', parts: [{ text: 'hello' }] },
+  });
+}
+
+function makeApiResponseLine(opts: {
+  sessionId: string;
+  cwd: string;
+  timestamp: string;
+  eventTimestamp?: string;
+  executionId?: string;
+  model: string;
+  durationMs: number;
+  input: number;
+  output: number;
+  cached?: number;
+  thoughts?: number;
+  total?: number;
+}): string {
+  return JSON.stringify({
+    uuid: `${opts.sessionId}-resp-${Math.random().toString(36).slice(2, 8)}`,
+    sessionId: opts.sessionId,
+    timestamp: opts.timestamp,
+    type: 'system',
+    subtype: 'ui_telemetry',
+    cwd: opts.cwd,
+    systemPayload: {
+      uiEvent: {
+        'event.name': 'qwen-code.api_response',
+        ...(opts.eventTimestamp !== undefined
+          ? { 'event.timestamp': opts.eventTimestamp }
+          : { 'event.timestamp': opts.timestamp }),
+        ...(opts.executionId !== undefined
+          ? { execution_id: opts.executionId }
+          : {}),
+        model: opts.model,
+        duration_ms: opts.durationMs,
+        input_token_count: opts.input,
+        output_token_count: opts.output,
+        cached_content_token_count: opts.cached ?? 0,
+        thoughts_token_count: opts.thoughts ?? 0,
+        total_token_count:
+          opts.total ?? opts.input + opts.output + (opts.thoughts ?? 0),
+      },
+    },
+  });
+}
+
+function makeApiErrorLine(opts: {
+  sessionId: string;
+  cwd: string;
+  timestamp: string;
+  eventTimestamp?: string;
+  executionId?: string;
+  model: string;
+  durationMs: number;
+}): string {
+  return JSON.stringify({
+    uuid: `${opts.sessionId}-err-${Math.random().toString(36).slice(2, 8)}`,
+    sessionId: opts.sessionId,
+    timestamp: opts.timestamp,
+    type: 'system',
+    subtype: 'ui_telemetry',
+    cwd: opts.cwd,
+    systemPayload: {
+      uiEvent: {
+        'event.name': 'qwen-code.api_error',
+        'event.timestamp': opts.eventTimestamp ?? opts.timestamp,
+        ...(opts.executionId !== undefined
+          ? { execution_id: opts.executionId }
+          : {}),
+        model: opts.model,
+        duration_ms: opts.durationMs,
+      },
+    },
+  });
+}
+
+function makeToolCallLine(opts: {
+  sessionId: string;
+  cwd: string;
+  timestamp: string;
+  eventTimestamp?: string;
+  functionName: string;
+  durationMs: number;
+  success: boolean;
+  added?: number;
+  removed?: number;
+}): string {
+  return JSON.stringify({
+    uuid: `${opts.sessionId}-tool-${Math.random().toString(36).slice(2, 8)}`,
+    sessionId: opts.sessionId,
+    timestamp: opts.timestamp,
+    type: 'system',
+    subtype: 'ui_telemetry',
+    cwd: opts.cwd,
+    systemPayload: {
+      uiEvent: {
+        'event.name': 'qwen-code.tool_call',
+        'event.timestamp': opts.eventTimestamp ?? opts.timestamp,
+        function_name: opts.functionName,
+        duration_ms: opts.durationMs,
+        success: opts.success,
+        ...(opts.added !== undefined || opts.removed !== undefined
+          ? {
+              metadata: {
+                ...(opts.added !== undefined
+                  ? { model_added_lines: opts.added }
+                  : {}),
+                ...(opts.removed !== undefined
+                  ? { model_removed_lines: opts.removed }
+                  : {}),
+              },
+            }
+          : {}),
+      },
+    },
+  });
+}
+
+function makeLifecycleLine(
+  sessionId: string,
+  cwd: string,
+  timestamp: string,
+  eventName: 'request_lifecycle' | 'tool_lifecycle' | 'hook_lifecycle',
+): string {
+  return JSON.stringify({
+    uuid: `${sessionId}-lc`,
+    sessionId,
+    timestamp,
+    type: 'system',
+    subtype: 'ui_telemetry',
+    cwd,
+    systemPayload: {
+      uiEvent: {
+        'event.name': eventName,
+        'event.timestamp': timestamp,
+      },
+    },
+  });
+}
+
+function makeTokenLedgerRow(
+  overrides: Partial<TokenUsageRecord> & {
+    id: string;
+    localDate: string;
+    localMonth: string;
+  },
+): TokenUsageRecord {
+  const { executionId, ...rest } = overrides;
+  return {
+    schemaVersion: 1,
+    timestamp: `${overrides.localDate}T10:00:00.000Z`,
+    sessionId: 'sess-1',
+    model: 'qwen3-coder-plus',
+    authType: AuthType.USE_OPENAI,
+    source: 'main',
+    inputTokens: 100,
+    outputTokens: 40,
+    cachedTokens: 20,
+    thoughtsTokens: 10,
+    totalTokens: 140,
+    apiDurationMs: 250,
+    ...rest,
+    ...(executionId !== undefined ? { executionId } : {}),
+  };
+}
+
+function serializeLedgerTable(table: TokenUsageDailyByModel) {
+  return {
+    complete: isCompleteLedgerExecutionEvidence(table),
+    // Preserve Map insertion order for both days and per-day models so parity
+    // tests catch any ordering drift (e.g., tied models in buildUsageDashboard).
+    days: [...table.entries()].map(([day, byModel]) => [
+      day,
+      [...byModel.entries()].map(([model, totals]) => ({
+        model,
+        totals,
+        sessionIds: [
+          ...(getTokenUsageSessionIds(table, day, model) ?? []),
+        ].sort(),
+        unidentifiedSessionIds: getTokenUsageUnidentifiedSessionIds(
+          table,
+          day,
+          model,
+        )
+          ? [...getTokenUsageUnidentifiedSessionIds(table, day, model)!].sort()
+          : null,
+        executionRecords:
+          getTokenUsageExecutionRecords(table, day, model) ?? null,
+      })),
+    ]),
+  };
+}
+
+function createFakeSpawn(
+  behavior: (
+    child: EventEmitter & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+      kill: ReturnType<typeof vi.fn>;
+    },
+  ) => void,
+) {
+  const spy = vi.fn(() => {
+    const emitter = new EventEmitter() as ChildProcess &
+      EventEmitter & {
+        stdin: PassThrough;
+        stdout: PassThrough;
+        stderr: PassThrough;
+        kill: ReturnType<typeof vi.fn>;
+      };
+    emitter.stdin = new PassThrough();
+    emitter.stdout = new PassThrough();
+    emitter.stderr = new PassThrough();
+    emitter.kill = vi.fn();
+    queueMicrotask(() => behavior(emitter));
+    return emitter;
+  });
+  return spy;
+}
+
+describeWithBinary('usage-scanner dual-track parity & resilience', () => {
+  let tmpHome: string;
+  let savedEnv: Record<string, string | undefined>;
+  let globalDirSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-scanner-'));
+    const qwenDir = path.join(tmpHome, '.qwen');
+    fs.mkdirSync(qwenDir, { recursive: true });
+    globalDirSpy = vi
+      .spyOn(Storage, 'getGlobalQwenDir')
+      .mockReturnValue(qwenDir);
+    savedEnv = {
+      QWEN_DISABLE_RUST_USAGE_SCAN: process.env['QWEN_DISABLE_RUST_USAGE_SCAN'],
+      QWEN_DISABLE_RUST_SESSION_SCAN:
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'],
+      QWEN_USAGE_REPLAY_MIN_FILES: process.env['QWEN_USAGE_REPLAY_MIN_FILES'],
+      QWEN_USAGE_REPLAY_MIN_BYTES: process.env['QWEN_USAGE_REPLAY_MIN_BYTES'],
+      QWEN_TOKEN_LEDGER_MIN_BYTES: process.env['QWEN_TOKEN_LEDGER_MIN_BYTES'],
+    };
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    process.env['QWEN_USAGE_REPLAY_MIN_FILES'] = '0';
+    process.env['QWEN_USAGE_REPLAY_MIN_BYTES'] = '0';
+    process.env['QWEN_TOKEN_LEDGER_MIN_BYTES'] = '0';
+    _resetReplayCacheForTest();
+    resetUsageScannerForTesting();
+  });
+
+  afterEach(() => {
+    globalDirSpy.mockRestore();
+    resetUsageScannerForTesting();
+    _resetReplayCacheForTest();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  function writeSessionTranscript(
+    projectDir: string,
+    sessionId: string,
+    lines: string[],
+  ): string {
+    const chatsDir = path.join(
+      new Storage(projectDir).getProjectDir(),
+      'chats',
+    );
+    fs.mkdirSync(chatsDir, { recursive: true });
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+    return filePath;
+  }
+
+  async function runUsageHistoryParity(opts?: {
+    sinceMs?: number;
+    readAt?: number;
+    expectRustSpawn?: boolean;
+  }) {
+    _resetReplayCacheForTest();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    let rustRecs: Awaited<ReturnType<typeof loadUsageHistoryWithLive>>;
+    try {
+      rustRecs = await loadUsageHistoryWithLive({
+        sinceMs: opts?.sinceMs ?? 0,
+        readAt: opts?.readAt,
+      });
+    } finally {
+      setUsageScannerSpawnForTesting(undefined);
+    }
+    if (opts?.expectRustSpawn !== false) {
+      expect(spawnSpy).toHaveBeenCalled();
+    }
+
+    _resetReplayCacheForTest();
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsRecs = await loadUsageHistoryWithLive({
+      sinceMs: opts?.sinceMs ?? 0,
+      readAt: opts?.readAt,
+    });
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    expect(rustRecs).toEqual(jsRecs);
+    return rustRecs;
+  }
+
+  it('matches JS bit-for-bit across multi-model responses, errors, tools, file lines, lifecycle events, and large payloads', async () => {
+    const project = path.join(tmpHome, 'repo-main');
+    const sid = '11111111-1111-4111-8111-111111111111';
+    const bigToolPayload = 'X'.repeat(250_000);
+    const filePath = writeSessionTranscript(project, sid, [
+      makeTranscriptHeader(sid, project, '2026-12-01T08:00:00.000Z'),
+      makeLifecycleLine(
+        sid,
+        project,
+        '2026-12-01T08:00:01.000Z',
+        'request_lifecycle',
+      ),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: project,
+        timestamp: '2026-12-01T08:00:05.000Z',
+        executionId: 'exec-b',
+        model: 'qwen3-coder-plus',
+        durationMs: 1200,
+        input: 500,
+        output: 120,
+        cached: 100,
+        thoughts: 30,
+        total: 0, // triggers input + output + thoughts fallback
+      }),
+      makeApiErrorLine({
+        sessionId: sid,
+        cwd: project,
+        timestamp: '2026-12-01T08:00:10.500Z',
+        executionId: 'exec-a',
+        model: 'qwen3-coder-plus',
+        durationMs: 450,
+      }),
+      makeApiErrorLine({
+        sessionId: sid,
+        cwd: project,
+        timestamp: '2026-12-01T08:00:12.000+08:00',
+        model: 'error-only-model',
+        durationMs: 300,
+      }),
+      makeLifecycleLine(
+        sid,
+        project,
+        '2026-12-01T08:00:13.000Z',
+        'tool_lifecycle',
+      ),
+      makeToolCallLine({
+        sessionId: sid,
+        cwd: project,
+        timestamp: '2026-12-01T08:00:15.000Z',
+        functionName: 'edit',
+        durationMs: 75,
+        success: true,
+        added: 42,
+        removed: 13,
+      }),
+      makeToolCallLine({
+        sessionId: sid,
+        cwd: project,
+        timestamp: '2026-12-01T08:00:16.000Z',
+        functionName: 'run_shell_command',
+        durationMs: 180,
+        success: false,
+      }),
+      makeLifecycleLine(
+        sid,
+        project,
+        '2026-12-01T08:00:17.000Z',
+        'hook_lifecycle',
+      ),
+      // Large non-telemetry tool_result line
+      JSON.stringify({
+        uuid: 'big-tool-res',
+        sessionId: sid,
+        timestamp: '2026-12-01T08:01:00.000Z',
+        type: 'tool_result',
+        cwd: project,
+        toolCallResult: { output: bigToolPayload },
+      }),
+    ]);
+
+    const direct = await summarizeUsageTranscriptsWithRust([
+      { filePath, size: fs.statSync(filePath).size },
+    ]);
+    expect(direct?.get(filePath)?.status).toBe('ok');
+
+    const recs = await runUsageHistoryParity();
+    expect(recs).toHaveLength(1);
+    expect(recs[0]?.models['qwen3-coder-plus']).toEqual({
+      requests: 2,
+      inputTokens: 500,
+      outputTokens: 120,
+      cachedTokens: 100,
+      thoughtsTokens: 30,
+      totalTokens: 650,
+      totalLatencyMs: 1650,
+      errors: 1,
+      errorLatencyMs: 450,
+    });
+    expect(recs[0]?.models['error-only-model']?.errors).toBe(1);
+    expect(recs[0]?.files).toEqual({ linesAdded: 42, linesRemoved: 13 });
+    expect(recs[0]?.requestExecutionIds).toEqual(['exec-a', 'exec-b']);
+    expect(recs[0]?.successfulRequestExecutionIds).toEqual(['exec-b']);
+  });
+
+  it('handles pure error-only execution_id without emitting successfulRequestExecutionIds', async () => {
+    const project = path.join(tmpHome, 'repo-err');
+    const sid = '22222222-2222-4222-8222-222222222222';
+    const errPath = writeSessionTranscript(project, sid, [
+      makeTranscriptHeader(sid, project, '2026-12-01T09:00:00.000Z'),
+      makeApiErrorLine({
+        sessionId: sid,
+        cwd: project,
+        timestamp: '2026-12-01T09:00:02.000Z',
+        executionId: 'only-err-id',
+        model: 'qwen-max',
+        durationMs: 200,
+      }),
+    ]);
+
+    const direct = await summarizeUsageTranscriptsWithRust([
+      { filePath: errPath, size: fs.statSync(errPath).size },
+    ]);
+    const directRes = direct?.get(errPath);
+    expect(directRes?.status).toBe('ok');
+    if (directRes?.status === 'ok') {
+      expect(directRes.data.requestExecutionIds).toEqual(['only-err-id']);
+      expect(directRes.data.successfulRequestExecutionIds).toBeUndefined();
+    }
+
+    const recs = await runUsageHistoryParity();
+    expect(recs).toHaveLength(1);
+    expect(recs[0]?.requestExecutionIds).toEqual(['only-err-id']);
+    expect(recs[0]?.successfulRequestExecutionIds).toBeUndefined();
+  });
+
+  it('matches JS on all fail-closed fallback edge cases (glued lines, forkedFrom, U+2028/U+2029, non-ISO date, lone surrogate, prototype tool name)', async () => {
+    const project = path.join(tmpHome, 'repo-edge');
+
+    // 1. Glued top-level objects `}{`
+    const sGlued = '33333333-3333-4333-8333-333333333301';
+    const gluedPath = writeSessionTranscript(project, sGlued, [
+      makeTranscriptHeader(sGlued, project, '2026-12-01T10:00:00.000Z'),
+      `${makeApiResponseLine({
+        sessionId: sGlued,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 100,
+        input: 10,
+        output: 5,
+      })}${makeApiResponseLine({
+        sessionId: sGlued,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:02.000Z',
+        model: 'm1',
+        durationMs: 200,
+        input: 20,
+        output: 10,
+      })}`,
+    ]);
+
+    // 2. Top-level forkedFrom
+    const sFork = '33333333-3333-4333-8333-333333333302';
+    const forkPath = writeSessionTranscript(project, sFork, [
+      makeTranscriptHeader(sFork, project, '2026-12-01T10:00:00.000Z'),
+      JSON.stringify({
+        uuid: 'inherited',
+        sessionId: sFork,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        forkedFrom: { sessionId: 'parent' },
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': '2026-12-01T10:00:01.000Z',
+            model: 'm1',
+            duration_ms: 999,
+            input_token_count: 999,
+            output_token_count: 999,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 1998,
+          },
+        },
+      }),
+      makeApiResponseLine({
+        sessionId: sFork,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:05.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+    ]);
+
+    // 3. Literal UTF-8 U+2028 inside tool_call line (Node 26 readline splits raw U+2028/U+2029 while Node 22 does not; fallback guarantees cross-Node parity)
+    const sU2028 = '33333333-3333-4333-8333-333333333303';
+    const u2028Line = makeToolCallLine({
+      sessionId: sU2028,
+      cwd: project,
+      timestamp: '2026-12-01T10:00:03.000Z',
+      functionName: 'run_shell_command',
+      durationMs: 247,
+      success: false,
+    }).replace('"run_shell_command"', '"run_shell_command","error":"a\u2028b"');
+    const u2028Path = writeSessionTranscript(project, sU2028, [
+      makeTranscriptHeader(sU2028, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sU2028,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      u2028Line,
+    ]);
+
+    // 4. Non-strict RFC2822 timestamp
+    const sRfc = '33333333-3333-4333-8333-333333333304';
+    const rfcPath = writeSessionTranscript(project, sRfc, [
+      makeTranscriptHeader(sRfc, project, 'Tue, 01 Dec 2026 10:00:00 GMT'),
+      makeApiResponseLine({
+        sessionId: sRfc,
+        cwd: project,
+        timestamp: 'Tue, 01 Dec 2026 10:00:05 GMT',
+        eventTimestamp: 'Tue, 01 Dec 2026 10:00:05 GMT',
+        model: 'm1',
+        durationMs: 80,
+        input: 15,
+        output: 5,
+      }),
+    ]);
+
+    // 5. Lone UTF-16 surrogate
+    const sSurr = '33333333-3333-4333-8333-333333333305';
+    const surrPath = writeSessionTranscript(project, sSurr, [
+      makeTranscriptHeader(sSurr, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sSurr,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:02.000Z',
+        model: 'm1',
+        durationMs: 80,
+        input: 15,
+        output: 5,
+      }).replace('"m1"', '"m1-\\ud800"'),
+    ]);
+
+    // 6. Literal UTF-8 U+2029 (Paragraph Separator)
+    const sU2029 = '33333333-3333-4333-8333-333333333306';
+    const u2029Line = makeToolCallLine({
+      sessionId: sU2029,
+      cwd: project,
+      timestamp: '2026-12-01T10:00:03.000Z',
+      functionName: 'run_shell_command',
+      durationMs: 120,
+      success: false,
+    }).replace('"run_shell_command"', '"run_shell_command","error":"a\u2029b"');
+    const u2029Path = writeSessionTranscript(project, sU2029, [
+      makeTranscriptHeader(sU2029, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sU2029,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      u2029Line,
+    ]);
+
+    // 7. Object.prototype tool name (`toString`)
+    const sProto = '33333333-3333-4333-8333-333333333307';
+    const protoPath = writeSessionTranscript(project, sProto, [
+      makeTranscriptHeader(sProto, project, '2026-12-01T10:00:00.000Z'),
+      makeToolCallLine({
+        sessionId: sProto,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:02.000Z',
+        functionName: 'toString',
+        durationMs: 15,
+        success: true,
+      }),
+      makeApiResponseLine({
+        sessionId: sProto,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:03.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+    ]);
+
+    const direct = await summarizeUsageTranscriptsWithRust(
+      [
+        gluedPath,
+        forkPath,
+        u2028Path,
+        rfcPath,
+        surrPath,
+        u2029Path,
+        protoPath,
+      ].map((p) => ({
+        filePath: p,
+        size: fs.statSync(p).size,
+      })),
+    );
+    expect(direct?.get(gluedPath)?.status).toBe('fallback');
+    expect(direct?.get(forkPath)?.status).toBe('fallback');
+    expect(direct?.get(u2028Path)?.status).toBe('fallback');
+    expect(direct?.get(rfcPath)?.status).toBe('fallback');
+    expect(direct?.get(surrPath)?.status).toBe('fallback');
+    expect(direct?.get(u2029Path)?.status).toBe('fallback');
+    expect(direct?.get(protoPath)?.status).toBe('fallback');
+
+    const recs = await runUsageHistoryParity();
+    expect(recs).toHaveLength(7);
+  });
+
+  it('matches JS at the exact MAX_TRACKED_EXECUTION_IDS = 10_000 overflow boundary', async () => {
+    const project = path.join(tmpHome, 'repo-exec-cap');
+    const sAtCap = '44444444-4444-4444-8444-444444444401';
+    const sOverCap = '44444444-4444-4444-8444-444444444402';
+
+    const buildLines = (sid: string, count: number): string[] => {
+      const lines = [
+        makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
+      ];
+      for (let i = 0; i < count; i++) {
+        lines.push(
+          makeApiResponseLine({
+            sessionId: sid,
+            cwd: project,
+            timestamp: '2026-12-01T10:00:01.000Z',
+            executionId: `id-${i}`,
+            model: 'm1',
+            durationMs: 1,
+            input: 1,
+            output: 1,
+          }),
+        );
+      }
+      return lines;
+    };
+
+    const atCapPath = writeSessionTranscript(
+      project,
+      sAtCap,
+      buildLines(sAtCap, 10_000),
+    );
+    const overCapPath = writeSessionTranscript(
+      project,
+      sOverCap,
+      buildLines(sOverCap, 10_001),
+    );
+
+    const direct = await summarizeUsageTranscriptsWithRust([
+      { filePath: atCapPath, size: fs.statSync(atCapPath).size },
+      { filePath: overCapPath, size: fs.statSync(overCapPath).size },
+    ]);
+    const directAtCap = direct?.get(atCapPath);
+    const directOverCap = direct?.get(overCapPath);
+    expect(directAtCap?.status).toBe('ok');
+    expect(directOverCap?.status).toBe('ok');
+    if (directAtCap?.status === 'ok') {
+      expect(directAtCap.data.requestExecutionIds).toHaveLength(10_000);
+      expect(directAtCap.data.successfulRequestExecutionIds).toHaveLength(
+        10_000,
+      );
+    }
+    if (directOverCap?.status === 'ok') {
+      expect(directOverCap.data.requestExecutionIds).toBeUndefined();
+      expect(directOverCap.data.successfulRequestExecutionIds).toBeUndefined();
+    }
+
+    const recs = await runUsageHistoryParity();
+    const atCap = recs.find((r) => r.sessionId === sAtCap);
+    const overCap = recs.find((r) => r.sessionId === sOverCap);
+    expect(atCap?.requestExecutionIds).toHaveLength(10_000);
+    expect(atCap?.successfulRequestExecutionIds).toHaveLength(10_000);
+    expect(overCap?.requestExecutionIds).toBeUndefined();
+    expect(overCap?.successfulRequestExecutionIds).toBeUndefined();
+  });
+
+  it('matches JS for afterMs run-scoped supplements, post-run tool filtering (incl. unreadable timestamps), and worktree /cd path separation', async () => {
+    const mainProject = path.join(tmpHome, 'repo-main-cd');
+    const worktreeProject = path.join(tmpHome, 'repo-worktree-cd');
+    const qwenDir = path.join(tmpHome, '.qwen');
+
+    // Case A: Same-project runScoped record WITH requestExecutionIds so the
+    // transcript actually stays on the Rust batch track (not hard-bounded to beforeMs).
+    const sidSame = '55555555-5555-4555-8555-555555555501';
+    const runStart = Date.parse('2026-12-01T10:00:00.000Z');
+    const runEnd = Date.parse('2026-12-01T10:05:00.000Z');
+    const sameFile = writeSessionTranscript(mainProject, sidSame, [
+      makeTranscriptHeader(sidSame, mainProject, '2026-12-01T09:50:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sidSame,
+        cwd: mainProject,
+        timestamp: '2026-12-01T09:55:00.000Z',
+        executionId: 'pre-exec-0',
+        model: 'qwen-max',
+        durationMs: 200,
+        input: 80,
+        output: 40,
+      }),
+      makeApiResponseLine({
+        sessionId: sidSame,
+        cwd: mainProject,
+        timestamp: '2026-12-01T10:02:00.000Z',
+        executionId: 'known-exec-1',
+        model: 'qwen-max',
+        durationMs: 300,
+        input: 100,
+        output: 50,
+      }),
+      makeToolCallLine({
+        sessionId: sidSame,
+        cwd: mainProject,
+        timestamp: '2026-12-01T10:03:00.000Z',
+        functionName: 'read_file',
+        durationMs: 10,
+        success: true,
+      }),
+      // Post-run tool at >= afterMs must be skipped
+      makeToolCallLine({
+        sessionId: sidSame,
+        cwd: mainProject,
+        timestamp: '2026-12-01T10:05:00.000Z',
+        functionName: 'run_shell_command',
+        durationMs: 99,
+        success: true,
+      }),
+      // Tool with missing row timestamp & event.timestamp is preserved (matches JS Number.isFinite(effectiveTime) && effectiveTime >= effectiveAfterMs)
+      JSON.stringify({
+        uuid: 'unreadable-tool',
+        sessionId: sidSame,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        cwd: mainProject,
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.tool_call',
+            function_name: 'edit',
+            duration_ms: 55,
+            success: true,
+          },
+        },
+      }),
+      // Post-run supplemental API error + response sharing executionId (non-zero durationMs kills M4)
+      makeApiErrorLine({
+        sessionId: sidSame,
+        cwd: mainProject,
+        timestamp: '2026-12-01T10:06:00.000Z',
+        executionId: 'post-exec-2',
+        model: 'qwen-max',
+        durationMs: 120,
+      }),
+      makeApiResponseLine({
+        sessionId: sidSame,
+        cwd: mainProject,
+        timestamp: '2026-12-01T10:06:10.000Z',
+        executionId: 'post-exec-2',
+        model: 'qwen-max',
+        durationMs: 400,
+        input: 200,
+        output: 80,
+      }),
+    ]);
+
+    const writeRunScoped = (rec: Record<string, unknown>) => {
+      fs.appendFileSync(
+        path.join(qwenDir, 'usage_record.jsonl'),
+        `${JSON.stringify(rec)}\n`,
+      );
+    };
+
+    writeRunScoped({
+      version: 1,
+      sessionId: sidSame,
+      startTime: runStart,
+      timestamp: runEnd,
+      project: mainProject,
+      durationMs: runEnd - runStart,
+      totalLatencyMs: 300,
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 100,
+          outputTokens: 50,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 150,
+          totalLatencyMs: 300,
+        },
+      },
+      tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+      files: { linesAdded: 0, linesRemoved: 0 },
+      requestExecutionIds: ['known-exec-1'],
+      successfulRequestExecutionIds: ['known-exec-1'],
+      skills: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+      runScoped: true,
+    });
+
+    // Direct helper check: post-run tool at >= afterMs skipped, unreadable-time tool preserved, postRunApiEvents emitted
+    const directAfter = await summarizeUsageTranscriptsWithRust([
+      {
+        filePath: sameFile,
+        size: fs.statSync(sameFile).size,
+        afterMs: runEnd,
+      },
+    ]);
+    const sameOutcome = directAfter?.get(sameFile);
+    expect(sameOutcome?.status).toBe('ok');
+    if (sameOutcome?.status === 'ok') {
+      expect(sameOutcome.data.toolTotalCalls).toBe(2);
+      expect(sameOutcome.data.postRunApiEvents).toHaveLength(2);
+      const rebuilt = buildTranscriptSummaryFromRustData(
+        sameOutcome.data,
+        `${sidSame}\0${mainProject}`,
+        runEnd,
+        new Set(['known-exec-1']),
+      );
+      expect(rebuilt.supplements).toHaveLength(1);
+      expect(rebuilt.supplements?.[0]?.durationMs).toBe(10_000);
+      expect(rebuilt.supplements?.[0]?.transcriptSupplement).toBe(true);
+      expect(rebuilt.supplements?.[0]?.requestExecutionIds).toEqual([
+        'post-exec-2',
+      ]);
+      expect(rebuilt.supplements?.[0]?.successfulRequestExecutionIds).toEqual([
+        'post-exec-2',
+      ]);
+    }
+
+    // Case B: Main-repo transcript whose persisted runScoped record was saved after /cd into a worktree
+    const sidCd = '55555555-5555-4555-8555-555555555502';
+    const cdFile = writeSessionTranscript(mainProject, sidCd, [
+      makeTranscriptHeader(sidCd, mainProject, '2026-12-01T11:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sidCd,
+        cwd: mainProject,
+        timestamp: '2026-12-01T11:01:00.000Z',
+        executionId: 'cd-exec-1',
+        model: 'qwen-max',
+        durationMs: 150,
+        input: 80,
+        output: 20,
+      }),
+      // Tool call AFTER worktreeProject's 11:02 endTime: must stay intact on
+      // the mainProject transcript and NOT trigger a JS fallback re-scan.
+      makeToolCallLine({
+        sessionId: sidCd,
+        cwd: mainProject,
+        timestamp: '2026-12-01T11:03:00.000Z',
+        functionName: 'read_file',
+        durationMs: 15,
+        success: true,
+      }),
+    ]);
+    writeRunScoped({
+      version: 1,
+      sessionId: sidCd,
+      startTime: Date.parse('2026-12-01T11:00:00.000Z'),
+      timestamp: Date.parse('2026-12-01T11:02:00.000Z'),
+      project: worktreeProject,
+      durationMs: 120_000,
+      totalLatencyMs: 150,
+      models: {
+        'qwen-max': {
+          requests: 1,
+          inputTokens: 80,
+          outputTokens: 20,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 100,
+          totalLatencyMs: 150,
+        },
+      },
+      tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+      files: { linesAdded: 0, linesRemoved: 0 },
+      requestExecutionIds: ['cd-exec-1'],
+      successfulRequestExecutionIds: ['cd-exec-1'],
+      skills: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+      runScoped: true,
+    });
+
+    // Verify the Rust helper actually spawns once AND handles the /cd main-repo
+    // transcript on the first pass without falling back to fs.promises.open.
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const openedPaths: string[] = [];
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const trackedOpenSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation((...args: Parameters<typeof fs.promises.open>) => {
+        openedPaths.push(String(args[0]));
+        return realOpen(...args);
+      });
+    const readAt = Date.parse('2026-12-02T00:00:00.000Z');
+    try {
+      _resetReplayCacheForTest();
+      delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      const rustRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+      expect(spawnSpy).toHaveBeenCalledTimes(1);
+      // Keying afterMs by expected path means the main-repo transcript is not
+      // sent the worktree's afterMs and therefore never re-scanned via JS open().
+      expect(openedPaths).not.toContain(cdFile);
+
+      const mainCdRec = rustRecs.find(
+        (r) => r.sessionId === sidCd && r.project === mainProject,
+      );
+      expect(mainCdRec?.models['qwen-max']).toMatchObject({
+        requests: 1,
+        totalTokens: 100,
+      });
+      expect(mainCdRec?.tools.totalCalls).toBe(1);
+      const wtCdRec = rustRecs.find(
+        (r) => r.sessionId === sidCd && r.project === worktreeProject,
+      );
+      expect(wtCdRec?.runScoped).toBe(true);
+      expect(wtCdRec?.tools.totalCalls).toBe(0);
+
+      _resetReplayCacheForTest();
+      process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+      const jsRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+      delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      expect(rustRecs).toEqual(jsRecs);
+    } finally {
+      trackedOpenSpy.mockRestore();
+      setUsageScannerSpawnForTesting(undefined);
+    }
+  });
+
+  it('skips symlinks and FIFOs without hanging and returns empty for headerless transcripts', async () => {
+    const project = path.join(tmpHome, 'repo-safety');
+    const chatsDir = path.join(new Storage(project).getProjectDir(), 'chats');
+    fs.mkdirSync(chatsDir, { recursive: true });
+
+    const realOutside = path.join(tmpHome, 'secret-outside.jsonl');
+    fs.writeFileSync(
+      realOutside,
+      `${makeTranscriptHeader('outside', project, '2026-12-01T10:00:00.000Z')}\n`,
+    );
+    const symlinkPath = path.join(
+      chatsDir,
+      '66666666-6666-4666-8666-666666666601.jsonl',
+    );
+    fs.symlinkSync(realOutside, symlinkPath);
+
+    const emptyPath = path.join(
+      chatsDir,
+      '66666666-6666-4666-8666-666666666602.jsonl',
+    );
+    fs.writeFileSync(emptyPath, '{}\n', 'utf8');
+
+    const candidates = [
+      { filePath: symlinkPath, size: 128 },
+      { filePath: emptyPath, size: 3 },
+    ];
+
+    let fifoPath: string | undefined;
+    if (process.platform !== 'win32') {
+      fifoPath = path.join(
+        chatsDir,
+        '66666666-6666-4666-8666-666666666603.jsonl',
+      );
+      execFileSync('mkfifo', [fifoPath]);
+      candidates.push({ filePath: fifoPath, size: 0 });
+    }
+
+    const res = await summarizeUsageTranscriptsWithRust(candidates);
+    expect(res?.get(symlinkPath)?.status).toBe('skip');
+    expect(res?.get(emptyPath)?.status).toBe('empty');
+    if (fifoPath) {
+      expect(res?.get(fifoPath)?.status).toBe('skip');
+    }
+  });
+
+  it('matches JS token ledger bit-for-bit across all AuthTypes, executionId shapes, corrupt lines, and multi-month merges', async () => {
+    const octFile = getTokenUsageFilePath('2026-10');
+    const novFile = getTokenUsageFilePath('2026-11');
+    fs.mkdirSync(path.dirname(octFile), { recursive: true });
+
+    const octLines = [
+      // Pre-upgrade openai: output=200, thoughts=50, total=1250 -> normalized output=200, total=1200
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'r1',
+          localDate: '2026-10-28',
+          localMonth: '2026-10',
+          authType: AuthType.USE_OPENAI,
+          executionId: 'e1',
+          inputTokens: 1000,
+          outputTokens: 200,
+          thoughtsTokens: 50,
+          totalTokens: 1250,
+        }),
+      ),
+      // qwen-subscription: outputIncludesThoughts = true
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'r2',
+          localDate: '2026-10-28',
+          localMonth: '2026-10',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          executionId: 'e2',
+          inputTokens: 500,
+          outputTokens: 100,
+          thoughtsTokens: 25,
+          totalTokens: 625,
+        }),
+      ),
+      // anthropic: outputIncludesThoughts = false -> normalized output = 100 + 40 = 140
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'r3',
+          localDate: '2026-10-29',
+          localMonth: '2026-10',
+          authType: AuthType.USE_ANTHROPIC,
+          model: 'claude-sonnet',
+          executionId: '', // empty string -> valid record, unidentified
+          sessionId: '', // empty sessionId -> creates empty Set
+          inputTokens: 300,
+          outputTokens: 100,
+          thoughtsTokens: 40,
+          totalTokens: 440,
+        }),
+      ),
+      // Missing executionId -> valid record, unidentified
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'r4',
+          localDate: '2026-10-30',
+          localMonth: '2026-10',
+          authType: AuthType.USE_GEMINI,
+          model: 'gemini-pro',
+          sessionId: 'sess-unid',
+          inputTokens: 0,
+          outputTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 999, // componentTotal === 0 -> falls back to totalTokens
+        }),
+      ),
+      // Null executionId -> invalid object record (dropped++)
+      JSON.stringify({
+        ...makeTokenLedgerRow({
+          id: 'r-bad-null',
+          localDate: '2026-10-30',
+          localMonth: '2026-10',
+        }),
+        executionId: null,
+      }),
+      // Empty object -> invalid object record (dropped++)
+      '{}',
+      // Non-object valid JSON -> filtered by parseLineTolerant before dropped count (dropped += 0)
+      '12345',
+      'null',
+      '[1,2]',
+      // Truncated syntax-corrupt line -> skipped silently (not dropped)
+      '{"schemaVersion":1,"id":"truncated-mid-line',
+    ];
+    fs.writeFileSync(octFile, `${octLines.join('\n')}\n`, 'utf8');
+
+    const novLines = [
+      JSON.stringify({
+        ...makeTokenLedgerRow({
+          id: 'n1',
+          localDate: '2026-11-01',
+          localMonth: '2026-11',
+          authType: AuthType.QWEN_OAUTH,
+          executionId: 'en1',
+          sessionId: 'sess-nov',
+        }),
+        // Verify unknown extra fields and key order are preserved identically to JS
+        extraField: { nested: [1, null], tag: 'keep-me' },
+      }),
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'n2',
+          localDate: '2026-11-02',
+          localMonth: '2026-11',
+          authType: AuthType.USE_VERTEX_AI,
+          executionId: 'en2',
+          sessionId: 'sess-nov',
+          inputTokens: 200,
+          outputTokens: 50,
+          thoughtsTokens: 30,
+          totalTokens: 280,
+        }),
+      ),
+    ];
+    fs.writeFileSync(novFile, `${novLines.join('\n')}\n`, 'utf8');
+
+    const directOct = await aggregateTokenUsageMonthWithRust(
+      octFile,
+      '2026-10-01',
+      fs.statSync(octFile).size,
+    );
+    expect(directOct).not.toBeNull();
+    expect(directOct?.dropped).toBe(2);
+    expect(directOct?.validCount).toBe(4);
+
+    for (const since of ['2026-10-01', '2026-10-29', '2026-11-02']) {
+      const rustCache: TokenUsageCompletedMonthCache = new Map();
+      delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      const rustTable = await loadTokenUsageDailyByModel(since, rustCache);
+
+      const jsCache: TokenUsageCompletedMonthCache = new Map();
+      process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+      const jsTable = await loadTokenUsageDailyByModel(since, jsCache);
+      delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+      expect(serializeLedgerTable(rustTable)).toEqual(
+        serializeLedgerTable(jsTable),
+      );
+      const rsDash = buildUsageDashboard([], { range: 'all' }, rustTable);
+      const jsDash = buildUsageDashboard([], { range: 'all' }, jsTable);
+      rsDash.generatedAt = jsDash.generatedAt;
+      expect(rsDash.summary.totalTokens).toBeGreaterThan(0);
+      expect(rsDash).toEqual(jsDash);
+    }
+  });
+
+  it('matches JS across parallel >1 MiB ledger chunking and exact 10_000 / 10_001 evidence cap', async () => {
+    const capFile = getTokenUsageFilePath('2026-08');
+    const overFile = getTokenUsageFilePath('2026-09');
+    fs.mkdirSync(path.dirname(capFile), { recursive: true });
+
+    const writeRows = (
+      filePath: string,
+      month: string,
+      day: string,
+      count: number,
+    ) => {
+      const rows: string[] = [];
+      for (let i = 0; i < count; i++) {
+        rows.push(
+          JSON.stringify(
+            makeTokenLedgerRow({
+              id: `row-${i}`,
+              localDate: day,
+              localMonth: month,
+              executionId: `exec-${i}`,
+              sessionId: `sess-${i % 25}`,
+              model: i % 2 === 0 ? 'model-a' : 'model-b',
+              inputTokens: 100,
+              outputTokens: 20,
+              thoughtsTokens: 5,
+              totalTokens: 120,
+              apiDurationMs: 10,
+            }),
+          ),
+        );
+      }
+      fs.writeFileSync(filePath, `${rows.join('\n')}\n`, 'utf8');
+    };
+
+    // 10_000 rows is >2.5 MiB so it exercises Unix parallel byte-range chunking!
+    writeRows(
+      capFile,
+      '2026-08',
+      '2026-08-15',
+      MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS,
+    );
+    const capSize = fs.statSync(capFile).size;
+    expect(capSize).toBeGreaterThan(1024 * 1024);
+
+    // Explicitly prove both direct and end-to-end loader hit the Rust parallel helper
+    const directCap = await aggregateTokenUsageMonthWithRust(
+      capFile,
+      '2026-08-01',
+      capSize,
+    );
+    expect(directCap).not.toBeNull();
+    expect(directCap?.validCount).toBe(MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS);
+    expect(directCap?.incompleteEvidence).toBe(false);
+
+    const loaderSpawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(loaderSpawnSpy as unknown as typeof spawn);
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsCap = await loadTokenUsageDailyByModel('2026-08-01');
+    expect(loaderSpawnSpy).toHaveBeenCalledTimes(1);
+    setUsageScannerSpawnForTesting(undefined);
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsCap = await loadTokenUsageDailyByModel('2026-08-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(isCompleteLedgerExecutionEvidence(rsCap)).toBe(true);
+    expect(serializeLedgerTable(rsCap)).toEqual(serializeLedgerTable(jsCap));
+
+    // Adding 1 row in 2026-09 crosses the 10_000 cap when querying both months!
+    writeRows(overFile, '2026-09', '2026-09-01', 1);
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsOver = await loadTokenUsageDailyByModel('2026-08-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsOver = await loadTokenUsageDailyByModel('2026-08-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(isCompleteLedgerExecutionEvidence(rsOver)).toBe(false);
+    expect(serializeLedgerTable(rsOver)).toEqual(serializeLedgerTable(jsOver));
+  });
+
+  it('falls back cleanly for glued ledger lines and U+2028 lines', async () => {
+    const decFile = getTokenUsageFilePath('2026-12');
+    fs.mkdirSync(path.dirname(decFile), { recursive: true });
+    const row1 = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'g1',
+        localDate: '2026-12-01',
+        localMonth: '2026-12',
+        executionId: 'eg1',
+      }),
+    );
+    const row2 = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'g2',
+        localDate: '2026-12-01',
+        localMonth: '2026-12',
+        executionId: 'eg2',
+      }),
+    );
+    fs.writeFileSync(decFile, `${row1}${row2}\n`, 'utf8');
+
+    const direct = await aggregateTokenUsageMonthWithRust(
+      decFile,
+      '2026-12-01',
+      fs.statSync(decFile).size,
+    );
+    expect(direct).toBeNull(); // Rust signals fallback -> JS splits glued line
+
+    const rsTable = await loadTokenUsageDailyByModel('2026-12-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsTable = await loadTokenUsageDailyByModel('2026-12-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(serializeLedgerTable(rsTable)).toEqual(
+      serializeLedgerTable(jsTable),
+    );
+    expect(rsTable.get('2026-12-01')?.get('qwen3-coder-plus')?.requests).toBe(
+      2,
+    );
+  });
+
+  it('matches JS warm-cache transition when a rewritten transcript changes its header cwd', async () => {
+    const oldProject = path.join(tmpHome, 'repo-old-hdr');
+    const newProject = path.join(tmpHome, 'repo-new-hdr');
+    const sid = '88888888-8888-4888-8888-888888888888';
+    const initialLines = [
+      makeTranscriptHeader(sid, oldProject, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: oldProject,
+        timestamp: '2026-12-01T10:01:00.000Z',
+        executionId: 'old-exec',
+        model: 'qwen-max',
+        durationMs: 100,
+        input: 50,
+        output: 20,
+      }),
+    ];
+    const rewrittenLines = [
+      makeTranscriptHeader(sid, newProject, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: newProject,
+        timestamp: '2026-12-01T10:03:00.000Z',
+        executionId: 'new-exec',
+        model: 'qwen-max',
+        durationMs: 200,
+        input: 80,
+        output: 30,
+      }),
+      makeToolCallLine({
+        sessionId: sid,
+        cwd: newProject,
+        timestamp: '2026-12-01T10:04:00.000Z',
+        functionName: 'edit',
+        durationMs: 25,
+        success: true,
+      }),
+    ];
+
+    // Persist a runScoped record WITH requestExecutionIds so the session uses
+    // the Rust afterMs batch track (not hard-bounded beforeMsBySession) on both
+    // the initial cold scan and the post-rewrite header-cwd transition.
+    fs.writeFileSync(
+      path.join(tmpHome, '.qwen', 'usage_record.jsonl'),
+      `${JSON.stringify({
+        version: 1,
+        sessionId: sid,
+        timestamp: Date.parse('2026-12-01T10:02:00.000Z'),
+        startTime: Date.parse('2026-12-01T10:00:00.000Z'),
+        project: oldProject,
+        durationMs: 120_000,
+        totalLatencyMs: 100,
+        models: {
+          'qwen-max': {
+            requests: 1,
+            inputTokens: 50,
+            outputTokens: 20,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 70,
+            totalLatencyMs: 100,
+          },
+        },
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        requestExecutionIds: ['old-exec'],
+        successfulRequestExecutionIds: ['old-exec'],
+        runScoped: true,
+      })}\n`,
+      'utf8',
+    );
+
+    const readAt = Date.parse('2026-12-02T00:00:00.000Z');
+    let rewrittenFilePath = '';
+    const runWarmRewrite = async (disableRust: boolean) => {
+      _resetReplayCacheForTest();
+      if (disableRust) process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+      else delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+      const filePath = writeSessionTranscript(oldProject, sid, initialLines);
+      rewrittenFilePath = filePath;
+      const spawnSpy = vi.fn(spawn);
+      if (!disableRust) {
+        setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+      }
+      try {
+        await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+        fs.writeFileSync(filePath, `${rewrittenLines.join('\n')}\n`, 'utf8');
+        const futureMtime = new Date(Date.now() + 5000);
+        fs.utimesSync(filePath, futureMtime, futureMtime);
+        const after = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+        if (!disableRust) {
+          expect(spawnSpy).toHaveBeenCalledTimes(2);
+        }
+        return after;
+      } finally {
+        setUsageScannerSpawnForTesting(undefined);
+      }
+    };
+
+    const rustAfterRewrite = await runWarmRewrite(false);
+    const directRewritten = await summarizeUsageTranscriptsWithRust([
+      {
+        filePath: rewrittenFilePath,
+        size: fs.statSync(rewrittenFilePath).size,
+      },
+    ]);
+    const directRewrittenRes = directRewritten?.get(rewrittenFilePath);
+    expect(directRewrittenRes?.status).toBe('ok');
+    if (directRewrittenRes?.status === 'ok') {
+      expect(directRewrittenRes.data.cwd).toBe(newProject);
+    }
+
+    const jsAfterRewrite = await runWarmRewrite(true);
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    expect(rustAfterRewrite).toEqual(jsAfterRewrite);
+    expect(
+      rustAfterRewrite.some(
+        (r) =>
+          r.project === newProject && r.models['qwen-max']?.totalTokens === 110,
+      ),
+    ).toBe(true);
+  });
+
+  it('covers review & verification edge cases (escaped timestamp key, first-seen model order, null metadata lines, fractional parallel ledger, unparseable-head glue, future schemaVersion, ledger FIFO)', async () => {
+    const project = path.join(tmpHome, 'repo-verify-edges');
+
+    // 1. V1: Escaped top-level `"timest\u0061mp"` key on telemetry line must fall back so daily bucket matches JS
+    const sEscTs = '99999999-9999-4999-8999-999999999901';
+    const escLine = makeApiResponseLine({
+      sessionId: sEscTs,
+      cwd: project,
+      timestamp: '2026-12-01T00:01:00.000Z',
+      model: 'm1',
+      durationMs: 100,
+      input: 100,
+      output: 50,
+    }).replace('"timestamp":', '"timest\\u0061mp":');
+    const escPath = writeSessionTranscript(project, sEscTs, [
+      makeTranscriptHeader(sEscTs, project, '2026-11-30T23:59:00.000Z'),
+      escLine,
+      JSON.stringify({ uuid: 'tail-no-ts', type: 'assistant' }),
+    ]);
+
+    // 2. V2: First-seen model insertion order preserved in UsageSummaryRecord & buildUsageDashboard
+    const sOrder = '99999999-9999-4999-8999-999999999902';
+    const orderPath = writeSessionTranscript(project, sOrder, [
+      makeTranscriptHeader(sOrder, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:01:00.000Z',
+        model: 'zeta-model',
+        durationMs: 100,
+        input: 10,
+        output: 5,
+      }),
+      makeApiResponseLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:02:00.000Z',
+        model: 'alpha-model',
+        durationMs: 100,
+        input: 10,
+        output: 5,
+      }),
+      makeApiResponseLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:03:00.000Z',
+        model: 'middle-model',
+        durationMs: 100,
+        input: 10,
+        output: 5,
+      }),
+      makeToolCallLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:04:00.000Z',
+        functionName: 'zed-tool',
+        durationMs: 10,
+        success: true,
+      }),
+      makeToolCallLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:05:00.000Z',
+        functionName: 'alpha-tool',
+        durationMs: 10,
+        success: true,
+      }),
+      makeToolCallLine({
+        sessionId: sOrder,
+        cwd: project,
+        timestamp: '2026-12-01T10:06:00.000Z',
+        functionName: 'mid-tool',
+        durationMs: 10,
+        success: true,
+      }),
+    ]);
+
+    // 3. R1-18: Literal null in tool metadata line counts stays on Rust fast path (`status: 'ok'`, linesAdded: 0)
+    const sNullMeta = '99999999-9999-4999-8999-999999999903';
+    const nullMetaPath = writeSessionTranscript(project, sNullMeta, [
+      makeTranscriptHeader(sNullMeta, project, '2026-12-01T11:00:00.000Z'),
+      JSON.stringify({
+        uuid: 'tool-null-meta',
+        sessionId: sNullMeta,
+        timestamp: '2026-12-01T11:01:00.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        cwd: project,
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.tool_call',
+            'event.timestamp': '2026-12-01T11:01:00.000Z',
+            function_name: 'edit',
+            duration_ms: 15,
+            success: true,
+            metadata: { model_added_lines: null, model_removed_lines: null },
+          },
+        },
+      }),
+    ]);
+
+    const directBatch = await summarizeUsageTranscriptsWithRust(
+      [escPath, orderPath, nullMetaPath].map((p) => ({
+        filePath: p,
+        size: fs.statSync(p).size,
+      })),
+    );
+    expect(directBatch?.get(escPath)?.status).toBe('fallback');
+    expect(directBatch?.get(orderPath)?.status).toBe('ok');
+    expect(directBatch?.get(nullMetaPath)?.status).toBe('ok');
+    const nullMetaRes = directBatch?.get(nullMetaPath);
+    if (nullMetaRes?.status === 'ok') {
+      expect(nullMetaRes.data.linesAdded).toBe(0);
+      expect(nullMetaRes.data.linesRemoved).toBe(0);
+    }
+
+    const recs = await runUsageHistoryParity();
+    const orderRec = recs.find((r) => r.sessionId === sOrder);
+    expect(Object.keys(orderRec?.models ?? {})).toEqual([
+      'zeta-model',
+      'alpha-model',
+      'middle-model',
+    ]);
+    expect(Object.keys(orderRec?.tools.byName ?? {})).toEqual([
+      'zed-tool',
+      'alpha-tool',
+      'mid-tool',
+    ]);
+    const rsDash = buildUsageDashboard(recs, { range: 'all' });
+    expect(
+      rsDash.models.map((m) => m.model).filter((m) => m.endsWith('-model')),
+    ).toEqual(['zeta-model', 'alpha-model', 'middle-model']);
+
+    // 4. R1-26 & R2-1: Unparseable-but-closed head fragment glued to valid row AND
+    // non-`{` prefixed line containing a recoverable `{...}` row must both fall back to JS.
+    const glueFile = getTokenUsageFilePath('2026-07');
+    fs.mkdirSync(path.dirname(glueFile), { recursive: true });
+    const validRow = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'after-broken-head',
+        localDate: '2026-07-10',
+        localMonth: '2026-07',
+        executionId: 'eb1',
+      }),
+    );
+    fs.writeFileSync(
+      glueFile,
+      `{"schemaVersion":1,"id":}${validRow}\n`,
+      'utf8',
+    );
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        glueFile,
+        '2026-07-01',
+        fs.statSync(glueFile).size,
+      ),
+    ).toBeNull();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsGlue = await loadTokenUsageDailyByModel('2026-07-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsGlue = await loadTokenUsageDailyByModel('2026-07-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(serializeLedgerTable(rsGlue)).toEqual(serializeLedgerTable(jsGlue));
+    expect(rsGlue.get('2026-07-10')?.get('qwen3-coder-plus')?.requests).toBe(1);
+
+    const prefixedFile = getTokenUsageFilePath('2026-04');
+    const prefixedRow = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'after-x-prefix',
+        localDate: '2026-04-12',
+        localMonth: '2026-04',
+        executionId: 'ep1',
+      }),
+    );
+    fs.writeFileSync(prefixedFile, `x${prefixedRow}\n`, 'utf8');
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        prefixedFile,
+        '2026-04-01',
+        fs.statSync(prefixedFile).size,
+      ),
+    ).toBeNull();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsPrefixed = await loadTokenUsageDailyByModel('2026-04-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsPrefixed = await loadTokenUsageDailyByModel('2026-04-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(serializeLedgerTable(rsPrefixed)).toEqual(
+      serializeLedgerTable(jsPrefixed),
+    );
+    expect(
+      rsPrefixed.get('2026-04-12')?.get('qwen3-coder-plus')?.requests,
+    ).toBe(1);
+
+    // 5. R1-25: Future schemaVersion (> LEDGER_SCHEMA_VERSION) triggers fallback rather than silent drop
+    const futureSchemaFile = getTokenUsageFilePath('2026-06');
+    fs.writeFileSync(
+      futureSchemaFile,
+      `${JSON.stringify({ ...makeTokenLedgerRow({ id: 'v2', localDate: '2026-06-01', localMonth: '2026-06' }), schemaVersion: 2 })}\n`,
+      'utf8',
+    );
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        futureSchemaFile,
+        '2026-06-01',
+        fs.statSync(futureSchemaFile).size,
+      ),
+    ).toBeNull();
+
+    // 6. V3: >1 MiB fractional f64 ledger matches JS bit-for-bit across multi-threaded chunks
+    const fracFile = getTokenUsageFilePath('2026-05');
+    const fracRows: string[] = [];
+    for (let i = 0; i < 4500; i++) {
+      fracRows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `frac-${i}`,
+            localDate: '2026-05-15',
+            localMonth: '2026-05',
+            executionId: `ef-${i}`,
+            inputTokens: 0.1,
+            outputTokens: 0.2,
+            cachedTokens: 0.3,
+            thoughtsTokens: 0,
+            totalTokens: 0.3,
+            apiDurationMs: 0.1,
+          }),
+        ),
+      );
+    }
+    fs.writeFileSync(fracFile, `${fracRows.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(fracFile).size).toBeGreaterThan(1024 * 1024);
+    const directFrac = await aggregateTokenUsageMonthWithRust(
+      fracFile,
+      '2026-05-01',
+      fs.statSync(fracFile).size,
+    );
+    expect(directFrac).not.toBeNull();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsFrac = await loadTokenUsageDailyByModel('2026-05-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsFrac = await loadTokenUsageDailyByModel('2026-05-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(serializeLedgerTable(rsFrac)).toEqual(serializeLedgerTable(jsFrac));
+
+    // 7. R1-6: aggregate-token-ledger on FIFO must fall back immediately without blocking
+    if (process.platform !== 'win32') {
+      const fifoLedger = path.join(tmpHome, 'fifo-ledger.jsonl');
+      execFileSync('mkfifo', [fifoLedger]);
+      const t0 = Date.now();
+      const fifoRes = await aggregateTokenUsageMonthWithRust(
+        fifoLedger,
+        '2026-12-01',
+        0,
+      );
+      expect(fifoRes).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(5000);
+    }
+  });
+
+  it('re-sums >1 MiB parallel ledgers sequentially when all-non-negative safe integers leave 2^53', async () => {
+    // Every row is an exact non-negative safe integer (<= 2^53 - 1), so
+    // needs_sequential_resum stays false and ONLY bucket_left_safe_int triggers
+    // sequential re-summing:
+    //   left-to-right (JS / 1T): (2^52 + 2^52) + 0*N + 1 + 1 + 1 === 9007199254740992
+    //   parallel chunk merge without guard: 2^53 + (1 + 1 + 1) === 9007199254740996
+    const nonNegFile = getTokenUsageFilePath('2026-04');
+    fs.mkdirSync(path.dirname(nonNegFile), { recursive: true });
+    const two52 = 4_503_599_627_370_496;
+    const rows: string[] = [
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'nn-0',
+          localDate: '2026-04-15',
+          localMonth: '2026-04',
+          executionId: 'enn-0',
+          inputTokens: two52,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: two52,
+          apiDurationMs: 1,
+        }),
+      ),
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'nn-1',
+          localDate: '2026-04-15',
+          localMonth: '2026-04',
+          executionId: 'enn-1',
+          inputTokens: two52,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: two52,
+          apiDurationMs: 1,
+        }),
+      ),
+    ];
+    for (let i = 1; i <= 4500; i++) {
+      rows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `nn-pad-${i}`,
+            localDate: '2026-04-15',
+            localMonth: '2026-04',
+            executionId: `enn-p-${i}`,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 0,
+            apiDurationMs: 0,
+          }),
+        ),
+      );
+    }
+    for (let j = 1; j <= 3; j++) {
+      rows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `nn-one-${j}`,
+            localDate: '2026-04-15',
+            localMonth: '2026-04',
+            executionId: `enn-one-${j}`,
+            inputTokens: 1,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 1,
+            apiDurationMs: 0,
+          }),
+        ),
+      );
+    }
+    fs.writeFileSync(nonNegFile, `${rows.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(nonNegFile).size).toBeGreaterThan(1024 * 1024);
+    const binPath = resolveSessionScanner()!;
+    const out1 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        nonNegFile,
+        '--since',
+        '2026-04-01',
+        '--threads',
+        '1',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    const out4 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        nonNegFile,
+        '--since',
+        '2026-04-01',
+        '--threads',
+        '4',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    expect(JSON.parse(out4).days).toEqual(JSON.parse(out1).days);
+    expect(out4 === out1).toBe(true);
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsTable = await loadTokenUsageDailyByModel('2026-04-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsTable = await loadTokenUsageDailyByModel('2026-04-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(
+      rsTable.get('2026-04-15')?.get('qwen3-coder-plus')?.inputTokens,
+    ).toBe(9_007_199_254_740_992);
+    expect(serializeLedgerTable(rsTable)).toEqual(
+      serializeLedgerTable(jsTable),
+    );
+  });
+
+  it('re-sums >1 MiB parallel ledgers sequentially for negative near-2^53 intermediate partial sums', async () => {
+    // 9007199254740991 + 0*N + 2 + (-2) === 9007199254740990 in left-to-right f64
+    const negSafeFile = getTokenUsageFilePath('2026-03');
+    fs.mkdirSync(path.dirname(negSafeFile), { recursive: true });
+    const negSafeRows: string[] = [
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'near-max-0',
+          localDate: '2026-03-15',
+          localMonth: '2026-03',
+          executionId: 'en-0',
+          inputTokens: 9_007_199_254_740_991,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 9_007_199_254_740_991,
+          apiDurationMs: 1,
+        }),
+      ),
+    ];
+    for (let i = 1; i <= 4500; i++) {
+      negSafeRows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `pad-${i}`,
+            localDate: '2026-03-15',
+            localMonth: '2026-03',
+            executionId: `en-p-${i}`,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 0,
+            apiDurationMs: 0,
+          }),
+        ),
+      );
+    }
+    negSafeRows.push(
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'plus-2',
+          localDate: '2026-03-15',
+          localMonth: '2026-03',
+          executionId: 'en-plus',
+          inputTokens: 2,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 2,
+          apiDurationMs: 0,
+        }),
+      ),
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'minus-2',
+          localDate: '2026-03-15',
+          localMonth: '2026-03',
+          executionId: 'en-minus',
+          inputTokens: -2,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: -2,
+          apiDurationMs: 0,
+        }),
+      ),
+    );
+    fs.writeFileSync(negSafeFile, `${negSafeRows.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(negSafeFile).size).toBeGreaterThan(1024 * 1024);
+    const binPath = resolveSessionScanner()!;
+    const out1 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        negSafeFile,
+        '--since',
+        '2026-03-01',
+        '--threads',
+        '1',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    const out4 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        negSafeFile,
+        '--since',
+        '2026-03-01',
+        '--threads',
+        '4',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    expect(JSON.parse(out4).days).toEqual(JSON.parse(out1).days);
+    expect(out4 === out1).toBe(true);
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsNeg = await loadTokenUsageDailyByModel('2026-03-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsNeg = await loadTokenUsageDailyByModel('2026-03-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(rsNeg.get('2026-03-15')?.get('qwen3-coder-plus')?.inputTokens).toBe(
+      9_007_199_254_740_990,
+    );
+    expect(serializeLedgerTable(rsNeg)).toEqual(serializeLedgerTable(jsNeg));
+  });
+
+  it('emits valid fallback JSON for non-finite 1e308 accumulation overflow without tainting sibling transcripts', async () => {
+    const binPath = resolveSessionScanner()!;
+    const infLedger = getTokenUsageFilePath('2026-02');
+    fs.mkdirSync(path.dirname(infLedger), { recursive: true });
+    fs.writeFileSync(
+      infLedger,
+      `${[
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: 'inf-1',
+            localDate: '2026-02-10',
+            localMonth: '2026-02',
+            inputTokens: 1e308,
+            outputTokens: 0,
+            totalTokens: 1e308,
+          }),
+        ),
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: 'inf-2',
+            localDate: '2026-02-10',
+            localMonth: '2026-02',
+            inputTokens: 1e308,
+            outputTokens: 0,
+            totalTokens: 1e308,
+          }),
+        ),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+    const rawInfOut = execFileSync(
+      binPath,
+      ['aggregate-token-ledger', infLedger, '--since', '2026-02-01'],
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(rawInfOut)).toEqual({ version: 1, status: 'fallback' });
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        infLedger,
+        '2026-02-01',
+        fs.statSync(infLedger).size,
+      ),
+    ).toBeNull();
+
+    const project = path.join(tmpHome, 'repo-overflow');
+    const sInf = '99999999-9999-4999-8999-999999999904';
+    const sOk = '99999999-9999-4999-8999-999999999905';
+    const infTranscript = writeSessionTranscript(project, sInf, [
+      makeTranscriptHeader(sInf, project, '2026-12-01T12:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sInf,
+        cwd: project,
+        timestamp: '2026-12-01T12:01:00.000Z',
+        model: 'm1',
+        durationMs: 10,
+        input: 1e308,
+        output: 0,
+        total: 1e308,
+      }),
+      makeApiResponseLine({
+        sessionId: sInf,
+        cwd: project,
+        timestamp: '2026-12-01T12:02:00.000Z',
+        model: 'm1',
+        durationMs: 10,
+        input: 1e308,
+        output: 0,
+        total: 1e308,
+      }),
+    ]);
+    const okTranscript = writeSessionTranscript(project, sOk, [
+      makeTranscriptHeader(sOk, project, '2026-12-01T12:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sOk,
+        cwd: project,
+        timestamp: '2026-12-01T12:01:00.000Z',
+        model: 'm1',
+        durationMs: 10,
+        input: 10,
+        output: 5,
+        total: 15,
+      }),
+    ]);
+    const infBatch = await summarizeUsageTranscriptsWithRust([
+      { filePath: infTranscript, size: fs.statSync(infTranscript).size },
+      { filePath: okTranscript, size: fs.statSync(okTranscript).size },
+    ]);
+    expect(infBatch?.get(infTranscript)?.status).toBe('fallback');
+    expect(infBatch?.get(okTranscript)?.status).toBe('ok');
+  });
+
+  it('falls back rather than silently dropping ledger rows with >256-deep nested fields or non-UTF-8 unknown keys', async () => {
+    const binPath = resolveSessionScanner()!;
+
+    // 1. 300-deep nested array in unknown extension field before any known key
+    // (seen_mask === 0) plus a normal row, padded past the 256 KiB threshold.
+    const deepArrFile = getTokenUsageFilePath('2026-07');
+    fs.mkdirSync(path.dirname(deepArrFile), { recursive: true });
+    const deepArray = `${'['.repeat(300)}0${']'.repeat(300)}`;
+    const padStr = 'p'.repeat(263_000);
+    const row1 = `{"ext":${deepArray},"pad":"${padStr}",${JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'deep-1',
+        localDate: '2026-07-10',
+        localMonth: '2026-07',
+        executionId: 'ed-1',
+        inputTokens: 7,
+        outputTokens: 4,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 11,
+        apiDurationMs: 10,
+      }),
+    ).slice(1)}`;
+    const row2 = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'deep-2',
+        localDate: '2026-07-10',
+        localMonth: '2026-07',
+        executionId: 'ed-2',
+        inputTokens: 7,
+        outputTokens: 4,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 11,
+        apiDurationMs: 10,
+      }),
+    );
+    fs.writeFileSync(deepArrFile, `${row1}\n${row2}\n`, 'utf8');
+    expect(fs.statSync(deepArrFile).size).toBeGreaterThan(256 * 1024);
+
+    const rawDeepOut = execFileSync(
+      binPath,
+      ['aggregate-token-ledger', deepArrFile, '--since', '2026-07-01'],
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(rawDeepOut)).toEqual({ version: 1, status: 'fallback' });
+
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsDeep = await loadTokenUsageDailyByModel('2026-07-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsDeep = await loadTokenUsageDailyByModel('2026-07-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(rsDeep.get('2026-07-10')?.get('qwen3-coder-plus')?.requests).toBe(2);
+    expect(rsDeep.get('2026-07-10')?.get('qwen3-coder-plus')?.totalTokens).toBe(
+      22,
+    );
+    expect(serializeLedgerTable(rsDeep)).toEqual(serializeLedgerTable(jsDeep));
+
+    // 2. 300-deep nested object after a duplicate key (exercises depth-limit in
+    // has_duplicate_or_valid_tail) + invalid UTF-8 byte in an unknown first key.
+    const deepObjFile = path.join(tmpHome, 'deep-obj.jsonl');
+    const deepObj = `${'{"a":'.repeat(300)}1${'}'.repeat(300)}`;
+    fs.writeFileSync(
+      deepObjFile,
+      `{"schemaVersion":1,"schemaVersion":1,"obj":${deepObj}}\n`,
+      'utf8',
+    );
+    expect(
+      JSON.parse(
+        execFileSync(
+          binPath,
+          ['aggregate-token-ledger', deepObjFile, '--since', '2026-07-01'],
+          { encoding: 'utf8' },
+        ),
+      ),
+    ).toEqual({ version: 1, status: 'fallback' });
+
+    const badUtf8File = path.join(tmpHome, 'bad-utf8-key.jsonl');
+    const prefix = Buffer.from('{"', 'utf8');
+    const invalidByte = Buffer.from([0xff]);
+    const suffix = Buffer.from(
+      `":1,${JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'utf8-1',
+          localDate: '2026-07-11',
+          localMonth: '2026-07',
+          executionId: 'eu-1',
+          inputTokens: 5,
+          outputTokens: 6,
+          totalTokens: 11,
+        }),
+      ).slice(1)}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(badUtf8File, Buffer.concat([prefix, invalidByte, suffix]));
+    expect(
+      JSON.parse(
+        execFileSync(
+          binPath,
+          ['aggregate-token-ledger', badUtf8File, '--since', '2026-07-01'],
+          { encoding: 'utf8' },
+        ),
+      ),
+    ).toEqual({ version: 1, status: 'fallback' });
+
+    // 3. Negative control: an ordinary truncated syntax-error row still stays on
+    // the ok path without falling back.
+    const truncFile = path.join(tmpHome, 'trunc-control.jsonl');
+    fs.writeFileSync(
+      truncFile,
+      `${row2}\n{"schemaVersion":1,"id":"truncated\n`,
+      'utf8',
+    );
+    const truncParsed = JSON.parse(
+      execFileSync(
+        binPath,
+        ['aggregate-token-ledger', truncFile, '--since', '2026-07-01'],
+        { encoding: 'utf8' },
+      ),
+    );
+    expect(truncParsed.status).toBe('ok');
+    expect(truncParsed.validCount).toBe(1);
+    expect(truncParsed.dropped).toBe(0);
+  });
+
+  it('streams valid summarize-usage NDJSON frames across arbitrary stdout chunk boundaries (live, single-chunk coalesced, and fragmented reads)', async () => {
+    const binPath = resolveSessionScanner()!;
+    const project = path.join(tmpHome, 'repo-stream');
+    const allPaths: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const sid = `77777777-7777-4777-8777-77777777770${i}`;
+      allPaths.push(
+        writeSessionTranscript(project, sid, [
+          makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
+          makeApiResponseLine({
+            sessionId: sid,
+            cwd: project,
+            timestamp: '2026-12-01T10:00:01.000Z',
+            model: 'qwen-max',
+            durationMs: 10,
+            input: 10 + i,
+            output: 5,
+            total: 15 + i,
+          }),
+        ]),
+      );
+    }
+
+    const runWithRechunkedStdout = async (
+      mode: 'coalesced' | 'byte-by-byte',
+    ) => {
+      const rawOut = execFileSync(
+        binPath,
+        ['summarize-usage', '--files-stdin', '--threads', '1'],
+        { input: `${allPaths.join('\n')}\n`, encoding: 'utf8' },
+      );
+      const decoded = rawOut
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(decoded).toHaveLength(allPaths.length + 2);
+      expect(decoded[0]).toEqual({ version: 1, type: 'header' });
+      expect(decoded[decoded.length - 1]).toEqual({ type: 'done' });
+
+      const rechunkSpy = createFakeSpawn((c) => {
+        if (mode === 'coalesced') {
+          c.stdout.end(rawOut);
+        } else {
+          const buf = Buffer.from(rawOut, 'utf8');
+          for (let off = 0; off < buf.length; off += 13) {
+            c.stdout.write(buf.subarray(off, off + 13));
+          }
+          c.stdout.end();
+        }
+        c.emit('close', 0, null);
+      });
+      setUsageScannerSpawnForTesting(rechunkSpy as unknown as typeof spawn);
+      try {
+        return await summarizeUsageTranscriptsWithRust(
+          allPaths.map((filePath) => ({
+            filePath,
+            size: fs.statSync(filePath).size,
+          })),
+        );
+      } finally {
+        setUsageScannerSpawnForTesting(undefined);
+      }
+    };
+
+    const liveRes = await summarizeUsageTranscriptsWithRust(
+      allPaths.map((filePath) => ({
+        filePath,
+        size: fs.statSync(filePath).size,
+      })),
+    );
+    const coalescedRes = await runWithRechunkedStdout('coalesced');
+    const splitRes = await runWithRechunkedStdout('byte-by-byte');
+
+    expect(liveRes?.size).toBe(allPaths.length);
+    for (const filePath of allPaths) {
+      expect(liveRes?.get(filePath)?.status).toBe('ok');
+    }
+    expect(coalescedRes).toEqual(liveRes);
+    expect(splitRes).toEqual(liveRes);
+  });
+
+  it('preserves first-seen day and model insertion order across >1 MiB parallel chunks for tied dashboard models', async () => {
+    const binPath = resolveSessionScanner()!;
+    const tiedFile = getTokenUsageFilePath('2026-06');
+    fs.mkdirSync(path.dirname(tiedFile), { recursive: true });
+
+    // Alternate `z` then `a` on 2026-06-10 (exact tie, >1 MiB for 4-thread chunking),
+    // followed by an out-of-order earlier date 2026-06-09 with `a-earlier` tied with `z-later`.
+    const rows: string[] = [];
+    for (let i = 0; i < 2400; i++) {
+      rows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `tz-${i}`,
+            localDate: '2026-06-10',
+            localMonth: '2026-06',
+            executionId: `etz-${i}`,
+            model: 'z',
+            inputTokens: 1,
+            outputTokens: 1,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 2,
+            apiDurationMs: 1,
+          }),
+        ),
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `ta-${i}`,
+            localDate: '2026-06-10',
+            localMonth: '2026-06',
+            executionId: `eta-${i}`,
+            model: 'a',
+            inputTokens: 1,
+            outputTokens: 1,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 2,
+            apiDurationMs: 1,
+          }),
+        ),
+      );
+    }
+    // Out-of-order earlier date after 2026-06-10 with a tied 4800-token model
+    rows.push(
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'earlier-day-tie',
+          localDate: '2026-06-09',
+          localMonth: '2026-06',
+          executionId: 'et-early',
+          model: 'a-earlier-day',
+          inputTokens: 4800,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 4800,
+          apiDurationMs: 1,
+        }),
+      ),
+    );
+    fs.writeFileSync(tiedFile, `${rows.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(tiedFile).size).toBeGreaterThan(1024 * 1024);
+
+    const out1 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        tiedFile,
+        '--since',
+        '2026-06-01',
+        '--threads',
+        '1',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    const out4 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        tiedFile,
+        '--since',
+        '2026-06-01',
+        '--threads',
+        '4',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    expect(JSON.parse(out4).days).toEqual(JSON.parse(out1).days);
+    expect(out4 === out1).toBe(true);
+
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsTable = await loadTokenUsageDailyByModel('2026-06-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsTable = await loadTokenUsageDailyByModel('2026-06-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    expect([...rsTable.keys()]).toEqual(['2026-06-10', '2026-06-09']);
+    expect([...(rsTable.get('2026-06-10')?.keys() ?? [])]).toEqual(['z', 'a']);
+    expect(serializeLedgerTable(rsTable)).toEqual(
+      serializeLedgerTable(jsTable),
+    );
+
+    const rsDash = buildUsageDashboard([], { range: 'all' }, rsTable);
+    const jsDash = buildUsageDashboard([], { range: 'all' }, jsTable);
+    rsDash.generatedAt = jsDash.generatedAt;
+    expect(rsDash.models.map((m) => m.model)).toEqual([
+      'z',
+      'a',
+      'a-earlier-day',
+    ]);
+    expect(rsDash).toEqual(jsDash);
+  });
+
+  it('rejects a Rust summary and re-runs JS when header cwd resolves a different afterMs than dispatched (post-return boundary recheck)', async () => {
+    const projectA = path.join(tmpHome, 'proj-after-a');
+    const projectB = path.join(tmpHome, 'proj-after-b');
+    const sid = '66666666-6666-4666-8666-666666666601';
+
+    // Persist two runScoped records for the same sessionId with different
+    // afterMs boundaries: projectA at 10:02:00 and projectB at 10:08:00.
+    // The transcript sits under projectA's storage dir (so Phase 2 dispatches
+    // sentAfterMs = 10:02:00), while its authoritative header cwd is projectB
+    // (so expectedAfterMs = 10:08:00). The edit tool at 10:05:00 was filtered
+    // out by Rust under 10:02:00 and MUST be restored when TS rejects the
+    // mismatching Rust summary and falls back to summarizeTranscriptFile.
+    const t1 = Date.parse('2026-12-01T10:02:00.000Z');
+    const t2 = Date.parse('2026-12-01T10:08:00.000Z');
+    const makePersistedRun = (project: string, ts: number, execId: string) =>
+      JSON.stringify({
+        version: 1,
+        sessionId: sid,
+        timestamp: ts,
+        startTime: Date.parse('2026-12-01T10:00:00.000Z'),
+        project,
+        durationMs: ts - Date.parse('2026-12-01T10:00:00.000Z'),
+        totalLatencyMs: 50,
+        models: {
+          'qwen-max': {
+            requests: 1,
+            inputTokens: 10,
+            outputTokens: 5,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 15,
+            totalLatencyMs: 50,
+          },
+        },
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        requestExecutionIds: [execId],
+        successfulRequestExecutionIds: [execId],
+        runScoped: true,
+      });
+    fs.writeFileSync(
+      path.join(tmpHome, '.qwen', 'usage_record.jsonl'),
+      `${makePersistedRun(projectA, t1, 'exec-a')}\n${makePersistedRun(projectB, t2, 'exec-b')}\n`,
+      'utf8',
+    );
+
+    // Store transcript under projectA's dir with header cwd = projectB
+    const transcriptPath = writeSessionTranscript(projectA, sid, [
+      makeTranscriptHeader(sid, projectB, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sid,
+        cwd: projectB,
+        timestamp: '2026-12-01T10:01:00.000Z',
+        executionId: 'exec-b',
+        model: 'qwen-max',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+        total: 15,
+      }),
+      makeToolCallLine({
+        sessionId: sid,
+        cwd: projectB,
+        timestamp: '2026-12-01T10:05:00.000Z',
+        functionName: 'edit',
+        success: true,
+        durationMs: 25,
+      }),
+    ]);
+
+    // Direct witness: prove Rust actually returns status:'ok' (not fallback)
+    // with cwd = projectB and filters out the 10:05 edit tool under afterMs = t1,
+    // so the parity assertion below pins the post-return expectedAfterMs !== sentAfterMs
+    // rejection branch rather than a generic fallback path.
+    const direct = await summarizeUsageTranscriptsWithRust([
+      {
+        filePath: transcriptPath,
+        size: fs.statSync(transcriptPath).size,
+        afterMs: t1,
+      },
+    ]);
+    const directRes = direct?.get(transcriptPath);
+    expect(directRes?.status).toBe('ok');
+    if (directRes?.status === 'ok') {
+      expect(directRes.data.cwd).toBe(projectB);
+      expect(directRes.data.toolTotalCalls).toBe(0);
+      expect(directRes.data.toolsByName.some((t) => t.name === 'edit')).toBe(
+        false,
+      );
+    }
+
+    const recs = await runUsageHistoryParity({
+      sinceMs: 0,
+      readAt: Date.parse('2026-12-02T00:00:00.000Z'),
+    });
+    expect(
+      recs.some(
+        (r) => r.project === projectB && r.tools.byName['edit']?.count === 1,
+      ),
+    ).toBe(true);
+  });
+});
+
+// Binary-independent resilience & cross-language schema invariants: always runs
+// on every platform lane (including Windows and x64-darwin without a vendored helper).
+describe('usage-scanner client resilience & schema invariants (binary-independent)', () => {
+  let tmpHome: string;
+  let savedEnv: Record<string, string | undefined>;
+  let globalDirSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-usage-client-'));
+    const qwenDir = path.join(tmpHome, '.qwen');
+    fs.mkdirSync(qwenDir, { recursive: true });
+    globalDirSpy = vi
+      .spyOn(Storage, 'getGlobalQwenDir')
+      .mockReturnValue(qwenDir);
+    savedEnv = {
+      QWEN_DISABLE_RUST_USAGE_SCAN: process.env['QWEN_DISABLE_RUST_USAGE_SCAN'],
+      QWEN_DISABLE_RUST_SESSION_SCAN:
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'],
+      QWEN_USAGE_REPLAY_MIN_FILES: process.env['QWEN_USAGE_REPLAY_MIN_FILES'],
+      QWEN_USAGE_REPLAY_MIN_BYTES: process.env['QWEN_USAGE_REPLAY_MIN_BYTES'],
+      QWEN_TOKEN_LEDGER_MIN_BYTES: process.env['QWEN_TOKEN_LEDGER_MIN_BYTES'],
+    };
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    process.env['QWEN_USAGE_REPLAY_MIN_FILES'] = '0';
+    process.env['QWEN_USAGE_REPLAY_MIN_BYTES'] = '0';
+    process.env['QWEN_TOKEN_LEDGER_MIN_BYTES'] = '0';
+    _resetReplayCacheForTest();
+    resetUsageScannerForTesting();
+    setUsageScannerBinaryResolverForTesting(() => '/fake/qwen-session-scan');
+  });
+
+  afterEach(() => {
+    globalDirSpy.mockRestore();
+    resetUsageScannerForTesting();
+    _resetReplayCacheForTest();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it('bypasses Rust below thresholds, honors kill switches, retires exit-2 binaries, and tolerates transient exit-1 / truncated output', async () => {
+    const project = path.join(tmpHome, 'repo-resilience');
+    const sid = '77777777-7777-4777-8777-777777777777';
+    const chatsDir = path.join(new Storage(project).getProjectDir(), 'chats');
+    fs.mkdirSync(chatsDir, { recursive: true });
+    const filePath = path.join(chatsDir, `${sid}.jsonl`);
+    fs.writeFileSync(
+      filePath,
+      `${[
+        makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:05.000Z',
+          model: 'm1',
+          durationMs: 100,
+          input: 50,
+          output: 25,
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+
+    // 1. Small-input default threshold bypasses spawn
+    delete process.env['QWEN_USAGE_REPLAY_MIN_FILES'];
+    delete process.env['QWEN_USAGE_REPLAY_MIN_BYTES'];
+    const bypassSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(bypassSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(bypassSpy).not.toHaveBeenCalled();
+
+    // 2. Kill switches bypass spawn even at threshold 0
+    process.env['QWEN_USAGE_REPLAY_MIN_FILES'] = '0';
+    process.env['QWEN_USAGE_REPLAY_MIN_BYTES'] = '0';
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(bypassSpy).not.toHaveBeenCalled();
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    // 3. Transient exit code 1 falls back without retiring the binary
+    const exit1Spy = createFakeSpawn((c) => {
+      c.stderr.end('transient io error\n');
+      c.stdout.end();
+      c.emit('close', 1, null);
+    });
+    setUsageScannerSpawnForTesting(exit1Spy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(exit1Spy).toHaveBeenCalledTimes(2);
+
+    // 4. Truncated stream (missing done sentinel) falls back safely
+    const truncSpy = createFakeSpawn((c) => {
+      c.stdout.end('{"version":1,"type":"header"}\n');
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(truncSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(truncSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Exit code 2 retires the binary for subsequent calls, while JS fallback still succeeds
+    const exit2Spy = createFakeSpawn((c) => {
+      c.stderr.end('unknown subcommand: summarize-usage\n');
+      c.stdout.end();
+      c.emit('close', 2, null);
+    });
+    setUsageScannerSpawnForTesting(exit2Spy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(
+      await summarizeUsageTranscriptsWithRust([{ filePath, size: 512 }]),
+    ).toBeNull();
+    expect(exit2Spy).toHaveBeenCalledTimes(1);
+
+    // End-to-end loadUsageHistoryWithLive still returns the exact JS fallback record
+    const recs = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(recs).toHaveLength(1);
+    expect(recs[0]?.models['m1']?.totalTokens).toBe(75);
+  });
+
+  it('pins Rust LEDGER_SCHEMA_VERSION to TS SCHEMA_VERSION and accepts forward-bumped records from helper', async () => {
+    const coreRoot = path.resolve(import.meta.dirname, '../..');
+    const tsSrc = fs.readFileSync(
+      path.join(coreRoot, 'src/services/tokenUsageService.ts'),
+      'utf8',
+    );
+    const rsSrc = fs.readFileSync(
+      path.join(coreRoot, 'vendor/session-scan/src/qwen-session-scan.rs'),
+      'utf8',
+    );
+    const tsMatch = tsSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
+    const rsMatch = rsSrc.match(
+      /const LEDGER_SCHEMA_VERSION:\s*f64\s*=\s*(\d+)\.0;/,
+    );
+    expect(tsMatch).not.toBeNull();
+    expect(rsMatch).not.toBeNull();
+    expect(Number(rsMatch![1])).toBe(Number(tsMatch![1]));
+
+    // Verify parseRustTokenLedgerResponse does not hardcode an upper bound
+    // separate from Rust's LEDGER_SCHEMA_VERSION / TS's SCHEMA_VERSION.
+    const bumpedRec = {
+      ...makeTokenLedgerRow({
+        id: 'v2-rec',
+        localDate: '2026-12-01',
+        localMonth: '2026-12',
+        executionId: 'e-v2',
+      }),
+      schemaVersion: 2,
+    };
+    const v2Payload = JSON.stringify({
+      version: 1,
+      status: 'ok',
+      dropped: 0,
+      validCount: 1,
+      incompleteEvidence: false,
+      days: [
+        [
+          '2026-12-01',
+          [
+            [
+              'qwen3-coder-plus',
+              [1, 100, 40, 20, 10, 140, 250],
+              ['sess-1'],
+              null,
+            ],
+          ],
+        ],
+      ],
+      executionRecords: [bumpedRec],
+      latestDay: '2026-12-01',
+      latestDayRecords: [bumpedRec],
+    });
+    const fakeV2 = createFakeSpawn((c) => {
+      c.stdout.end(`${v2Payload}\n`);
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(fakeV2 as unknown as typeof spawn);
+    const parsed = await aggregateTokenUsageMonthWithRust(
+      '/fake/token-usage-2026-12.jsonl',
+      '2026-12-01',
+      1024,
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed?.executionRecords).toHaveLength(1);
+    expect(parsed?.executionRecords[0]?.schemaVersion).toBe(2);
+  });
+
+  it('distinguishes permanent vs transient child.on("error") spawn failures for both commands', async () => {
+    const okSummaryFrame =
+      '{"version":1,"type":"header"}\n' +
+      '{"type":"file","idx":0,"status":"empty"}\n' +
+      '{"type":"done"}\n';
+    const okLedgerPayload =
+      JSON.stringify({
+        version: 1,
+        status: 'ok',
+        dropped: 0,
+        validCount: 0,
+        incompleteEvidence: false,
+        days: [],
+        executionRecords: [],
+        latestDay: null,
+        latestDayRecords: null,
+      }) + '\n';
+
+    // 1. Transient EMFILE on summarize-usage settles to null without retiring
+    let usageAttempts = 0;
+    const transientUsageSpy = createFakeSpawn((c) => {
+      usageAttempts += 1;
+      if (usageAttempts === 1) {
+        const err = new Error('too many open files') as NodeJS.ErrnoException;
+        err.code = 'EMFILE';
+        c.emit('error', err);
+      } else {
+        c.stdout.end(okSummaryFrame);
+        c.emit('close', 0, null);
+      }
+    });
+    setUsageScannerSpawnForTesting(
+      transientUsageSpy as unknown as typeof spawn,
+    );
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/a.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    const recoveredUsage = await summarizeUsageTranscriptsWithRust([
+      { filePath: '/fake/a.jsonl', size: 1024 },
+    ]);
+    expect(recoveredUsage?.get('/fake/a.jsonl')).toEqual({ status: 'empty' });
+    expect(transientUsageSpy).toHaveBeenCalledTimes(2);
+
+    // 2. Permanent EACCES on summarize-usage settles to null AND retires binary
+    const permUsageSpy = createFakeSpawn((c) => {
+      const err = new Error('permission denied') as NodeJS.ErrnoException;
+      err.code = 'EACCES';
+      c.emit('error', err);
+    });
+    setUsageScannerSpawnForTesting(permUsageSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/a.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/a.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    expect(permUsageSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Transient EMFILE on aggregate-token-ledger does not retire; permanent ENOENT does
+    resetUsageScannerForTesting();
+    setUsageScannerBinaryResolverForTesting(() => '/fake/qwen-session-scan');
+    let ledgerAttempts = 0;
+    const transientLedgerSpy = createFakeSpawn((c) => {
+      ledgerAttempts += 1;
+      if (ledgerAttempts === 1) {
+        const err = new Error('too many open files') as NodeJS.ErrnoException;
+        err.code = 'EMFILE';
+        c.emit('error', err);
+      } else {
+        c.stdout.end(okLedgerPayload);
+        c.emit('close', 0, null);
+      }
+    });
+    setUsageScannerSpawnForTesting(
+      transientLedgerSpy as unknown as typeof spawn,
+    );
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/led.jsonl', '', 1024),
+    ).toBeNull();
+    const recoveredLedger = await aggregateTokenUsageMonthWithRust(
+      '/fake/led.jsonl',
+      '',
+      1024,
+    );
+    expect(recoveredLedger?.validCount).toBe(0);
+    expect(transientLedgerSpy).toHaveBeenCalledTimes(2);
+
+    const permLedgerSpy = createFakeSpawn((c) => {
+      const err = new Error('not found') as NodeJS.ErrnoException;
+      err.code = 'ENOENT';
+      c.emit('error', err);
+    });
+    setUsageScannerSpawnForTesting(permLedgerSpy as unknown as typeof spawn);
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/led.jsonl', '', 1024),
+    ).toBeNull();
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/led.jsonl', '', 1024),
+    ).toBeNull();
+    expect(permLedgerSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces 30s inactivity watchdog, allows healthy slow progress, and rejects empty-line / duplicate-frame stalls', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // 1. Stalled summarize-usage is SIGKILLed at 30s and settles to null
+      let stalledUsageChild:
+        | { kill: ReturnType<typeof vi.fn>; stdout: PassThrough }
+        | undefined;
+      setUsageScannerSpawnForTesting(
+        createFakeSpawn((c) => {
+          stalledUsageChild = c;
+        }) as unknown as typeof spawn,
+      );
+      const stalledUsagePromise = summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/stall.jsonl', size: 1024 },
+      ]);
+      await Promise.resolve();
+      vi.advanceTimersByTime(29_999);
+      expect(stalledUsageChild?.kill).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(await stalledUsagePromise).toBeNull();
+      expect(stalledUsageChild?.kill).toHaveBeenCalledWith('SIGKILL');
+
+      // 2. Stalled aggregate-token-ledger is SIGKILLed at 30s and settles to null
+      let stalledLedgerChild:
+        | { kill: ReturnType<typeof vi.fn>; stdout: PassThrough }
+        | undefined;
+      setUsageScannerSpawnForTesting(
+        createFakeSpawn((c) => {
+          stalledLedgerChild = c;
+        }) as unknown as typeof spawn,
+      );
+      const stalledLedgerPromise = aggregateTokenUsageMonthWithRust(
+        '/fake/stall-led.jsonl',
+        '',
+        1024,
+      );
+      await Promise.resolve();
+      vi.advanceTimersByTime(30_000);
+      expect(await stalledLedgerPromise).toBeNull();
+      expect(stalledLedgerChild?.kill).toHaveBeenCalledWith('SIGKILL');
+
+      // 3. Healthy slow summarize-usage making progress every 20s (>30s total) succeeds
+      let healthyChild:
+        | (EventEmitter & {
+            kill: ReturnType<typeof vi.fn>;
+            stdout: PassThrough;
+          })
+        | undefined;
+      setUsageScannerSpawnForTesting(
+        createFakeSpawn((c) => {
+          healthyChild = c;
+          c.stdout.write('{"version":1,"type":"header"}\n');
+        }) as unknown as typeof spawn,
+      );
+      const healthyPromise = summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/slow.jsonl', size: 1024 },
+      ]);
+      await Promise.resolve();
+      vi.advanceTimersByTime(20_000);
+      healthyChild!.stdout.write('{"type":"file","idx":0,"status":"empty"}\n');
+      await new Promise((r) => setImmediate(r));
+      vi.advanceTimersByTime(20_000);
+      healthyChild!.stdout.end('{"type":"done"}\n');
+      healthyChild!.emit('close', 0, null);
+      const healthyRes = await healthyPromise;
+      expect(healthyChild!.kill).not.toHaveBeenCalled();
+      expect(healthyRes?.get('/fake/slow.jsonl')).toEqual({ status: 'empty' });
+
+      // 4. Blank lines do NOT reset the watchdog (child still killed at 30s)
+      let blankChild:
+        | { kill: ReturnType<typeof vi.fn>; stdout: PassThrough }
+        | undefined;
+      setUsageScannerSpawnForTesting(
+        createFakeSpawn((c) => {
+          blankChild = c;
+          c.stdout.write('{"version":1,"type":"header"}\n');
+        }) as unknown as typeof spawn,
+      );
+      const blankPromise = summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/blank.jsonl', size: 1024 },
+      ]);
+      await new Promise((r) => setImmediate(r));
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(10_000);
+        blankChild!.stdout.write('\n');
+        await new Promise((r) => setImmediate(r));
+      }
+      expect(await blankPromise).toBeNull();
+      expect(blankChild!.kill).toHaveBeenCalledWith('SIGKILL');
+
+      // 5. Blank-line flood (> 1024 empty lines) aborts immediately without waiting 30s
+      let floodChild: { kill: ReturnType<typeof vi.fn> } | undefined;
+      setUsageScannerSpawnForTesting(
+        createFakeSpawn((c) => {
+          floodChild = c;
+          c.stdout.write('\n'.repeat(1025));
+        }) as unknown as typeof spawn,
+      );
+      expect(
+        await summarizeUsageTranscriptsWithRust([
+          { filePath: '/fake/flood.jsonl', size: 1024 },
+        ]),
+      ).toBeNull();
+      expect(floodChild?.kill).toHaveBeenCalledWith('SIGKILL');
+
+      // 6. Duplicate header, duplicate done, and file-after-done all abort immediately
+      // and must not retire the binary even if close(2) races with SIGKILL
+      for (const badFrames of [
+        '{"version":1,"type":"header"}\n{"version":1,"type":"header"}\n',
+        '{"version":1,"type":"header"}\n{"type":"done"}\n{"type":"done"}\n',
+        '{"version":1,"type":"header"}\n{"type":"done"}\n{"type":"file","idx":0,"status":"empty"}\n',
+      ]) {
+        let badChild: { kill: ReturnType<typeof vi.fn> } | undefined;
+        setUsageScannerSpawnForTesting(
+          createFakeSpawn((c) => {
+            badChild = c;
+            c.stdout.write(badFrames);
+            c.emit('close', 2, null);
+          }) as unknown as typeof spawn,
+        );
+        expect(
+          await summarizeUsageTranscriptsWithRust([
+            { filePath: '/fake/dup.jsonl', size: 1024 },
+          ]),
+        ).toBeNull();
+        expect(badChild?.kill).toHaveBeenCalledWith('SIGKILL');
+      }
+      // Binary must still be callable after the raced close(2) above
+      const postRaceSpy = createFakeSpawn((c) => {
+        c.stdout.end(
+          '{"version":1,"type":"header"}\n{"type":"file","idx":0,"status":"empty"}\n{"type":"done"}\n',
+        );
+        c.emit('close', 0, null);
+      });
+      setUsageScannerSpawnForTesting(postRaceSpy as unknown as typeof spawn);
+      expect(
+        (
+          await summarizeUsageTranscriptsWithRust([
+            { filePath: '/fake/post-race.jsonl', size: 1024 },
+          ])
+        )?.get('/fake/post-race.jsonl'),
+      ).toEqual({ status: 'empty' });
+      expect(postRaceSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects malformed-but-complete helper tuples and oversized ledger stdout without retiring the binary', async () => {
+    // 1. summarize-usage wrong-arity model tuple (8 counters instead of 9)
+    const badSummarySpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          JSON.stringify({
+            type: 'file',
+            idx: 0,
+            status: 'ok',
+            sessionId: 's1',
+            cwd: '/p',
+            headerTimestamp: '2026-12-01T00:00:00.000Z',
+            endTimestamp: '2026-12-01T00:01:00.000Z',
+            lastTsFallback: '2026-12-01T00:01:00.000Z',
+            hasEvents: true,
+            hasUnreadableTime: false,
+            maxObservedTime: 1,
+            firstEventTime: 1,
+            latestEventTime: 1,
+            models: [['m1', [1, 0, 10, 5, 0, 0, 15, 100]]], // missing 9th element
+            tools: [0, 0, 0, []],
+            files: [0, 0],
+          }) +
+          '\n{"type":"done"}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(badSummarySpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/bad-arity.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    // Must not retire the binary on a protocol error
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/bad-arity.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    expect(badSummarySpy).toHaveBeenCalledTimes(2);
+
+    // 2. aggregate-token-ledger wrong-arity model bucket tuple (6 counters instead of 7)
+    const badLedgerSpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        JSON.stringify({
+          version: 1,
+          status: 'ok',
+          dropped: 0,
+          validCount: 1,
+          incompleteEvidence: false,
+          days: [['2026-12-01', [['m1', [1, 10, 5, 0, 0, 15], ['s1'], null]]]], // missing apiDurationMs
+          executionRecords: [],
+          latestDay: '2026-12-01',
+          latestDayRecords: [],
+        }) + '\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(badLedgerSpy as unknown as typeof spawn);
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/bad-led.jsonl', '', 1024),
+    ).toBeNull();
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/bad-led.jsonl', '', 1024),
+    ).toBeNull();
+    expect(badLedgerSpy).toHaveBeenCalledTimes(2);
+
+    // 3. aggregate-token-ledger stdout overflow (> 64 MiB) SIGKILLs immediately and returns null without retiring
+    let overflowChild: { kill: ReturnType<typeof vi.fn> } | undefined;
+    const chunk8MiB = Buffer.alloc(8 * 1024 * 1024, 0x20);
+    const overflowSpy = createFakeSpawn((c) => {
+      overflowChild = c;
+      for (let i = 0; i < 9; i++) {
+        c.stdout.write(chunk8MiB);
+      }
+    });
+    setUsageScannerSpawnForTesting(overflowSpy as unknown as typeof spawn);
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/huge-led.jsonl', '', 1024),
+    ).toBeNull();
+    expect(overflowChild?.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(
+      await aggregateTokenUsageMonthWithRust('/fake/huge-led.jsonl', '', 1024),
+    ).toBeNull();
+    expect(overflowSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes newline/CR/tab paths and non-ASCII sinceLocalDate to JS and decodes arbitrary NDJSON chunk splits', async () => {
+    // 1. M8: paths containing \n, \r, or \t are never framed over stdin to Rust
+    const onlyBadPathSpy = createFakeSpawn((c) => {
+      c.stdout.end('{"version":1,"type":"header"}\n{"type":"done"}\n');
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(onlyBadPathSpy as unknown as typeof spawn);
+    expect(
+      await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/has\ttab.jsonl', size: 1024 },
+        { filePath: '/fake/has\nnewline.jsonl', size: 1024 },
+        { filePath: '/fake/has\rcr.jsonl', size: 1024 },
+      ]),
+    ).toBeNull();
+    expect(onlyBadPathSpy).not.toHaveBeenCalled();
+
+    let receivedStdin = '';
+    const mixedPathSpy = createFakeSpawn((c) => {
+      const buffered = c.stdin.read() as Buffer | null;
+      if (buffered) receivedStdin += buffered.toString('utf8');
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n{"type":"file","idx":0,"status":"empty"}\n{"type":"done"}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(mixedPathSpy as unknown as typeof spawn);
+    const mixed = await summarizeUsageTranscriptsWithRust([
+      { filePath: '/fake/bad\tpath.jsonl', size: 1024 },
+      { filePath: '/fake/clean.jsonl', size: 1024 },
+    ]);
+    expect(mixedPathSpy).toHaveBeenCalledTimes(1);
+    expect(receivedStdin.trim()).toBe('/fake/clean.jsonl');
+    expect(mixed?.has('/fake/bad\tpath.jsonl')).toBe(false);
+    expect(mixed?.get('/fake/clean.jsonl')).toEqual({ status: 'empty' });
+
+    // 2. M9: non-ASCII sinceLocalDate bypasses Rust without spawning
+    const nonAsciiSpy = createFakeSpawn((c) => {
+      c.stdout.end('{"version":1,"status":"fallback"}\n');
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(nonAsciiSpy as unknown as typeof spawn);
+    expect(
+      await aggregateTokenUsageMonthWithRust(
+        '/fake/token-usage-2026-11.jsonl',
+        '2026-11-01é',
+        1024 * 1024,
+      ),
+    ).toBeNull();
+    expect(nonAsciiSpy).not.toHaveBeenCalled();
+
+    // 3. Arbitrary stdout chunk boundaries (single coalesced chunk vs 1-byte chunks)
+    const wire =
+      '{"version":1,"type":"header"}\n' +
+      '{"type":"file","idx":0,"status":"empty"}\n' +
+      '{"type":"file","idx":1,"status":"skip"}\n' +
+      '{"type":"done"}\n';
+    for (const chunkSize of [wire.length, 1]) {
+      const splitSpy = createFakeSpawn((c) => {
+        for (let off = 0; off < wire.length; off += chunkSize) {
+          c.stdout.write(wire.slice(off, off + chunkSize));
+        }
+        c.stdout.end();
+        c.emit('close', 0, null);
+      });
+      setUsageScannerSpawnForTesting(splitSpy as unknown as typeof spawn);
+      const res = await summarizeUsageTranscriptsWithRust([
+        { filePath: '/fake/one.jsonl', size: 1024 },
+        { filePath: '/fake/two.jsonl', size: 1024 },
+      ]);
+      expect(res?.get('/fake/one.jsonl')).toEqual({ status: 'empty' });
+      expect(res?.get('/fake/two.jsonl')).toEqual({ status: 'skip' });
+    }
+  });
+});
