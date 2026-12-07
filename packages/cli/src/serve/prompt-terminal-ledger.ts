@@ -104,6 +104,15 @@ export function readTranscriptTailUuid(
 }
 
 /**
+ * Maximum ledger size reconciled on cold `POST /session/:id/load`. Both the
+ * initial read and the TOCTOU refetch fail closed above this ceiling so an
+ * unbounded or planted `.ledger.jsonl` cannot drive a large allocation while
+ * keeping exact whole-ledger dangling-prompt and length-equality TOCTOU
+ * semantics intact for normal sessions (1 MiB holds ~5,000–10,000 records).
+ */
+export const RECONCILE_LEDGER_MAX_BYTES = 1024 * 1024;
+
+/**
  * Close the loop for prompts left `in_flight` by a daemon that died before
  * publishing (and persisting) their terminal. Called on the cold
  * `POST /session/:id/load` path after `bridge.loadSession` returned:
@@ -136,9 +145,11 @@ export async function reconcileDanglingPromptTerminals(
   const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
   let records: PromptLedgerRecord[];
   try {
-    records = await readPromptLedgerRecordsAsync(ledgerPath);
+    records = await readPromptLedgerRecordsAsync(ledgerPath, {
+      maxBytes: RECONCILE_LEDGER_MAX_BYTES,
+    });
   } catch {
-    return; // Unreadable ledger: no evidence, fail-closed.
+    return; // Unreadable or oversized ledger: no evidence, fail-closed.
   }
   const snapshotLength = records.length;
   const dangling = danglingInFlightPromptIds(records);
@@ -394,7 +405,9 @@ export async function reconcileDanglingPromptTerminals(
   // unchanged length proves no record landed during the window.
   let refetch: PromptLedgerRecord[];
   try {
-    refetch = await readPromptLedgerRecordsAsync(ledgerPath);
+    refetch = await readPromptLedgerRecordsAsync(ledgerPath, {
+      maxBytes: RECONCILE_LEDGER_MAX_BYTES,
+    });
   } catch {
     return;
   }

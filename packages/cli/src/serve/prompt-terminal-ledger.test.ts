@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -17,11 +23,12 @@ import {
 import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import {
   appendPromptLedgerRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   createPromptLedgerSink,
+  RECONCILE_LEDGER_MAX_BYTES,
   readRecentPromptTerminals,
   readTranscriptTailUuid,
   reconcileDanglingPromptTerminals,
@@ -222,7 +229,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -274,7 +281,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath).at(-1)).toEqual({
+    expect(
+      (await readPromptLedgerRecordsAsync(fixture.ledgerPath)).at(-1),
+    ).toEqual({
       v: 1,
       promptId: 'p1',
       terminal: 'completed',
@@ -297,7 +306,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -322,7 +331,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -344,7 +353,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
     ]);
   });
@@ -375,7 +384,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       {
         v: 1,
         promptId: 'p1',
@@ -401,7 +410,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(2);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      2,
+    );
   });
 
   it('appends nothing when several prompts are dangling', async () => {
@@ -424,7 +435,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(2);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      2,
+    );
   });
 
   it('attributes the tail to the sole dangling prompt behind a settled one', async () => {
@@ -465,7 +478,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    const records = readPromptLedgerRecords(fixture.ledgerPath);
+    const records = await readPromptLedgerRecordsAsync(fixture.ledgerPath);
     expect(records).toHaveLength(4);
     expect(records[3]).toMatchObject({
       promptId: 'p2',
@@ -506,7 +519,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(3);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      3,
+    );
   });
 
   it('stays fail-closed for a stale dangling behind a later settled prompt', async () => {
@@ -540,7 +555,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(3);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      3,
+    );
   });
 
   it('attributes the outcome when a visible write lands beyond the dispatch marker', async () => {
@@ -566,7 +583,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    const records = readPromptLedgerRecords(fixture.ledgerPath);
+    const records = await readPromptLedgerRecordsAsync(fixture.ledgerPath);
     expect(records).toHaveLength(2);
     expect(records[1]).toEqual(
       expect.objectContaining({ promptId: 'p1', terminal: 'completed' }),
@@ -597,7 +614,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('stays fail-closed when the dispatch marker is absent from the transcript', async () => {
@@ -623,7 +642,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('stays fail-closed when the visible tail shares a millisecond with the FIFO clocks', async () => {
@@ -649,7 +670,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(3);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      3,
+    );
   });
 
   it('stays fail-closed when the visible tail shares a millisecond with the admission', async () => {
@@ -668,7 +691,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('stays fail-closed behind a prompt_deadline_exceeded terminal', async () => {
@@ -710,7 +735,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(3);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      3,
+    );
   });
 
   it('stays fail-closed behind a stale prompt_deadline_exceeded terminal', async () => {
@@ -744,7 +771,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(3);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      3,
+    );
   });
 
   it('stays fail-closed when a prompt is admitted during the reconciliation window', async () => {
@@ -782,7 +811,9 @@ describe('reconcileDanglingPromptTerminals', () => {
 
     await reconcileDanglingPromptTerminals(racing, fixture.sessionId);
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(2);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      2,
+    );
   });
 
   it('stays fail-closed when a compression checkpoint postdates the admission', async () => {
@@ -818,7 +849,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('stays fail-closed when a backward clock step hides a post-marker compression', async () => {
@@ -860,7 +893,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('stays fail-closed when only post-admission system records follow', async () => {
@@ -890,7 +925,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('attributes the tail to the running prompt behind a cancelled queued one', async () => {
@@ -915,7 +952,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    const records = readPromptLedgerRecords(fixture.ledgerPath);
+    const records = await readPromptLedgerRecordsAsync(fixture.ledgerPath);
     expect(records).toHaveLength(4);
     expect(records[3]).toEqual({
       v: 1,
@@ -943,7 +980,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -976,7 +1013,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -1018,7 +1055,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
       {
         v: 1,
@@ -1058,7 +1095,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: admittedAt },
     ]);
   });
@@ -1093,7 +1130,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: admittedAt },
     ]);
   });
@@ -1125,7 +1162,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: admittedAt },
       {
         v: 1,
@@ -1174,7 +1211,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: admittedAt },
     ]);
   });
@@ -1214,7 +1251,7 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: admittedAt },
       {
         v: 1,
@@ -1243,7 +1280,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(2);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      2,
+    );
   });
 
   it('stays fail-closed when the dangling prompt was re-admitted after a settled turn', async () => {
@@ -1270,7 +1309,9 @@ describe('reconcileDanglingPromptTerminals', () => {
       fixture.sessionId,
     );
 
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(3);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      3,
+    );
   });
 });
 
@@ -1403,7 +1444,7 @@ describe('readRecentPromptTerminals + withPromptTerminals', () => {
 });
 
 describe('createPromptLedgerSink', () => {
-  it('appends through the SessionService path layout', () => {
+  it('appends through the SessionService path layout', async () => {
     const fixture = makeFixture();
     const sink = createPromptLedgerSink(
       fixture.workspaceDir,
@@ -1415,7 +1456,7 @@ describe('createPromptLedgerSink', () => {
       state: 'in_flight',
       at: 1,
     });
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
     ]);
   });
@@ -1454,8 +1495,8 @@ describe('readTranscriptTailUuid', () => {
   });
 });
 
-describe('async prompt ledger usage', () => {
-  it('uses readPromptLedgerRecordsAsync and never readPromptLedgerRecords in reconcile and recent-terminal reads', async () => {
+describe('async prompt ledger usage and size ceiling', () => {
+  it('passes RECONCILE_LEDGER_MAX_BYTES to both reconcile reads and tailBytes to recent-terminal reads', async () => {
     const fixture = makeFixture();
     writeLedger(fixture, [
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
@@ -1464,7 +1505,6 @@ describe('async prompt ledger usage', () => {
     ]);
     writeTranscript(fixture, [record(fixture, 'u1', null, 'question')]);
 
-    const syncSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecords');
     const asyncSpy = vi.spyOn(promptLedger, 'readPromptLedgerRecordsAsync');
 
     await reconcileDanglingPromptTerminals(
@@ -1477,7 +1517,102 @@ describe('async prompt ledger usage', () => {
     );
 
     expect(terminals?.map((t) => t.promptId)).toEqual(['p1', 'p2']);
-    expect(syncSpy).not.toHaveBeenCalled();
     expect(asyncSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(asyncSpy.mock.calls[0]?.[1]).toEqual({
+      maxBytes: RECONCILE_LEDGER_MAX_BYTES,
+    });
+    expect(asyncSpy.mock.calls[1]?.[1]).toEqual({
+      maxBytes: RECONCILE_LEDGER_MAX_BYTES,
+    });
+    expect(asyncSpy.mock.calls[2]?.[1]).toEqual({
+      tailBytes: 256 * 1024,
+    });
+  });
+
+  it('fails closed without appending when the ledger exceeds RECONCILE_LEDGER_MAX_BYTES on initial read', async () => {
+    const fixture = makeFixture();
+    const lines: string[] = [];
+    let bytes = 0;
+    let index = 0;
+    while (bytes <= RECONCILE_LEDGER_MAX_BYTES + 1024) {
+      const line = `${JSON.stringify({
+        v: 1,
+        promptId: `pad-${String(index).padStart(6, '0')}`,
+        terminal: 'completed',
+        at: index + 1,
+      })}\n`;
+      lines.push(line);
+      bytes += line.length;
+      index += 1;
+    }
+    const danglingLine = `${JSON.stringify({
+      v: 1,
+      promptId: 'dangling-oversized',
+      state: 'in_flight',
+      at: index + 10,
+    })}\n`;
+    lines.push(danglingLine);
+    mkdirSync(path.dirname(fixture.ledgerPath), { recursive: true });
+    writeFileSync(fixture.ledgerPath, lines.join(''), 'utf8');
+    const sizeBefore = statSync(fixture.ledgerPath).size;
+    expect(sizeBefore).toBeGreaterThan(RECONCILE_LEDGER_MAX_BYTES);
+
+    writeTranscript(fixture, [
+      record(fixture, 'u1', null, 'question'),
+      record(fixture, 'a1', 'u1', 'answer'),
+    ]);
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+
+    // Oversized ledger must fail closed without appending a synthesized terminal.
+    expect(statSync(fixture.ledgerPath).size).toBe(sizeBefore);
+  });
+
+  it('fails closed without appending when the ledger grows past RECONCILE_LEDGER_MAX_BYTES before the TOCTOU refetch', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [
+      { v: 1, promptId: 'p-grow', state: 'in_flight', at: 1 },
+    ]);
+    writeTranscript(fixture, [
+      record(fixture, 'u1', null, 'question'),
+      record(fixture, 'a1', 'u1', 'answer'),
+    ]);
+
+    const origLoadSession = fixture.sessionService.loadSession.bind(
+      fixture.sessionService,
+    );
+    let sizeAfterGrowth = 0;
+    vi.spyOn(fixture.sessionService, 'loadSession').mockImplementation(
+      async (sid) => {
+        const res = await origLoadSession(sid);
+        // Grow the ledger past RECONCILE_LEDGER_MAX_BYTES while loadSession runs.
+        const padLine = `${JSON.stringify({
+          v: 1,
+          promptId: 'p-pad',
+          terminal: 'completed',
+          at: 50,
+        })}\n`;
+        const repeatCount =
+          Math.ceil((RECONCILE_LEDGER_MAX_BYTES + 1024) / padLine.length) + 1;
+        writeFileSync(fixture.ledgerPath, padLine.repeat(repeatCount), {
+          flag: 'a',
+          encoding: 'utf8',
+        });
+        sizeAfterGrowth = statSync(fixture.ledgerPath).size;
+        return res;
+      },
+    );
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+
+    expect(sizeAfterGrowth).toBeGreaterThan(RECONCILE_LEDGER_MAX_BYTES);
+    // Refetch must fail closed with EFBIG and append nothing beyond the growth.
+    expect(statSync(fixture.ledgerPath).size).toBe(sizeAfterGrowth);
   });
 });
