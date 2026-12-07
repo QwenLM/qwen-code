@@ -488,7 +488,6 @@ describe('normalize', () => {
     // queued-input scenario's sizes move with the pid's width in the same
     // way. These texts cross a multiple of four, which steps both ceilings.
     const shellText = (pid: number, output = 'queue-now') =>
-      `Command: echo ${output} && node -e "setTimeout(() => {}, 5000)"\n` +
       'Directory: (root)\n' +
       `Output (stdout and stderr combined): ${output}\n` +
       'Execution Error: (none)\n' +

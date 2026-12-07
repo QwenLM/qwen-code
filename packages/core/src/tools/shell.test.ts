@@ -3614,7 +3614,6 @@ describe('ShellTool', () => {
 
       expect(result.llmContent).toBe(
         [
-          'Command: node probe.cjs',
           'Directory: (root)',
           'Output (stdout and stderr combined): EXPECTED_FAILURE',
           'Execution Error: (none)',
@@ -3622,6 +3621,32 @@ describe('ShellTool', () => {
           'Signal: (none)',
           'Process Group PGID: 12345',
         ].join('\n'),
+      );
+      expect(result.error?.message).toBe(result.llmContent);
+    });
+
+    it('does not spend the output budget on a long foreground command', async () => {
+      const command = `node probe.cjs ${'x'.repeat(1000)}`;
+      setExplicitThreshold(250);
+      const result = await runFg(command, { output: 'short output' });
+
+      expectText(
+        result.llmContent,
+        ['Output (stdout and stderr combined): short output', 'Exit Code: 0'],
+        [command, 'truncated'],
+      );
+      expect(result.persistedOutputFiles).toBeUndefined();
+      expect(shellResultText(result.returnDisplay)).toBe('short output');
+    });
+
+    it('keeps the command in the debug display only', async () => {
+      vi.mocked(mockConfig.getDebugMode).mockReturnValue(true);
+      const command = 'pwd';
+      const result = await runFg(command, { output: 'probe output' });
+
+      expect(result.llmContent).not.toContain(command);
+      expect(shellResultText(result.returnDisplay)).toBe(
+        `Command: ${command}\n${result.llmContent}`,
       );
     });
 

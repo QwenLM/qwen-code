@@ -3508,6 +3508,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
+    originalCommand?: string | null,
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4198,9 +4199,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : '(none)';
 
       llmContent = [
-        ...(getCurrentToolCallSource()?.kind === 'code_mode'
-          ? []
-          : [`Command: ${this.params.command}`]),
         `Directory: ${this.params.directory || '(root)'}`,
         `Output (stdout and stderr combined): ${result.output || '(empty)'}`,
         `Execution Error: ${finalError}`, // Use the cleaned error string.
@@ -4312,23 +4310,16 @@ export class ShellToolInvocation extends BaseToolInvocation<
         `aborted=${result.aborted} signal=${result.signal} → ${shouldAppendLongRunHint ? 'fire' : 'suppress'}`,
     );
 
-    // returnDisplayMessage build order — chronologically:
-    //   1. Initial value: in debug mode, snapshot of pre-truncation
-    //      `llmContent`; in non-debug mode, terse output-or-status.
-    //   2. Truncation block (below) appends `Output too long and was
-    //      saved to: <path>` if truncation fired (BOTH modes).
-    //   3. Long-run hint append (further below) appends the hint
-    //      itself with append-style re-sync (BOTH modes), so the user
-    //      sees the same advisory the agent does — otherwise the
-    //      agent would suddenly suggest `is_background: true` with no
-    //      visible trigger in the TUI.
-    // The pre-existing debug snapshot is captured here (pre-truncation,
-    // pre-hint); both subsequent steps APPEND to it rather than
-    // replacing, so all information accumulates rather than being lost
-    // when later steps fire.
+    // Debug display keeps the full pre-truncation result with its command.
+    // Both displays later append the output file notice and long-run advice
+    // so the user sees the same follow-up information as the model.
+    const isCodeMode = getCurrentToolCallSource()?.kind === 'code_mode';
     let returnDisplayMessage = '';
     if (this.config.getDebugMode()) {
-      returnDisplayMessage = llmContent;
+      returnDisplayMessage =
+        result.aborted || isCodeMode
+          ? llmContent
+          : `Command: ${this.params.command}\n${llmContent}`;
     } else {
       if (result.output.trim()) {
         returnDisplayMessage = wasTimeout
@@ -4353,6 +4344,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
         // If output is empty and command succeeded (code 0, no error/signal/abort),
         // returnDisplayMessage will remain empty, which is fine.
       }
+    }
+
+    if (
+      !result.aborted &&
+      !isCodeMode &&
+      originalCommand !== undefined &&
+      originalCommand !== this.params.command
+    ) {
+      llmContent = `Executed Command: ${JSON.stringify(this.params.command)}\n${llmContent}`;
     }
 
     let codeModeOutput = result.capturePreview?.output ?? result.output;
@@ -4428,7 +4428,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ShellTool.Name,
         llmContent,
         // Per-tool char budget: ShellTool.maxOutputChars minus the metadata
-        // reserved above. keep='both' preserves the command's start AND its
+        // reserved above. keep='both' preserves the output's start AND its
         // trailing exit/error summary
         // (where shell failures report). Kept in-tool (not deferred to the
         // scheduler) so the long-run hint below is appended OUTSIDE the
