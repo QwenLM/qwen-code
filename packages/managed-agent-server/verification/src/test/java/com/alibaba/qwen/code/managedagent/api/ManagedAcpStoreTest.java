@@ -400,4 +400,60 @@ class ManagedAcpStoreTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_connection", Long.class)).isEqualTo(1L);
         assertThat(store.requireConnection(tenant, liveId)).isNotNull();
     }
+
+    @Test
+    void sessionScopedRequestsIsolateFromControlAssignMonotonicEventIdsPruneAndCloseBinding() {
+        String id = store.createConnection(tenant, false);
+        var control = store.openControlStream(tenant, id, null);
+        String hash = control.connection().hash();
+        store.bindSession(hash, "s1", 0L, null, 0L);
+        var stream = store.openSessionStream(tenant, id, "s1", null, 0L);
+
+        // A pending SESSION request does not block a concurrent CONTROL request and vice versa.
+        var sessionReq = store.reserveSessionPending(hash, "10", "session/set_mode", "s1");
+        var controlReq = store.reserveControlPending(hash, "11", "session/list", null, null, null);
+        assertThat(store.listControlRequestsFrom(hash, 1L)).hasSize(1);
+        assertThat(store.listControlRequestsFrom(hash, 1L).getFirst().method()).isEqualTo("session/list");
+        assertThat(store.listSessionRequests(hash, "s1", 0L)).hasSize(1);
+        assertThat(store.listSessionRequests(hash, "s1", 0L).getFirst().streamScope())
+                .isEqualTo(ManagedAcpStore.SCOPE_SESSION);
+
+        // Second concurrent PENDING SESSION request on the same session is rejected with acp_busy.
+        assertThatThrownBy(() -> store.reserveSessionPending(hash, "12", "session/set_model", "s1"))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_busy");
+
+        // Completing and assigning emitted_event_id is CAS- and generation-fenced and filters Last-Event-ID replay.
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 67L)).isFalse();
+        assertThat(store.completeControlRequest(sessionReq.id(), "s1", "{}")).isTrue();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation() + 1L, sessionReq.id(), 67L))
+                .isFalse();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 67L)).isTrue();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 68L)).isFalse();
+        assertThat(store.listSessionRequests(hash, "s1", 66L)).hasSize(1);
+        assertThat(store.listSessionRequests(hash, "s1", 67L)).isEmpty();
+        assertThat(store.completeControlRequest(controlReq.id(), null, "{\"sessions\":[]}")).isTrue();
+        store.recordControlEmittedId(hash, control.generation(),
+                controlReq.id() * ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT);
+
+        // Delivered SESSION requests prune cleanly past MAX_CONTROL_REQUESTS.
+        for (int index = 100; index < 100 + ManagedAcpStore.MAX_CONTROL_REQUESTS + 4; index++) {
+            var res = store.reserveSessionPending(hash, String.valueOf(index), "session/cancel", "s1");
+            assertThat(store.completeControlRequest(res.id(), "s1", "{}")).isTrue();
+            assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), res.id(), index)).isTrue();
+        }
+        Long remaining = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_acp_control_request WHERE connection_hash = ?", Long.class, hash);
+        assertThat(remaining).isLessThan((long) ManagedAcpStore.MAX_CONTROL_REQUESTS);
+
+        // closeSessionBinding terminates the session stream regardless of writer generation.
+        assertThat(store.isSessionWriterActive(hash, "s1", stream.generation())).isTrue();
+        store.closeSessionBinding(hash, "s1");
+        assertThat(store.isSessionWriterActive(hash, "s1", stream.generation())).isFalse();
+        assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", null, 0L))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_stream_closed");
+    }
 }
