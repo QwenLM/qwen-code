@@ -6175,6 +6175,7 @@ const MAX_LEDGER_LINE_BYTES: usize = 16 * 1024 * 1024;
 const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 const MAX_TRACKED_EXECUTION_IDS: usize = 10_000;
 const MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS: usize = 10_000;
+#[cfg(unix)]
 const TOKEN_LEDGER_PARALLEL_MIN_BYTES: u64 = 1024 * 1024;
 
 #[inline]
@@ -7774,6 +7775,7 @@ struct LedgerParsedRow {
     thoughts_tokens: f64,
     total_tokens: f64,
     api_duration_ms: f64,
+    #[cfg(unix)]
     needs_sequential_resum: bool,
 }
 
@@ -7795,6 +7797,7 @@ struct LedgerBucket {
 struct LedgerChunkAccum {
     dropped: usize,
     valid_count: usize,
+    #[cfg(unix)]
     needs_sequential_resum: bool,
     incomplete_evidence: bool,
     days: BTreeMap<String, BTreeMap<String, LedgerBucket>>,
@@ -7805,6 +7808,7 @@ struct LedgerChunkAccum {
     latest_day_unflushed: usize,
 }
 
+#[cfg(unix)]
 #[inline]
 fn is_exact_non_neg_safe_int(v: f64) -> bool {
     v >= 0.0 && v.fract() == 0.0 && v <= 9_007_199_254_740_991.0
@@ -7854,6 +7858,7 @@ impl LedgerChunkAccum {
         shared: &SharedLedgerBudgets,
     ) {
         self.valid_count += 1;
+        #[cfg(unix)]
         if rec.needs_sequential_resum {
             self.needs_sequential_resum = true;
         }
@@ -7953,6 +7958,7 @@ impl LedgerChunkAccum {
         }
     }
 
+    #[cfg(unix)]
     fn merge_from(&mut self, other: LedgerChunkAccum) {
         self.dropped += other.dropped;
         if other.needs_sequential_resum {
@@ -8375,6 +8381,7 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         return LedgerLineOutcome::BeforeSince;
     }
 
+    #[cfg(unix)]
     let needs_sequential_resum = !(is_exact_non_neg_safe_int(input_tokens)
         && is_exact_non_neg_safe_int(output_tokens)
         && is_exact_non_neg_safe_int(cached_tokens)
@@ -8394,6 +8401,7 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
         thoughts_tokens,
         total_tokens,
         api_duration_ms,
+        #[cfg(unix)]
         needs_sequential_resum,
     })
 }
@@ -8714,7 +8722,10 @@ fn cmd_aggregate_token_ledger(
             };
 
         #[cfg(not(unix))]
-        let parallel_accum: Option<io::Result<LedgerChunkAccum>> = None;
+        let parallel_accum: Option<io::Result<LedgerChunkAccum>> = {
+            let _ = threads;
+            None
+        };
 
         match parallel_accum {
             Some(res) => res?,

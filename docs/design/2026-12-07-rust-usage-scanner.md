@@ -129,7 +129,7 @@ Add `packages/core/src/services/usage-scanner.ts` (avoiding bloat in `usageHisto
 
 ## Verified Results
 
-Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: b1f5b812379c`):
+Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: 61329bc59f6b`):
 
 | Workload                                                                                                                    | Pure JS (`QWEN_DISABLE_RUST_USAGE_SCAN=1`) |                                                                 Rust Dual-Track |   Speedup | Parity (`deepStrictEqual`)        |
 | --------------------------------------------------------------------------------------------------------------------------- | -----------------------------------------: | ------------------------------------------------------------------------------: | --------: | --------------------------------- |
@@ -141,4 +141,4 @@ Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: b1f5b
 | End-to-end `loadTokenUsageDailyByModel('2026-12-06')` (**19.5 MiB**, `complete=true`)                                       |                                   126.8 ms |                                                                     **45.7 ms** |  **2.8x** | **0 diffs** (100% exact)          |
 | Single-month `aggregate-token-ledger` (`2026-11`, **186.4 MiB**, 487,682 rows)                                              |                                 1,211.7 ms |                                                                    **229.9 ms** |  **5.3x** | **0 diffs** (0 fallback)          |
 
-Unit tests: `359 / 359` passing across `usage-scanner.test.ts` (16: 11 binary-backed + 5 binary-independent), `usageHistoryService.test.ts` (196), `tokenUsageService.test.ts` (50), and `usage-dashboard-service.test.ts` (97). Prebuilt binaries for all four supported targets (`x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`) are synced to source digest `b1f5b812379c` and verified via `.github/workflows/verify-session-scan-helper.yml`.
+Unit tests: `359 / 359` passing across `usage-scanner.test.ts` (16: 11 binary-backed + 5 binary-independent), `usageHistoryService.test.ts` (196), `tokenUsageService.test.ts` (50), and `usage-dashboard-service.test.ts` (97). Prebuilt binaries for all four supported targets (`x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`) are synced to source digest `61329bc59f6b` and verified via `.github/workflows/verify-session-scan-helper.yml`.
