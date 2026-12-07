@@ -559,7 +559,7 @@ export function pressSelectedRowsSplit(
   const button = scope.querySelector<HTMLButtonElement>(
     '[data-web-shell-session-split-button]',
   );
-  if (!isEligible(button)) return false;
+  if (!button || !isEligible(button)) return false;
   consume(e);
   button.click();
   return true;
