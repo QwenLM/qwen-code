@@ -53,9 +53,7 @@ function parsePositiveCap(raw, fallback, ceiling, flagName) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1 || value > ceiling) {
-    throw new Error(
-      `${flagName} must be an integer between 1 and ${ceiling}`,
-    );
+    throw new Error(`${flagName} must be an integer between 1 and ${ceiling}`);
   }
   return value;
 }
