@@ -3433,6 +3433,51 @@ describe('Session', () => {
       );
     });
 
+    it('refuses a file rewind with foreign-cwd checkpoints before touching history', () => {
+      const history: Content[] = [
+        { role: 'user', parts: [{ text: 'first' }] },
+        { role: 'model', parts: [{ text: 'first reply' }] },
+        { role: 'user', parts: [{ text: 'second' }] },
+        { role: 'model', parts: [{ text: 'second reply' }] },
+      ];
+      identifyPrompts(history, [0, 2]);
+      vi.mocked(mockChat.getHistory).mockReturnValue(history);
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
+      vi.mocked(mockFileHistoryService.getForeignSnapshotCwds).mockReturnValue([
+        '/elsewhere',
+      ]);
+
+      expect(() => session.rewindToTurn(1)).toThrow(
+        /different working directory.*conversation-only rewind/s,
+      );
+
+      expect(mockChat.truncateHistory).not.toHaveBeenCalled();
+      expect(
+        mockFileHistoryService.restoreFromSnapshots,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('still allows a conversation-only rewind with foreign-cwd checkpoints', () => {
+      const history: Content[] = [
+        { role: 'user', parts: [{ text: 'first' }] },
+        { role: 'model', parts: [{ text: 'first reply' }] },
+        { role: 'user', parts: [{ text: 'second' }] },
+        { role: 'model', parts: [{ text: 'second reply' }] },
+      ];
+      identifyPrompts(history, [0, 2]);
+      vi.mocked(mockChat.getHistory).mockReturnValue(history);
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
+      vi.mocked(mockFileHistoryService.getForeignSnapshotCwds).mockReturnValue([
+        '/elsewhere',
+      ]);
+
+      expect(session.rewindToTurn(1, { rewindFiles: false })).toEqual({
+        targetTurnIndex: 1,
+        apiTruncateIndex: 2,
+      });
+      expect(mockChat.truncateHistory).toHaveBeenCalledWith(2);
+    });
+
     function identifyPrompts(history: Content[], indexes: number[]) {
       indexes.forEach((index, ordinal) =>
         markApiHistoryPrompt(history[index]!, `p${ordinal + 1}`),

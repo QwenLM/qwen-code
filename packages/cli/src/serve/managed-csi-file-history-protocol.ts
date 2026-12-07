@@ -6,6 +6,7 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
 import {
   assertManagedSessionDurableRef,
   type ManagedSessionDurableRef,
@@ -344,6 +345,14 @@ export function readCsiFileHistoryObservation(
   }
   const names = new Set<string>();
   for (const snapshot of state.snapshots) {
+    // Same contract as `absolutePath` in the core managed protocol and in
+    // the Java reader: absolute, normalized, no NUL, bounded length.
+    ensure(
+      snapshot.cwd === undefined ||
+        (path.posix.isAbsolute(snapshot.cwd) &&
+          path.posix.normalize(snapshot.cwd) === snapshot.cwd &&
+          !snapshot.cwd.includes('\0')),
+    );
     ensure(
       snapshot.promptId.normalize('NFC') === snapshot.promptId &&
         Buffer.byteLength(snapshot.promptId) <= 512 &&

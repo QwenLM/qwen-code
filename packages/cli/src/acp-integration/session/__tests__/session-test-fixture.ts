@@ -403,6 +403,7 @@ let mockChatRecordingService: {
 let mockFileHistoryService: {
   makeSnapshot: ReturnType<typeof vi.fn>;
   getSnapshots: ReturnType<typeof vi.fn>;
+  getForeignSnapshotCwds: ReturnType<typeof vi.fn>;
   restoreFromSnapshots: ReturnType<typeof vi.fn>;
   rewind: ReturnType<typeof vi.fn>;
 };
@@ -1022,6 +1023,7 @@ export function setupSessionTests() {
     mockFileHistoryService = {
       makeSnapshot: vi.fn().mockResolvedValue(undefined),
       getSnapshots: vi.fn().mockReturnValue([]),
+      getForeignSnapshotCwds: vi.fn().mockReturnValue([]),
       restoreFromSnapshots: vi.fn(),
       rewind: vi.fn(),
     };

@@ -38,6 +38,7 @@ const fixture = JSON.parse(
   };
   valid: Array<{ name: string; observation: unknown }>;
   invalid: Array<{ name: string; observation: unknown }>;
+  snapshotCwdCases: Array<{ cwd: unknown; valid: boolean }>;
 };
 const native = JSON.parse(
   readFileSync(
@@ -64,6 +65,45 @@ describe('shared private CSI history wire contract', () => {
       readCsiFileHistoryObservation(candidate.observation, owner),
     ).toThrow();
   });
+  // Built on the `snapshot-cwd` observation: the recorded root must be an
+  // absolute, lexically normalized POSIX path (one trailing slash allowed)
+  // of at most 4096 bytes — the contract the Java reader mirrors.
+  const withSnapshotCwd = (cwd: unknown) => {
+    const observation = readCsiFileHistoryObservation(
+      fixture.valid.find((entry) => entry.name === 'snapshot-cwd')!.observation,
+      owner,
+    );
+    Object.assign(observation.state.snapshots[0], { cwd });
+    return observation;
+  };
+
+  it.each(fixture.snapshotCwdCases)(
+    'applies the shared cwd contract to $cwd',
+    ({ cwd, valid }) => {
+      const observation = withSnapshotCwd(cwd);
+      if (valid) {
+        expect(readCsiFileHistoryObservation(observation, owner)).toEqual(
+          observation,
+        );
+      } else {
+        expect(() =>
+          readCsiFileHistoryObservation(observation, owner),
+        ).toThrow();
+      }
+    },
+  );
+
+  it.each([4096, 4097])('bounds the cwd length at %s', (length) => {
+    const observation = withSnapshotCwd(`/${'x'.repeat(length - 1)}`);
+    if (length === 4096) {
+      expect(readCsiFileHistoryObservation(observation, owner)).toEqual(
+        observation,
+      );
+    } else {
+      expect(() => readCsiFileHistoryObservation(observation, owner)).toThrow();
+    }
+  });
+
   it('requires the exact original installation and the three closed operations', () => {
     const boot = parseManagedCsiFileBoot(native.boot);
     const installed = fixture.request.installedContext;
