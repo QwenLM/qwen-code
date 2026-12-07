@@ -50,8 +50,8 @@ import {
   hasBlockingLabel,
   htmlBlocks,
   lineMap,
-  stripComments,
   visibleText,
+  visibleTextWithLinks,
 } from './lib/verify-pr-markdown.mjs';
 
 export const VERDICTS = ['merge-ready', 'findings', 'blocked', 'inconclusive'];
@@ -106,7 +106,7 @@ const TRUSTED_REVIEW_BOT_LOGINS = new Set(['qwen-code-review-bot']);
 const IGNORED_BOT_COMMENT_HEADER =
   /^\s*<!--\s*(?:qwen-triage:verify-state=running|qwen-triage\s+lifecycle|qwen-review-fallback|qwen-release-comment|qwen-autofix|pr-ui-verify|qwen-pr-precheck|qwen-review-ack|qwen-resolve-result|td-patrol|qwen:web-shell-visuals|pr-evidence)\b/i;
 const VERIFY_REPORT_HEADER_RE =
-  /^\s*<!--\s*(?:qwen-triage:verify|qwen-verify)\b/i;
+  /^\s*<!--\s*(?:qwen-triage:verify|qwen-verify)(?:\s+[^>]*)?-->/i;
 const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
 const REVIEW_URL_ANCHOR_RE =
@@ -1522,6 +1522,7 @@ function normalizeMethodologyHeading(line) {
     .replace(/^(?:>\s*)+/, '')
     .replace(/^#{1,6}\s+/, '')
     .replace(/^(?:[-*•]\s+|\d+[.)]\s+)+/, '')
+    .replace(/^(\*{1,2}|_{1,2})([^*_]+?)\1(?=$|[\s.:：—–-])/, '$2')
     .replace(/^(\*{1,2}|_{1,2})/, '')
     .replace(/(\*{1,2}|_{1,2})$/, '')
     .replace(/^\d+[.)]\s+/, '')
@@ -1536,15 +1537,12 @@ function isMethodologyOpeningLine(
   if (!/^Methodology\b/i.test(normalizeMethodologyHeading(line))) return false;
   const trimmed = line.trim();
   const isList = /^(?:[-*•]\s+|\d+[.)]\s+)/.test(trimmed);
-  if (
-    !isList ||
-    /\*\*Methodology/i.test(trimmed) ||
-    trimmed.includes('**Boundary.**')
-  ) {
+  const isBoldHeading = /(?:\*\*|__)Methodology/i.test(trimmed);
+  if (!isList || isBoldHeading || trimmed.includes('**Boundary.**')) {
     return (
       /^#{1,6}\s+/.test(trimmed) ||
       /^(?:>\s*)+/.test(trimmed) ||
-      /\*\*Methodology/i.test(trimmed) ||
+      isBoldHeading ||
       /^\d+[.)]\s+/.test(trimmed) ||
       /^[-*•]\s+Methodology\b/i.test(trimmed)
     );
@@ -1742,8 +1740,8 @@ function extractMethodologyTransform(text) {
   if (typeof text !== 'string' || text.trim() === '') {
     return { present: false, raw: null, normalized: null, conflicting: false };
   }
-  const { lines, code, rawHtml, heading, fold } = lineMap(text);
-  const prose = (i) => !code[i] && !rawHtml[i];
+  const { lines, code, rawHtml, heading, fold, visibleBlocks } = lineMap(text);
+  const prose = (i) => !code[i] && !rawHtml[i] && fold[i] === 0;
   // Mirror boundaryLineWarnings: a bare list entry only opens a Methodology
   // when the next visible line is the Boundary declaration, so a table-of-
   // contents entry (`2. Methodology`) cannot host the Transform declaration.
@@ -1754,20 +1752,16 @@ function extractMethodologyTransform(text) {
     }
     return null;
   };
-  const extractSection = (openIdx, level) => {
-    const out = [openIdx];
+  const findSectionEnd = (openIdx, level) => {
     for (let i = openIdx + 1; i < lines.length; i++) {
-      if (!prose(i)) continue;
-      if (heading[i] && heading[i] <= level) break;
-      out.push(i);
+      if (code[i] || rawHtml[i] || fold[i] > 0) continue;
+      if (heading[i] && heading[i] <= level) return i;
     }
-    return out;
+    return lines.length;
   };
-  // Collect every candidate Methodology opening (ATX, numbered/bold, Setext)
-  // and skip bare TOC list entries (`2. Methodology` immediately followed by
-  // `3. Findings` with no Boundary/Transform body) so a TOC never hijacks the
-  // real Methodology section below. An opening that is not a rendered heading
-  // has no level of its own and delimits a level-2 section.
+  // Collect every visible (fold === 0) candidate Methodology opening (ATX,
+  // numbered/bold, Setext) and skip bare TOC list entries so a TOC never
+  // hijacks the real Methodology section below.
   const candidates = [];
   for (let i = 0; i < lines.length; i++) {
     if (!prose(i)) continue;
@@ -1776,9 +1770,13 @@ function extractMethodologyTransform(text) {
         requireBoundaryAfterBareList: true,
       })
     ) {
-      candidates.push({ idx: i, level: heading[i] || 2 });
+      candidates.push({
+        idx: i,
+        level: heading[i] || 2,
+        inQuote: /^\s*>/.test(lines[i]),
+      });
     } else if (heading[i] && /^Methodology\s*$/i.test(lines[i].trim())) {
-      candidates.push({ idx: i, level: heading[i] });
+      candidates.push({ idx: i, level: heading[i], inQuote: false });
     }
   }
   if (candidates.length === 0) {
@@ -1801,51 +1799,33 @@ function extractMethodologyTransform(text) {
     String.raw`(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
     'gi',
   );
-  const collectFromSection = (sectionIdx) => {
+  // Read visible inline blocks produced from the markdown-it token stream so
+  // inline `<details>` / `</details>` and inline code spans (including code
+  // spans preceding `**Transform.**` on the same line) are resolved by the
+  // parser rather than by raw-line regexes.
+  const collectFromRange = (openIdx, endIdx, allowQuoted) => {
     const hits = [];
-    for (let sIdx = 0; sIdx < sectionIdx.length; sIdx++) {
-      const rawLine = lines[sectionIdx[sIdx]];
-      if (/^\s*>/.test(rawLine)) continue;
-      // Strip `<details>...</details>` spans (U+0130-safe tag scan on the
-      // original line) while preserving visible prefixes/suffixes outside folds
-      // (`**Transform.** none. <details>...</details>`). The depth entering the
-      // line is the document's, so a fold opened above the heading or closed on
-      // a skipped raw-HTML line still hides exactly what it contains.
-      let detailsDepth = fold[sectionIdx[sIdx]];
-      let line = '';
-      let cursor = 0;
-      for (const tag of rawLine.matchAll(/<details\b[^>]*>|<\/details>/gi)) {
-        if (detailsDepth === 0) {
-          line += rawLine.slice(cursor, tag.index);
-        }
-        if (/^<details/i.test(tag[0])) {
-          detailsDepth += 1;
-        } else {
-          detailsDepth = Math.max(0, detailsDepth - 1);
-        }
-        cursor = tag.index + tag[0].length;
-      }
-      if (detailsDepth === 0) {
-        line += rawLine.slice(cursor);
-      }
-      if (line.trim() === '') continue;
-      // Strip inline code spans that wrap the label itself (`` `**Transform.**` ``),
-      // while keeping `` **Transform.** `none` `` intact.
-      const cleanLine = line.replace(/`[^`]*\*\*Transform[^`]*`/gi, ' ');
-      if (sIdx === 0 || lineStartTokenRe.test(cleanLine)) {
-        // Use matchAll so same-line dual declarations (`**Transform.** none.
-        // **Transform.** extract-repack.`) are both collected and flagged.
-        for (const m of cleanLine.matchAll(anyTokenRe)) {
-          const raw = normalizeTableCellToken(
-            m[1].replace(/<\/?(?:b|strong|em|i)>/gi, ''),
-          );
-          hits.push({
-            raw,
-            normalized: raw
-              .trim()
-              .toLowerCase()
-              .replace(/[\s_]+/g, '-'),
-          });
+    for (const block of visibleBlocks) {
+      if (block.startLine < openIdx || block.startLine >= endIdx) continue;
+      if (block.inQuote && !allowQuoted) continue;
+      const blockLines = block.text.split('\n');
+      for (let li = 0; li < blockLines.length; li++) {
+        const cleanLine = blockLines[li];
+        if (cleanLine.trim() === '') continue;
+        const isOpening = block.startLine === openIdx && li === 0;
+        if (isOpening || lineStartTokenRe.test(cleanLine)) {
+          for (const m of cleanLine.matchAll(anyTokenRe)) {
+            const raw = normalizeTableCellToken(
+              m[1].replace(/<\/?(?:b|strong|em|i)>/gi, ''),
+            );
+            hits.push({
+              raw,
+              normalized: raw
+                .trim()
+                .toLowerCase()
+                .replace(/[\s_]+/g, '-'),
+            });
+          }
         }
       }
     }
@@ -1853,8 +1833,8 @@ function extractMethodologyTransform(text) {
   };
   let found = [];
   for (const cand of candidates) {
-    const sec = extractSection(cand.idx, cand.level);
-    const hits = collectFromSection(sec);
+    const endIdx = findSectionEnd(cand.idx, cand.level);
+    const hits = collectFromRange(cand.idx, endIdx, cand.inQuote);
     if (hits.length > 0) {
       found = found.concat(hits);
     }
@@ -2109,11 +2089,11 @@ function isBotAuthor(author) {
 function isVerifyOrIgnoredBotComment(body, author = undefined) {
   if (typeof body !== 'string') return false;
   const trimmed = body.trim();
-  if (
-    IGNORED_BOT_COMMENT_HEADER.test(trimmed) &&
-    (author === undefined || isBotAuthor(author))
-  ) {
-    return true;
+  // Lifecycle bot headers (including `qwen-triage:verify-state=running`) are
+  // decided right here: a non-bot human adopting a lifecycle header must NOT
+  // fall through into the /verify-pr report header exemption below (R17-6).
+  if (IGNORED_BOT_COMMENT_HEADER.test(trimmed)) {
+    return author === undefined || isBotAuthor(author);
   }
   const lastLine =
     trimmed
@@ -2125,7 +2105,7 @@ function isVerifyOrIgnoredBotComment(body, author = undefined) {
   if (VERIFY_REPORT_HEADER_RE.test(trimmed)) {
     const headerSlice = trimmed.split('\n').slice(0, 6).join('\n');
     if (
-      /^\s*<!--\s*qwen-triage:verify-(?:run=|head=|substantive\b|flaky\b|state=)/im.test(
+      /^\s*<!--\s*qwen-triage:verify-(?:run=|head=|substantive\b|flaky\b)/im.test(
         headerSlice,
       )
     ) {
@@ -2144,7 +2124,10 @@ function isVerifyOrIgnoredBotComment(body, author = undefined) {
 }
 
 function hasBlockingReviewLedger(body) {
-  if (typeof body !== 'string' || !body.includes('qwen-review-ledger')) {
+  if (
+    typeof body !== 'string' ||
+    !body.toLowerCase().includes('qwen-review-ledger')
+  ) {
     return false;
   }
   const codeStripped = htmlBlocks(body).join('\n');
@@ -2207,7 +2190,6 @@ export function extractBlockingReviewItems(
   const items = [];
   const hardTruncations = [];
   const windowTruncations = [];
-  const knownUrls = new Set();
   const seenItemUrls = new Set();
 
   if (!isPlainObject(reviewData)) {
@@ -2216,7 +2198,6 @@ export function extractBlockingReviewItems(
       items,
       hardTruncations,
       windowTruncations,
-      knownUrls: [],
     };
   }
   if (!Array.isArray(reviewData.threads)) {
@@ -2240,7 +2221,6 @@ export function extractBlockingReviewItems(
       items,
       hardTruncations,
       windowTruncations,
-      knownUrls: [],
     };
   }
 
@@ -2277,7 +2257,6 @@ export function extractBlockingReviewItems(
       );
       return null;
     }
-    knownUrls.add(url);
     return url;
   };
 
@@ -2426,7 +2405,6 @@ export function extractBlockingReviewItems(
     items,
     hardTruncations,
     windowTruncations,
-    knownUrls: [...knownUrls],
   };
 }
 
@@ -2443,20 +2421,21 @@ export function checkReviewThreads(
       items: [],
       hardTruncations: [],
       windowTruncations: [],
-      knownUrls: [],
     };
   }
   return extractBlockingReviewItems(parsed, { coordinates });
 }
 
 /**
- * Pure deterministic URL/anchor presence check on comment- and code-fence-
- * stripped text. Authoritative disposition lives in structured
- * `assertions.json reviewCoverage`, never in free-prose negation regexes.
+ * Pure deterministic URL/anchor presence check on comment-, code-fence-, and
+ * fold-stripped text that retains Markdown link destinations (`[text](url)`,
+ * `<url>`) and inline-code anchors. Authoritative disposition lives in
+ * structured `assertions.json reviewCoverage`, never in free-prose negation
+ * regexes.
  */
 export function reportMentionsReviewUrl(reportText, url) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
-  const prose = visibleText(reportText).toLowerCase();
+  const prose = visibleTextWithLinks(reportText).toLowerCase();
   const parsed = parseReviewUrl(url);
   if (parsed) {
     const escapedUrl = parsed.canonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2533,6 +2512,17 @@ function checkReviewCoverage(
           );
           continue;
         }
+        if (entry.resolvedBy !== undefined) {
+          if (
+            typeof entry.resolvedBy !== 'string' ||
+            !OID.test(entry.resolvedBy.trim().toLowerCase())
+          ) {
+            errors.push(
+              `assertions.json reviewCoverage entry for ${rawUrl} has invalid resolvedBy ${JSON.stringify(entry.resolvedBy)}: expected a 7-40 hex commit OID`,
+            );
+            continue;
+          }
+        }
         coverageByUrl.set(key, entry);
         if (
           verdict === 'merge-ready' &&
@@ -2581,11 +2571,50 @@ function checkReviewCoverage(
           const reasonText =
             typeof entry.reason === 'string' ? entry.reason : '';
           const citedOids = [];
-          for (const m of reasonText.matchAll(
-            /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b((?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,39}|(?=[0-9a-f]*[a-f])[0-9a-f]{40})\b|\b((?=[0-9a-f]*[a-f])[0-9a-f]{40})\b)/gi,
-          )) {
-            const oid = (m[1] ?? m[2] ?? '').toLowerCase();
-            if (oid) citedOids.push(oid);
+          // Reject negated or non-resolving commit mentions (e.g.
+          // "not fixed by commit abc1234", "Reviewed commit 1234567; does not
+          // fix the race"), even when combined with a structured `resolvedBy`,
+          // while accepting genuine all-digit or all-letter 7-40 hex prefixes
+          // (R16-2).
+          const REASON_NOT_FIXED_RE =
+            /(?:\b(?:not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|does\s+not\s+fix|doesn't\s+fix|did\s+not\s+fix|didn't\s+fix|failed\s+to\s+fix|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?)|only\s+touched\s+unrelated)\b|未(?:修复|解决)|没有(?:修复|解决)|仍(?:崩溃|失败|存在))/i;
+          const COMMIT_NEGATION_BEFORE_RE =
+            /(?:\b(?:not|never|unfixed|unresolved|unverified|wasn't|isn't|didn't|without|no\s+longer|fail(?:s|ed)?\s+to)\b|未(?:修复|解决|合入)|没有(?:修复|解决))/i;
+          const COMMIT_UNRELATED_AFTER_RE =
+            /^\s*[,;:]?\s*(?:only\s+touched|did\s+not|didn't|does\s+not|doesn't|failed\s+to|leaves?|still|unrelated|未修复|未解决|仅修改了无关)/i;
+          if (!REASON_NOT_FIXED_RE.test(reasonText)) {
+            if (
+              typeof entry.resolvedBy === 'string' &&
+              OID.test(entry.resolvedBy.trim().toLowerCase())
+            ) {
+              citedOids.push(entry.resolvedBy.trim().toLowerCase());
+            }
+            for (const m of reasonText.matchAll(
+              /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b([0-9a-f]{7,40})\b|\b([0-9a-f]{40})\b)/gi,
+            )) {
+              const oid = (m[1] ?? m[2] ?? '').toLowerCase();
+              if (!oid) continue;
+              const matchStart = m.index ?? 0;
+              const matchEnd = matchStart + m[0].length;
+              const clauseStart = Math.max(
+                0,
+                reasonText.lastIndexOf('\n', matchStart - 1) + 1,
+                reasonText.lastIndexOf('.', matchStart - 1) + 1,
+              );
+              const beforeClause = reasonText.slice(clauseStart, matchStart);
+              const afterClauseEnd = (() => {
+                const nextSep = reasonText.slice(matchEnd).search(/[\n.]/);
+                return nextSep === -1 ? reasonText.length : matchEnd + nextSep;
+              })();
+              const afterClause = reasonText.slice(matchEnd, afterClauseEnd);
+              if (
+                COMMIT_NEGATION_BEFORE_RE.test(beforeClause) ||
+                COMMIT_UNRELATED_AFTER_RE.test(afterClause)
+              ) {
+                continue;
+              }
+              citedOids.push(oid);
+            }
           }
           const hasHostCommitList =
             Array.isArray(prCommitOids) && prCommitOids.length > 0;
@@ -2605,7 +2634,7 @@ function checkReviewCoverage(
                   ? ' (host --context carries no PR commits list to verify the cited OID)'
                   : '';
             errors.push(
-              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url} as no-defect-claimed without a resolving-commit OID (commit <7-40 hex> or 40-hex SHA) in reason or a published citation in report.md${prHint}`,
+              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url} as no-defect-claimed without a resolving-commit OID (resolvedBy or commit <7-40 hex> / 40-hex SHA) in reason or a published citation in report.md${prHint}`,
             );
           }
         } else if (entry.status === 'not-reproduced') {
@@ -2952,7 +2981,6 @@ export function checkArtifacts({
   if (reviewThreadsText !== null && reviewThreadsText !== undefined) {
     const reviewCheck = checkReviewThreads(reviewThreadsText, {
       coordinates,
-      verifiedHead: expectedHead,
     });
     errors.push(...reviewCheck.errors);
     if (reviewCheck.errors.length === 0) {
@@ -2974,11 +3002,12 @@ export function checkArtifacts({
             code: rCode,
             rawHtml: rRawHtml,
             heading: rHeading,
+            fold: rFold,
           } = lineMap(readableReportText);
           let sectionLevel = 0;
           const captured = [];
           for (let li = 0; li < rLines.length; li++) {
-            if (rCode[li] || rRawHtml[li]) continue;
+            if (rCode[li] || rRawHtml[li] || rFold[li] > 0) continue;
             const ln = rLines[li];
             if (sectionLevel === 0) {
               if (
@@ -3519,8 +3548,11 @@ export function checkArtifacts({
     const rawProbe =
       typeof fidelityProbeText === 'string' ? fidelityProbeText : null;
     if (rawProbe === null || rawProbe.trim() === '') {
+      const probeHint = publishLane
+        ? 'the CI publish lane has no host-held fidelity-probe.json in its publish context — certify transform rounds via the local --publish path with a host-held --fidelity-probe + --fidelity-probe-sha256, or degrade verdict to inconclusive'
+        : 'run scripts/verify-pr-fidelity-probe.mjs --source <src> --target <dst> --head <sha> --out <host-path>/fidelity-probe.json and pass --fidelity-probe + --fidelity-probe-sha256';
       errors.push(
-        `merge-ready on a ${transform} round requires a host-bound --fidelity-probe measurement artifact binding all five axes (${FIDELITY_AXES.join(', ')}): run scripts/verify-pr-fidelity-probe.mjs --source <src> --target <dst> --head <sha> --out <host-path>/fidelity-probe.json and pass --fidelity-probe + --fidelity-probe-sha256`,
+        `merge-ready on a ${transform} round requires a host-bound --fidelity-probe measurement artifact binding all five axes (${FIDELITY_AXES.join(', ')}): ${probeHint}`,
       );
     } else {
       let parsedProbe = null;
@@ -3622,7 +3654,7 @@ export function checkArtifacts({
             /^[0-9a-f]{64}$/i.test(parsedProbe.manifestSha256)
           ) {
             const fullManifestSha = parsedProbe.manifestSha256.toLowerCase();
-            const visibleReport = stripComments(
+            const visibleReport = visibleTextWithLinks(
               normalizeNewlines(readableReportText),
             ).toLowerCase();
             const hexTokens =
@@ -3683,12 +3715,13 @@ export function checkArtifacts({
               if (
                 observedTypes.length < 1 ||
                 !observedTypes.includes('symlink') ||
+                !observedTypes.includes('dangling-symlink') ||
                 (pAxis.fifoSupported !== false &&
                   !observedTypes.includes('fifo')) ||
                 missingTypes.length > 0
               ) {
                 errors.push(
-                  'fidelity-probe.json binding failed for axis "file-type": probe must observe both symlink and fifo (when mkfifo is supported) rather than a symlink-only fixture',
+                  'fidelity-probe.json binding failed for axis "file-type": probe must observe symlink, dangling-symlink, and fifo (when mkfifo is supported) rather than a symlink-only fixture',
                 );
               }
             } else if (axis === 'inode-topology') {
@@ -3704,9 +3737,13 @@ export function checkArtifacts({
                 );
               }
             } else if (axis === 'metadata') {
-              if (parsedProbe.uid === 0 || boundaryGateUid === 0) {
+              if (parsedProbe.uid === 0) {
                 errors.push(
                   'fidelity-probe.json binding failed for axis "metadata": probe ran as uid=0 (root), which cannot certify non-root ownership and permission preservation',
+                );
+              } else if (boundaryGateUid === 0) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "metadata": boundary-gate.json recorded uid=0 (root), which cannot certify non-root ownership and permission preservation',
                 );
               } else if (
                 pAxis.xattrsSupported !== true ||
@@ -3715,6 +3752,10 @@ export function checkArtifacts({
               ) {
                 errors.push(
                   'fidelity-probe.json binding failed for axis "metadata": probe must verify extended attributes (xattrsSupported=true and >=1 observed xattr)',
+                );
+              } else if (pAxis.ownershipVariationObserved === false) {
+                warnings.push(
+                  `fidelity-probe.json axis "metadata" observed zero cross-owner uid/gid variation (all source entries owned by probe uid ${parsedProbe.uid}): mode/mtime/xattrs were measured, while non-builder ownership preservation was not witnessed`,
                 );
               }
             } else if (axis === 'content') {
@@ -4869,7 +4910,6 @@ function main(argv) {
   }
 
   let fidelityProbeText = null;
-  let fidelityProbeWarning = null;
   const fidelityProbeErrors = [];
   // R8-1: Unconditionally refuse a planted `fidelity-probe.json` inside the
   // PR-writable artifact directory (exact same host-trust boundary as
@@ -4946,12 +4986,14 @@ function main(argv) {
         );
         return 1;
       }
-    } else if (requireGuard || publishLane) {
-      fidelityProbeErrors.push(
-        '--fidelity-probe requires --fidelity-probe-sha256 when --require-guard or --publish-lane is active',
-      );
     } else {
-      fidelityProbeWarning = `--fidelity-probe ${fidelityProbePath} has no --fidelity-probe-sha256 binding; pass the digest fidelity-probe printed to bind its bytes`;
+      // R17-11: unconditionally require --fidelity-probe-sha256 whenever
+      // --fidelity-probe is supplied (not only under --require-guard or
+      // --publish-lane) so the local self-check enforces the same digest
+      // binding the skill documents.
+      fidelityProbeErrors.push(
+        '--fidelity-probe requires --fidelity-probe-sha256 matching the 64-hex digest printed by verify-pr-fidelity-probe.mjs',
+      );
     }
     fidelityProbeText = rawProbeFile;
   }
@@ -5127,7 +5169,6 @@ function main(argv) {
   result.errors.push(...reviewThreadsErrors);
   result.errors.push(...fidelityProbeErrors);
   result.errors.unshift(...unreadableErrors);
-  if (fidelityProbeWarning) result.warnings.unshift(fidelityProbeWarning);
   if (reviewThreadsWarning) result.warnings.unshift(reviewThreadsWarning);
   if (guardWarning) result.warnings.unshift(guardWarning);
   if (executionRecordWarning) result.warnings.unshift(executionRecordWarning);

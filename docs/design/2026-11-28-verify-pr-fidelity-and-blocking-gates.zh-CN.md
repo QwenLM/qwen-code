@@ -109,40 +109,38 @@
 ### 2. 五轴保真变换协议与宿主探针绑定
 
 - **`scripts/lib/verify-pr-review-state.js` 与 `scripts/verify-pr-prepare.mjs`**：
-  基于可信变更路径列表（宿主 prepare 走 `git diff --raw --no-renames -z`，CI
-  `publish-verify` 走 GitHub GraphQL PR `files`；路径不可算或超出 100 文件窗口时
+  基于可信变更路径列表（宿主 prepare 走三点 merge-base diff
+  `git diff --raw --no-renames -z base...head`，避免 base 分支后续提交误触发
+  未改镜像的 PR；CI `publish-verify` 走 GitHub GraphQL PR `files` 并在出现
+  `RENAMED` 时补查 REST `previous_filename`；路径不可算或超出 100 文件窗口时
   fail-closed 记为 `null`）计算宿主可验的 `fidelityTriggerPaths`，连同 `commits`
   与 `reviewSha256` 在计算 `pr.sha256` 前一并写入宿主 `pr.json` 快照。触发关键词
-  按**每个**路径分段的分隔词元匹配（外加少量连字符/下划线复合词），绝不按 basename
-  子串匹配：子串匹配既漏掉以目录组织的 repacker（`scripts/rootfs/build.mjs`），
-  又误报 107 个名字里恰好含 `tar` 的普通文件（`startup-prefetch.ts`、`Avatar.tsx`）。
-  通用英文词（`extract`、`archive`、`overlayfs`）刻意不作为触发词。
-  `Dockerfile`/`Containerfile` 无论扩展名都是镜像派生产物，因此绕过脚本扩展名
-  门；image 动词（`expand`、`resize`、`grow`、`shrink`、`derive`）只有与 image
-  名词复合时才触发。publish 车道的元数据拉取发生在发布时刻，而上下文盖的是本轮
-  钉住的 head，因此查询同时请求 `headRefOid`，一旦不一致就写
-  `fidelityTriggerPaths: null` 并省略 `commits`——轮中落地的新 head 不得把变换
-  门禁关掉（或强行打开）。
+  按**每个**路径分段经标点、camelCase 边界与 Unix `mk`/`un` 前缀拆分出的词元
+  匹配（如 `vmRootfs.mjs`、`packImage.mjs`、`mkrootfs.sh`、`mkinitramfs.sh`），
+  绝不按 basename 子串匹配。任意前缀/后缀/扩展名形态的
+  `Dockerfile`/`Containerfile`/`Makefile`（如
+  `scripts/verify-pr-vm-rootfs.Dockerfile`、`Makefile`）均无视脚本扩展名触发，
+  且镜像构建动词与名词跨分段组合触发（如 `scripts/build_sandbox.js`、
+  `scripts/rootfs/build.go`、`scripts/bake-image.sh`）。publish 车道的元数据拉取
+  发生在发布时刻，而上下文盖的是本轮钉住的 head，因此查询同时请求 `headRefOid`，
+  一旦不一致就写 `fidelityTriggerPaths: null` 并省略 `commits`。
 - **`scripts/verify-pr-fidelity-probe.mjs`**：
-  零依赖独立探针，对两个互不重叠的目录执行五轴实测（`file-type` 要求 `symlink` +
-  支持 `mkfifo` 时的 `fifo`，`inode-topology` 双向硬链接等价类，`metadata`
-  mode/uid/gid/mtime + 经 `python3 os.listxattr`/`os.getxattr` 读取的 Linux 扩展
-  属性，`content` 64 位 SHA-256 清单，`sparse-layout` 要求
-  `0 <= allocatedBytes < logicalBytes`），输出带规范 `manifestSha256` 的
-  `schema: "verify-pr-fidelity-probe-v1"` 产物。路径不同还不够：硬链接
-  （`cp -al`）或 bind mount 的目标与源共享 inode，五轴都会拿源和自己比。探针在
-  测量前拒绝任何跨树 `(dev, ino)` 重叠（含两个根目录自身）；树内硬链接分组不受
-  影响。
+  独立探针，对两个互不重叠的目录执行五轴实测（`file-type` 要求 `symlink`、
+  `dangling-symlink` 与支持 `mkfifo` 时的 `fifo`，`inode-topology` 双向硬链接等价
+  类，`metadata` 比较 mode/uid/gid/`mtime`/`rdev` + 经 `python3 os.listxattr`/
+  `os.getxattr` 读取的 Linux 扩展属性并如实记录 `ownershipVariationObserved`，
+  `content` 64 位 SHA-256 清单，`sparse-layout` 同时校验
+  `0 <= allocatedBytes < logicalBytes` 与基于源分配块的容差以拒绝部分空洞实化），
+  以 `O_NOFOLLOW` 原子落盘（拒绝 FIFO、符号链接与硬链接）输出带规范
+  `manifestSha256` 的 `schema: "verify-pr-fidelity-probe-v1"` 产物。探针在测量前
+  拒绝任何跨树 `(dev, ino)` 重叠（含两个根目录自身）；树内硬链接分组不受影响。
 - **`scripts/verify-pr-check.mjs`**：
   - 要求每轮 `merge-ready` 同时声明一致的 `assertions.json transform`（`"none"` |
     `"extract-repack"` | `"full-differential-oracle"`）与 `report.md` `Methodology`
-    小节中可见的 `**Transform.** <value>` 行（忽略代码块、HTML 注释与 `<details>`
-    折叠区）。裸列表项只有在下一可见行是 `**Boundary.**` 声明时才开启
-    Methodology，因此目录条目（`2. Methodology`）不能承载 Transform 声明。
-    取值模式用单一字符类拼写强调符：把 `\*\*` 与 `[*_]` 并列会使该析取产生歧义，
-    40 个星号加失败尾部即可挂死 checker。折叠深度从文档前缀播种，而非每个候选
-    重新归零：在标题之上打开的 `<details>` 在 GitHub 上会隐藏整节，因此其中的
-    声明不满足门禁。
+    小节中可见的 `**Transform.** <value>` 行（基于 `markdown-it` token 流计算，
+    使行内代码 `` `<details>` `` 不会打开假折叠、折叠内标题不截断 `Methodology`、
+    行内 `</details>` 正确关闭折叠）。裸列表项只有在下一可见行是 `**Boundary.**`
+    声明时才开启 Methodology。
   - 当宿主 `fidelityTriggerPaths` 非空、为 `null`，或在绑定评审的宿主上下文中缺省
     时（拉取失败导致 `reviewSha256=null` 时保留单行错误路由），或 `fidelityAxes`
     非空时，fail-closed 拒绝 `transform: "none"`。
@@ -150,29 +148,28 @@
     - 五轴 `fidelityAxes` 完整且绑定至已验证 `headRefOid`；
     - `assertions.json transformRecord`（`{ sourcePath, targetPath }`）与探针
       `sourceRealpath`/`targetRealpath` 精确一致；
-    - 宿主侧 `--fidelity-probe` + `--fidelity-probe-sha256` 位于 PR 可写树之外
-      （无条件拒绝产物目录内植入的 `fidelity-probe.json`）；
-    - `manifestSha256` 校验通过、非 root `uid` 与 `boundary-gate.json` 一致、
-      `xattrsSupported === true` 且 `xattrsObservedCount >= 1`、真实稀疏字节、以及
-      在剥除 HTML 注释的 `report.md` 可见正文中引用 12 位 `manifestSha256` 前缀。
-      剥除既移除成对注释，**也**在 unclosed 起始符处截断——其后内容正如 GitHub
-      渲染那样不可见；行内代码跨度中的起始符是字面文本，不触发截断。
-      能解析但不是对象的载荷（`null`、`[]`、`{}`）与解析失败同样拒绝：
-      `JSON.parse('null')` 会成功，故仅凭解析成功不构成已测量的证据。
+    - 宿主侧 `--fidelity-probe` 无条件配对 `--fidelity-probe-sha256` 且位于 PR 可写
+      树之外（无条件拒绝产物目录内植入的 `fidelity-probe.json`）；
+    - `manifestSha256` 校验通过、非 root `uid` 与 `boundary-gate.json` 一致（当
+      `metadata` 未观察到跨属主 uid/gid 差异时发显式告警）、`xattrsSupported === true`
+      且 `xattrsObservedCount >= 1`、`dangling-symlink` 观测、真实稀疏分配，以及在
+      剥除 HTML 注释的 `report.md` 可见正文中引用 12 位 `manifestSha256` 前缀。
   - CI `publish-verify` 在 `$pub_ctx_dir/fidelity-probe.json` + `.sha256` 存在时
-    透传之，否则对变换类 `merge-ready` fail-closed 拒绝。
+    透传之，否则对变换类 `merge-ready` fail-closed 拒绝。宿主编排的
+    `verify-pr-bwrap-host.mjs` 与 `verify-pr-vm-runner.mjs` 均支持接收并向
+    `verify-pr-check.mjs` 透传 `--fidelity-probe` + `--fidelity-probe-sha256`。
 
 ### 3. 纯结构化阻塞评审覆盖门禁
 
 - **`scripts/lib/verify-pr-review-state.js` 与 `.github/workflows/qwen-triage.yml`**：
   将 `REVIEW_STATE_QUERY`、`reviewState()`、`writePublishReviewContext()` 与
-  `--advanced` 状态检查抽取到零依赖共享模块，直接被 CI `publish-verify` 稀疏检出
-  消费。查询 `latestOpinionatedReviews`、`reviews(last: 100)`、`comments(last: 100)`
-  与分页 `reviewThreads`；在计算 `pr.sha256` 前将 `reviewSha256`（拉取失败时为
-  `null`）写入宿主 `pr.json`，并由 `prepare` 打印 `review-sha256`。CI
-  `publish-verify` 仅信任宿主环境传入的 `VERIFY_REVIEW_SHA256`（绝不回退读取 PR
-  可写 `context.json`），并在判定并发新评审降级前精确校验 `verify-pr-check.log`
-  错误前缀。
+  `--advanced`/`--classify-refusal` 状态检查抽取到零外部安装共享模块，直接被 CI
+  `publish-verify` 稀疏检出消费。`qwen-triage.yml` 在发布/更新
+  `verify-state=running` 状态评论且确认 `live_state=OPEN` 之后再抓取初始
+  `review-threads.json` 与 `review_sha256`，避免 bot 自身的状态评论导致发布时误判
+  `review-state-advanced`。CI `publish-verify` 仅信任宿主环境传入的
+  `VERIFY_REVIEW_SHA256`（绝不回退读取 PR 可写 `context.json`），并在判定并发新评
+  审降级前精确校验拒绝前缀。
 - **`scripts/verify-pr-check.mjs`**：
   - 新增 `--review-threads <snapshot>` 与 `--review-threads-sha256 <64-hex>`，沿用
     与 `--context` / `--guard` 相同的宿主信任边界校验（拒绝工作树内路径、文件系统根、
@@ -250,12 +247,14 @@
         锚点存在检查（`reportMentionsReviewUrl`，强制 `(?!\d)` 数字边界并忽略 HTML
         注释与围栏代码块）。
       - 已解决的维护者阻塞线程可标为 `not-reproduced`（附引用），或标为
-        `no-defect-claimed` 并在 `reason` 中提供经宿主 `context.json` `commits` 校验
-        的修复提交 OID（或在 `report.md` 中公开引用该 URL/锚点）。
-- **`scripts/verify-pr-vm-runner.mjs`**：
-  透传可选 `--review-threads`（默认读取同目录 `pr<N>-review-threads.json` 或
-  `review-threads.json`），核验字节与 `contextSnapshot.reviewSha256` 一致后转发
-  `--review-threads` + `--review-threads-sha256` 给 `verify-pr-check.mjs`。
+        `no-defect-claimed` 并提供结构化 `resolvedBy` 或 `reason` 中经宿主
+        `context.json` `commits` 校验的 7-40 位十六进制修复提交 OID（拒绝否定
+        引用，亦可在 `report.md` 中公开引用该 URL/锚点）。
+- **`scripts/verify-pr-vm-runner.mjs` 与 `scripts/verify-pr-vm-local.mjs`**：
+  透传可选 `--review-threads`（基于已载入的快照优先选择同目录
+  `pr<N>-review-threads.json`，在 `reviewSha256` 为 `null` 时返回 `null`）与可选
+  `--fidelity-probe` + `--fidelity-probe-sha256`，核验摘要一致后转发给
+  `verify-pr-check.mjs`。
 
 ### 4. 技能规程加固（`.qwen/skills/verify-pr/SKILL.md`）
 
@@ -298,11 +297,13 @@
   `metadata`、`content`、`sparse-layout`），但不证明目标目录的生成来源（例如通过
   `cp -a` 拷贝而非真正调用解包重打包工具生成目标目录，超出事后文件系统对比器的判
   定边界）。
-- `verify-pr-check.mjs` 与 `scripts/verify-pr-fidelity-probe.mjs` 仅导入
-  `scripts/lib/entry-point.js`（CI `publish-verify` 稀疏检出已包含
-  `scripts/lib/`），不引入第三方或其余仓内传递依赖；
-  `.github/workflows/qwen-triage.yml` 使用可移植的 `sha256sum || shasum -a 256`
-  回退与单进程精确前缀 `awk` 守卫（免疫 `pipefail` SIGPIPE 141 与子串欺骗）。
+- `verify-pr-check.mjs` 仅导入 `scripts/lib/entry-point.js` 与
+  `scripts/lib/verify-pr-markdown.mjs`（内含 vendored
+  `scripts/lib/vendor/markdown-it.esm.min.mjs`），
+  `scripts/verify-pr-fidelity-probe.mjs` 仅导入 `scripts/lib/entry-point.js`，
+  `.github/workflows/qwen-triage.yml` 消费 `scripts/lib/verify-pr-review-state.js`
+  （以上均已纳入 CI `publish-verify` `scripts/lib/` 稀疏检出，发布阶段零外部
+  `npm install`）。
 
 ## 验证计划与验收标准
 

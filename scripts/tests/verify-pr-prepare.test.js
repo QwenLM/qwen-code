@@ -6815,5 +6815,158 @@ describe('trust classification and mandatory escalation (§4)', () => {
         );
       }
     });
+
+    it('R14-1: detectFidelityTriggerPaths catches suffix *.Dockerfile, Makefile, camelCase, mk-prefix, Go scripts, and REST rename previous_filename without false positives', () => {
+      expect(
+        detectFidelityTriggerPaths([
+          'scripts/verify-pr-vm-rootfs.Dockerfile',
+          'deploy/kubernetes/runtime.Dockerfile',
+          'scripts/build_sandbox.js',
+          'scripts/mkrootfs.sh',
+          'scripts/mkinitramfs.sh',
+          'scripts/bake-image.sh',
+          'scripts/qcow2-expand.mjs',
+          'scripts/vmRootfs.mjs',
+          'scripts/packImage.mjs',
+          'scripts/rootfs/build.go',
+          'docker/build.sh',
+          'Makefile',
+          'packages/core/src/omni/policy/tools/convert-image.ts',
+          'packages/cli/src/startup/startup-prefetch.ts',
+        ]),
+      ).toEqual([
+        'Makefile',
+        'deploy/kubernetes/runtime.Dockerfile',
+        'docker/build.sh',
+        'scripts/bake-image.sh',
+        'scripts/build_sandbox.js',
+        'scripts/mkinitramfs.sh',
+        'scripts/mkrootfs.sh',
+        'scripts/packImage.mjs',
+        'scripts/qcow2-expand.mjs',
+        'scripts/rootfs/build.go',
+        'scripts/verify-pr-vm-rootfs.Dockerfile',
+        'scripts/vmRootfs.mjs',
+      ]);
+
+      // Publish-lane GraphQL `RENAMED` triggers REST lookup for previous_filename.
+      if (process.platform !== 'win32') {
+        const tmp = mkdtempSync(join(tmpdir(), 'verify-r14-rename-'));
+        try {
+          const binDir = join(tmp, 'bin');
+          const outDir = join(tmp, 'out');
+          mkdirSync(binDir, { recursive: true });
+          mkdirSync(outDir, { recursive: true });
+          const head = 'b'.repeat(40);
+          writeFileSync(
+            join(binDir, 'gh'),
+            [
+              '#!/usr/bin/env bash',
+              'if [[ "$*" == *"files(first: 100)"* ]]; then',
+              `  echo '{"data":{"repository":{"pullRequest":{"headRefOid":"${head}","commits":{"totalCount":1,"nodes":[{"commit":{"oid":"${head}"}}]},"files":{"totalCount":1,"nodes":[{"path":"scripts/helper.mjs","changeType":"RENAMED"}]}}}}}'`,
+              'elif [[ "$*" == *"pulls/99/files?per_page=100"* ]]; then',
+              '  echo \'[{"filename":"scripts/helper.mjs","previous_filename":"scripts/mkrootfs.sh"}]\'',
+              'else',
+              '  echo \'[{"data":{"repository":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[]},"reviews":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}]\'',
+              'fi',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          const res = spawnSync(
+            process.execPath,
+            [
+              fileURLToPath(
+                new URL('../lib/verify-pr-review-state.js', import.meta.url),
+              ),
+              '--prepare-check',
+              outDir,
+              'QwenLM/qwen-code',
+              '99',
+              head,
+            ],
+            {
+              encoding: 'utf8',
+              env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+            },
+          );
+          expect(res.status, res.stderr).toBe(0);
+          const ctx = JSON.parse(readFileSync(join(outDir, 'pr.json'), 'utf8'));
+          expect(ctx.fidelityTriggerPaths).toEqual(['scripts/mkrootfs.sh']);
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+    });
+
+    it('R17-10: prepare uses three-dot merge-base diff so commits landed on base after branching do not trigger fidelityTriggerPaths', () => {
+      const { dir, base, head } = makeRepo();
+      // Advance base (origin/main) with a Dockerfile commit AFTER the PR branched.
+      execFileSync('git', ['-C', dir, 'checkout', base]);
+      writeFileSync(join(dir, 'Dockerfile'), 'FROM node:22\n');
+      execFileSync('git', ['-C', dir, 'add', 'Dockerfile']);
+      execFileSync('git', [
+        '-C',
+        dir,
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        'commit',
+        '-m',
+        'base dockerfile change',
+      ]);
+      const advancedBase = execFileSync(
+        'git',
+        ['-C', dir, 'rev-parse', 'HEAD'],
+        { encoding: 'utf8' },
+      ).trim();
+      execFileSync('git', ['-C', dir, 'checkout', '--detach', head]);
+
+      const hostDir = mkdtempSync(join(tmpdir(), 'verify-r17-10-'));
+      const binDir = join(hostDir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      try {
+        writeFileSync(
+          join(binDir, 'gh'),
+          [
+            '#!/usr/bin/env bash',
+            'if [[ "$*" == *"pr view"* ]]; then',
+            `  echo '{"number":123,"title":"plain docs fix","url":"https://github.com/QwenLM/qwen-code/pull/123","state":"OPEN","baseRefName":"main","baseRefOid":"${advancedBase}","headRefName":"feat/plain","headRefOid":"${head}","isCrossRepository":false,"author":{"login":"maint"},"commits":[{"oid":"${head}"}]}'`,
+            'elif [[ "$*" == *"/collaborators/"* ]]; then',
+            '  echo \'{"permission":"admin"}\'',
+            'elif [[ "$*" == *"graphql"* ]]; then',
+            '  echo \'[{"data":{"repository":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[]},"reviews":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}]\'',
+            'else',
+            '  exit 0',
+            'fi',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        const outPath = join(hostDir, 'pr.json');
+        const res = spawnSync(
+          process.execPath,
+          [
+            SCRIPT,
+            '123',
+            '--repo',
+            'QwenLM/qwen-code',
+            '--execution',
+            'microvm',
+            '--context-out',
+            outPath,
+          ],
+          {
+            cwd: dir,
+            encoding: 'utf8',
+            env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+          },
+        );
+        expect(res.status, res.stderr).toBe(0);
+        const ctx = JSON.parse(readFileSync(outPath, 'utf8'));
+        expect(ctx.fidelityTriggerPaths).toEqual([]);
+      } finally {
+        rmSync(hostDir, { recursive: true, force: true });
+      }
+    });
   });
 });

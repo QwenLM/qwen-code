@@ -28,12 +28,15 @@ import {
   readlinkSync,
   readSync,
   realpathSync,
+  renameSync,
   rmSync,
-  writeFileSync,
+  statSync,
+  unlinkSync,
+  writeSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
 
 export const FIDELITY_PROBE_SCHEMA = 'verify-pr-fidelity-probe-v1';
@@ -151,8 +154,9 @@ function readTreeXattrs(rootDir, entries) {
 }
 
 function probeFifoCapability() {
-  const probeDir = mkdtempSync(join(tmpdir(), 'verify-fifo-cap-'));
+  let probeDir = null;
   try {
+    probeDir = mkdtempSync(join(tmpdir(), 'verify-fifo-cap-'));
     const res = spawnSync('mkfifo', [join(probeDir, 'cap.fifo')], {
       stdio: 'ignore',
     });
@@ -160,7 +164,22 @@ function probeFifoCapability() {
   } catch {
     return false;
   } finally {
-    rmSync(probeDir, { recursive: true, force: true });
+    if (probeDir !== null) {
+      try {
+        rmSync(probeDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of capability probe directory.
+      }
+    }
+  }
+}
+
+function isDanglingSymlink(fullPath) {
+  try {
+    statSync(fullPath);
+    return false;
+  } catch {
+    return true;
   }
 }
 
@@ -179,12 +198,16 @@ function walkTree(rootDir) {
         mode: st.mode & 0o7777,
         uid: st.uid,
         gid: st.gid,
+        mtimeSec: Math.floor(st.mtimeMs / 1000),
+        rdev: Number(st.rdev ?? 0),
         size: Number(st.size),
         blocks: typeof st.blocks === 'number' ? Number(st.blocks) : null,
+        blksize: typeof st.blksize === 'number' ? Number(st.blksize) : 4096,
         dev: String(st.dev),
         ino: String(st.ino),
         nlink: Number(st.nlink),
         linkTarget: type === 'symlink' ? readlinkSync(full) : null,
+        dangling: type === 'symlink' ? isDanglingSymlink(full) : false,
         sha256: type === 'regular' ? hashRegularFileNoFollow(full) : null,
       };
       entries.set(rel, rec);
@@ -302,7 +325,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   }
   const axisLogicalBytes = Math.max(1, totalRegularBytes);
 
-  // 1. file-type axis (requires FIFO when mkfifo is supported, plus symlink)
+  // 1. file-type axis (requires symlink, dangling-symlink, and FIFO when mkfifo is supported)
   const fileTypeMismatches = [];
   const nonRegularTypesObserved = new Set();
   const allPaths = new Set([...srcEntries.keys(), ...dstEntries.keys()]);
@@ -310,7 +333,13 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     const s = srcEntries.get(rel);
     const d = dstEntries.get(rel);
     if (s && s.type !== 'regular' && s.type !== 'directory') {
-      nonRegularTypesObserved.add(s.type);
+      if (s.type === 'symlink') {
+        nonRegularTypesObserved.add(
+          s.dangling ? 'dangling-symlink' : 'symlink',
+        );
+      } else {
+        nonRegularTypesObserved.add(s.type);
+      }
     }
     if (!s || !d) {
       fileTypeMismatches.push(!d ? `missing:${rel}` : `unexpected:${rel}`);
@@ -320,16 +349,25 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       fileTypeMismatches.push(`type:${rel}:${s.type}->${d.type}`);
       continue;
     }
-    if (s.type === 'symlink' && s.linkTarget !== d.linkTarget) {
-      fileTypeMismatches.push(
-        `symlink-target:${rel}:${s.linkTarget}->${d.linkTarget}`,
-      );
+    if (s.type === 'symlink') {
+      if (s.linkTarget !== d.linkTarget) {
+        fileTypeMismatches.push(
+          `symlink-target:${rel}:${s.linkTarget}->${d.linkTarget}`,
+        );
+      } else if (s.dangling !== d.dangling) {
+        fileTypeMismatches.push(
+          `symlink-dangling:${rel}:${s.dangling}->${d.dangling}`,
+        );
+      }
     }
   }
   const nonRegularTypesList = [...nonRegularTypesObserved].sort();
   const missingRequiredTypes = [];
   if (!nonRegularTypesObserved.has('symlink')) {
     missingRequiredTypes.push('symlink');
+  }
+  if (!nonRegularTypesObserved.has('dangling-symlink')) {
+    missingRequiredTypes.push('dangling-symlink');
   }
   if (fifoSupported && !nonRegularTypesObserved.has('fifo')) {
     missingRequiredTypes.push('fifo');
@@ -383,11 +421,13 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     mismatchDetails: topologyMismatches.slice(0, 20),
   };
 
-  // 3. metadata axis (mode/uid/gid + extended attributes)
+  // 3. metadata axis (mode/uid/gid/mtime/rdev + extended attributes)
   const xattrsUnsupportedPlatform =
     srcXattrs.unsupportedPlatform ?? dstXattrs.unsupportedPlatform ?? null;
   const xattrsSupported = srcXattrs.supported && dstXattrs.supported;
   let xattrsObservedCount = 0;
+  let ownershipVariationObserved = false;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : null;
   const metadataMismatches = [];
   if (xattrsUnsupportedPlatform !== null) {
     metadataMismatches.push(
@@ -395,6 +435,9 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     );
   }
   for (const [rel, s] of srcEntries) {
+    if ((uid !== null && s.uid !== uid) || (gid !== null && s.gid !== gid)) {
+      ownershipVariationObserved = true;
+    }
     const d = dstEntries.get(rel);
     if (!d) {
       metadataMismatches.push(`missing:${rel}`);
@@ -409,6 +452,12 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       metadataMismatches.push(
         `owner:${rel}:${s.uid}:${s.gid}->${d.uid}:${d.gid}`,
       );
+    }
+    if (s.mtimeSec !== d.mtimeSec) {
+      metadataMismatches.push(`mtime:${rel}:${s.mtimeSec}->${d.mtimeSec}`);
+    }
+    if ((s.type === 'chardev' || s.type === 'blockdev') && s.rdev !== d.rdev) {
+      metadataMismatches.push(`rdev:${rel}:${s.rdev}->${d.rdev}`);
     }
     if (xattrsSupported) {
       const sAttrs = srcXattrs.byRel[rel] ?? {};
@@ -435,6 +484,8 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       xattrsObservedCount >= 1,
     logicalBytes: axisLogicalBytes,
     entriesChecked: srcEntries.size,
+    mtimeChecked: true,
+    ownershipVariationObserved,
     xattrsSupported,
     ...(xattrsUnsupportedPlatform !== null
       ? { xattrsUnsupportedPlatform }
@@ -469,7 +520,9 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     mismatchDetails: contentMismatches.slice(0, 20),
   };
 
-  // 5. sparse-layout axis (includes fully sparse st_blocks === 0, st_size > 0)
+  // 5. sparse-layout axis (includes fully sparse st_blocks === 0, st_size > 0;
+  // rejects partial materialization such as turning a 2 MiB hole into 2093056 B
+  // allocated while leaving a single trailing 4 KiB block sparse — R17-12)
   let sparseFilesChecked = 0;
   let sparseLogicalBytes = 0;
   let sparseAllocatedBytes = 0;
@@ -487,8 +540,18 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       }
       const dstAlloc = d.blocks * 512;
       sparseAllocatedBytes += dstAlloc;
-      if (d.size !== s.size || dstAlloc < 0 || dstAlloc >= d.size) {
-        sparseMismatches.push(`materialized:${rel}:${dstAlloc}/${d.size}`);
+      const blkTolerance = Math.max(s.blksize || 4096, d.blksize || 4096, 4096);
+      const maxAllowedAlloc =
+        srcAlloc === 0 ? 0 : Math.min(d.size - 1, srcAlloc + blkTolerance);
+      if (
+        d.size !== s.size ||
+        dstAlloc < 0 ||
+        dstAlloc >= d.size ||
+        dstAlloc > maxAllowedAlloc
+      ) {
+        sparseMismatches.push(
+          `materialized:${rel}:${srcAlloc}->${dstAlloc}/${d.size}`,
+        );
       }
     }
   }
@@ -598,9 +661,9 @@ function main(argv) {
     const resolvedOut = resolve(outPath);
     try {
       const outStat = lstatSync(resolvedOut);
-      if (outStat.isSymbolicLink() || outStat.isDirectory()) {
+      if (!outStat.isFile() || outStat.nlink !== 1) {
         throw new Error(
-          `refusing to write fidelity probe to symlink or directory: ${outPath}`,
+          `refusing to write fidelity probe to non-regular, symlink, FIFO, or hardlinked path: ${outPath}`,
         );
       }
     } catch (err) {
@@ -612,7 +675,42 @@ function main(argv) {
       headRefOid,
     });
     const bytes = `${JSON.stringify(probe, null, 2)}\n`;
-    writeFileSync(resolvedOut, bytes, 'utf8');
+    const tmpOut = join(
+      dirname(resolvedOut),
+      `.fidelity-probe-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+    );
+    const openFlags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      fsConstants.O_EXCL |
+      (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+    const fd = openSync(tmpOut, openFlags, 0o600);
+    try {
+      const buf = Buffer.from(bytes, 'utf8');
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += writeSync(fd, buf, offset, buf.length - offset);
+      }
+    } catch (writeErr) {
+      closeSync(fd);
+      try {
+        unlinkSync(tmpOut);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw writeErr;
+    }
+    closeSync(fd);
+    try {
+      renameSync(tmpOut, resolvedOut);
+    } catch (renameErr) {
+      try {
+        unlinkSync(tmpOut);
+      } catch {
+        // ignore cleanup failure
+      }
+      throw renameErr;
+    }
     const sha256 = createHash('sha256').update(bytes, 'utf8').digest('hex');
     const failedAxes = Object.entries(probe.axes)
       .filter(([, v]) => !v.passed)

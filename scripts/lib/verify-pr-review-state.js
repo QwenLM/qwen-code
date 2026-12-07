@@ -160,6 +160,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         totalCount
         nodes {
           path
+          changeType
         }
       }
     }
@@ -169,13 +170,32 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 const FIDELITY_TRIGGER_NON_PROD_PATH_RE =
   /(?:^|\/)(?:docs|\.qwen|__tests__|__fixtures__|test|tests)\/|\.(?:md|mdx|txt)$|\.(?:test|spec)\.[cm]?[jt]sx?$|^scripts\/verify-pr-(?:check|prepare|guard|fidelity-probe|vm-runner|vm-local)\./i;
-const FIDELITY_TRIGGER_EXT_RE = /\.(?:[cm]?[jt]sx?|sh|py|bash)$/i;
-// Keywords are matched as delimited tokens of *every* path segment, not as
-// substrings of the basename: `[^/]*tar[^/]*` both missed directory-organised
-// repackers (`scripts/rootfs/build.mjs`) and flagged 107 ordinary files whose
-// names merely contain `tar` (`startup-prefetch.ts`, `Avatar.tsx`). Generic
-// English words (`extract`, `archive`, `overlayfs`) are deliberately absent —
-// they name unrelated utilities far more often than image derivation.
+const FIDELITY_TRIGGER_EXT_RE =
+  /\.(?:[cm]?[jt]sx?|sh|py|bash|zsh|go|rs|c|cc|cpp|h|rb|pl|mk)$/i;
+// Split a path segment on non-alphanumerics AND camelCase boundaries, and peel
+// standard Unix constructor prefixes (`mk`, `un`, `re`) so names like
+// `vmRootfs.mjs`, `packImage.mjs`, `mkrootfs.sh`, and `mkinitramfs.sh` yield
+// their canonical tokens without growing an ad-hoc keyword table.
+function segmentTokens(segment) {
+  const base = segment.replace(/\.[^.]+$/, '');
+  const parts = base
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  const out = [];
+  for (const tok of parts) {
+    out.push(tok);
+    if (tok.startsWith('mk') && tok.length >= 4) {
+      out.push('mk', tok.slice(2));
+    } else if (tok.startsWith('un') && tok.length >= 6) {
+      out.push('un', tok.slice(2));
+    }
+  }
+  return out;
+}
+
 const FIDELITY_TRIGGER_TOKENS = new Set([
   'repack',
   'repacker',
@@ -191,24 +211,102 @@ const FIDELITY_TRIGGER_TOKENS = new Set([
   'ext4',
   'e2fsprogs',
   'mkfs',
+  'mke2fs',
+  'debugfs',
+  'qcow',
+  'qcow2',
   'tar',
   'tarball',
+  'appimage',
+]);
+const FIDELITY_IMAGE_VERBS = new Set([
+  'build',
+  'bake',
+  'pack',
+  'repack',
+  'unpack',
+  'expand',
+  'resize',
+  'grow',
+  'shrink',
+  'derive',
+  'stage',
+  'assemble',
+  'make',
+  'mk',
+  'restore',
+  'flash',
+  'provision',
+]);
+const FIDELITY_IMAGE_NOUNS = new Set([
+  'image',
+  'rootfs',
+  'vm',
+  'sandbox',
+  'container',
+  'docker',
+  'disk',
+  'fs',
+  'filesystem',
+  'tarball',
+  'appimage',
+  'iso',
+  'volume',
+  'ext2',
+  'ext3',
+  'ext4',
+  'qcow',
+  'qcow2',
+  'initrd',
+  'initramfs',
+  'squashfs',
 ]);
 const FIDELITY_TRIGGER_COMPOUND_RE =
-  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build)|(?:image|build)[-_](?:image|vm|rootfs|disk|ext[234]|squashfs|initrd)|build[-_](?:image|vm|rootfs|disk)|(?:expand|resize|grow|shrink|derive)[-_](?:image|rootfs|disk|ext[234]|squashfs|initrd|vm)|(?:image|rootfs|disk)[-_](?:expand|resize|grow|shrink|tools|derive)/i;
-// A Dockerfile is an image-derivation artifact whatever its extension, so it
-// must not be filtered out by the script-extension gate.
+  /(?:disk|vm|fs|image)[-_](?:image|host|disk|build|tools|derive)|(?:image|rootfs|disk)[-_](?:expand|resize|grow|shrink|tools|derive)/i;
+// Any Dockerfile, Containerfile, or Makefile (prefix, suffix, or extension
+// form, such as `scripts/verify-pr-vm-rootfs.Dockerfile` or `Makefile`) is an
+// image/build-derivation artifact regardless of extension.
 const FIDELITY_TRIGGER_FILENAME_RE =
-  /(?:^|\/)(?:Dockerfile|Containerfile)(?:[.-][^/]*)?$/i;
+  /(?:^|\/)(?:(?:Dockerfile|Containerfile|GNUmakefile|Makefile)(?:[.-][^/]*)?|[^/]+\.(?:Dockerfile|Containerfile|mk))$/i;
+
+function hasNoExtensionBuildScript(p) {
+  const base = p.slice(p.lastIndexOf('/') + 1);
+  return (
+    !base.includes('.') && /^(?:scripts|tools|\.github\/scripts)\//i.test(p)
+  );
+}
 
 function isFidelityTriggerPath(p) {
   if (FIDELITY_TRIGGER_FILENAME_RE.test(p)) return true;
-  if (!FIDELITY_TRIGGER_EXT_RE.test(p)) return false;
-  for (const segment of p.split('/')) {
+  if (!FIDELITY_TRIGGER_EXT_RE.test(p) && !hasNoExtensionBuildScript(p)) {
+    return false;
+  }
+  const segments = p.split('/');
+  const allTokens = [];
+  for (const segment of segments) {
     if (FIDELITY_TRIGGER_COMPOUND_RE.test(segment)) return true;
-    for (const token of segment.toLowerCase().split(/[^a-z0-9]+/)) {
+    const toks = segmentTokens(segment);
+    let segHasVerb = false;
+    let segHasNoun = false;
+    for (const token of toks) {
       if (FIDELITY_TRIGGER_TOKENS.has(token)) return true;
+      if (FIDELITY_IMAGE_VERBS.has(token)) segHasVerb = true;
+      if (FIDELITY_IMAGE_NOUNS.has(token)) segHasNoun = true;
+      allTokens.push(token);
     }
+    if (segHasVerb && segHasNoun) return true;
+  }
+  // Cross-segment verb + noun within scripts/tools/container/docker/vm/infra
+  // directories (e.g. `scripts/image-tools/expand.mjs`, `docker/build.sh`,
+  // `scripts/sandbox/build.go`).
+  if (
+    /^(?:scripts|tools|\.github\/scripts|docker|container|containers|vm|rootfs|infra)\//i.test(
+      p,
+    )
+  ) {
+    const hasVerb = allTokens.some((t) => FIDELITY_IMAGE_VERBS.has(t));
+    const hasNoun = allTokens.some((t) => FIDELITY_IMAGE_NOUNS.has(t));
+    if (hasVerb && hasNoun) return true;
   }
   return false;
 }
@@ -334,7 +432,49 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
             .map((n) => n?.path)
             .filter((p) => typeof p === 'string');
           if (validFilePaths.length === fileTotal) {
-            fidelityTriggerPaths = detectFidelityTriggerPaths(validFilePaths);
+            const hasRenames = fileNodes.some(
+              (n) => n?.changeType === 'RENAMED',
+            );
+            let pathsToClassify = validFilePaths;
+            if (hasRenames) {
+              // GraphQL PullRequestChangedFile has no previousFilename field;
+              // fetch the REST files list when a rename is present so a PR
+              // cannot evade the trigger detector by renaming an image script.
+              try {
+                const restRaw = execFileSync(
+                  'gh',
+                  [
+                    'api',
+                    `repos/${owner}/${name}/pulls/${pr}/files?per_page=100`,
+                  ],
+                  { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+                );
+                const restFiles = JSON.parse(restRaw);
+                if (
+                  Array.isArray(restFiles) &&
+                  restFiles.length === fileTotal
+                ) {
+                  const combined = [...validFilePaths];
+                  for (const rf of restFiles) {
+                    if (
+                      typeof rf?.previous_filename === 'string' &&
+                      rf.previous_filename.trim() !== ''
+                    ) {
+                      combined.push(rf.previous_filename);
+                    }
+                  }
+                  pathsToClassify = combined;
+                } else {
+                  pathsToClassify = null;
+                }
+              } catch {
+                pathsToClassify = null;
+              }
+            }
+            fidelityTriggerPaths =
+              pathsToClassify === null
+                ? null
+                : detectFidelityTriggerPaths(pathsToClassify);
           } else {
             fidelityTriggerPaths = null;
           }

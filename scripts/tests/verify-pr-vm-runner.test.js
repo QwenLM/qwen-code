@@ -3407,4 +3407,53 @@ describe('R3-2: the review-snapshot requirement has a producer on the run path',
     expect(blankVal.status).toBe(2);
     expect(blankVal.stderr).toMatch(/--review-threads requires a path/);
   });
+
+  it('R17-7 & transform support: defaultReviewThreadsPathForContext prefers pr<N>-review-threads.json with snapshot, returns null when reviewSha256 is null, and CLI accepts --fidelity-probe flags', () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-vm-r17-7-'));
+    try {
+      const ctxPath = join(root, 'pr.json');
+      const perPr = join(root, 'pr18609-review-threads.json');
+      const stale = join(root, 'review-threads.json');
+      writeFileSync(ctxPath, '{}\n');
+      writeFileSync(perPr, '{"threads":[]}\n');
+      writeFileSync(stale, '{"stale":true}\n');
+      expect(
+        defaultReviewThreadsPathForContext(ctxPath, {
+          pr: 18609,
+          reviewSha256: 'a'.repeat(64),
+        }),
+      ).toBe(perPr);
+      expect(
+        defaultReviewThreadsPathForContext(ctxPath, {
+          pr: 18609,
+          reviewSha256: null,
+        }),
+      ).toBeNull();
+      const missingProbeVal = spawnSync(
+        process.execPath,
+        [RUNNER_SCRIPT, 'run', '--config', ctxPath, '--fidelity-probe'],
+        { encoding: 'utf8' },
+      );
+      expect(missingProbeVal.status).toBe(2);
+      expect(missingProbeVal.stderr).toMatch(
+        /--fidelity-probe requires a path/,
+      );
+      const badProbeSha = spawnSync(
+        process.execPath,
+        [
+          RUNNER_SCRIPT,
+          'run',
+          '--config',
+          ctxPath,
+          '--fidelity-probe-sha256',
+          'not-hex',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badProbeSha.status).toBe(2);
+      expect(badProbeSha.stderr).toMatch(/64-hex sha256/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

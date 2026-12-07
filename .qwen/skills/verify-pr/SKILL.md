@@ -55,7 +55,14 @@ else
 fi
 ```
 
-For transform rounds declaring `transform: "extract-repack"` or `transform: "full-differential-oracle"` (required when the PR touches extract-repack paths), also run the host-held fidelity probe outside the PR-writable directory via `<trusted-clone>/scripts/verify-pr-fidelity-probe.mjs` and append `--fidelity-probe <host-probe-json> --fidelity-probe-sha256 <host-probe-sha>` to the checker invocation above.
+For transform rounds declaring `transform: "extract-repack"` or `transform: "full-differential-oracle"` (required when the PR touches extract-repack paths), also run the host-held fidelity probe outside the PR-writable directory:
+
+```bash
+node <trusted-clone>/scripts/verify-pr-fidelity-probe.mjs --source <src-dir> --target <dst-dir> --head <40-hex-head> --out ~/.cache/qwen-verify/pr<n>/fidelity-probe.json > ~/.cache/qwen-verify/pr<n>/fidelity-probe.log
+sed -n 's/^  probe-sha256    //p' ~/.cache/qwen-verify/pr<n>/fidelity-probe.log > ~/.cache/qwen-verify/pr<n>/fidelity-probe.sha256
+```
+
+Then append `--fidelity-probe ~/.cache/qwen-verify/pr<n>/fidelity-probe.json --fidelity-probe-sha256 <fidelity-probe-sha256>` (using the 64-hex digest from `fidelity-probe.sha256`) to the checker invocation above (the host-orchestrated bwrap and VM runners accept the same flag pair).
 
 It applies the
 consistency rules the publisher enforces in CI. After a published comment,
@@ -1891,7 +1898,19 @@ guard and review-threads flags (host-orchestrated `bwrap` rounds pass the same
 `--execution-record` and `--execution-record-sha256` flags):
 
 ```bash
-if [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then
+if [ -f ~/.cache/qwen-verify/pr<n>/pr<n>-review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then
+  node <trusted-clone>/scripts/verify-pr-check.mjs \
+    --context ~/.cache/qwen-verify/pr<n>/pr.json \
+    --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
+    --execution-record <execution-record> \
+    --execution-record-sha256 <execution-record-sha256> \
+    --require-guard \
+    --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
+    --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
+    --review-threads ~/.cache/qwen-verify/pr<n>/pr<n>-review-threads.json \
+    --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \
+    <artifact-dir>
+elif [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then
   node <trusted-clone>/scripts/verify-pr-check.mjs \
     --context ~/.cache/qwen-verify/pr<n>/pr.json \
     --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
@@ -2056,17 +2075,23 @@ secondary claims. Budget by value:
      single plain text file, and never anchor validation on a lossy
      intermediate extract directory (which silently omits dropped objects).
    - **File-type matrix**: include regular files, directories, valid symlinks,
-     dangling symlinks, **FIFOs (named pipes)**, and special files in the
-     real-tool fixture.
+     **dangling symlinks**, and **FIFOs (named pipes)** in the real-tool
+     fixture (the probe requires `symlink`, `dangling-symlink`, and `fifo` when
+     `mkfifo` is supported; when the lane has root/`mknod` capability, also
+     include char/block device nodes and verify `rdev`).
    - **Inode topology**: include **hard links** (multiple paths sharing one
      inode, link count 2 or more) and verify the link relationship survives in
      the output rather than splitting into independent copies.
-   - **Metadata, ownership, and xattrs**: test non-builder UID/GID across
-     separate shapes — regular file owned by another UID/GID, **symlink-only
-     different UID/GID** (all dirs/files already match the caller UID/GID),
-     and source matching the caller UID/GID plus newly injected files that
-     still require target ownership (such as `0:0`) — together with special
-     mode bits and **extended attributes (xattrs)**.
+   - **Metadata, ownership, and xattrs**: test mode bits, `mtime`, **extended
+     attributes (xattrs)**, and non-builder ownership across separate shapes —
+     a regular file owned by another owner and a **symlink-only owner
+     mismatch** (where all directories and regular files already match the
+     caller UID and GID) in the directory pair measured via
+     the `verify-pr-fidelity-probe.mjs` script (source and target trees), and
+     assert target ownership (such as `0:0`) of newly injected target-only files
+     (such as `opt/poc/init`) in a separate harness assertion rather than
+     planting target-only files into the probe's symmetric directory pair (which
+     intentionally refuses `unexpected:<rel>`).
    - **Unprivileged execution context**: whenever the entry point supports
      non-root callers, execute the real-tool harness as a non-root user
      (non-zero `uid`, matching step 3's non-root `--user` container mapping or
@@ -2109,12 +2134,15 @@ secondary claims. Budget by value:
    unconditionally) produced by `verify-pr-fidelity-probe.mjs` from the trusted
    checkout across
    two distinct non-overlapping source/target directories measuring `file-type`
-   (including both `symlink` and `fifo` when `mkfifo` is supported),
-   `inode-topology` (bidirectional hardlink equivalence classes), `metadata`
-   (mode/uid/gid plus extended attributes `xattrsSupported` true and
-   `xattrsObservedCount` at least 1), `content` (SHA-256 content manifests), and
-   `sparse-layout` (non-negative `allocatedBytes` strictly smaller than
-   `logicalBytes`, including fully sparse `st_blocks` = 0 files), **AND**
+   (including `symlink`, `dangling-symlink`, and `fifo` when `mkfifo` is
+   supported), `inode-topology` (bidirectional hardlink equivalence classes),
+   `metadata` (mode/uid/gid/mtime/rdev plus extended attributes where
+   both `xattrsSupported` is true and `xattrsObservedCount` is at least 1,
+   recording `ownershipVariationObserved` honestly), `content` (SHA-256 content
+   manifests), and `sparse-layout` (non-negative `allocatedBytes` strictly
+   smaller than `logicalBytes` and within block tolerance of source allocation
+   so partial hole materialization fails closed, including fully sparse files
+   with `st_blocks` = 0), **AND**
    `assertions.json` `transformRecord` (`{ sourcePath, targetPath }`) matching
    the probe's `sourceRealpath` and `targetRealpath` plus a reference to the
    probe's 12-hex `manifestSha256` prefix in `report.md`. On CI `publish-verify`,
@@ -2153,8 +2181,9 @@ secondary claims. Budget by value:
    Every **resolved maintainer blocking** thread must also be measured before
    `merge-ready`, because the checker refuses a `not-measured` entry for it, so
    it competes for the same budget rather than getting whatever is left. Only
-   **non-blocking** threads may be deferred, and the ones left unmeasured are
-   counted in the verdict line. Apply the exact same budget and `merge-ready` bar
+   **resolved non-blocking** threads may be deferred (every unresolved review
+   thread is mandatory regardless of severity tag), and the ones left
+   unmeasured are counted in the verdict line. Apply the exact same budget and `merge-ready` bar
    to blocking formal review bodies in `reviewBodies`, each row keyed by the
    review's own `url` (`pullrequestreview-…`), and to
    top-level blocking review comments in `review-threads.json`'s

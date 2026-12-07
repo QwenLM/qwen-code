@@ -1758,7 +1758,10 @@ export async function runLocalMicrovmRound({
   const roundResult = await runRound({
     contextPath: activeContextPath,
     contextSha256: activeContextSha256,
-    reviewThreadsPath: defaultReviewThreadsPathForContext(activeContextPath),
+    reviewThreadsPath: defaultReviewThreadsPathForContext(
+      activeContextPath,
+      snapshot,
+    ),
     launcherDir,
     vaultDir,
     approvedRoots: [realRunRoot, realJailBase],

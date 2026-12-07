@@ -187,6 +187,7 @@ const HELP = `Usage:
     [--trusted-scripts <dir>] [--toolchain <host-dir>:<name> ...] \\
     [--model-upstream <base-url> --model-key-file <host-path> [--model-max-requests <n>]] \\
     [--timeout-sec <n>] [--max-nproc <n>] [--max-fsize-mb <n>] \\
+    [--fidelity-probe <host-probe.json> --fidelity-probe-sha256 <64-hex>] \\
     [--bwrap-bin <path>] [--run-checker] -- <cmd> [args...]
 
 Host-orchestrated Bubblewrap (bwrap) launcher for trusted-shared-kernel
@@ -2291,6 +2292,8 @@ export async function runBwrapRound({
   requireSeccomp = true,
   maxNproc = DEFAULT_MAX_NPROC,
   maxFsizeBytes = DEFAULT_MAX_FSIZE_BYTES,
+  fidelityProbePath = null,
+  fidelityProbeSha256 = null,
   runChecker = false,
   verifyLivePid = true,
   runId = `bw-${randomBytes(6).toString('hex')}`,
@@ -2567,6 +2570,58 @@ export async function runBwrapRound({
     return result;
   }
   const reviewThreadsText = rtResolved.text;
+
+  // R16-1 transform half: validate and bind an optional host-held fidelity
+  // probe before launching the sandbox so `--run-checker` forwards its exact
+  // bytes to `verify-pr-check.mjs` on extract-repack / differential rounds.
+  let fidelityProbeText = null;
+  let validatedFidelityProbeSha256 = null;
+  if (fidelityProbePath !== null || fidelityProbeSha256 !== null) {
+    const normalizedProbeSha =
+      typeof fidelityProbeSha256 === 'string'
+        ? fidelityProbeSha256.trim().toLowerCase()
+        : '';
+    if (
+      typeof fidelityProbePath !== 'string' ||
+      !isAbsolute(fidelityProbePath) ||
+      !SHA256_RE.test(normalizedProbeSha)
+    ) {
+      errors.push(
+        'fidelityProbePath (absolute path) and fidelityProbeSha256 (64-hex) must be supplied together',
+      );
+      return result;
+    }
+    const probeRead = readSingleLinkJsonFile(
+      fidelityProbePath,
+      'fidelity probe',
+      MAX_HOST_CONTEXT_BYTES,
+    );
+    if (probeRead.error) {
+      errors.push(probeRead.error);
+      return result;
+    }
+    const realProbe = realpathSync(fidelityProbePath);
+    if (
+      withinPrefix(realPrClone, realProbe) ||
+      withinPrefix(canonicalArtifact, realProbe)
+    ) {
+      errors.push(
+        `fidelityProbePath must live outside prCloneDir and artifactDir (PR-writable): ${realProbe}`,
+      );
+      return result;
+    }
+    const actualProbeSha = createHash('sha256')
+      .update(probeRead.text, 'utf8')
+      .digest('hex');
+    if (actualProbeSha !== normalizedProbeSha) {
+      errors.push(
+        `fidelityProbePath sha256 mismatch: expected ${normalizedProbeSha}, got ${actualProbeSha}`,
+      );
+      return result;
+    }
+    fidelityProbeText = probeRead.text;
+    validatedFidelityProbeSha256 = actualProbeSha;
+  }
 
   const probe = probeBwrapCapabilities({
     bwrapBin,
@@ -3221,6 +3276,27 @@ export async function runBwrapRound({
         createHash('sha256').update(reviewThreadsText, 'utf8').digest('hex'),
       ];
     }
+    let fidelityProbeArgs = [];
+    if (fidelityProbeText !== null && validatedFidelityProbeSha256 !== null) {
+      const frozenProbePath = join(
+        realLauncher,
+        `fidelity-probe-${runId}.json`,
+      );
+      try {
+        writeAtomicPrivate(frozenProbePath, fidelityProbeText);
+      } catch (error) {
+        errors.push(
+          `frozen-fidelity-probe-write-failed:${error.code ?? error.message}`,
+        );
+        return result;
+      }
+      fidelityProbeArgs = [
+        '--fidelity-probe',
+        frozenProbePath,
+        '--fidelity-probe-sha256',
+        validatedFidelityProbeSha256,
+      ];
+    }
     const checkerArgs = [
       CHECK_SCRIPT,
       '--context',
@@ -3235,6 +3311,7 @@ export async function runBwrapRound({
       '--execution-record-sha256',
       finalized.executionRecordSha256,
       ...reviewArgs,
+      ...fidelityProbeArgs,
       realArtifact,
     ];
     const checkRes = spawnSync(process.execPath, checkerArgs, {
@@ -3348,6 +3425,8 @@ async function main(argv) {
     maxFsizeBytes: DEFAULT_MAX_FSIZE_BYTES,
     bwrapBin: DEFAULT_BWRAP_BIN,
     requireSeccomp: true,
+    fidelityProbePath: null,
+    fidelityProbeSha256: null,
     runChecker: false,
   };
 
@@ -3442,6 +3521,14 @@ async function main(argv) {
         return 2;
       }
       opts.modelMaxRequests = parsed.value;
+    } else if (arg === '--fidelity-probe') {
+      const v = takeVal();
+      if (!v) return 2;
+      opts.fidelityProbePath = v;
+    } else if (arg === '--fidelity-probe-sha256') {
+      const v = takeVal();
+      if (!v) return 2;
+      opts.fidelityProbeSha256 = v.trim().toLowerCase();
     } else if (arg === '--run-checker') {
       opts.runChecker = true;
     } else {
@@ -3459,6 +3546,21 @@ async function main(argv) {
   ]) {
     if (!required[1]) {
       process.stderr.write(`verify-pr bwrap run: ${required[0]} is required\n`);
+      return 2;
+    }
+  }
+
+  if (opts.fidelityProbePath !== null || opts.fidelityProbeSha256 !== null) {
+    if (!opts.fidelityProbePath || !opts.fidelityProbeSha256) {
+      process.stderr.write(
+        'verify-pr bwrap run: --fidelity-probe and --fidelity-probe-sha256 must be supplied together\n',
+      );
+      return 2;
+    }
+    if (!SHA256_RE.test(opts.fidelityProbeSha256)) {
+      process.stderr.write(
+        'verify-pr bwrap run: --fidelity-probe-sha256 must be a 64-hex sha256\n',
+      );
       return 2;
     }
   }
@@ -3599,6 +3701,8 @@ async function main(argv) {
     maxFsizeBytes: opts.maxFsizeBytes,
     bwrapBin: opts.bwrapBin,
     requireSeccomp: opts.requireSeccomp,
+    fidelityProbePath: opts.fidelityProbePath,
+    fidelityProbeSha256: opts.fidelityProbeSha256,
     runChecker: opts.runChecker,
     command,
   });

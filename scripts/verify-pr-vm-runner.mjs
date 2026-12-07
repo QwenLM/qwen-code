@@ -1244,6 +1244,8 @@ export async function runHardwareRound({
   contextPath,
   contextSha256,
   reviewThreadsPath = null,
+  fidelityProbePath = null,
+  fidelityProbeSha256 = null,
   launcherDir,
   vaultDir,
   approvedRoots = [],
@@ -1365,6 +1367,66 @@ export async function runHardwareRound({
         errors: ['reviewThreadsPath bytes do not match context reviewSha256'],
       };
     }
+  }
+  let realFidelityProbe = null;
+  let validatedFidelityProbeSha256 = null;
+  if (fidelityProbePath !== null || fidelityProbeSha256 !== null) {
+    const normalizedProbeSha =
+      typeof fidelityProbeSha256 === 'string'
+        ? fidelityProbeSha256.trim().toLowerCase()
+        : '';
+    if (
+      typeof fidelityProbePath !== 'string' ||
+      fidelityProbePath.trim() === '' ||
+      !SHA256_RE.test(normalizedProbeSha)
+    ) {
+      return {
+        ok: false,
+        errors: [
+          'fidelityProbePath and 64-hex fidelityProbeSha256 must be supplied together',
+        ],
+      };
+    }
+    const probeRead = readSingleLinkJsonFile(fidelityProbePath);
+    if (probeRead.error) {
+      return {
+        ok: false,
+        errors: [`host fidelityProbePath rejected: ${probeRead.error}`],
+      };
+    }
+    realFidelityProbe = realpathSync(resolve(fidelityProbePath));
+    if (withinDir(realVault, realFidelityProbe)) {
+      return {
+        ok: false,
+        errors: ['fidelityProbePath must not reside inside vaultDir'],
+      };
+    }
+    if (
+      typeof roundInput?.repoDir === 'string' &&
+      roundInput.repoDir.trim() !== ''
+    ) {
+      try {
+        const realRepo = realpathSync(resolve(roundInput.repoDir));
+        if (withinDir(realRepo, realFidelityProbe)) {
+          return {
+            ok: false,
+            errors: ['fidelityProbePath must not reside inside PR repoDir'],
+          };
+        }
+      } catch {
+        // repoDir validation occurs below.
+      }
+    }
+    const actualProbeSha = createHash('sha256')
+      .update(probeRead.text, 'utf8')
+      .digest('hex');
+    if (actualProbeSha !== normalizedProbeSha) {
+      return {
+        ok: false,
+        errors: ['fidelityProbePath bytes do not match fidelityProbeSha256'],
+      };
+    }
+    validatedFidelityProbeSha256 = actualProbeSha;
   }
   const tcCheck = checkTrustClassification(
     contextSnapshot.trustClassification,
@@ -2776,6 +2838,14 @@ export async function runHardwareRound({
         reviewThreadsSha256,
       );
     }
+    if (realFidelityProbe && validatedFidelityProbeSha256) {
+      checkArgs.push(
+        '--fidelity-probe',
+        realFidelityProbe,
+        '--fidelity-probe-sha256',
+        validatedFidelityProbeSha256,
+      );
+    }
     checkArgs.push(realVault);
     const chk = spawnSync(process.execPath, checkArgs, { encoding: 'utf8' });
     checkExitCode = chk.status;
@@ -2822,6 +2892,16 @@ export function defaultReviewThreadsPathForContext(
   contextSnapshot = null,
 ) {
   if (typeof contextPath !== 'string' || contextPath.trim() === '') return null;
+  // R17-7: when prepare explicitly recorded `reviewSha256: null` (fetch
+  // failed), do not fall back to a stale hand-copied `review-threads.json`
+  // sitting beside the context file.
+  if (
+    contextSnapshot &&
+    typeof contextSnapshot === 'object' &&
+    contextSnapshot.reviewSha256 === null
+  ) {
+    return null;
+  }
   const real = resolve(contextPath);
   const dir = dirname(real);
   const stem = basename(real).replace(/\.json$/i, '');
@@ -2849,7 +2929,7 @@ async function main(argv) {
       'Usage:\n' +
         '  node scripts/verify-pr-vm-runner.mjs probe [--firecracker-bin <path>] [--jailer-bin <path>] [--vfkit-bin <path>] [--seatbelt-profile <path>] [--vmm-uid <n>] [--vmm-gid <n>] [--provider-configured]\n' +
         '  node scripts/verify-pr-vm-runner.mjs select --context <snapshot> [--backend <name>] [--probe | --kvm | --vfkit --seatbelt-enforcing | --bwrap] [--provider-configured]\n' +
-        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json> [--review-threads <host-review-threads.json>]\n' +
+        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json> [--review-threads <host-review-threads.json>] [--fidelity-probe <host-probe.json> --fidelity-probe-sha256 <64-hex>]\n' +
         '\n' +
         'run: the final check needs the review snapshot whenever the host context\n' +
         'records reviewSha256. It defaults to pr<N>-review-threads.json beside\n' +
@@ -2992,6 +3072,8 @@ async function main(argv) {
   if (argv[0] === 'run') {
     let configPath = null;
     let reviewThreadsFlag = null;
+    let fidelityProbeFlag = null;
+    let fidelityProbeShaFlag = null;
     for (let i = 1; i < argv.length; i += 1) {
       if (argv[i] === '--config') {
         const val = argv[(i += 1)];
@@ -3011,6 +3093,24 @@ async function main(argv) {
           return 2;
         }
         reviewThreadsFlag = val;
+      } else if (argv[i] === '--fidelity-probe') {
+        const val = argv[(i += 1)];
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --fidelity-probe requires a path\n',
+          );
+          return 2;
+        }
+        fidelityProbeFlag = val;
+      } else if (argv[i] === '--fidelity-probe-sha256') {
+        const val = argv[(i += 1)];
+        if (!val || !SHA256_RE.test(val.trim())) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --fidelity-probe-sha256 requires a 64-hex sha256\n',
+          );
+          return 2;
+        }
+        fidelityProbeShaFlag = val.trim().toLowerCase();
       } else {
         process.stderr.write(
           `verify-pr vm-runner run: unknown option ${argv[i]}\n`,
@@ -3152,6 +3252,9 @@ async function main(argv) {
         reviewThreadsFlag ??
         cfg.reviewThreadsPath ??
         defaultReviewThreadsPathForContext(cfg.contextPath, contextSnapshot),
+      fidelityProbePath: fidelityProbeFlag ?? cfg.fidelityProbePath ?? null,
+      fidelityProbeSha256:
+        fidelityProbeShaFlag ?? cfg.fidelityProbeSha256 ?? null,
       launcherDir: cfg.launcherDir,
       vaultDir: cfg.vaultDir,
       approvedRoots: Array.isArray(cfg.approvedRoots) ? cfg.approvedRoots : [],

@@ -132,50 +132,46 @@ the certified head `2490bb3f` using real `e2fsprogs`:
 
 - **`scripts/lib/verify-pr-review-state.js` and `scripts/verify-pr-prepare.mjs`**:
   Compute host-verifiable `fidelityTriggerPaths` from trusted changed-path lists
-  (`git diff --raw --no-renames -z` on host prepare, or GitHub GraphQL PR
-  `files` on CI `publish-verify`; `null` fail-closed when paths cannot be
-  computed or exceed the 100-file window) and embed it alongside `commits` and
-  `reviewSha256` inside the host-held `pr.json` snapshot before hashing
-  `pr.sha256`. Trigger keywords are matched as delimited tokens of **every**
-  path segment (plus a small set of hyphen/underscore compounds), never as
-  substrings of the basename: substring matching both missed a repacker
-  organised into a directory (`scripts/rootfs/build.mjs`) and flagged 107
-  ordinary files whose names merely contain `tar` (`startup-prefetch.ts`,
-  `Avatar.tsx`). Generic English words (`extract`, `archive`, `overlayfs`) are
-  deliberately not triggers. A `Dockerfile`/`Containerfile` is an
-  image-derivation artifact whatever its extension, so it bypasses the
-  script-extension gate; image verbs (`expand`, `resize`, `grow`, `shrink`,
-  `derive`) trigger only when compounded with an image noun. On the publish
-  lane the metadata fetch runs at publish time while the context stamps the
-  round's pinned head, so the query also requests `headRefOid` and any mismatch
-  writes `fidelityTriggerPaths: null` with `commits` omitted — a head that
-  landed mid-round must not switch the transform gate off (or force it on).
+  (three-dot merge-base `git diff --raw --no-renames -z base...head` on host
+  prepare so commits landed on `base` after branching do not trigger untouched
+  PRs, or GitHub GraphQL PR `files` plus REST `previous_filename` lookup when
+  `changeType` is `RENAMED` on CI `publish-verify`; `null` fail-closed when
+  paths cannot be computed or exceed the 100-file window) and embed it alongside
+  `commits` and `reviewSha256` inside the host-held `pr.json` snapshot before
+  hashing `pr.sha256`. Trigger keywords match per-segment tokens split on
+  punctuation, camelCase boundaries, and Unix `mk`/`un` prefixes
+  (`vmRootfs.mjs`, `packImage.mjs`, `mkrootfs.sh`, `mkinitramfs.sh`), never as
+  arbitrary basename substrings. Any `Dockerfile`, `Containerfile`, or
+  `Makefile` (prefix, suffix, or extension form such as
+  `scripts/verify-pr-vm-rootfs.Dockerfile` or `Makefile`) bypasses the
+  script-extension gate, and image verbs compound with image nouns across script
+  segments (`scripts/build_sandbox.js`, `scripts/rootfs/build.go`,
+  `scripts/bake-image.sh`). On the publish lane the metadata fetch runs at
+  publish time while the context stamps the round's pinned head, so the query
+  also requests `headRefOid` and writes `fidelityTriggerPaths: null` (with
+  `commits` omitted) whenever they disagree.
 - **`scripts/verify-pr-fidelity-probe.mjs`**:
-  Standalone zero-dependency probe measuring two distinct non-overlapping
-  directories across all five axes (`file-type` requiring `symlink` + `fifo`
-  when `mkfifo` is supported, `inode-topology` bidirectional hardlink
-  equivalence classes, `metadata` mode/uid/gid/mtime + Linux extended attributes
-  via `python3 os.listxattr`/`os.getxattr`, `content` 64-hex SHA-256 manifest,
-  and `sparse-layout` `0 <= allocatedBytes < logicalBytes`), writing
-  `schema: "verify-pr-fidelity-probe-v1"` with a canonical `manifestSha256`.
-  Distinct paths are not enough: a hardlinked (`cp -al`) or bind-mounted target
-  shares inodes with the source, so every axis would compare the source against
-  itself. The probe refuses any cross-tree `(dev, ino)` overlap, including the
-  two roots, before measuring; intra-tree hardlink grouping is unaffected.
+  Standalone five-axis probe measuring two distinct non-overlapping directories
+  (`file-type` requiring `symlink`, `dangling-symlink`, and `fifo` when `mkfifo`
+  is supported, `inode-topology` bidirectional hardlink equivalence classes,
+  `metadata` mode/uid/gid/`mtime`/`rdev` + Linux extended attributes via
+  `python3 os.listxattr`/`os.getxattr` and explicit `ownershipVariationObserved`
+  reporting, `content` 64-hex SHA-256 manifest, and `sparse-layout` enforcing
+  both `0 <= allocatedBytes < logicalBytes` and source-anchored block tolerance
+  so partial hole materialization fails closed), writing
+  `schema: "verify-pr-fidelity-probe-v1"` with a canonical `manifestSha256` via
+  an atomic `O_NOFOLLOW` write that refuses FIFOs, symlinks, and hardlinks. The
+  probe refuses any cross-tree `(dev, ino)` overlap, including the two roots,
+  before measuring; intra-tree hardlink grouping is unaffected.
 - **`scripts/verify-pr-check.mjs`**:
   - Require every `merge-ready` round to declare matching
     `assertions.json transform` (`"none"` | `"extract-repack"` |
     `"full-differential-oracle"`) and visible `**Transform.** <value>` inside
-    `report.md`'s `Methodology` section (ignoring fenced code blocks, HTML
-    comments, and `<details>` folds). A bare list entry opens a Methodology
-    only when the next visible line is the `**Boundary.**` declaration, so a
-    table-of-contents entry (`2. Methodology`) cannot host the Transform
-    declaration. The value pattern spells emphasis with a single character
-    class: listing `\*\*` beside `[*_]` made the alternation ambiguous and a
-    40-star value with a failing tail hung the checker. Fold depth is seeded
-    from the document prefix, not restarted per candidate: a `<details>` opened
-    above the heading hides the whole section on GitHub, so a declaration
-    inside it does not satisfy the gate.
+    `report.md`'s `Methodology` section (derived from the `markdown-it` token
+    stream so inline code such as `` `<details>` `` never opens a fold, folded
+    headings never truncate `Methodology`, and inline `</details>` closes folds
+    cleanly). A bare list entry opens a Methodology only when followed by
+    `**Boundary.**`.
   - Refuse `transform: "none"` fail-closed when host `fidelityTriggerPaths` is
     non-empty, `null`, or omitted on a review-bound host context (preserving
     single-line `reviewSha256=null` error routing when review fetch failed), or
@@ -184,34 +180,34 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     - all five exact `fidelityAxes` entries bound to verified `headRefOid`,
     - `assertions.json transformRecord` (`{ sourcePath, targetPath }`) matching
       the probe's `sourceRealpath`/`targetRealpath`,
-    - a host-held `--fidelity-probe` + `--fidelity-probe-sha256` outside the
-      PR-writable tree (refusing any `fidelity-probe.json` planted in the
-      artifact directory),
-    - valid `manifestSha256`, non-root `uid` matching `boundary-gate.json`,
-      `xattrsSupported === true` with `xattrsObservedCount >= 1`, real sparse
-      bytes, and a visible 12-hex `manifestSha256` prefix cited in `report.md`
-      (HTML comments stripped). Stripping removes paired comments **and**
-      truncates at an unclosed opener, which hides its tail exactly as GitHub
-      renders it; an opener inside an inline code span is literal text and does
-      not truncate. A payload that parses but is not an object
-      (`null`, `[]`, `{}`) is refused like an unparsable one:
-      `JSON.parse('null')` succeeds, so parse success alone is not evidence
-      of a measurement.
+    - a host-held `--fidelity-probe` unconditionally paired with
+      `--fidelity-probe-sha256` outside the PR-writable tree (refusing any
+      `fidelity-probe.json` planted in the artifact directory),
+    - valid `manifestSha256`, non-root `uid` matching `boundary-gate.json`
+      (emitting a warning when `metadata` observed zero cross-owner uid/gid
+      variation), `xattrsSupported === true` with `xattrsObservedCount >= 1`,
+      `dangling-symlink` observation, true sparse allocation, and a visible
+      12-hex `manifestSha256` prefix cited in `report.md` (HTML comments
+      stripped).
   - CI `publish-verify` forwards `$pub_ctx_dir/fidelity-probe.json` + `.sha256`
     when present and otherwise refuses transform `merge-ready` fail-closed.
+    Host-orchestrated `verify-pr-bwrap-host.mjs` and `verify-pr-vm-runner.mjs`
+    both accept and forward `--fidelity-probe` + `--fidelity-probe-sha256` into
+    `verify-pr-check.mjs`.
 
 ### 3. Pure Structural Blocking-Review Coverage Gate
 
 - **`scripts/lib/verify-pr-review-state.js` and `.github/workflows/qwen-triage.yml`**:
   Share `REVIEW_STATE_QUERY`, `reviewState()`, `writePublishReviewContext()`,
-  and `--advanced` state checks in a zero-dependency module materialized inside
-  the CI `publish-verify` sparse checkout. Query `latestOpinionatedReviews`,
-  `reviews(last: 100)`, `comments(last: 100)`, and paginated `reviewThreads`;
-  embed `reviewSha256` (or `null` on fetch failure) inside host `pr.json` before
-  computing `pr.sha256`, and print `review-sha256` from `prepare`. On CI
+  and `--advanced`/`--classify-refusal` state checks in a zero-install module
+  materialized inside the CI `publish-verify` sparse checkout. `qwen-triage.yml`
+  captures the initial `review-threads.json` and `review_sha256` AFTER
+  posting/updating its `verify-state=running` status comment and confirming
+  `live_state=OPEN`, so the bot's own running comment never triggers a spurious
+  `review-state-advanced` reclassification at publish time. On CI
   `publish-verify`, enforce `VERIFY_REVIEW_SHA256` exclusively from the trusted
-  host environment (never PR-writable `context.json`) and check exact
-  `verify-pr-check.log` error prefixes before downgrading a stale-snapshot race.
+  host environment (never PR-writable `context.json`) and check exact refusal
+  prefixes before downgrading a stale-snapshot race.
 - **`scripts/verify-pr-check.mjs`**:
   - Add `--review-threads <snapshot>` and `--review-threads-sha256 <64-hex>`
     with the same host-trust boundary as `--context` and `--guard` (refusing
@@ -319,13 +315,15 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         present) discharges them.
       - Resolved maintainer blocking threads accept either `not-reproduced`
         (with citations) or `no-defect-claimed` with a resolving-commit OID
-        verified against host `context.json` `commits` (when present) or a
-        published URL/anchor citation in `report.md`.
-- **`scripts/verify-pr-vm-runner.mjs`**:
-  Thread optional `--review-threads` (defaulting to `pr<N>-review-threads.json`
-  or sibling `review-threads.json`), verify bytes against
-  `contextSnapshot.reviewSha256`, and forward `--review-threads` +
-  `--review-threads-sha256` into `verify-pr-check.mjs`.
+        (`resolvedBy` or plain 7-40 hex after `commit`, rejecting negated
+        mentions) verified against host `context.json` `commits` (when present)
+        or a published URL/anchor citation in `report.md`.
+- **`scripts/verify-pr-vm-runner.mjs` and `scripts/verify-pr-vm-local.mjs`**:
+  Thread optional `--review-threads` (preferring sibling
+  `pr<N>-review-threads.json` via the loaded snapshot and returning `null` when
+  `reviewSha256` is `null`) and optional `--fidelity-probe` +
+  `--fidelity-probe-sha256`, verify digests, and forward them into
+  `verify-pr-check.mjs`.
 
 ### 4. Skill Protocol Hardening (`.qwen/skills/verify-pr/SKILL.md`)
 
@@ -385,12 +383,14 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   was produced (for example, copying a tree via `cp -a` instead of invoking an
   extract-repack binary is outside what a post-hoc filesystem comparator can
   distinguish).
-- `verify-pr-check.mjs` and `scripts/verify-pr-fidelity-probe.mjs` only import
-  `scripts/lib/entry-point.js` (already materialized in the CI `publish-verify`
-  `scripts/lib/` sparse checkout), with zero third-party or transitive repo
-  dependencies, and `.github/workflows/qwen-triage.yml` uses a portable
-  `sha256sum || shasum -a 256` fallback plus a single-process exact-prefix
-  `awk` guard (immune to `pipefail` SIGPIPE 141 and substring spoofing).
+- `verify-pr-check.mjs` imports only `scripts/lib/entry-point.js` and
+  `scripts/lib/verify-pr-markdown.mjs` (backed by the vendored
+  `scripts/lib/vendor/markdown-it.esm.min.mjs`), while
+  `scripts/verify-pr-fidelity-probe.mjs` imports only
+  `scripts/lib/entry-point.js` and `.github/workflows/qwen-triage.yml` uses
+  `scripts/lib/verify-pr-review-state.js` (all materialized in the CI
+  `publish-verify` `scripts/lib/` sparse checkout, requiring zero `npm install`
+  at publish time).
 
 ## Validation Plan and Acceptance Criteria
 

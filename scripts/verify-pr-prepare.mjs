@@ -2313,13 +2313,16 @@ function main(argv) {
   // modes (100755 executables, 120000 symlinks, 160000 submodules) are captured
   // in the same command. Extensionless 100644 files are also magic-sniffed
   // (4 bytes, O_NOFOLLOW) for shebang/ELF/Mach-O/PE headers.
+  // R17-10: use the three-dot merge-base diff (`base...head`) so commits that
+  // landed on `base` after the PR branched off do not trigger spurious trust
+  // escalations or false `fidelityTriggerPaths` on untouched PRs.
   const diffRes = runGitRoot([
     'diff',
     '--raw',
     '--no-renames',
     '--ignore-submodules=none',
     '-z',
-    `${context.base}..${context.head}`,
+    `${context.base}...${context.head}`,
   ]);
   let changedPaths = null;
   let executablePaths = [];

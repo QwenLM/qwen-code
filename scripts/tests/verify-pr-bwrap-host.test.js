@@ -6023,5 +6023,88 @@ describe.skipIf(!liveProbe.ok)(
       });
       expect(cliUpstreamAuth).toBe('Bearer sk-cli-host-secret');
     });
+
+    it('R16-1 transform half: validates and forwards --fidelity-probe + --fidelity-probe-sha256 through --run-checker', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'verify-bwrap-r16-1-'));
+      try {
+        const cloneDir = join(root, 'pr-clone');
+        const artDir = join(root, 'artifacts');
+        const hostDir = join(root, 'host');
+        mkdirSync(artDir, { recursive: true });
+        mkdirSync(hostDir, { recursive: true });
+        initGitPrClone(cloneDir);
+        writeFileSync(join(cloneDir, 'app.txt'), 'ok\n');
+        const head = commitFixtureTree(cloneDir, 'base');
+        const ctx = writeHostContext(hostDir, { headRefOid: head });
+        const probeText = `${JSON.stringify({ schema: 'verify-pr-fidelity-probe-v1' })}\n`;
+        const probePath = join(hostDir, 'probe.json');
+        const probeSha = createHash('sha256')
+          .update(probeText, 'utf8')
+          .digest('hex');
+        writeFileSync(probePath, probeText);
+
+        // 1. CLI refuses unpaired --fidelity-probe with exit 2.
+        const unpairedCli = spawnSync(
+          process.execPath,
+          [
+            BWRAP_SCRIPT,
+            'run',
+            '--context',
+            ctx.path,
+            '--context-sha256',
+            ctx.sha256,
+            '--launcher-dir',
+            join(root, 'l-unpaired'),
+            '--artifact-dir',
+            artDir,
+            '--pr-clone',
+            cloneDir,
+            '--fidelity-probe',
+            probePath,
+            '--',
+            '/usr/bin/true',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(unpairedCli.status).toBe(2);
+        expect(unpairedCli.stderr).toMatch(/must be supplied together/);
+
+        // 2. runBwrapRound refuses digest mismatch.
+        const badSha = await runBwrapRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'l-badsha'),
+          artifactDir: artDir,
+          prCloneDir: cloneDir,
+          fidelityProbePath: probePath,
+          fidelityProbeSha256: '0'.repeat(64),
+          command: ['/usr/bin/true'],
+        });
+        expect(badSha.ok).toBe(false);
+        expect(badSha.errors.join('\n')).toMatch(
+          /fidelityProbePath sha256 mismatch/,
+        );
+
+        // 3. runBwrapRound refuses PR-writable probe path inside artifactDir.
+        const plantedProbe = join(artDir, 'planted-probe.json');
+        writeFileSync(plantedProbe, probeText);
+        const planted = await runBwrapRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'l-planted'),
+          artifactDir: artDir,
+          prCloneDir: cloneDir,
+          fidelityProbePath: plantedProbe,
+          fidelityProbeSha256: probeSha,
+          command: ['/usr/bin/true'],
+        });
+        expect(planted.ok).toBe(false);
+        expect(planted.errors.join('\n')).toMatch(
+          /must live outside prCloneDir and artifactDir/,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   },
 );

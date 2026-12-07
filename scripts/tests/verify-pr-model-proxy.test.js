@@ -970,6 +970,12 @@ describe('local container recipe pins', () => {
         );
       } else if (kind === 'check' && text.endsWith('|| rc=$?')) {
         text = text.slice(0, -'|| rc=$?'.length);
+      } else if (kind === 'fidelity-probe') {
+        const probeLogSuffix =
+          '> ~/.cache/qwen-verify/pr<n>/fidelity-probe.log';
+        if (text.endsWith(probeLogSuffix)) {
+          text = text.slice(0, -probeLogSuffix.length).trimEnd();
+        }
       } else if (kind === 'credential-scan' && text.endsWith('|| exit 1')) {
         text = text.slice(0, -'|| exit 1'.length);
       }
@@ -1034,6 +1040,12 @@ describe('local container recipe pins', () => {
         );
         return snapMatch !== null && isGuardHostPath(snapMatch[2]);
       }
+      if (kind === 'fidelity-probe') {
+        return (
+          text ===
+          '--source <src-dir> --target <dst-dir> --head <40-hex-head> --out ~/.cache/qwen-verify/prN/fidelity-probe.json'
+        );
+      }
       if (kind === 'check') {
         const match = text.match(
           exact(
@@ -1045,7 +1057,8 @@ describe('local container recipe pins', () => {
           (match[3] === undefined ||
             match[3].startsWith('~/.cache/qwen-verify-guard/prN/roundId/')) &&
           (match[4] === undefined ||
-            match[4] === '~/.cache/qwen-verify/prN/review-threads.json') &&
+            match[4] === '~/.cache/qwen-verify/prN/review-threads.json' ||
+            match[4] === '~/.cache/qwen-verify/prN/prN-review-threads.json') &&
           match
             .slice(1)
             .every((path) => path === undefined || validDocumentedPath(path))
@@ -6512,7 +6525,7 @@ describe('local container recipe pins', () => {
 
       const calls = [];
       const allowedNodes = new Set(
-        'program command command_name word number raw_string string string_content comment list redirected_statement file_redirect file_descriptor compound_statement if_statement test_command unary_expression binary_expression test_operator regex variable_assignment variable_name command_substitution pipeline simple_expansion expansion concatenation else_clause declaration_command special_variable_name unset_command for_statement brace_expression do_group while_statement heredoc_redirect heredoc_start heredoc_body heredoc_end subshell negated_command'.split(
+        'program command command_name word number raw_string string string_content comment list redirected_statement file_redirect file_descriptor compound_statement if_statement test_command unary_expression binary_expression test_operator regex variable_assignment variable_name command_substitution pipeline simple_expansion expansion concatenation elif_clause else_clause declaration_command special_variable_name unset_command for_statement brace_expression do_group while_statement heredoc_redirect heredoc_start heredoc_body heredoc_end subshell negated_command'.split(
           ' ',
         ),
       );
@@ -6856,12 +6869,16 @@ describe('local container recipe pins', () => {
             if (raw === `> ${cacheRoot}/prepare.log`) {
               return helper('prepare');
             }
+            if (raw === `> ${cacheRoot}/fidelity-probe.log`) {
+              return helper('fidelity-probe');
+            }
             if (raw === `> ${guardCacheRoot}/guard.log`) {
               return helper('guard');
             }
             if (
               raw === `> ${cacheRoot}/pr.sha256` ||
               raw === `> ${cacheRoot}/review-threads.sha256` ||
+              raw === `> ${cacheRoot}/fidelity-probe.sha256` ||
               raw === `> ${guardCacheRoot}/guard.sha256`
             ) {
               return name === 'sed';
@@ -6963,6 +6980,7 @@ describe('local container recipe pins', () => {
                 'compound_statement',
                 'subshell',
                 'if_statement',
+                'elif_clause',
                 'else_clause',
                 'do_group',
                 'while_statement',
@@ -6998,6 +7016,8 @@ describe('local container recipe pins', () => {
                     'prepare.log',
                     'pr.sha256',
                     'review-threads.sha256',
+                    'fidelity-probe.log',
+                    'fidelity-probe.sha256',
                     'proxy.pid',
                   ].some((suffix) => cachePath(rawValues[0], suffix)) ||
                   ['guard.log', 'guard.sha256'].some((suffix) =>
@@ -7381,6 +7401,8 @@ describe('local container recipe pins', () => {
                 (((rawValues[1] === "'s/^  context-sha256  //p'" ||
                   rawValues[1] === "'s/^  review-sha256  //p'") &&
                   cachePath(rawValues[2], 'prepare.log')) ||
+                  (rawValues[1] === "'s/^  probe-sha256    //p'" &&
+                    cachePath(rawValues[2], 'fidelity-probe.log')) ||
                   (rawValues[1] === "'s/^  guard-sha256  //p'" &&
                     guardCachePath(rawValues[2], 'guard.log')));
               return;
@@ -7674,10 +7696,11 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 36 &&
+        calls.length === 38 &&
         families.filter((family) => family === 'clone').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
-        families.filter((family) => family === 'check').length === 10 &&
+        families.filter((family) => family === 'check').length === 11 &&
+        families.filter((family) => family === 'fidelity-probe').length === 1 &&
         families.filter((family) => family === 'guard').length === 3 &&
         families.filter((family) => family === 'watch-state').length === 12 &&
         families.filter((family) => family === 'watch-gate').length === 3 &&
@@ -10737,7 +10760,10 @@ describe('local container recipe pins', () => {
       '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
     );
     const vmPublishBlock = skill.match(
-      /if \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.json \] && \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.sha256 \]; then\n\s+node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--execution-record <execution-record> \\\n[\s\S]*?\nfi/,
+      /if \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/pr<n>-review-threads\.json \] && \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.sha256 \]; then\n\s+node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--execution-record <execution-record> \\\n[\s\S]*?\nfi/,
+    );
+    expect(vmPublishBlock?.[0]).toContain(
+      '--review-threads ~/.cache/qwen-verify/pr<n>/pr<n>-review-threads.json \\',
     );
     expect(vmPublishBlock?.[0]).toContain(
       '--review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \\',

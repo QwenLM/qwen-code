@@ -2420,7 +2420,7 @@ describe('qwen-triage verify workflow', () => {
     // The plan the agent follows is the budget list, not the report contract.
     expect(verifySkill).toMatch(/^5\. \*\*Open blocking review threads\*\*/m);
     expect(flat).toContain(
-      'measure each at the verified head (report item 4 has the rule). One left unmeasured rules out `merge-ready`, so this is budget, not breadth. Every **resolved maintainer blocking** thread must also be measured before `merge-ready`, because the checker refuses a `not-measured` entry for it, so it competes for the same budget rather than getting whatever is left. Only **non-blocking** threads may be deferred',
+      'measure each at the verified head (report item 4 has the rule). One left unmeasured rules out `merge-ready`, so this is budget, not breadth. Every **resolved maintainer blocking** thread must also be measured before `merge-ready`, because the checker refuses a `not-measured` entry for it, so it competes for the same budget rather than getting whatever is left. Only **resolved non-blocking** threads may be deferred (every unresolved review thread is mandatory regardless of severity tag)',
     );
     // A VM boundary gets the file under the name the agent looks for.
     expect(flat).toContain(
@@ -14084,6 +14084,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
           '  *"--json state --jq .state") echo OPEN ;;',
+          '  *"api graphql --paginate --slurp"*) echo "GRAPHQL_REVIEW" >> "$CALLS"; echo \'[{"data":{"repository":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[]},"reviews":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}]\' ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
@@ -14091,6 +14092,7 @@ describe('qwen-triage verify publish fidelity', () => {
       );
       writeFileSync(join(dir, 'listing.json'), JSON.stringify(comments));
       writeFileSync(join(dir, 'calls'), '');
+      writeFileSync(join(dir, 'gh.out'), '');
       mkdirSync(join(dir, 'verify-context'));
       const script = resolve.slice(start, end).replace(/^ {10}/gm, '');
       const res = spawnSync('bash', ['-c', `set -euo pipefail\n${script}`], {
@@ -14101,6 +14103,7 @@ describe('qwen-triage verify publish fidelity', () => {
           PATH: `${dir}:${process.env.PATH}`,
           LISTING: join(dir, 'listing.json'),
           CALLS: join(dir, 'calls'),
+          GITHUB_OUTPUT: join(dir, 'gh.out'),
           GH_TOKEN: 'x',
           GITHUB_REPOSITORY: 'QwenLM/qwen-code',
           GITHUB_RUN_ID: '1',
@@ -14110,9 +14113,22 @@ describe('qwen-triage verify publish fidelity', () => {
           RUNNER_TEMP: dir,
         },
       });
-      expect(res.status).toBe(0);
+      expect(res.status, res.stderr).toBe(0);
+      expect(readFileSync(join(dir, 'gh.out'), 'utf8')).toMatch(
+        /^review_sha256=[0-9a-f]{64}$/m,
+      );
       const calls = readFileSync(join(dir, 'calls'), 'utf8');
       expect(calls).not.toContain('UNEXPECTED');
+      // R17-5: review snapshot GraphQL fetch must run AFTER posting/updating
+      // the verify-state=running comment so the bot's own status comment is
+      // already in review_sha256 and never causes review-state-advanced.
+      const statusIdx = Math.max(
+        calls.indexOf('POST '),
+        calls.indexOf('PATCH '),
+      );
+      const graphqlIdx = calls.indexOf('GRAPHQL_REVIEW');
+      expect(statusIdx).toBeGreaterThan(-1);
+      expect(graphqlIdx).toBeGreaterThan(statusIdx);
       return calls;
     } finally {
       rmSync(dir, { recursive: true, force: true });

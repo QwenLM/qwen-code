@@ -6995,7 +6995,7 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         passed: true,
         mismatches: 0,
         logicalBytes: 4096,
-        nonRegularTypesObserved: ['symlink', 'fifo'],
+        nonRegularTypesObserved: ['dangling-symlink', 'fifo', 'symlink'],
         fifoSupported: true,
         missingRequiredTypes: [],
         ...axesOverrides['file-type'],
@@ -7938,6 +7938,7 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         chmodSync(join(dir, 'hello.txt'), 0o640);
         linkSync(join(dir, 'hello.txt'), join(dir, 'hello-hardlink.txt'));
         symlinkSync('hello.txt', join(dir, 'hello-sym'));
+        symlinkSync('nonexistent-target', join(dir, 'dangling-sym'));
         const sparseFd = openSync(join(dir, 'sparse.bin'), 'w');
         try {
           truncateSync(join(dir, 'sparse.bin'), 2 * 1024 * 1024);
@@ -7947,9 +7948,12 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
         }
         execFileSync('mkfifo', [join(dir, 'pipe.fifo')]);
         execFileSync('touch', [
+          '-h',
           '-d',
           fixedTime.toISOString(),
           join(dir, 'hello.txt'),
+          join(dir, 'hello-sym'),
+          join(dir, 'dangling-sym'),
           join(dir, 'sparse.bin'),
           join(dir, 'pipe.fifo'),
         ]);
@@ -9982,6 +9986,662 @@ describe('bwrap lightweight backend contract', () => {
       );
       expect(failCli.status).toBe(1);
       expect(failCli.stderr).toMatch(/missing or unreadable/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('PR #18609 Round-17/18 review and fidelity regressions', () => {
+  const PROBE_CLI = fileURLToPath(
+    new URL('../verify-pr-fidelity-probe.mjs', import.meta.url),
+  );
+  const HEAD = '2490bb3f5143c410d6b740f1c258c58d398538fe';
+  const BASE = '085e5578303950a9f39ddc7f3adf6d1c7a4b2072';
+  const COORDS_R18 = { owner: 'QwenLM', repo: 'qwen-code', number: 18609 };
+  const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+  it('R1-1 & R20-9: handles multi-line inline code comments, inline </details>, fail-closed table counts, Chinese zero count, and inline uppercase P0/P1', () => {
+    // Multi-line inline code span containing `<!--` must not swallow the rest.
+    expect(
+      hasBlockingSeverityTag('Text `a\nx <!-- b`\n\nP0: 3 open issues'),
+    ).toBe(true);
+    // Inline `</details>` closes a fold opened by `<details>` html_block.
+    expect(
+      hasBlockingSeverityTag(
+        '<details>\n x \n\nvisible text </details>\n\nP0: 3 open issues',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<details>\n x \n\nAll green.</details>\n\n## Critical: unbounded retry loop in flush',
+      ),
+    ).toBe(true);
+    // Fail-closed table counts: non-metric units stay blocking while closed
+    // physical metric units (ms, KB, %, x) remain discharged.
+    expect(
+      hasBlockingSeverityTag(
+        '| Severity | Occurrences |\n| --- | --- |\n| P1 | 4 sites |',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '| Severity | Count |\n| --- | --- |\n| P1 | 1 violation |',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '| Severity | Count |\n| --- | --- |\n| P1 | 2 leaks |',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '| Path | Latency |\n| --- | --- |\n| Critical path | 120ms |',
+      ),
+    ).toBe(false);
+    // Chinese zero count with and without classifier `个`.
+    expect(hasBlockingSeverityTag('## Critical：0 个问题')).toBe(false);
+    expect(hasBlockingSeverityTag('## Critical：0 问题')).toBe(false);
+    // Inline uppercase P0/P1 in prose stays blocking unless zero/resolved.
+    expect(
+      hasBlockingSeverityTag('There is still a P1 in the writer path.'),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag('One more **P1** here: the retry loop leaks.'),
+    ).toBe(true);
+    expect(hasBlockingSeverityTag('No P1 remaining after the fix.')).toBe(
+      false,
+    );
+    expect(hasBlockingSeverityTag('Fixed P1 in commit abc1234.')).toBe(false);
+    expect(
+      hasBlockingSeverityTag('Fixed P1 in abc1234, but still leaks fd.'),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag('Pass p0 and p1 coordinates to helper.'),
+    ).toBe(false);
+    // CommonMark Type-6 html_block tail headings/lists and CJK multi-sentence.
+    expect(
+      hasBlockingSeverityTag(
+        '<details><summary>log</summary>hidden</details>\n## Critical: heading right after html_block',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<details>x</details>\n- **Critical:** memory leak',
+      ),
+    ).toBe(true);
+    expect(hasBlockingSeverityTag('已修复 P1。发现一个 P1 在退出路径。')).toBe(
+      true,
+    );
+  });
+
+  it('R1-4: keeps inline-code <details>, folded headings, backticked code before Transform, __Methodology__, and Markdown/autolink review citations working', () => {
+    const url =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r12345';
+    // Markdown links, autolinks, and table links satisfy citation checks while
+    // comments, fences, and folds stay rejected.
+    expect(
+      reportMentionsReviewUrl(`Verified [finding](${url}) on head.`, url),
+    ).toBe(true);
+    expect(reportMentionsReviewUrl(`Verified [${url}](${url}).`, url)).toBe(
+      true,
+    );
+    expect(reportMentionsReviewUrl(`Verified <${url}>.`, url)).toBe(true);
+    expect(
+      reportMentionsReviewUrl(
+        `| Item | Outcome |\n| --- | --- |\n| [R1](${url}) | not-reproduced |`,
+        url,
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewUrl(`<details>[finding](${url})</details>`, url),
+    ).toBe(false);
+    expect(reportMentionsReviewUrl(`<!-- [finding](${url}) -->`, url)).toBe(
+      false,
+    );
+
+    // Inline code `<details>`, folded headings inside Methodology, and code
+    // spans preceding `**Transform.**` must all extract cleanly.
+    const makeFiles = (report) => ({
+      verdict: 'merge-ready\n',
+      assertions: JSON.stringify({
+        pass: 1,
+        fail: 0,
+        total: 1,
+        transform: 'none',
+      }),
+      report,
+      boundary: JSON.stringify({
+        mode: 'container',
+        detail: 'docker uid=1000',
+      }),
+      boundaryGate: JSON.stringify({
+        gate: 'require-isolation',
+        passed: true,
+        at: '2026-11-28T00:00:00.000Z',
+        signals: ['container=docker', '/.dockerenv'],
+        observed: ['/.dockerenv'],
+        credentialFree: true,
+        uid: 1000,
+      }),
+    });
+    const baseOpts = {
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: COORDS_R18,
+      hasHostContext: true,
+      expectedReviewSha256: sha(
+        JSON.stringify({
+          threads: [],
+          changeRequests: [],
+          reviewBodies: [],
+          issueComments: [],
+        }),
+      ),
+      reviewThreadsText: JSON.stringify({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [],
+      }),
+      fidelityTriggerPaths: [],
+    };
+    const inlineDetailsReport =
+      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n` +
+      '## Summary\n\nHandled `<details>` rendering safely.\n\n' +
+      '## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n';
+    expect(
+      checkArtifacts({ ...baseOpts, files: makeFiles(inlineDetailsReport) })
+        .errors,
+    ).toEqual([]);
+
+    const foldedHeadingReport =
+      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n` +
+      '## Methodology\n\n**Boundary.** Container.\n' +
+      '<details><summary>raw</summary>\n\n## Raw transcript\n\nok\n</details>\n\n' +
+      '**Transform.** none.\n';
+    expect(
+      checkArtifacts({ ...baseOpts, files: makeFiles(foldedHeadingReport) })
+        .errors,
+    ).toEqual([]);
+
+    const oneLineBacktickReport =
+      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n` +
+      '__Methodology__ — **Boundary.** `docker` — **Transform.** `none`.\n';
+    expect(
+      checkArtifacts({ ...baseOpts, files: makeFiles(oneLineBacktickReport) })
+        .errors,
+    ).toEqual([]);
+  });
+
+  it('R16-2, R17-6 & D17-1: accepts all-digit/all-letter commit OIDs and resolvedBy, rejects negated commits, blocks human verify-state headers, and parses mixed-case ledgers', () => {
+    // R17-6: a human adopting `qwen-triage:verify-state=running` is NOT exempt.
+    expect(
+      hasBlockingSeverityTag(
+        '<!-- qwen-triage:verify-state=running -->\n[Critical] race in flush',
+        { author: 'maint' },
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<!-- qwen-triage:verify-state=running -->\n[Critical] status notice',
+        { author: 'qwen-code-ci-bot' },
+      ),
+    ).toBe(false);
+    // D17-1: mixed-case review ledger header is still detected.
+    expect(
+      hasBlockingSeverityTag(
+        '<!-- QWEN-REVIEW-LEDGER {"v":1,"findings":[{"sev":"C"}]} -->\nLooks clean',
+      ),
+    ).toBe(true);
+
+    // R16-2: all-digit and all-letter 7-40 hex OIDs + structured `resolvedBy`,
+    // while negated mentions (`not fixed by commit ...`) are rejected.
+    const uRes =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r555';
+    const snap = JSON.stringify({
+      threads: [
+        {
+          resolved: true,
+          commentCount: 1,
+          comments: [
+            {
+              author: 'maint',
+              association: 'MEMBER',
+              url: uRes,
+              body: '[P1] resolved finding',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      reviewBodies: [],
+      issueComments: [],
+    });
+    const digitOid = '1234567000000000000000000000000000000000';
+    const alphaOid = 'deadbeefaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const runWith = (entry, prCommitOids) =>
+      checkArtifacts({
+        files: {
+          verdict: 'merge-ready\n',
+          assertions: JSON.stringify({
+            pass: 1,
+            fail: 0,
+            total: 1,
+            transform: 'none',
+            reviewCoverage: [entry],
+          }),
+          report: `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+          boundary: JSON.stringify({ mode: 'container', detail: 'docker' }),
+          boundaryGate: JSON.stringify({
+            gate: 'require-isolation',
+            passed: true,
+            at: '2026-11-28T00:00:00.000Z',
+            signals: ['container=docker', '/.dockerenv'],
+            observed: ['/.dockerenv'],
+            credentialFree: true,
+            uid: 1000,
+          }),
+        },
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: COORDS_R18,
+        hasHostContext: true,
+        expectedReviewSha256: sha(snap),
+        reviewThreadsText: snap,
+        fidelityTriggerPaths: [],
+        prCommitOids,
+      });
+
+    expect(
+      runWith(
+        {
+          url: uRes,
+          status: 'no-defect-claimed',
+          reason: 'fixed in commit 1234567',
+        },
+        [digitOid],
+      ).errors,
+    ).toEqual([]);
+    expect(
+      runWith(
+        {
+          url: uRes,
+          status: 'no-defect-claimed',
+          reason: 'fixed in commit deadbeef',
+        },
+        [alphaOid],
+      ).errors,
+    ).toEqual([]);
+    expect(
+      runWith(
+        {
+          url: uRes,
+          status: 'no-defect-claimed',
+          resolvedBy: '1234567',
+          reason: 'addressed on head',
+        },
+        [digitOid],
+      ).errors,
+    ).toEqual([]);
+    const negated = runWith(
+      {
+        url: uRes,
+        status: 'no-defect-claimed',
+        reason: 'not fixed by commit 1234567',
+      },
+      [digitOid],
+    );
+    expect(negated.errors.join('\n')).toMatch(/resolving-commit OID/);
+    const negatedWithResolvedBy = runWith(
+      {
+        url: uRes,
+        status: 'no-defect-claimed',
+        resolvedBy: '1234567',
+        reason: 'Reviewed commit 1234567; does not fix the race',
+      },
+      [digitOid],
+    );
+    expect(negatedWithResolvedBy.errors.join('\n')).toMatch(
+      /resolving-commit OID/,
+    );
+  });
+
+  it('R17-3, R17-9, R17-11, R17-12 & R13-1: enforces mtime, dangling-symlink, partial-sparse rejection, FIFO --out refusal, unconditional --fidelity-probe-sha256, and ownershipVariationObserved warning', () => {
+    if (process.platform !== 'linux') return;
+    const root = mkdtempSync(join(tmpdir(), 'verify-r18-probe-'));
+    try {
+      const src = join(root, 'src');
+      const dst = join(root, 'dst');
+      const fixedTime = new Date('2026-11-28T12:00:00Z');
+      for (const dir of [src, dst]) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'hello.txt'), 'alpha-beta\n');
+        linkSync(join(dir, 'hello.txt'), join(dir, 'hello-link.txt'));
+        symlinkSync('hello.txt', join(dir, 'valid-sym'));
+        symlinkSync('missing-target', join(dir, 'dangling-sym'));
+        execFileSync('mkfifo', [join(dir, 'pipe.fifo')]);
+        const fd = openSync(join(dir, 'sparse.bin'), 'w');
+        try {
+          truncateSync(join(dir, 'sparse.bin'), 2 * 1024 * 1024);
+          writeSync(fd, Buffer.from('S'), 0, 1, 0);
+        } finally {
+          closeSync(fd);
+        }
+        execFileSync('touch', [
+          '-h',
+          '-d',
+          fixedTime.toISOString(),
+          join(dir, 'hello.txt'),
+          join(dir, 'valid-sym'),
+          join(dir, 'dangling-sym'),
+          join(dir, 'pipe.fifo'),
+          join(dir, 'sparse.bin'),
+        ]);
+        try {
+          execFileSync('python3', [
+            '-c',
+            'import os, sys; os.setxattr(sys.argv[1], "user.verify_r18", b"ok")',
+            join(dir, 'hello.txt'),
+          ]);
+        } catch {
+          return;
+        }
+      }
+
+      const baseline = measureFidelityTrees({
+        sourceDir: src,
+        targetDir: dst,
+        headRefOid: HEAD,
+      });
+      expect(baseline.axes['file-type'].passed).toBe(true);
+      expect(baseline.axes['file-type'].nonRegularTypesObserved).toContain(
+        'dangling-symlink',
+      );
+      expect(baseline.axes.metadata.passed).toBe(true);
+      expect(baseline.axes.metadata.mtimeChecked).toBe(true);
+      expect(baseline.axes.metadata.ownershipVariationObserved).toBe(false);
+      expect(baseline.axes['sparse-layout'].passed).toBe(true);
+
+      // R17-3: altering mtime must fail metadata axis.
+      execFileSync('touch', [
+        '-d',
+        '2025-01-01T00:00:00Z',
+        join(dst, 'hello.txt'),
+      ]);
+      const badMtime = measureFidelityTrees({
+        sourceDir: src,
+        targetDir: dst,
+        headRefOid: HEAD,
+      });
+      expect(badMtime.axes.metadata.passed).toBe(false);
+      expect(badMtime.axes.metadata.mismatchDetails.join('\n')).toMatch(
+        /^mtime:hello\.txt:/m,
+      );
+      execFileSync('touch', [
+        '-d',
+        fixedTime.toISOString(),
+        join(dst, 'hello.txt'),
+      ]);
+
+      // R17-12: partially materializing 99.8% of a 2 MiB sparse file must fail.
+      const sfd = openSync(join(dst, 'sparse.bin'), 'r+');
+      try {
+        const chunk = Buffer.alloc(2 * 1024 * 1024 - 4096, 0x41);
+        writeSync(sfd, chunk, 0, chunk.length, 0);
+      } finally {
+        closeSync(sfd);
+      }
+      execFileSync('touch', [
+        '-d',
+        fixedTime.toISOString(),
+        join(dst, 'sparse.bin'),
+      ]);
+      const partialSparse = measureFidelityTrees({
+        sourceDir: src,
+        targetDir: dst,
+        headRefOid: HEAD,
+      });
+      expect(partialSparse.axes['sparse-layout'].passed).toBe(false);
+      expect(
+        partialSparse.axes['sparse-layout'].mismatchDetails.join('\n'),
+      ).toMatch(/^materialized:sparse\.bin:/m);
+
+      // R17-9: removing dangling-symlink must fail file-type axis.
+      unlinkSync(join(src, 'dangling-sym'));
+      unlinkSync(join(dst, 'dangling-sym'));
+      const noDangling = measureFidelityTrees({
+        sourceDir: src,
+        targetDir: dst,
+        headRefOid: HEAD,
+      });
+      expect(noDangling.axes['file-type'].passed).toBe(false);
+      expect(noDangling.axes['file-type'].missingRequiredTypes).toContain(
+        'dangling-symlink',
+      );
+
+      // Refuse writing probe --out to a FIFO.
+      const outFifo = join(root, 'out.fifo');
+      execFileSync('mkfifo', [outFifo]);
+      const fifoOutRes = spawnSync(
+        process.execPath,
+        [
+          PROBE_CLI,
+          '--source',
+          src,
+          '--target',
+          dst,
+          '--head',
+          HEAD,
+          '--out',
+          outFifo,
+        ],
+        { encoding: 'utf8', timeout: 5000 },
+      );
+      expect(fifoOutRes.status).toBe(1);
+      expect(fifoOutRes.stderr).toMatch(/non-regular|FIFO/i);
+
+      // R17-11: CLI --fidelity-probe without --fidelity-probe-sha256 fails
+      // unconditionally even without --require-guard or --publish-lane.
+      const probePath = join(root, 'probe.json');
+      writeFileSync(probePath, `${JSON.stringify(baseline, null, 2)}\n`);
+      const artDir = join(root, 'artifacts');
+      mkdirSync(artDir, { recursive: true });
+      writeFileSync(join(artDir, 'verdict.txt'), 'merge-ready\n');
+      writeFileSync(
+        join(artDir, 'report.md'),
+        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n\nProbe ${baseline.manifestSha256.slice(0, 12)}.\n`,
+      );
+      writeFileSync(
+        join(artDir, 'assertions.json'),
+        JSON.stringify({
+          pass: 1,
+          fail: 0,
+          total: 1,
+          transform: 'extract-repack',
+          transformRecord: buildAssertionsTransformRecord(baseline),
+          fidelityAxesHead: HEAD,
+          fidelityAxes: buildAssertionsFidelityAxes(baseline),
+        }),
+      );
+      writeFileSync(
+        join(artDir, 'boundary.json'),
+        JSON.stringify({ mode: 'container', detail: 'docker' }),
+      );
+      const noShaCli = spawnSync(
+        process.execPath,
+        [SCRIPT, '--fidelity-probe', probePath, artDir],
+        { encoding: 'utf8' },
+      );
+      expect(noShaCli.status).toBe(1);
+      expect(`${noShaCli.stdout}\n${noShaCli.stderr}`).toMatch(
+        /--fidelity-probe requires --fidelity-probe-sha256/,
+      );
+
+      // R13-1: passing probe with ownershipVariationObserved=false emits explicit warning.
+      const resWarn = checkArtifacts({
+        files: {
+          verdict: 'merge-ready\n',
+          assertions: JSON.stringify({
+            pass: 1,
+            fail: 0,
+            total: 1,
+            transform: 'extract-repack',
+            transformRecord: buildAssertionsTransformRecord(baseline),
+            fidelityAxesHead: HEAD,
+            fidelityAxes: buildAssertionsFidelityAxes(baseline),
+          }),
+          report: `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** extract-repack.\n\nProbe ${baseline.manifestSha256.slice(0, 12)}.\n`,
+          boundary: JSON.stringify({ mode: 'container', detail: 'docker' }),
+          boundaryGate: JSON.stringify({
+            schema: 'verify-pr-boundary-v1',
+            mode: 'container',
+            uid: baseline.uid,
+            headRefOid: HEAD,
+          }),
+        },
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: COORDS_R18,
+        fidelityProbeText: JSON.stringify(baseline),
+        fidelityTriggerPaths: ['scripts/verify-pr-vm-image.mjs'],
+      });
+      expect(resWarn.warnings.join('\n')).toMatch(
+        /zero cross-owner uid\/gid variation/,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('D17-3: CLI --review-threads enforces host-trust refusals (symlink, hardlink, in-tree, digest mismatch)', () => {
+    if (process.platform === 'win32') return;
+    const root = mkdtempSync(join(tmpdir(), 'verify-d17-3-'));
+    try {
+      const repoDir = join(root, 'repo');
+      const artDir = join(repoDir, 'tmp', 'round1');
+      const hostDir = join(root, 'host');
+      mkdirSync(artDir, { recursive: true });
+      mkdirSync(hostDir, { recursive: true });
+      const snapText = `${JSON.stringify({ threads: [], changeRequests: [], reviewBodies: [], issueComments: [] })}\n`;
+      const snapSha = sha(snapText);
+      const ctxText = `${JSON.stringify({
+        repo: 'QwenLM/qwen-code',
+        pr: 18609,
+        baseRefOid: BASE,
+        headRefOid: HEAD,
+        reviewSha256: snapSha,
+        fidelityTriggerPaths: [],
+        trustClassification: {
+          prTrust: 'collaborator',
+          executionClass: 'trusted-shared-kernel',
+          escalationReasons: [],
+          headRefOid: HEAD,
+        },
+      })}\n`;
+      const ctxPath = join(hostDir, 'pr.json');
+      const ctxSha = sha(ctxText);
+      writeFileSync(ctxPath, ctxText);
+      writeFileSync(join(artDir, 'verdict.txt'), 'merge-ready\n');
+      writeFileSync(
+        join(artDir, 'report.md'),
+        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      );
+      writeFileSync(
+        join(artDir, 'assertions.json'),
+        JSON.stringify({ pass: 1, fail: 0, total: 1, transform: 'none' }),
+      );
+      writeFileSync(
+        join(artDir, 'boundary.json'),
+        JSON.stringify({ mode: 'container', detail: 'docker' }),
+      );
+
+      const baseArgs = [
+        SCRIPT,
+        '--context',
+        ctxPath,
+        '--context-sha256',
+        ctxSha,
+        '--context-root',
+        repoDir,
+      ];
+
+      // 1. Symlinked --review-threads refused.
+      const realSnap = join(hostDir, 'real-rt.json');
+      const symSnap = join(hostDir, 'sym-rt.json');
+      writeFileSync(realSnap, snapText);
+      symlinkSync(realSnap, symSnap);
+      const symRes = spawnSync(
+        process.execPath,
+        [
+          ...baseArgs,
+          '--review-threads',
+          symSnap,
+          '--review-threads-sha256',
+          snapSha,
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(symRes.status).toBe(1);
+      expect(symRes.stderr).toMatch(/symlink/i);
+
+      // 2. Hardlinked --review-threads refused.
+      const hlSnap = join(hostDir, 'hl-rt.json');
+      linkSync(realSnap, hlSnap);
+      const hlRes = spawnSync(
+        process.execPath,
+        [
+          ...baseArgs,
+          '--review-threads',
+          hlSnap,
+          '--review-threads-sha256',
+          snapSha,
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(hlRes.status).toBe(1);
+      expect(hlRes.stderr).toMatch(/hard\s*link/i);
+      unlinkSync(hlSnap);
+
+      // 3. In-tree --review-threads inside PR-writable repoDir refused.
+      const inTreeSnap = join(repoDir, 'rt.json');
+      writeFileSync(inTreeSnap, snapText);
+      const inTreeRes = spawnSync(
+        process.execPath,
+        [
+          ...baseArgs,
+          '--review-threads',
+          inTreeSnap,
+          '--review-threads-sha256',
+          snapSha,
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(inTreeRes.status).toBe(1);
+      expect(inTreeRes.stderr).toMatch(
+        /must not point inside the PR-writable worktree/,
+      );
+
+      // 4. Digest mismatch refused.
+      const badShaRes = spawnSync(
+        process.execPath,
+        [
+          ...baseArgs,
+          '--review-threads',
+          realSnap,
+          '--review-threads-sha256',
+          '0'.repeat(64),
+          artDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badShaRes.status).toBe(1);
+      expect(badShaRes.stderr).toMatch(
+        /does not match --review-threads-sha256/,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
