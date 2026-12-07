@@ -37,6 +37,7 @@ import {
 } from '../release-packages.mjs';
 import {
   isSessionScanPlatformSupported,
+  setupRipgrepBinaries,
   setupSessionScanBinary,
 } from '../../packages/core/scripts/postinstall.js';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
@@ -3496,6 +3497,87 @@ describe('package scripts', () => {
         ).toBe(false);
         expect(statSync(darwinRiscvBin).mode & 0o777).toBe(0o644);
       } finally {
+        rmSync(tmp, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall clears macOS quarantine via execFileSync without shell interpolation on hostile paths',
+    () => {
+      const postinstallSource = readFileSync(
+        path.join(root, 'packages/core/scripts/postinstall.js'),
+        'utf8',
+      );
+      expect(postinstallSource).not.toMatch(/\bexecSync\b/);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-xattr-'));
+      const originalPath = process.env.PATH;
+      try {
+        const marker = path.join(tmp, 'pwned-marker');
+        const argsLog = path.join(tmp, 'xattr-args.log');
+        const binDir = path.join(tmp, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        const fakeXattr = path.join(binDir, 'xattr');
+        writeFileSync(
+          fakeXattr,
+          `#!/bin/sh\nprintf '%s\\t%s\\t%s\\t%s\\n' "$#" "$1" "$2" "$3" >> ${JSON.stringify(argsLog)}\n`,
+        );
+        chmodSync(fakeXattr, 0o755);
+
+        // Directory name containing $(...), backticks, and embedded double quotes
+        // that would execute via /bin/sh if passed to execSync(`xattr ... "${path}"`).
+        const hostileVendorDir = path.join(
+          tmp,
+          `dir-$(touch ${marker})-\`touch ${marker}\`-"quote"`,
+        );
+        const sessionBin = path.join(
+          hostileVendorDir,
+          'arm64-darwin',
+          'qwen-session-scan',
+        );
+        const rgBin = path.join(hostileVendorDir, 'arm64-darwin', 'rg');
+        mkdirSync(path.dirname(sessionBin), { recursive: true });
+        writeFileSync(sessionBin, '#!/bin/sh\n');
+        writeFileSync(rgBin, '#!/bin/sh\n');
+        chmodSync(sessionBin, 0o644);
+        chmodSync(rgBin, 0o644);
+
+        process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ''}`;
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'arm64',
+            vendorDir: hostileVendorDir,
+          }),
+        ).toBe(true);
+        expect(
+          setupRipgrepBinaries({
+            platform: 'darwin',
+            arch: 'arm64',
+            vendorDir: hostileVendorDir,
+          }),
+        ).toBe(true);
+
+        expect(existsSync(marker)).toBe(false);
+        expect(statSync(sessionBin).mode & 0o777).toBe(0o755);
+        expect(statSync(rgBin).mode & 0o777).toBe(0o755);
+
+        const lines = readFileSync(argsLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((l) => l.split('\t'));
+        expect(lines).toEqual([
+          ['3', '-d', 'com.apple.quarantine', sessionBin],
+          ['3', '-d', 'com.apple.quarantine', rgBin],
+        ]);
+      } finally {
+        if (originalPath === undefined) {
+          delete process.env.PATH;
+        } else {
+          process.env.PATH = originalPath;
+        }
         rmSync(tmp, { force: true, recursive: true });
       }
     },

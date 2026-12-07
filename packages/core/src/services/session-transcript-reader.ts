@@ -83,6 +83,7 @@ import {
 import {
   getBackgroundNotificationReplayTaskId,
   isApiHistoryCompressionCandidate,
+  selectApiHistoryRecordUuids,
   SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import {
@@ -93,7 +94,6 @@ import {
 import {
   getLatestSessionPromptTurn,
   getSessionTurnRecordHint,
-  type SessionTurnRecordHint,
   SessionTurnStateAccumulator,
 } from './session-turn-state.js';
 import {
@@ -115,7 +115,6 @@ import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
 import {
   SessionExecutionEngineAccumulator,
   type SessionExecutionEngine,
-  type SessionExecutionEngineAccumulatorSnapshot,
   type SessionExecutionEngineState,
 } from './session-execution-engine.js';
 import {
@@ -152,6 +151,24 @@ import {
   resolveBranchPoints,
   type BranchPointRecord,
 } from './branch-points.js';
+import {
+  getPersistedTranscriptIndexCacheMinBytes,
+  isPersistedTranscriptIndexCacheDisabled,
+  lookupPersistedTranscriptIndex,
+  persistedTranscriptIndexCacheDir,
+  persistedTranscriptIndexCachePath,
+  resetPersistedTranscriptIndexCacheConfigForTest,
+  setPersistedTranscriptIndexBodyDecodeHookForTest,
+  setPersistedTranscriptIndexCacheMinBytesForTest,
+  writePersistedTranscriptIndex,
+  type PersistedIncrementalIndexState as IncrementalIndexState,
+  type PersistedPhysicalRecordHint as PhysicalRecordHint,
+  type PersistedRecordSegment as RecordSegment,
+  type PersistedTranscriptFileIdentity as SessionTranscriptFileIdentity,
+  type PersistedTranscriptIndex as TranscriptIndex,
+  type PersistedTranscriptNavigationTurnHint as TranscriptNavigationTurnHint,
+  type PersistedUuidIndexEntry as UuidIndexEntry,
+} from './session-transcript-index-cache.js';
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
 // record can produce several events, and a backward page may expand past
@@ -596,29 +613,10 @@ interface LastUserPromptSnapshot {
   firstRecordOwner?: Pick<ChatRecord, 'sessionId' | 'cwd'>;
 }
 
-interface SessionTranscriptFileIdentity {
-  dev: number;
-  ino: number;
-}
-
-interface RecordSegment {
-  offset: number;
-  length: number;
-  sequence: number;
-  fragmentIndex: number;
-}
-
 interface CachedPhysicalLine {
   offset: number;
   length: number;
   records: ChatRecord[];
-}
-
-interface PhysicalRecordHint {
-  uuid: string;
-  parentUuid: string | null;
-  type: TranscriptRecordInput['type'];
-  subtype?: TranscriptRecordInput['subtype'];
 }
 
 interface AggregatedRecordReadContext {
@@ -626,68 +624,6 @@ interface AggregatedRecordReadContext {
   scheduler: CooperativeReadScheduler;
   lineCache: { value?: CachedPhysicalLine };
   preloadedRecords?: Map<string, ChatRecord>;
-}
-
-interface UuidIndexEntry {
-  parentUuid: string | null;
-  lastUserPromptAt?: string;
-  sessionIdMatchesFile: boolean;
-  type: ChatRecord['type'];
-  subtype?: TranscriptRecordInput['subtype'];
-  inherited: boolean;
-  sideTaskSource: boolean;
-  apiHistoryCompressionCandidate: boolean;
-  backgroundNotificationReplayTaskId?: string;
-  resumeTokenCountsCandidate: boolean;
-  attributionSnapshotCandidate: boolean;
-  uiTelemetryCandidate: boolean;
-  goalRecoveryCandidate: boolean;
-  turnHint: SessionTurnRecordHint;
-  navigationKind?: SessionTranscriptNavigationTurnKind;
-  navigationOrdinal?: number;
-  navigationTextSuppressed: boolean;
-  assistantPreviewCandidate: boolean;
-  turnResultPromptId?: string;
-  daemonPromptId?: string;
-  segments: RecordSegment[];
-}
-
-interface TranscriptNavigationTurnHint {
-  turnId: string;
-  replayPosition: number;
-  kind: SessionTranscriptNavigationTurnKind;
-  promptId?: string;
-  finalAssistantRecordId?: string;
-}
-
-interface TranscriptIndex {
-  executionEngine: SessionExecutionEngineState;
-  filePath: string;
-  fileIdentity: SessionTranscriptFileIdentity;
-  snapshotSize: number;
-  leafUuid: string;
-  firstRecordUuid: string;
-  physicalRecords: PhysicalRecordHint[];
-  deletedTelemetry?: Partial<
-    Record<keyof TelemetryDeletionIds, ReadonlySet<string>>
-  >;
-  sourceReadComplete: boolean;
-  runtimeUuids: string[];
-  replayUuids: string[];
-  navigationTurns: TranscriptNavigationTurnHint[];
-  goalStatePositions: number[];
-  gaps: HistoryGap[];
-  restoreStartTime: string;
-  startTime: string;
-  lastUpdated: string;
-  byUuid: Map<string, UuidIndexEntry>;
-  branchPointsByAssistantUuid: ReadonlyMap<string, string>;
-  /**
-   * Present when the index was projected rather than scanned from the file.
-   * Such an index must not reach the index cache: its byte estimate does not
-   * account for these records.
-   */
-  projectedRecords?: ReadonlyMap<string, ChatRecord>;
 }
 
 interface CacheEntry {
@@ -806,15 +742,6 @@ function recordRestoreSelectionAttributes(
 }
 
 const indexCache = new Map<string, CacheEntry>();
-
-interface IncrementalIndexState extends FinalizedPrefixHashState {
-  branchPointRecords: Map<string, BranchPointRecord>;
-  executionEngine: SessionExecutionEngineAccumulatorSnapshot;
-  firstRecordTimestamp?: string;
-  rawStartTime?: string;
-  loopEstimatedBytes: number;
-  endsWithNewline: boolean;
-}
 
 // Retained alongside cached indexes only while accounted within the entry's
 // budget class; uncached indexes release their pending state automatically.
@@ -3053,6 +2980,99 @@ function newIndexEntry(
   };
 }
 
+function computeIndexHeapBudgets(): {
+  buildHeapUsedStart: number;
+  maxIndexEstimateBytes: number;
+  maxHeapGrowthBytes: number;
+  maxIndexBuildBytes: number;
+  transientHeapPressure: boolean;
+} {
+  const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
+  const buildHeapUsedStart = process.memoryUsage().heapUsed;
+  const heapSizeLimit = getHeapStatistics().heap_size_limit;
+  const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
+  const remainingHeapBudget =
+    availableHeapBudgetForTest ??
+    Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
+  // V8's heap_size_limit exceeds --max-old-space-size by a platform-dependent
+  // margin (~96 MiB on x86_64 Node 26; larger on aarch64/Node 24, where a
+  // 192 MiB old space can report roughly 2x that in heap_size_limit). Deducting
+  // 96 MiB keeps 256+ MiB heaps below Mark-Compact OOM while giving ~512+ MiB
+  // heaps 5/8 headroom above GC noise; smaller heaps on such platforms remain
+  // subject to V8's pre-existing OOM limitation, matching base.
+  const estimatedOldSpaceAvailableBytes = Math.max(
+    0,
+    availableHeapBytes - 96 * 1024 * 1024,
+  );
+  const maxHeapGrowthBytes =
+    availableHeapBudgetForTest ??
+    Math.max(
+      64 * 1024,
+      Math.min(
+        Math.floor((availableHeapBytes * 5) / 8),
+        Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
+      ),
+    );
+  const maxIndexBuildBytes = Math.min(
+    maxIndexEstimateBytes,
+    remainingHeapBudget,
+  );
+  // Only mark a heap-limited estimate rejection retryable when live heap
+  // occupancy is elevated (or a test injects a constrained headroom). An idle
+  // process with a small fixed --max-old-space-size will reject the same file
+  // on every retry.
+  const transientHeapPressure =
+    availableHeapBudgetForTest !== undefined
+      ? remainingHeapBudget < maxIndexEstimateBytes
+      : remainingHeapBudget < maxIndexEstimateBytes &&
+        buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
+  return {
+    buildHeapUsedStart,
+    maxIndexEstimateBytes,
+    maxHeapGrowthBytes,
+    maxIndexBuildBytes,
+    transientHeapPressure,
+  };
+}
+
+function assertIndexWithinHeapBudget(
+  sessionId: string,
+  snapshotSize: number,
+  index: TranscriptIndex,
+  budgets: ReturnType<typeof computeIndexHeapBudgets>,
+): void {
+  const finalEstimatedBytes = estimateIndexCacheBytes(index);
+  if (finalEstimatedBytes > budgets.maxIndexBuildBytes) {
+    const retryable =
+      budgets.transientHeapPressure &&
+      finalEstimatedBytes <= budgets.maxIndexEstimateBytes;
+    throw new SessionTranscriptTooLargeError(
+      sessionId,
+      snapshotSize,
+      budgets.maxIndexBuildBytes,
+      {
+        dimension: 'index',
+        measuredBytes: finalEstimatedBytes,
+        ...(retryable ? { retryable: true } : {}),
+      },
+    );
+  }
+  const finalHeapGrowth =
+    process.memoryUsage().heapUsed - budgets.buildHeapUsedStart;
+  if (finalHeapGrowth > budgets.maxHeapGrowthBytes) {
+    throw new SessionTranscriptTooLargeError(
+      sessionId,
+      snapshotSize,
+      budgets.maxHeapGrowthBytes,
+      {
+        dimension: 'index',
+        measuredBytes: finalHeapGrowth,
+        retryable: true,
+      },
+    );
+  }
+}
+
 async function buildIndex(params: {
   filePath: string;
   fileIdentity: SessionTranscriptFileIdentity;
@@ -3060,6 +3080,7 @@ async function buildIndex(params: {
   lastUpdated: string;
   signal?: AbortSignal;
   base?: { index: TranscriptIndex; state: IncrementalIndexState };
+  heldPermit?: { release: () => void };
 }): Promise<TranscriptIndex> {
   const { filePath, fileIdentity, snapshotSize, lastUpdated, signal } = params;
   signal?.throwIfAborted();
@@ -3082,7 +3103,9 @@ async function buildIndex(params: {
     | undefined;
   let scanStartOffset = 0;
 
-  const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
+  const releaseBuild = params.heldPermit
+    ? params.heldPermit.release
+    : await transcriptBuildSemaphore.acquire(signal);
   try {
     signal?.throwIfAborted();
     let verifiedBase: VerifiedIncrementalPrefix | undefined;
@@ -3164,45 +3187,14 @@ async function buildIndex(params: {
 
     let acc = createScanAccumulators();
 
-    const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
-    const buildHeapUsedStart = process.memoryUsage().heapUsed;
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
-    const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
-    const remainingHeapBudget =
-      availableHeapBudgetForTest ??
-      Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
-    // V8's heap_size_limit exceeds --max-old-space-size by a platform-dependent
-    // margin (~96 MiB on x86_64 Node 26; larger on aarch64/Node 24, where a
-    // 192 MiB old space can report roughly 2x that in heap_size_limit). Deducting
-    // 96 MiB keeps 256+ MiB heaps below Mark-Compact OOM while giving ~512+ MiB
-    // heaps 5/8 headroom above GC noise; smaller heaps on such platforms remain
-    // subject to V8's pre-existing OOM limitation, matching base.
-    const estimatedOldSpaceAvailableBytes = Math.max(
-      0,
-      availableHeapBytes - 96 * 1024 * 1024,
-    );
-    const maxHeapGrowthBytes =
-      availableHeapBudgetForTest ??
-      Math.max(
-        64 * 1024,
-        Math.min(
-          Math.floor((availableHeapBytes * 5) / 8),
-          Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
-        ),
-      );
-    const maxIndexBuildBytes = Math.min(
+    const budgets = computeIndexHeapBudgets();
+    const {
+      buildHeapUsedStart,
       maxIndexEstimateBytes,
-      remainingHeapBudget,
-    );
-    // Only mark a heap-limited estimate rejection retryable when live heap
-    // occupancy is elevated (or a test injects a constrained headroom). An idle
-    // process with a small fixed --max-old-space-size will reject the same file
-    // on every retry.
-    const transientHeapPressure =
-      availableHeapBudgetForTest !== undefined
-        ? remainingHeapBudget < maxIndexEstimateBytes
-        : remainingHeapBudget < maxIndexEstimateBytes &&
-          buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
+      maxHeapGrowthBytes,
+      maxIndexBuildBytes,
+      transientHeapPressure,
+    } = budgets;
 
     const processTrimmedLine = (
       text: string,
@@ -3639,34 +3631,7 @@ async function buildIndex(params: {
       byUuid,
       branchPointsByAssistantUuid,
     };
-    const finalEstimatedBytes = estimateIndexCacheBytes(builtIndex);
-    if (finalEstimatedBytes > maxIndexBuildBytes) {
-      const retryable =
-        transientHeapPressure && finalEstimatedBytes <= maxIndexEstimateBytes;
-      throw new SessionTranscriptTooLargeError(
-        sessionId,
-        snapshotSize,
-        maxIndexBuildBytes,
-        {
-          dimension: 'index',
-          measuredBytes: finalEstimatedBytes,
-          ...(retryable ? { retryable: true } : {}),
-        },
-      );
-    }
-    const finalHeapGrowth = process.memoryUsage().heapUsed - buildHeapUsedStart;
-    if (finalHeapGrowth > maxHeapGrowthBytes) {
-      throw new SessionTranscriptTooLargeError(
-        sessionId,
-        snapshotSize,
-        maxHeapGrowthBytes,
-        {
-          dimension: 'index',
-          measuredBytes: finalHeapGrowth,
-          retryable: true,
-        },
-      );
-    }
+    assertIndexWithinHeapBudget(sessionId, snapshotSize, builtIndex, budgets);
 
     const incrementalState: IncrementalIndexState = {
       branchPointRecords,
@@ -3700,8 +3665,10 @@ async function getCachedIndex(params: {
   fileIdentity: SessionTranscriptFileIdentity;
   snapshotSize: number;
   lastUpdated: string;
+  runtimeBaseDir?: string;
+  allowPersistedIndexCache?: boolean;
   signal?: AbortSignal;
-  onCacheState?: (state: 'hit' | 'pending' | 'miss') => void;
+  onCacheState?: (state: 'hit' | 'pending' | 'disk_hit' | 'miss') => void;
 }): Promise<TranscriptIndex> {
   params.signal?.throwIfAborted();
   const now = Date.now();
@@ -3727,7 +3694,6 @@ async function getCachedIndex(params: {
   }
 
   debugLogger.debug(`index cache miss ${key}`);
-  params.onCacheState?.('miss');
   const base = findExtendableBaseIndex(
     params.filePath,
     params.fileIdentity,
@@ -3745,11 +3711,100 @@ async function getCachedIndex(params: {
   };
   const task = createSharedAbortableTask(async (taskSignal) => {
     try {
-      const value = await buildIndex({
-        ...params,
-        signal: taskSignal,
-        base,
-      });
+      const diskEligible =
+        params.allowPersistedIndexCache === true &&
+        params.runtimeBaseDir !== undefined &&
+        params.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
+        !isPersistedTranscriptIndexCacheDisabled();
+      let value: TranscriptIndex;
+      let hydratedFromDisk = false;
+      let releasePermit: (() => void) | undefined;
+      const releaseOnce = () => {
+        const fn = releasePermit;
+        releasePermit = undefined;
+        fn?.();
+      };
+      try {
+        let diskLookup: Awaited<
+          ReturnType<typeof lookupPersistedTranscriptIndex>
+        > = { kind: 'miss' };
+        if (diskEligible) {
+          const sessionIdForError = path.basename(params.filePath, '.jsonl');
+          releasePermit = await transcriptBuildSemaphore.acquire(taskSignal);
+          const budgets = computeIndexHeapBudgets();
+          diskLookup = await lookupPersistedTranscriptIndex({
+            runtimeBaseDir: params.runtimeBaseDir!,
+            filePath: params.filePath,
+            fileIdentity: params.fileIdentity,
+            snapshotSize: params.snapshotSize,
+            lastUpdated: params.lastUpdated,
+            minPrefixSize: base?.index.snapshotSize,
+            heapBudget: {
+              maxIndexBuildBytes: budgets.maxIndexBuildBytes,
+              maxHeapGrowthBytes: budgets.maxHeapGrowthBytes,
+              transientHeapPressure: budgets.transientHeapPressure,
+            },
+            signal: taskSignal,
+          });
+          if (diskLookup.kind === 'budget_exceeded') {
+            throw new SessionTranscriptTooLargeError(
+              sessionIdForError,
+              params.snapshotSize,
+              diskLookup.limitBytes,
+              {
+                dimension: 'index',
+                measuredBytes: diskLookup.measuredBytes,
+                ...(diskLookup.retryable ? { retryable: true } : {}),
+              },
+            );
+          }
+          const hydratedIndex =
+            diskLookup.kind === 'exact'
+              ? diskLookup.hydrated.index
+              : diskLookup.kind === 'prefix'
+                ? diskLookup.base.index
+                : undefined;
+          if (hydratedIndex) {
+            assertIndexWithinHeapBudget(
+              sessionIdForError,
+              params.snapshotSize,
+              hydratedIndex,
+              budgets,
+            );
+          }
+        }
+        if (diskLookup.kind === 'exact') {
+          value = diskLookup.hydrated.index;
+          if (diskLookup.hydrated.incrementalState) {
+            pendingIncrementalIndexStates.set(
+              value,
+              diskLookup.hydrated.incrementalState,
+            );
+          }
+          hydratedFromDisk = true;
+          releaseOnce();
+          debugLogger.debug(`index disk cache hit ${key}`);
+        } else {
+          const effectiveBase =
+            diskLookup.kind === 'prefix' ? diskLookup.base : base;
+          if (diskLookup.kind === 'prefix') {
+            debugLogger.debug(
+              `index disk cache prefix base ${key} baseSize=${diskLookup.base.index.snapshotSize}`,
+            );
+          }
+          params.onCacheState?.('miss');
+          // Carry the same permit through prefix decode + buildIndex so queued
+          // incremental requests do not accumulate decoded prefixes in memory.
+          value = await buildIndex({
+            ...params,
+            signal: taskSignal,
+            base: effectiveBase,
+            ...(releasePermit ? { heldPermit: { release: releaseOnce } } : {}),
+          });
+        }
+      } finally {
+        releaseOnce();
+      }
       // A build can complete after the file was rewritten or replaced under it
       // (equal-size mtime move, identity change, truncation). Re-verify the
       // frozen snapshot before ANY early return or admission: cache-entry
@@ -3777,16 +3832,31 @@ async function getCachedIndex(params: {
             error instanceof Error ? error.message : String(error)
           }`,
         );
+        if (hydratedFromDisk) {
+          params.onCacheState?.('disk_hit');
+        }
         return value;
       }
       if (verifiedSize === undefined) {
         clearIfOwned();
         noteAdmission('snapshot_changed', value.byUuid.size);
         debugLogger.debug(`index cache skipped changed snapshot ${key}`);
+        if (hydratedFromDisk) {
+          params.onCacheState?.('miss');
+        }
         throw new SessionTranscriptSnapshotUnavailableError(
           path.basename(params.filePath, '.jsonl'),
         );
       }
+      if (hydratedFromDisk) {
+        params.onCacheState?.('disk_hit');
+      }
+      const incrementalForPersist =
+        !hydratedFromDisk &&
+        diskEligible &&
+        value.projectedRecords === undefined
+          ? pendingIncrementalIndexStates.get(value)
+          : undefined;
       // The signature check yielded; the pending entry may have been replaced
       // (TTL expiry or the 32-entry LRU). The verified value is still safe to
       // serve, but this completion no longer owns the cache slot. Everything
@@ -3794,80 +3864,102 @@ async function getCachedIndex(params: {
       // class budget math and the reclaim all see one consistent cache state,
       // and the reclaim uses the length the signature was verified against
       // instead of a second stat that could fail or observe a newer file.
+      let admittedOrHandledInMemory = false;
       if (indexCache.get(key)?.task !== owner.task) {
         noteAdmission('stale', value.byUuid.size);
         debugLogger.debug(`index cache skipped stale completion ${key}`);
-        return value;
+        admittedOrHandledInMemory = true;
       }
-      const { byteSize, oversized, classBudget, incrementalState } =
-        resolveAdmissionSizeAndIncrementalState(value);
-      pendingIncrementalIndexStates.delete(value);
-      if (byteSize > classBudget) {
-        clearIfOwned();
-        noteAdmission('budget_rejected_index', value.byUuid.size);
-        debugLogger.debug(
-          `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
-        );
-        return value;
-      }
-      const classBytes = getIndexCacheBytesByClass();
-      if (
-        (oversized ? classBytes.oversized : classBytes.shared) + byteSize >
-        classBudget
-      ) {
-        // Evict superseded prefixes only when the new snapshot fits after the
-        // reclaim; otherwise the eviction would force their still-readable
-        // frozen cursors to rebuild for an admission that is refused anyway.
-        // The verified current file length decides whether a longer cached
-        // prefix is unreachable (a same-millisecond truncation keeps the
-        // mtime).
-        const reclaimable = supersededSnapshotBytes(
-          params.filePath,
-          params.snapshotSize,
-          params.lastUpdated,
-          params.fileIdentity,
-          { size: verifiedSize, verified: true },
-          oversized,
-        );
-        if (
-          (oversized ? classBytes.oversized : classBytes.shared) -
-            reclaimable +
-            byteSize >
-          classBudget
-        ) {
-          indexCache.delete(key);
+      if (!admittedOrHandledInMemory) {
+        const { byteSize, oversized, classBudget, incrementalState } =
+          resolveAdmissionSizeAndIncrementalState(value);
+        pendingIncrementalIndexStates.delete(value);
+        if (byteSize > classBudget) {
+          clearIfOwned();
           noteAdmission('budget_rejected_index', value.byUuid.size);
           debugLogger.debug(
-            `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
+            `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
           );
-          return value;
+          admittedOrHandledInMemory = true;
         }
-        evictSupersededSnapshots(
-          params.filePath,
-          params.snapshotSize,
-          params.lastUpdated,
-          params.fileIdentity,
-          { size: verifiedSize, verified: true },
-          oversized,
-        );
+        if (!admittedOrHandledInMemory) {
+          const classBytes = getIndexCacheBytesByClass();
+          if (
+            (oversized ? classBytes.oversized : classBytes.shared) + byteSize >
+            classBudget
+          ) {
+            // Evict superseded prefixes only when the new snapshot fits after
+            // the reclaim; otherwise the eviction would force their
+            // still-readable frozen cursors to rebuild for an admission that is
+            // refused anyway. The verified current file length decides whether
+            // a longer cached prefix is unreachable (a same-millisecond
+            // truncation keeps the mtime).
+            const reclaimable = supersededSnapshotBytes(
+              params.filePath,
+              params.snapshotSize,
+              params.lastUpdated,
+              params.fileIdentity,
+              { size: verifiedSize, verified: true },
+              oversized,
+            );
+            if (
+              (oversized ? classBytes.oversized : classBytes.shared) -
+                reclaimable +
+                byteSize >
+              classBudget
+            ) {
+              indexCache.delete(key);
+              noteAdmission('budget_rejected_index', value.byUuid.size);
+              debugLogger.debug(
+                `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
+              );
+              admittedOrHandledInMemory = true;
+            } else {
+              evictSupersededSnapshots(
+                params.filePath,
+                params.snapshotSize,
+                params.lastUpdated,
+                params.fileIdentity,
+                { size: verifiedSize, verified: true },
+                oversized,
+              );
+            }
+          }
+        }
+        if (!admittedOrHandledInMemory) {
+          // Map.set updates an existing key in place; the placeholder has held
+          // its insertion position through the build while the count-cap prune
+          // skipped it. Delete first so the completion lands at the MRU tail
+          // instead of being the prune's first eviction candidate.
+          indexCache.delete(key);
+          const cacheEntry: CacheEntry = {
+            value,
+            byteSize,
+            expiresAt: Date.now() + INDEX_CACHE_TTL_MS,
+          };
+          indexCache.set(key, cacheEntry);
+          if (incrementalState) {
+            incrementalIndexStates.set(value, incrementalState);
+          }
+          const reason = incrementalState
+            ? 'admitted'
+            : 'budget_dropped_incremental';
+          noteAdmission(reason, value.byUuid.size);
+          pruneCache();
+        }
       }
-      // Map.set updates an existing key in place; the placeholder has held
-      // its insertion position through the build while the count-cap prune
-      // skipped it. Delete first so the completion lands at the MRU tail
-      // instead of being the prune's first eviction candidate.
-      indexCache.delete(key);
-      const cacheEntry: CacheEntry = {
-        value,
-        byteSize,
-        expiresAt: Date.now() + INDEX_CACHE_TTL_MS,
-      };
-      indexCache.set(key, cacheEntry);
-      if (incrementalState) incrementalIndexStates.set(value, incrementalState);
-      const reason = incrementalState
-        ? 'admitted'
-        : 'budget_dropped_incremental';
-      noteAdmission(reason, value.byUuid.size);
-      pruneCache();
+      if (
+        !hydratedFromDisk &&
+        diskEligible &&
+        value.projectedRecords === undefined
+      ) {
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir: params.runtimeBaseDir!,
+          index: value,
+          incrementalState: incrementalForPersist,
+          estimatedIndexBytes: estimateIndexCacheBytes(value),
+        });
+      }
       return value;
     } catch (error) {
       clearIfOwned();
@@ -4572,15 +4664,22 @@ function resolveSidecarLeaf(
     : { leafUuid: baseLeafUuid };
 }
 
+export interface SessionTranscriptReaderOptions {
+  allowPersistedIndexCache?: boolean;
+}
+
 export class SessionTranscriptReader {
   private readonly storage: Storage;
+  private readonly allowPersistedIndexCache: boolean;
 
   constructor(
     private readonly workspaceCwd: string,
     private readonly cursorCodec?: SessionTranscriptCursorCodec,
     runtimeBaseDir?: string,
+    options?: SessionTranscriptReaderOptions,
   ) {
     this.storage = new Storage(workspaceCwd, runtimeBaseDir);
+    this.allowPersistedIndexCache = options?.allowPersistedIndexCache !== false;
   }
 
   getSessionFilePath(
@@ -4882,35 +4981,13 @@ export class SessionTranscriptReader {
       lastUpdated,
       signal,
     } = params;
-    const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
-    const buildHeapUsedStart = process.memoryUsage().heapUsed;
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
-    const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
-    const remainingHeapBudget =
-      availableHeapBudgetForTest ??
-      Math.max(64 * 1024, Math.floor(availableHeapBytes / 2));
-    const estimatedOldSpaceAvailableBytes = Math.max(
-      0,
-      availableHeapBytes - 96 * 1024 * 1024,
-    );
-    const maxHeapGrowthBytes =
-      availableHeapBudgetForTest ??
-      Math.max(
-        64 * 1024,
-        Math.min(
-          Math.floor((availableHeapBytes * 5) / 8),
-          Math.floor((estimatedOldSpaceAvailableBytes * 3) / 4),
-        ),
-      );
-    const maxIndexBuildBytes = Math.min(
+    const {
+      buildHeapUsedStart,
       maxIndexEstimateBytes,
-      remainingHeapBudget,
-    );
-    const transientHeapPressure =
-      availableHeapBudgetForTest !== undefined
-        ? remainingHeapBudget < maxIndexEstimateBytes
-        : remainingHeapBudget < maxIndexEstimateBytes &&
-          buildHeapUsedStart >= Math.floor(heapSizeLimit / 4);
+      maxHeapGrowthBytes,
+      maxIndexBuildBytes,
+      transientHeapPressure,
+    } = computeIndexHeapBudgets();
 
     let estimatedBytes =
       INDEX_ENTRY_BASE_BYTES +
@@ -5646,6 +5723,8 @@ export class SessionTranscriptReader {
         fileIdentity,
         snapshotSize,
         lastUpdated,
+        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+        allowPersistedIndexCache: this.allowPersistedIndexCache,
         signal,
       });
     } catch (error) {
@@ -5965,6 +6044,8 @@ export class SessionTranscriptReader {
         fileIdentity,
         snapshotSize: stats.size,
         lastUpdated,
+        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+        allowPersistedIndexCache: this.allowPersistedIndexCache,
         onCacheState: (state) =>
           addDaemonRequestAttribute(
             'qwen-code.daemon.session_restore.index_cache_state',
@@ -6009,40 +6090,8 @@ export class SessionTranscriptReader {
       recordRestoreStage('resume_state_select', selectionStartedAt);
     }
     const replaySet = new Set(replaySelection?.uuids ?? []);
-    const modelSet = new Set<string>();
-    let compressionPosition = -1;
-    for (let position = 0; position < index.runtimeUuids.length; position++) {
-      const entry = index.byUuid.get(index.runtimeUuids[position]!);
-      if (entry?.apiHistoryCompressionCandidate) {
-        compressionPosition = position;
-      }
-    }
-    const pendingBeforeCompression = new Map<string, string>();
-    for (let position = 0; position < index.runtimeUuids.length; position++) {
-      const uuid = index.runtimeUuids[position]!;
-      const entry = index.byUuid.get(uuid);
-      const taskId = entry?.backgroundNotificationReplayTaskId;
-      if (position < compressionPosition && taskId) {
-        if (entry?.subtype === 'background_notification_delivery') {
-          pendingBeforeCompression.delete(taskId);
-        } else {
-          pendingBeforeCompression.set(taskId, uuid);
-        }
-      }
-      if (
-        position === compressionPosition ||
-        ((entry?.type !== 'system' ||
-          entry?.subtype === 'memory_catalog_snapshot' ||
-          entry?.subtype === 'permission_context_snapshot' ||
-          entry?.subtype === 'goal_turn_end' ||
-          entry?.subtype === 'background_notification_delivery' ||
-          entry?.subtype === 'slash_command') &&
-          (compressionPosition < 0 || position > compressionPosition))
-      ) {
-        modelSet.add(uuid);
-      }
-    }
-    for (const uuid of pendingBeforeCompression.values()) modelSet.add(uuid);
+    const { modelSet, compressionPosition } =
+      selectApiHistoryRecordUuids(index);
     addDaemonRequestAttribute(
       'qwen-code.daemon.session_restore.compression_selected',
       compressionPosition >= 0,
@@ -6738,6 +6787,8 @@ export class SessionTranscriptReader {
         fileIdentity,
         snapshotSize: stats.size,
         lastUpdated,
+        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+        allowPersistedIndexCache: this.allowPersistedIndexCache,
         onCacheState: (state) =>
           addDaemonRequestAttribute(
             'qwen-code.daemon.session_restore.index_cache_state',
@@ -7010,6 +7061,8 @@ export class SessionTranscriptReader {
         cursor?.lastUpdated ??
         snapshot?.lastUpdated ??
         new Date(stats.mtimeMs).toISOString(),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      allowPersistedIndexCache: this.allowPersistedIndexCache,
       signal: options.signal,
     });
     options.signal?.throwIfAborted();
@@ -7179,8 +7232,16 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   promptTimeScanModeHookForTest = undefined;
   readStreamBytesHookForTest = undefined;
   maxPromptTailRecordsForTest = undefined;
+  resetPersistedTranscriptIndexCacheConfigForTest();
   noteAdmission();
 }
+
+export {
+  persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
+  persistedTranscriptIndexCachePath as getSessionTranscriptPersistedIndexCachePathForTest,
+  setPersistedTranscriptIndexBodyDecodeHookForTest as setSessionTranscriptPersistedIndexBodyDecodeHookForTest,
+  setPersistedTranscriptIndexCacheMinBytesForTest as setSessionTranscriptPersistedIndexCacheMinBytesForTest,
+};
 
 export function setSessionTranscriptMaxConcurrentBuildsForTest(
   maxConcurrent: number | undefined,

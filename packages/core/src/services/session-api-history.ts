@@ -16,6 +16,7 @@ import type {
   TurnResultRecordPayload,
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
+import type { PersistedTranscriptIndex } from './session-transcript-index-cache.js';
 import { restoreUserPromptSubmitContextReceipt } from '../hooks/user-prompt-submit-context.js';
 import { isInternalCodeModeToolResult } from '../utils/transcript-records.js';
 import {
@@ -378,6 +379,49 @@ export function getBackgroundNotificationReplayTaskId(
             ?.taskId
         : undefined;
   return typeof taskId === 'string' && taskId ? taskId : undefined;
+}
+
+export function selectApiHistoryRecordUuids({
+  runtimeUuids,
+  byUuid,
+}: Pick<PersistedTranscriptIndex, 'runtimeUuids' | 'byUuid'>): {
+  modelSet: Set<string>;
+  compressionPosition: number;
+} {
+  const modelSet = new Set<string>();
+  let compressionPosition = -1;
+  for (let position = 0; position < runtimeUuids.length; position++) {
+    if (byUuid.get(runtimeUuids[position]!)?.apiHistoryCompressionCandidate) {
+      compressionPosition = position;
+    }
+  }
+  const pendingBeforeCompression = new Map<string, string>();
+  for (let position = 0; position < runtimeUuids.length; position++) {
+    const uuid = runtimeUuids[position]!;
+    const entry = byUuid.get(uuid);
+    const taskId = entry?.backgroundNotificationReplayTaskId;
+    if (position < compressionPosition && taskId) {
+      if (entry?.subtype === 'background_notification_delivery') {
+        pendingBeforeCompression.delete(taskId);
+      } else {
+        pendingBeforeCompression.set(taskId, uuid);
+      }
+    }
+    if (
+      position === compressionPosition ||
+      ((entry?.type !== 'system' ||
+        entry?.subtype === 'memory_catalog_snapshot' ||
+        entry?.subtype === 'permission_context_snapshot' ||
+        entry?.subtype === 'goal_turn_end' ||
+        entry?.subtype === 'background_notification_delivery' ||
+        entry?.subtype === 'slash_command') &&
+        (compressionPosition < 0 || position > compressionPosition))
+    ) {
+      modelSet.add(uuid);
+    }
+  }
+  for (const uuid of pendingBeforeCompression.values()) modelSet.add(uuid);
+  return { modelSet, compressionPosition };
 }
 
 export class SessionApiHistoryAccumulator {

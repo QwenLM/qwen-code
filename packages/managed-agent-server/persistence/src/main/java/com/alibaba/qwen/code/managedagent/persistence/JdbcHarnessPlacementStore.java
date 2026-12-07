@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -78,6 +79,32 @@ public class JdbcHarnessPlacementStore
     public Placement get(String tenant, String session) {
         var rows = placements(" WHERE tenant_id = ? AND session_id = ?", tenant, session);
         return rows.isEmpty() || rows.getFirst().instanceId() == null ? null : rows.getFirst();
+    }
+
+    @Override
+    public Map<SessionKey, String> findPlacedWorkspaces(Collection<SessionKey> sessions) {
+        if (sessions == null || sessions.isEmpty()) {
+            return Map.of();
+        }
+        List<SessionKey> all = List.copyOf(new LinkedHashSet<>(sessions));
+        Map<SessionKey, String> workspaces = new HashMap<>();
+        for (int from = 0; from < all.size(); from += BATCH) {
+            List<SessionKey> batch = all.subList(from, Math.min(all.size(), from + BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() * 2);
+            batch.forEach(session -> {
+                arguments.add(session.tenantId());
+                arguments.add(session.sessionId());
+            });
+            // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
+            jdbc.query("SELECT tenant_id, session_id, workspace_id FROM ma_session"
+                            + " WHERE harness_instance_id IS NOT NULL AND workspace_id IS NOT NULL AND ("
+                            + String.join(" OR ", Collections.nCopies(batch.size(),
+                                    "(tenant_id = ? AND session_id = ?)")) + ")",
+                    (RowCallbackHandler) row -> workspaces.put(
+                            new SessionKey(row.getString(1), row.getString(2)), row.getString(3)),
+                    arguments.toArray());
+        }
+        return workspaces;
     }
 
     public Holder holder(String tenant, String session) {
