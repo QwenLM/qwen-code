@@ -87,6 +87,19 @@ class ManagedAcpStoreMySqlIT {
                 .tryRecordAnsweredAction(hash, "s1", promptKey, "act-1"));
         assertThat(approvals).filteredOn(Boolean.TRUE::equals).hasSize(1);
         assertThat(approvals).filteredOn(Boolean.FALSE::equals).hasSize(THREADS - 1);
+
+        // Concurrent SESSION-scoped event-id assignment for distinct requests admits at most one row per event id.
+        ManagedAcpStore.SessionAttachment sessionStream = streamOpens.stream()
+                .filter(ManagedAcpStore.SessionAttachment.class::isInstance)
+                .map(ManagedAcpStore.SessionAttachment.class::cast)
+                .findFirst().orElseThrow();
+        var req1 = seed.reserveSessionPending(hash, "201", "session/cancel", "s1");
+        assertThat(seed.completeControlRequest(req1.id(), "s1", "{}")).isTrue();
+        var req2 = seed.reserveSessionPending(hash, "202", "session/cancel", "s1");
+        assertThat(seed.completeControlRequest(req2.id(), "s1", "{}")).isTrue();
+        assertThat(seed.assignSessionRequestEventId(hash, "s1", sessionStream.generation(), req1.id(), 67L)).isTrue();
+        assertThat(seed.assignSessionRequestEventId(hash, "s1", sessionStream.generation(), req2.id(), 67L)).isFalse();
+        assertThat(seed.assignSessionRequestEventId(hash, "s1", sessionStream.generation(), req2.id(), 68L)).isTrue();
     }
 
     @Test
