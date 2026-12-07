@@ -74,7 +74,7 @@
 2641 stale.yml
 11328 sync-desktop-to-oss.yml
 10018 sync-live-host-to-oss.yml
-11206 sync-release-to-oss.yml
+15809 sync-release-to-oss.yml
 32064 tui-parity.yml
 11477 update-ecs-runner-qwen.yml
 10275 verify-landlock-helper.yml
