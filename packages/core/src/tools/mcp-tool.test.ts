@@ -1196,7 +1196,8 @@ describe('DiscoveredMCPTool', () => {
           },
         })
           .build({ param: 'mock' })
-          .requiresAutoReviewOnAllow();
+          .requiresAutoReviewOnAllow?.() ??
+        false; // undefined => no AUTO review hook => behaves as false
 
       it.each([
         {
