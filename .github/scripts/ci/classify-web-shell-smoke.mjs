@@ -16,6 +16,9 @@ const WEB_SHELL_SMOKE_PREFIXES = [
   'packages/cli/src/serve/',
   'packages/cli/src/ui/utils/export/',
   'integration-tests/fixtures/chat-transcript-contract/',
+  'integration-tests/fixtures/mock-acp-child/',
+  'integrations/generated-ui/',
+  'integrations/test-failure-explorer/',
 ];
 
 const WEB_SHELL_SMOKE_EXACT_FILES = new Set([
@@ -29,6 +32,19 @@ const WEB_SHELL_SMOKE_EXACT_FILES = new Set([
   '.github/workflows/ci.yml',
   '.github/scripts/ci/classify-pr-profile.sh',
   '.github/scripts/ci/classify-web-shell-smoke.mjs',
+  // Spec-linked runtime dependencies outside the web-shell package: the core
+  // modules imported by client components/hooks, the daemon harness and fake
+  // server imported by `@smoke` specs, and the scripts the lane itself runs.
+  'packages/core/src/utils/input-history.ts',
+  'packages/core/src/utils/subscription-quota.ts',
+  'packages/core/src/utils/insight-segments.ts',
+  'packages/core/src/managed-runtime/managed-permission-rules.ts',
+  'packages/core/src/telemetry/hook-lifecycle-contract.ts',
+  'integration-tests/cli/_daemon-harness.ts',
+  'integration-tests/helpers/daemon-process.ts',
+  'integration-tests/fake-openai-server.ts',
+  '.github/scripts/ci/run-in-isolated-netns.sh',
+  '.github/scripts/ecs-runner/check-font-baseline.sh',
 ]);
 
 function matchesWebShellSmoke(file) {
@@ -61,12 +77,17 @@ export function classifyChangedFiles(files) {
 function parseChangedFiles(text) {
   return text
     .split(/\r?\n/)
+    .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
       try {
         return JSON.parse(line);
       } catch {
-        return line;
+        // The producer emits one JSON object per line; a non-JSON line is
+        // malformed input. Return a filename-less entry so the classifier
+        // fails open instead of treating the raw text as a path that would
+        // silently classify as a skip.
+        return {};
       }
     });
 }

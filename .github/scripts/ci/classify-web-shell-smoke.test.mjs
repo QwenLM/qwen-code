@@ -24,6 +24,19 @@ describe('classify-web-shell-smoke', () => {
       'integration-tests/document-export-budget.ts',
       'integration-tests/published-renderer-assets.ts',
       'integration-tests/fixtures/chat-transcript-contract/v1/sample.json',
+      'integration-tests/fixtures/mock-acp-child/agent.mjs',
+      'integrations/generated-ui/src/contracts.ts',
+      'integrations/test-failure-explorer/src/app/fixtures/LayoutHarness.tsx',
+      'packages/core/src/utils/input-history.ts',
+      'packages/core/src/utils/subscription-quota.ts',
+      'packages/core/src/utils/insight-segments.ts',
+      'packages/core/src/managed-runtime/managed-permission-rules.ts',
+      'packages/core/src/telemetry/hook-lifecycle-contract.ts',
+      'integration-tests/cli/_daemon-harness.ts',
+      'integration-tests/helpers/daemon-process.ts',
+      'integration-tests/fake-openai-server.ts',
+      '.github/scripts/ci/run-in-isolated-netns.sh',
+      '.github/scripts/ecs-runner/check-font-baseline.sh',
       'package.json',
       'pnpm-lock.yaml',
       'pnpm-workspace.yaml',
@@ -114,6 +127,25 @@ describe('classify-web-shell-smoke', () => {
       );
       assert.equal(
         execFileSync(process.execPath, [SCRIPT], { encoding: 'utf8' }).trim(),
+        'true',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails open when a changed-files line is not valid JSON', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'classify-web-shell-smoke-'));
+    try {
+      const listPath = join(dir, 'files.jsonl');
+      writeFileSync(
+        listPath,
+        '{"filename":"packages/core/src/x.ts","status":"mod\n',
+      );
+      assert.equal(
+        execFileSync(process.execPath, [SCRIPT, listPath], {
+          encoding: 'utf8',
+        }).trim(),
         'true',
       );
     } finally {
