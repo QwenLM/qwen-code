@@ -1699,10 +1699,129 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       expect(fifoRes).toBeNull();
       expect(Date.now() - t0).toBeLessThan(5000);
     }
+  });
 
-    // 8. Negative near-2^53 intermediate partial-sum parity across >1 MiB parallel chunks
-    // (9007199254740991 + 0*N + 2 + (-2) === 9007199254740990 in left-to-right f64)
+  it('re-sums >1 MiB parallel ledgers sequentially when all-non-negative safe integers leave 2^53', async () => {
+    // Every row is an exact non-negative safe integer (<= 2^53 - 1), so
+    // needs_sequential_resum stays false and ONLY bucket_left_safe_int triggers
+    // sequential re-summing:
+    //   left-to-right (JS / 1T): (2^52 + 2^52) + 0*N + 1 + 1 + 1 === 9007199254740992
+    //   parallel chunk merge without guard: 2^53 + (1 + 1 + 1) === 9007199254740996
+    const nonNegFile = getTokenUsageFilePath('2026-04');
+    fs.mkdirSync(path.dirname(nonNegFile), { recursive: true });
+    const two52 = 4_503_599_627_370_496;
+    const rows: string[] = [
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'nn-0',
+          localDate: '2026-04-15',
+          localMonth: '2026-04',
+          executionId: 'enn-0',
+          inputTokens: two52,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: two52,
+          apiDurationMs: 1,
+        }),
+      ),
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'nn-1',
+          localDate: '2026-04-15',
+          localMonth: '2026-04',
+          executionId: 'enn-1',
+          inputTokens: two52,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: two52,
+          apiDurationMs: 1,
+        }),
+      ),
+    ];
+    for (let i = 1; i <= 4500; i++) {
+      rows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `nn-pad-${i}`,
+            localDate: '2026-04-15',
+            localMonth: '2026-04',
+            executionId: `enn-p-${i}`,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 0,
+            apiDurationMs: 0,
+          }),
+        ),
+      );
+    }
+    for (let j = 1; j <= 3; j++) {
+      rows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `nn-one-${j}`,
+            localDate: '2026-04-15',
+            localMonth: '2026-04',
+            executionId: `enn-one-${j}`,
+            inputTokens: 1,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 1,
+            apiDurationMs: 0,
+          }),
+        ),
+      );
+    }
+    fs.writeFileSync(nonNegFile, `${rows.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(nonNegFile).size).toBeGreaterThan(1024 * 1024);
+    const binPath = resolveSessionScanner()!;
+    const out1 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        nonNegFile,
+        '--since',
+        '2026-04-01',
+        '--threads',
+        '1',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    const out4 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        nonNegFile,
+        '--since',
+        '2026-04-01',
+        '--threads',
+        '4',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    expect(JSON.parse(out4).days).toEqual(JSON.parse(out1).days);
+    expect(out4 === out1).toBe(true);
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsTable = await loadTokenUsageDailyByModel('2026-04-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsTable = await loadTokenUsageDailyByModel('2026-04-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(
+      rsTable.get('2026-04-15')?.get('qwen3-coder-plus')?.inputTokens,
+    ).toBe(9_007_199_254_740_992);
+    expect(serializeLedgerTable(rsTable)).toEqual(
+      serializeLedgerTable(jsTable),
+    );
+  });
+
+  it('re-sums >1 MiB parallel ledgers sequentially for negative near-2^53 intermediate partial sums', async () => {
+    // 9007199254740991 + 0*N + 2 + (-2) === 9007199254740990 in left-to-right f64
     const negSafeFile = getTokenUsageFilePath('2026-03');
+    fs.mkdirSync(path.dirname(negSafeFile), { recursive: true });
     const negSafeRows: string[] = [
       JSON.stringify(
         makeTokenLedgerRow({
@@ -1794,7 +1913,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       ],
       { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
     );
-    expect(out4).toBe(out1);
+    expect(JSON.parse(out4).days).toEqual(JSON.parse(out1).days);
+    expect(out4 === out1).toBe(true);
     delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
     const rsNeg = await loadTokenUsageDailyByModel('2026-03-01');
     process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
@@ -1804,10 +1924,12 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       9_007_199_254_740_990,
     );
     expect(serializeLedgerTable(rsNeg)).toEqual(serializeLedgerTable(jsNeg));
+  });
 
-    // 9. Non-finite f64 accumulation overflow (1e308 + 1e308 -> Infinity) emits valid
-    // fallback JSON rather than malformed `inf`, without tainting sibling transcripts.
+  it('emits valid fallback JSON for non-finite 1e308 accumulation overflow without tainting sibling transcripts', async () => {
+    const binPath = resolveSessionScanner()!;
     const infLedger = getTokenUsageFilePath('2026-02');
+    fs.mkdirSync(path.dirname(infLedger), { recursive: true });
     fs.writeFileSync(
       infLedger,
       `${[
@@ -1848,7 +1970,9 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       ),
     ).toBeNull();
 
+    const project = path.join(tmpHome, 'repo-overflow');
     const sInf = '99999999-9999-4999-8999-999999999904';
+    const sOk = '99999999-9999-4999-8999-999999999905';
     const infTranscript = writeSessionTranscript(project, sInf, [
       makeTranscriptHeader(sInf, project, '2026-12-01T12:00:00.000Z'),
       makeApiResponseLine({
@@ -1872,12 +1996,25 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
         total: 1e308,
       }),
     ]);
+    const okTranscript = writeSessionTranscript(project, sOk, [
+      makeTranscriptHeader(sOk, project, '2026-12-01T12:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sOk,
+        cwd: project,
+        timestamp: '2026-12-01T12:01:00.000Z',
+        model: 'm1',
+        durationMs: 10,
+        input: 10,
+        output: 5,
+        total: 15,
+      }),
+    ]);
     const infBatch = await summarizeUsageTranscriptsWithRust([
       { filePath: infTranscript, size: fs.statSync(infTranscript).size },
-      { filePath: orderPath, size: fs.statSync(orderPath).size },
+      { filePath: okTranscript, size: fs.statSync(okTranscript).size },
     ]);
     expect(infBatch?.get(infTranscript)?.status).toBe('fallback');
-    expect(infBatch?.get(orderPath)?.status).toBe('ok');
+    expect(infBatch?.get(okTranscript)?.status).toBe('ok');
   });
 });
 
