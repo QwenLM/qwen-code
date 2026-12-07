@@ -36,9 +36,9 @@ Three compounding bottlenecks explain this latency:
 
 ## Proposed Architecture
 
-### 1. JS Fast-Path Fix (`readCatalogTranscript`)
+### 1. JS Fast-Path Fix (`readCatalogTranscript` / `readCatalogHeadWindow`)
 
-In `packages/core/src/services/sessionService.ts`, when `!headComplete && records.length < MAX_PROMPT_SCAN_LINES`, keep the single-open fast path if all catalog-relevant head metadata is already resolved:
+In `packages/core/src/services/sessionService.ts` (`readCatalogTranscript` / `hasSufficientCatalogHead`) and `packages/core/src/services/session-scanner.ts` (`readCatalogHeadWindow`), when `!headComplete && records.length < MAX_PROMPT_SCAN_LINES`, keep the single-open fast path if all catalog-relevant head metadata is already resolved:
 
 - `records.length > 0`, AND
 - `this.extractFirstPromptFromRecords(records) !== ''` (first non-empty user prompt found), AND
@@ -46,7 +46,7 @@ In `packages/core/src/services/sessionService.ts`, when `!headComplete && record
 
 Rationale: `records[0]` provides `sessionId`/`cwd`/`timestamp`/`gitBranch`; built-in sub-session creation writes `parent_session` at session creation before the first user prompt (note: when both the first user prompt and a non-empty `session_source` already appear inside the initial `64 KiB` window, the fast path stops at `64 KiB`, so non-standard transcripts that write `parent_session` only _after_ a `> 64 KiB` snapshot following an in-window `session_source` remain outside the `64 KiB` early-complete assumption; when `session_source` or `prompt` is _not_ yet resolved inside the first `64 KiB`, bounded continuation scans all lines through `MAX_PROMPT_SCAN_LINES` or EOF up to `MAX_CATALOG_HEAD_BYTES` and therefore preserves any post-snapshot `parent_session` and `session_source`); `extractCreationMetadataFromRecords` keeps the first `parent_session` and first `session_source`; `extractFirstPromptFromRecords` keeps the first non-empty user prompt; `custom_title` is already scanned from the tail (then the initial `64 KiB` head window); and `goalObjective` is omitted when `forCatalog: true`.
 
-When `records.length > 0` inside the initial `64 KiB` window, `< MAX_PROMPT_SCAN_LINES` complete lines were read, and early-complete metadata (`prompt` + non-empty `sourceType`) is not yet resolved (for example, ordinary sessions without `session_source` whose early `attribution_snapshot` or `memory_catalog_snapshot` pushes the first `10` records past `64 KiB`), `readCatalogHeadWindow` continues scanning forward on the already-open handle up to `MAX_CATALOG_HEAD_BYTES` (`1 MiB`) until `MAX_PROMPT_SCAN_LINES` (`10`) lines or EOF is reached (reusing the `128 KiB` combined buffer without extra disk reads when `size <= 128 KiB`, or reading incremental `64 KiB` chunks split on raw line-break bytes for larger files). Files where line 0 exceeds `64 KiB`, where `MAX_CATALOG_HEAD_BYTES` (`1 MiB`) is reached before `MAX_PROMPT_SCAN_LINES` or EOF, or where any scanned line is malformed/glued/managed still fall back cleanly to `readCatalogTranscriptFallback`.
+When `records.length > 0` inside the initial `64 KiB` window, `< MAX_PROMPT_SCAN_LINES` complete lines were read, and early-complete metadata (`prompt` + non-empty `sourceType`) is not yet resolved (for example, ordinary sessions without `session_source` whose early `attribution_snapshot` or `memory_catalog_snapshot` pushes the first `10` records past `64 KiB`), `readCatalogHeadWindow` in `packages/core/src/services/session-scanner.ts` continues scanning forward on the already-open handle up to `MAX_CATALOG_HEAD_BYTES` (`1 MiB`) until `MAX_PROMPT_SCAN_LINES` (`10`) lines or EOF is reached (reusing the `128 KiB` combined buffer without extra disk reads when `size <= 128 KiB`, or reading incremental `64 KiB` chunks split on raw line-break bytes for larger files). Files where line 0 exceeds `64 KiB`, where `MAX_CATALOG_HEAD_BYTES` (`1 MiB`) is reached before `MAX_PROMPT_SCAN_LINES` or EOF, or where any scanned line is malformed/glued/managed still fall back cleanly to `readCatalogTranscriptFallback`.
 
 ### 2. Pure-Stdlib Rust Helper (`packages/core/vendor/session-scan/`)
 
