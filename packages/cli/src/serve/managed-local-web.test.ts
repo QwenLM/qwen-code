@@ -302,6 +302,30 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('forwards the read-only Session Hook catalog with the front-door identity', async () => {
+    const target =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/hook-catalog';
+    handler = (_request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({ object: 'agent.hook_catalog', catalogs: [] }),
+      );
+    };
+    const response = await get(target);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      object: 'agent.hook_catalog',
+      catalogs: [],
+    });
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: target,
+      headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
+    });
+    expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect(calls).toHaveLength(1);
+  });
+
   it('rejects foreign browser origins and DNS-rebinding Host values', async () => {
     expect(
       (

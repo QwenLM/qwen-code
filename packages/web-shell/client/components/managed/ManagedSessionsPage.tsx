@@ -626,7 +626,7 @@ function ManagedSessionsContent({
     provider: ManagedAgentProvider;
     session: ManagedAgentSessionSummary;
   }>();
-  useEffect(() => setHooksOwner(undefined), [provider]);
+  useEffect(() => setHooksOwner(undefined), [provider, sessionId]);
   const [exporting, setExporting] = useState<Record<string, boolean>>({});
   const exports = useRef(new Map<string, AbortController>());
   useEffect(() => {

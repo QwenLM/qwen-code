@@ -1837,14 +1837,10 @@ describe('ManagedSessionsPage', () => {
     async (supported) => {
       const selected = summary('s1');
       const other = summary('s2', { title: 'Background session' });
-      const list = vi.fn().mockResolvedValue({
-        object: 'agent.hook_catalog',
-        session_id: 's2',
-        catalogs: [],
-      });
+      const list = vi.fn().mockImplementation(() => new Promise(() => {}));
       provider = {
         ...provider,
-        exportSnapshot: vi.fn(),
+        ...(supported ? {} : { exportSnapshot: vi.fn() }),
         ...(supported ? { hooks: { list } } : {}),
       };
       mocks.client.listSessions.mockResolvedValue({
@@ -1879,6 +1875,11 @@ describe('ManagedSessionsPage', () => {
             document.querySelector('[role="dialog"]')?.textContent,
           ).toContain('Hooks · Background session');
           expect(onSelect).not.toHaveBeenCalled();
+          const signal = list.mock.calls[0]![1].signal as AbortSignal;
+          expect(signal.aborted).toBe(false);
+          await render('s2', 'en', provider, slot);
+          expect(signal.aborted).toBe(true);
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
         }
       } finally {
         slot.remove();

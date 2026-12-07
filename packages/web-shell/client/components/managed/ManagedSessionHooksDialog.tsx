@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { DialogShell } from '../dialogs/DialogShell';
 import { Button } from '../ui/button';
+import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -25,7 +26,9 @@ export function ManagedSessionHooksDialog({
   const { t } = useI18n();
   const { sessionId } = session;
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<Hook[] | 'loading' | 'error'>('loading');
+  const [result, setResult] = useState<
+    Hook[] | 'loading' | 'error' | JavaManagedAgentHttpError
+  >('loading');
   useEffect(() => {
     const controller = new AbortController();
     setResult('loading');
@@ -58,8 +61,12 @@ export function ManagedSessionHooksDialog({
         }
         setResult(hooks);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setResult('error');
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted) {
+          setResult(
+            failure instanceof JavaManagedAgentHttpError ? failure : 'error',
+          );
+        }
       });
     return () => controller.abort();
   }, [reader, sessionId, clientId, attempt]);
@@ -71,9 +78,20 @@ export function ManagedSessionHooksDialog({
     >
       {result === 'loading' ? (
         <p role="status">{t('workspaceHooks.loading')}</p>
-      ) : result === 'error' ? (
+      ) : result === 'error' || result instanceof JavaManagedAgentHttpError ? (
         <div className="flex items-center justify-between gap-3">
-          <p role="alert">{t('hooks.loadFailed')}</p>
+          <div role="alert" className="min-w-0">
+            <p>{t('hooks.loadFailed')}</p>
+            {result instanceof JavaManagedAgentHttpError && (
+              <p className="break-words text-xs text-muted-foreground">
+                {t('managed.errorDetails', {
+                  status: result.status,
+                  code: result.code,
+                  requestId: result.requestId ?? '',
+                })}
+              </p>
+            )}
+          </div>
           <Button
             variant="outline"
             onClick={() => setAttempt((value) => value + 1)}

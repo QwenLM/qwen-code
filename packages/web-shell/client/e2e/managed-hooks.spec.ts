@@ -10,7 +10,12 @@ const session: JavaAgentSession = {
   createdAt: 1,
   updatedAt: 1,
   lastSequence: 0,
-  capabilities: { tasks: false, artifacts: false, actions: false, workspaceTurns: false },
+  capabilities: {
+    tasks: false,
+    artifacts: false,
+    actions: false,
+    workspaceTurns: false,
+  },
 };
 const hookCatalog = {
   object: 'agent.hook_catalog',
@@ -116,7 +121,12 @@ test('does not render a mismatched catalog and can retry after permission failur
     async (route) => {
       queries++;
       if (queries === 1)
-        return route.fulfill({ status: 403, json: { error: 'forbidden' } });
+        return route.fulfill({
+          status: 403,
+          json: {
+            error: { code: 'forbidden', request_id: 'hooks-read-request' },
+          },
+        });
       if (queries === 2)
         return route.fulfill({
           json: { ...hookCatalog, session_id: 'another-session' },
@@ -130,9 +140,15 @@ test('does not render a mismatched catalog and can retry after permission failur
   await expect(dialog.getByRole('alert')).toContainText(
     'Could not load hook records.',
   );
+  await expect(dialog.getByRole('alert')).toContainText('403');
+  await expect(dialog.getByRole('alert')).toContainText('forbidden');
+  await expect(dialog.getByRole('alert')).toContainText('hooks-read-request');
   await retry.click();
   await expect.poll(() => queries).toBe(2);
   await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(dialog.getByRole('alert')).not.toContainText(
+    'hooks-read-request',
+  );
   await expect(dialog.getByText('review-shell')).toHaveCount(0);
   await retry.click();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
