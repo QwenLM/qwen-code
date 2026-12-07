@@ -318,7 +318,7 @@ environment. This is kept as an escape hatch for at least one release.
 
 ### Trust (skip confirmations)
 
-- **Server trust** (`trust: true`): bypasses confirmation prompts for that server only in a trusted workspace (use sparingly).
+- **Server trust** (`trust: true`): bypasses confirmation prompts for that server only in a trusted workspace (use sparingly). In [Auto Mode](./auto-mode.md) its calls still go through the classifier, because the trust also covers tools the server adds later.
 
 ### Connection-loss replay
 
