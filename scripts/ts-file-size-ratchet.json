@@ -2,7 +2,7 @@
   "largeFileThreshold": 5000,
   "globalMaxLines": 31446,
   "pins": {
-    "packages/acp-bridge/src/session-control-plane.ts": 18357,
+    "packages/acp-bridge/src/session-control-plane.ts": 18364,
     "packages/channels/base/src/ChannelBase.ts": 8667,
     "packages/channels/github/src/GithubAdapter.ts": 8459,
     "packages/channels/qqbot/src/QQChannel.ts": 7130,

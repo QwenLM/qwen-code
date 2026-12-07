@@ -12,6 +12,7 @@ import { AgentCore } from '../runtime/agent-core.js';
 import { getTeammateContext } from '../team/identity.js';
 import { createContentGenerator } from '../../core/contentGenerator.js';
 import { ApprovalMode, Config } from '../../config/config.js';
+import { PermissionManager } from '../../permissions/permission-manager.js';
 import { hasRebuiltToolRegistry } from '../../tools/agent/agent.js';
 import { join } from 'node:path';
 import { modelText, userText } from '../../test-utils/model-fixtures.js';
@@ -521,6 +522,35 @@ describe('InProcessBackend', () => {
 
     localBackend.stopAgent('agent-2');
     expect(manager.restoreDangerousRules).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps its own AUTO lease after an AUTO parent leaves the mode', async () => {
+    const parent = mockConfig();
+    let mode = ApprovalMode.AUTO;
+    parent.getApprovalMode.mockImplementation(() => mode);
+    const manager = new PermissionManager({
+      getPermissionsAllow: () => ['Bash(*)'],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getCoreTools: () => undefined,
+      getApprovalMode: () => mode,
+      getProjectRoot: () => '/tmp',
+      getCwd: () => '/tmp',
+    });
+    manager.initialize();
+    parent.getPermissionManager.mockReturnValue(manager);
+    const localBackend = await backendOn(
+      parent,
+      createSpawnConfig('agent-1', {
+        approvalMode: ApprovalMode.AUTO,
+        initialTask: undefined,
+      }),
+    );
+    mode = ApprovalMode.DEFAULT;
+    manager.restoreDangerousRules();
+    expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+    localBackend.stopAgent('agent-1');
+    expect(manager.getAllowRawStrings()).toContain('Bash(*)');
   });
 
   it('continues tracking AUTO children while the parent mode changes', async () => {
