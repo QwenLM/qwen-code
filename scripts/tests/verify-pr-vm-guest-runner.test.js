@@ -73,11 +73,16 @@ function makeTwoCommitRepo(repoDir) {
 }
 
 function makeHostContext(dir, baseRefOid, headRefOid) {
+  const revPath = join(dir, 'review-threads.json');
+  const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+  writeFileSync(revPath, revText, { mode: 0o600 });
   const ctx = {
     repo: 'QwenLM/qwen-code',
     number: 18553,
     baseRefOid,
     headRefOid,
+    reviewSha256: sha256Text(revText),
+    fidelityTriggerPaths: [],
     trustClassification: {
       prTrust: 'external',
       executionClass: 'hardware-isolated',
@@ -88,7 +93,7 @@ function makeHostContext(dir, baseRefOid, headRefOid) {
   const text = `${JSON.stringify(ctx, null, 2)}\n`;
   const path = join(dir, 'context.json');
   writeFileSync(path, text, { mode: 0o600 });
-  return { path, sha256: sha256Text(text) };
+  return { path, sha256: sha256Text(text), reviewThreadsPath: revPath };
 }
 
 afterEach(() => {
@@ -479,6 +484,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'launcher'),
         vaultDir: join(root, 'vault'),
         approvedRoots: [root],
@@ -629,8 +635,8 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           'mkdir -p "$QWEN_VERIFY_ARTIFACTS_DIR/logs"',
           'printf "%s\\n" "$CONTENT" > "$QWEN_VERIFY_ARTIFACTS_DIR/logs/head-file.txt"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n\\n_— w via Qwen Code /verify-pr (v0.28.7; skill test)_\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
         ].join('\n') + '\n',
         { mode: 0o755 },
@@ -651,6 +657,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const wlRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1'),
         vaultDir: join(root, 'v1'),
         approvedRoots: [root],
@@ -746,6 +753,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const isoRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l2'),
         vaultDir: join(root, 'v2'),
         approvedRoots: [root],
@@ -842,6 +850,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const breachRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l-breach'),
         vaultDir: join(root, 'v-breach'),
         approvedRoots: [root],
@@ -918,8 +927,8 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           'set -eu',
           'test -d "$QWEN_VERIFY_WORKSPACE"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n\\n_— w via Qwen Code /verify-pr (v0.28.7; skill test)_\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
         ].join('\n') + '\n',
         { mode: 0o755 },
@@ -939,6 +948,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const skipRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l-skip'),
         vaultDir: join(root, 'v-skip'),
         approvedRoots: [root],
@@ -1030,6 +1040,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const nonceRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l3'),
         vaultDir: join(root, 'v3'),
         approvedRoots: [root],
@@ -1197,6 +1208,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const portRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l-port'),
         vaultDir: join(root, 'v-port'),
         approvedRoots: [root],
@@ -1336,6 +1348,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l'),
         vaultDir: join(root, 'v'),
         approvedRoots: [root],
@@ -1450,8 +1463,8 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           '#!/bin/sh',
           'set -eu',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
           'rm -rf "$QWEN_VERIFY_ARTIFACTS_DIR/logs/guest-runtime.json"',
           'mkdir -p "$QWEN_VERIFY_ARTIFACTS_DIR/logs/guest-runtime.json"',
@@ -1474,6 +1487,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res1 = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1'),
         vaultDir: join(root, 'v1'),
         approvedRoots: [root],
@@ -1547,8 +1561,8 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           '#!/bin/sh',
           'set -eu',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
           'exit 7',
         ].join('\n') + '\n',
@@ -1568,6 +1582,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resExit7 = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1b'),
         vaultDir: join(root, 'v1b'),
         approvedRoots: [root],
@@ -1657,9 +1672,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           '            with open(os.path.join(d, "verdict.txt"), "w", encoding="utf-8") as f:',
           '                f.write("merge-ready\\n")',
           '            with open(os.path.join(d, "assertions.json"), "w", encoding="utf-8") as f:',
-          '                f.write(\'{"pass":1,"fail":0,"total":1}\\n\')',
+          '                f.write(\'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\')',
           '            with open(os.path.join(d, "report.md"), "w", encoding="utf-8") as f:',
-          '                f.write(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n")',
+          '                f.write(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n**Transform.** none.\\n")',
           '            with open(os.path.join(d, "comment.md"), "w", encoding="utf-8") as f:',
           '                f.write("merge-ready\\n")',
           '        except OSError:',
@@ -1703,6 +1718,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resSetsid = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1c'),
         vaultDir: join(root, 'v1c'),
         approvedRoots: [root],
@@ -1802,6 +1818,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resEnospc = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1d'),
         vaultDir: join(root, 'v1d'),
         approvedRoots: [root],
@@ -1867,6 +1884,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resSkill = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l2'),
         vaultDir: join(root, 'v2'),
         approvedRoots: [root],
@@ -1937,8 +1955,8 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           'set -eu',
           'sleep 1',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm.\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
         ].join('\n') + '\n',
         { mode: 0o755 },
@@ -1984,6 +2002,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const resLong = await runnerMod.runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, 'l3'),
           vaultDir: join(root, 'v3'),
           approvedRoots: [root],
@@ -2092,9 +2111,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           'test -f "$QWEN_VERIFY_INPUTS_DIR/manifest.json"',
           'test "$(cat hello.txt)" = "head-v2-verified"',
           "RUN_ID=$(python3 -c \"import json,os; print(json.load(open(os.path.join(os.environ['QWEN_VERIFY_INPUTS_DIR'], 'manifest.json')))['runId'])\")",
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (runId=%s, from relative --work-dir).\\n" "$QWEN_VERIFY_HEAD_OID" "$RUN_ID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (runId=%s, from relative --work-dir).\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" "$RUN_ID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
         ].join('\n') + '\n',
         { mode: 0o755 },
@@ -2120,6 +2139,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'launcher'),
         vaultDir,
         approvedRoots: [root],
@@ -2199,9 +2219,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           'set -eu',
           'NAME="$(basename "$0")"',
           'if [ "$NAME" = "entry-report" ]; then MODE="integration-checks"; else MODE="default-checks"; fi',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (argv0=%s, mode=%s).\\n" "$QWEN_VERIFY_HEAD_OID" "$NAME" "$MODE" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (argv0=%s, mode=%s).\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" "$NAME" "$MODE" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
         ].join('\n') + '\n',
         { mode: 0o755 },
@@ -2218,9 +2238,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         [
           '#!/bin/sh',
           'set -eu',
-          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (ran-from-PATH).\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (ran-from-PATH).\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
           'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
         ].join('\n') + '\n',
         { mode: 0o755 },
@@ -2260,6 +2280,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const out = await runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, `l${tag}`),
           vaultDir: vDir,
           approvedRoots: [root],
@@ -2354,9 +2375,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
           [
             '#!/bin/sh',
             'set -eu',
-            `printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (%s).\\n" "$QWEN_VERIFY_HEAD_OID" ${JSON.stringify(label)} > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"`,
+            `printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (%s).\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" ${JSON.stringify(label)} > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"`,
             'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-            'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+            'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
             'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
           ].join('\n') + '\n',
           { mode: 0o755 },
@@ -2452,6 +2473,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const proxyRes = await runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, 'lp'),
           vaultDir: proxyVault,
           approvedRoots: [root],
@@ -2604,9 +2626,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
             'set -eu',
             `sleep 60 >/dev/null 2>&1 &`,
             `echo "$!" > ${JSON.stringify(bgPidFile)}`,
-            'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (bg-reap).\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+            'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (bg-reap).\\n**Transform.** none.\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
             'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
-            'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+            'printf \'{"pass":1,"fail":0,"total":1,"transform":"none"}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
             'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
             'exit 0',
           ].join('\n') + '\n',
@@ -2630,6 +2652,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const bgRes = await runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, 'lbg'),
           vaultDir: bgVault,
           approvedRoots: [root],

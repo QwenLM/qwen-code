@@ -87,6 +87,7 @@ function makePrepareSnapshot(overrides = {}) {
     title: 'External PR fixture',
     baseRefOid: BASE_OID,
     headRefOid: HEAD_OID,
+    fidelityTriggerPaths: [],
     trustClassification: {
       prTrust: 'external',
       executionClass: 'hardware-isolated',
@@ -529,16 +530,20 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
       writeFileSync(join(artifactDir, 'evidence', '01-ab.png'), 'png');
       writeFileSync(
         join(artifactDir, 'report.md'),
-        `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** ${prose}\n`,
+        `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** ${prose}\n**Transform.** none.\n`,
       );
       writeFileSync(join(artifactDir, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(artifactDir, 'assertions.json'),
-        JSON.stringify({ pass: 2, fail: 0, total: 2 }),
+        JSON.stringify({ pass: 2, fail: 0, total: 2, transform: 'none' }),
       );
 
+      const revPath = join(root, 'review-threads.json');
+      const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+      writeFileSync(revPath, revText);
+      const revSha = sha256(revText);
       const snapPath = join(root, 'host-context.json');
-      const snapText = `${JSON.stringify(makePrepareSnapshot(), null, 2)}\n`;
+      const snapText = `${JSON.stringify({ ...makePrepareSnapshot(), reviewSha256: revSha }, null, 2)}\n`;
       writeFileSync(snapPath, snapText);
       const snapSha = sha256(snapText);
 
@@ -585,12 +590,95 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
           finOut.executionRecordPath,
           '--execution-record-sha256',
           finOut.executionRecordSha256,
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          revSha,
           artifactDir,
         ],
         { encoding: 'utf8' },
       );
       expect(chk.status, chk.stderr).toBe(0);
       expect(chk.stdout).toMatch(/ok: verdict=merge-ready/);
+    }
+
+    // Verify F0 positive-trigger control: when the host snapshot records an
+    // extract-repack trigger path, transform="none" MUST fail closed through
+    // the exact finalize -> verify-pr-check.mjs CLI flow.
+    {
+      const root = makeTmpDir('verify-pr-lc-trigger-');
+      const launcherDir = join(root, 'launcher');
+      const artifactDir = join(root, 'artifact');
+      mkdirSync(join(artifactDir, 'evidence'), { recursive: true });
+      writeFileSync(join(artifactDir, 'evidence', '01-ab.png'), 'png');
+      writeFileSync(join(artifactDir, 'verdict.txt'), 'merge-ready\n');
+      writeFileSync(
+        join(artifactDir, 'report.md'),
+        `Verdict: merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Hardware-isolated microVM (firecracker).\n**Transform.** none.\n`,
+      );
+      writeFileSync(
+        join(artifactDir, 'comment.md'),
+        `Verdict: merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Hardware-isolated microVM (firecracker).\n\n_— model via Qwen Code /verify-pr (v0.29.0; skill 0123456789ab)_\n`,
+      );
+      writeFileSync(
+        join(artifactDir, 'assertions.json'),
+        JSON.stringify({ pass: 2, fail: 0, total: 2, transform: 'none' }),
+      );
+      const revPath = join(root, 'review-threads.json');
+      const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+      writeFileSync(revPath, revText);
+      const revSha = sha256(revText);
+      const snapPath = join(root, 'host-context.json');
+      const snapText = `${JSON.stringify({ ...makePrepareSnapshot({ fidelityTriggerPaths: ['scripts/tar-repacker.mjs'] }), reviewSha256: revSha }, null, 2)}\n`;
+      writeFileSync(snapPath, snapText);
+      const snapSha = sha256(snapText);
+      const metaPath = join(root, 'meta.json');
+      writeFileSync(
+        metaPath,
+        `${JSON.stringify(makeFirecrackerMeta(), null, 2)}\n`,
+      );
+      const fin = spawnSync(
+        process.execPath,
+        [
+          LIFECYCLE_SCRIPT,
+          'finalize',
+          '--context',
+          snapPath,
+          '--context-sha256',
+          snapSha,
+          '--launcher-dir',
+          launcherDir,
+          '--artifact-dir',
+          artifactDir,
+          '--meta',
+          metaPath,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(fin.status, fin.stderr).toBe(0);
+      const finOut = JSON.parse(fin.stdout);
+      const chk = spawnSync(
+        process.execPath,
+        [
+          CHECK_SCRIPT,
+          '--context',
+          snapPath,
+          '--context-sha256',
+          snapSha,
+          '--execution-record',
+          finOut.executionRecordPath,
+          '--execution-record-sha256',
+          finOut.executionRecordSha256,
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          revSha,
+          artifactDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(chk.status).toBe(1);
+      expect(chk.stdout).toMatch(/scripts\/tar-repacker\.mjs/);
     }
   });
 

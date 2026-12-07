@@ -340,9 +340,9 @@ out = Path(os.environ["QWEN_VERIFY_OUTPUT_DIR"])
 out.mkdir(parents=True, exist_ok=True)
 head = os.environ["QWEN_VERIFY_HEAD_OID"]
 (out / "verdict.txt").write_text("merge-ready\\n")
-(out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1}) + "\\n")
-(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n")
-(out / "comment.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · \`{head}\`\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n\\n_— qwen3-coder-plus via Qwen Code /verify-pr (v0.29.0; skill 000000000000)_\\n")
+(out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1, "transform": "none"}) + "\\n")
+(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n**Transform.** none.\\n")
+(out / "comment.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · \`{head}\`\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n**Transform.** none.\\n\\n_— qwen3-coder-plus via Qwen Code /verify-pr (v0.29.0; skill 000000000000)_\\n")
 `,
         { mode: 0o755 },
       );
@@ -376,7 +376,10 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         vfkit: { available: false, reasons: ['requires-darwin-arm64'] },
       });
 
-      const makeStubRunCommand = ({ guardDirty = false } = {}) => {
+      const makeStubRunCommand = ({
+        guardDirty = false,
+        uncoveredBlocker = false,
+      } = {}) => {
         const calls = [];
         const seenEnvs = [];
         const fn = (_cmd, args, opts = {}) => {
@@ -386,6 +389,62 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
           if (script.endsWith('verify-pr-prepare.mjs')) {
             const outIdx = args.indexOf('--context-out');
             const outFile = args[outIdx + 1];
+            const reviewText = `${JSON.stringify({
+              threads: uncoveredBlocker
+                ? [
+                    {
+                      resolved: false,
+                      path: 'src/auth.ts',
+                      line: 10,
+                      commentCount: 1,
+                      comments: [
+                        {
+                          author: 'maintainer',
+                          association: 'OWNER',
+                          url: 'https://github.com/QwenLM/qwen-code/pull/18600#discussion_r999999',
+                          review: null,
+                          body: '- [P1] Uncovered auth bypass.',
+                        },
+                      ],
+                    },
+                  ]
+                : [],
+              changeRequests: [],
+              reviewCount: 1,
+              reviewBodies: [
+                {
+                  author: 'maintainer',
+                  association: 'OWNER',
+                  state: 'COMMENTED',
+                  url: 'https://github.com/QwenLM/qwen-code/pull/18600#pullrequestreview-1',
+                  body: 'Reviewed.',
+                },
+              ],
+              issueCommentCount: 5,
+              issueComments: [],
+            })}\n`;
+            const reviewSha256 = sha256Text(reviewText);
+            const artifactDir = join(repoDir, 'tmp', 'pr18600-verify-1');
+            mkdirSync(artifactDir, { recursive: true });
+            mkdirSync(join(repoDir, 'tmp', 'verify-context'), {
+              recursive: true,
+            });
+            writeFileSync(
+              join(artifactDir, 'context.json'),
+              JSON.stringify({
+                repo: 'QwenLM/qwen-code',
+                pr: 18600,
+                baseRefOid,
+                headRefOid,
+                reviewSha256,
+              }) + '\n',
+              { mode: 0o600 },
+            );
+            writeFileSync(
+              join(outFile, '..', 'pr18600-review-threads.json'),
+              reviewText,
+              { mode: 0o600 },
+            );
             const snapText = `${JSON.stringify(
               {
                 repo: 'QwenLM/qwen-code',
@@ -393,6 +452,8 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
                 title: 'feat: local microvm orchestration',
                 body: 'test body',
                 author: { login: 'contributor' },
+                reviewSha256,
+                fidelityTriggerPaths: [],
                 baseRefOid,
                 headRefOid,
                 commits: [{ oid: headRefOid, messageHeadline: 'head' }],
@@ -533,6 +594,35 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       // Upstream saw the host-only secret, never leaked to guest
       expect(upstream.seen).toHaveLength(1);
       expect(upstream.seen[0].auth).toBe('Bearer local-upstream-secret');
+
+      // Deferred 553: prove runLocalMicrovmRound actually forwards the sibling
+      // review-threads snapshot to real verify-pr-check.mjs — an uncovered P1
+      // blocker in the host snapshot must cause checkExitCode !== 0 and ok=false.
+      const stubBlocked = makeStubRunCommand({ uncoveredBlocker: true });
+      const resBlocked = await runLocalMicrovmRound({
+        pr: 18600,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: upstream.baseUrl,
+        outDir: join(root, 'host-run-uncovered-blocker'),
+        jailBaseDir: jailBase,
+        env: { REVIEW_OPENAI_API_KEY: 'local-upstream-secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        vmmUid: currentUid,
+        vmmGid: currentGid,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        runCommand: stubBlocked.fn,
+        probeCapabilities: stubProbe,
+        launchBackend: makeGuestLauncher(join(root, 'guest-blocked')),
+        verifyLivePid: false,
+        applyChown: false,
+      });
+      expect(resBlocked.ok).toBe(false);
+      expect(resBlocked.checkExitCode).toBe(1);
 
       // 2. Guard dirty blocks publication (ok=false) while keeping vault artifacts
       const stub2 = makeStubRunCommand({ guardDirty: true });
@@ -2173,4 +2263,200 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       },
     );
   });
+});
+
+describe('PR #18609 R18-7 fidelity-probe forwarding', () => {
+  it('parses --fidelity-probe/--fidelity-probe-sha256 and requires the pair', () => {
+    const digest = 'a'.repeat(64);
+    const ok = parseLocalCliArgs([
+      '18609',
+      '--repo',
+      'QwenLM/qwen-code',
+      '--pr-clone',
+      '/tmp/clone',
+      '--fidelity-probe',
+      '/tmp/probe.json',
+      '--fidelity-probe-sha256',
+      digest,
+    ]);
+    expect(ok.error).toBeNull();
+    expect(ok.fidelityProbePath).toBe('/tmp/probe.json');
+    expect(ok.fidelityProbeSha256).toBe(digest);
+
+    const unpaired = parseLocalCliArgs([
+      '18609',
+      '--repo',
+      'QwenLM/qwen-code',
+      '--pr-clone',
+      '/tmp/clone',
+      '--fidelity-probe',
+      '/tmp/probe.json',
+    ]);
+    expect(unpaired.error).toMatch(/must be supplied together/);
+
+    const badDigest = parseLocalCliArgs([
+      '18609',
+      '--repo',
+      'QwenLM/qwen-code',
+      '--pr-clone',
+      '/tmp/clone',
+      '--fidelity-probe',
+      '/tmp/probe.json',
+      '--fidelity-probe-sha256',
+      'not-hex',
+    ]);
+    expect(badDigest.error).toMatch(/64-char lowercase hex/);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'forwards the host probe pair into the hardware round beside the review snapshot',
+    async () => {
+      const root = makeTempDir('vloc-probe-');
+      const repoDir = join(root, 'pr-clone');
+      const assetsDir = join(root, 'vm-assets');
+      const binDir = join(root, 'bin');
+      mkdirSync(assetsDir, { mode: 0o755 });
+      mkdirSync(binDir, { mode: 0o755 });
+      const { baseRefOid, headRefOid } = makeFixtureRepo(repoDir);
+
+      const kernel = join(assetsDir, 'golden-vmlinuz-virt');
+      const rootfs = join(assetsDir, 'golden-node22.ext4');
+      writeFileSync(kernel, 'golden-kernel-bytes', { mode: 0o444 });
+      writeFileSync(rootfs, 'golden-rootfs-bytes', { mode: 0o444 });
+      const fcBin = join(binDir, 'firecracker');
+      const jailerBin = join(binDir, 'jailer');
+      writeFileSync(fcBin, '#!/bin/sh\necho Firecracker v1.18.0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(jailerBin, '#!/bin/sh\necho Jailer v1.18.0\n', {
+        mode: 0o755,
+      });
+
+      const probePath = join(root, 'fidelity-probe.json');
+      const probeText = '{"schema":"verify-pr-fidelity-probe-v1"}\n';
+      writeFileSync(probePath, probeText);
+      const probeSha = sha256Text(probeText);
+
+      const runCommand = (_cmd, args) => {
+        const script = args[0] ?? '';
+        if (script.endsWith('verify-pr-prepare.mjs')) {
+          const outFile = args[args.indexOf('--context-out') + 1];
+          const reviewText = `${JSON.stringify({
+            threads: [],
+            changeRequests: [],
+            reviewCount: 0,
+            reviewBodies: [],
+            issueCommentCount: 0,
+            issueComments: [],
+          })}\n`;
+          const reviewSha256 = sha256Text(reviewText);
+          mkdirSync(join(repoDir, 'tmp', 'verify-context'), {
+            recursive: true,
+          });
+          writeFileSync(
+            join(outFile, '..', 'pr18609-review-threads.json'),
+            reviewText,
+            { mode: 0o600 },
+          );
+          const snapText = `${JSON.stringify(
+            {
+              repo: 'QwenLM/qwen-code',
+              number: 18609,
+              title: 'probe forwarding',
+              body: 'body',
+              author: { login: 'contributor' },
+              reviewSha256,
+              fidelityTriggerPaths: ['scripts/verify-pr-vm-image.mjs'],
+              baseRefOid,
+              headRefOid,
+              commits: [{ oid: headRefOid, messageHeadline: 'head' }],
+              trustClassification: {
+                prTrust: 'external',
+                executionClass: 'hardware-isolated',
+                escalationReasons: ['external-or-fork-pr'],
+                headRefOid,
+              },
+            },
+            null,
+            2,
+          )}\n`;
+          writeFileSync(outFile, snapText, { mode: 0o600 });
+          return {
+            status: 0,
+            stdout: `verify-pr prepare\n  context    ${outFile}\n  context-sha256  ${sha256Text(snapText)}\n  artifacts  ${join(repoDir, 'tmp', 'pr18609-verify-1')}\n  execution  microvm\n`,
+            stderr: '',
+          };
+        }
+        if (script.endsWith('verify-pr-guard.mjs')) {
+          if (args.includes('--snapshot')) {
+            writeFileSync(
+              args[args.indexOf('--snapshot') + 1],
+              JSON.stringify({ head: headRefOid }),
+            );
+            return { status: 0, stdout: 'snapshot ok\n', stderr: '' };
+          }
+          return { status: 0, stdout: 'clean\n', stderr: '' };
+        }
+        throw new Error(`unexpected command: ${args.join(' ')}`);
+      };
+
+      let captured = null;
+      await runLocalMicrovmRound({
+        pr: 18609,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9',
+        outDir: join(root, 'host-run'),
+        jailBaseDir: join(root, 'j'),
+        fidelityProbePath: probePath,
+        fidelityProbeSha256: probeSha,
+        env: { REVIEW_OPENAI_API_KEY: 'host-secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        vmmUid:
+          typeof process.getuid === 'function' && process.getuid() > 0
+            ? process.getuid()
+            : 65534,
+        vmmGid:
+          typeof process.getgid === 'function' && process.getgid() > 0
+            ? process.getgid()
+            : 65534,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        runCommand,
+        probeCapabilities: () => ({
+          platform: 'linux',
+          arch: 'arm64',
+          kvmAvailable: true,
+          vfkitAvailable: false,
+          seatbeltEnforcing: false,
+          providerConfigured: false,
+          firecracker: {
+            available: true,
+            firecrackerBin: fcBin,
+            firecrackerVersion: 'Firecracker v1.18.0',
+            jailerBin,
+            jailerVersion: 'Jailer v1.18.0',
+            reasons: [],
+          },
+          vfkit: { available: false, reasons: ['requires-darwin-arm64'] },
+        }),
+        runRound: async (args) => {
+          captured = args;
+          return { ok: false, errors: ['stub-stop'] };
+        },
+        verifyLivePid: false,
+        applyChown: false,
+      });
+
+      expect(captured, 'hardware round was never reached').not.toBeNull();
+      expect(captured.fidelityProbePath).toBe(probePath);
+      expect(captured.fidelityProbeSha256).toBe(probeSha);
+      expect(captured.reviewThreadsPath).toContain(
+        'pr18609-review-threads.json',
+      );
+    },
+  );
 });

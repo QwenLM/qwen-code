@@ -3281,6 +3281,8 @@ jobs:
       # checkout: publish-verify stamps it into the report header so the
       # next round's deepen step reads it as data, not report prose.
       head_oid: '${{ steps.pr.outputs.head_oid }}'
+      review_sha256: '${{ steps.pr.outputs.review_sha256 }}'
+      container_uid: '${{ steps.pr.outputs.container_uid }}'
       # steps.run sets the verdict for a real agent run; steps.prepare sets
       # 'fail' when install/build dies; steps.pr sets 'skipped'/'n/a'. All
       # empty -> the job broke before deciding (publish reports infra).
@@ -3348,6 +3350,7 @@ jobs:
         run: |-
           set -euo pipefail
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "container_uid=$(runuser -u node -- id -u)" >> "$GITHUB_OUTPUT"
           # The 👀 acknowledgement lives in the authorize gate job, so the
           # requester gets a receipt ahead of this sandbox lane (for comment
           # triggers the gate itself queues with the pool).
@@ -3639,44 +3642,6 @@ jobs:
               exit 0
             fi
           fi
-          # Review threads, resolved ones included, and standing change
-          # requests for the same token-free agent: a round that never sees a
-          # reviewer's Critical, or the author's claim to have fixed one, can
-          # certify a head that still carries it. Same query and shape as
-          # scripts/verify-pr-prepare.mjs; a test runs both over one set of
-          # pages. Best-effort, and absent on failure: the skill reads a
-          # missing file as unknown, never as nothing open.
-          # shellcheck disable=SC2016 # $owner and friends are GraphQL's
-          if ! gh api graphql --paginate --slurp -f owner="${GITHUB_REPOSITORY%/*}" \
-              -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
-              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }' |
-            jq 'def who: {author: .author.login, association: .authorAssociation};
-              def isMaintainer:
-                .authorAssociation == "OWNER"
-                or .authorAssociation == "MEMBER"
-                or .authorAssociation == "COLLABORATOR";
-              def isObjOrNull: . == null or type == "object";
-              [.[].data.repository.pullRequest] as $p
-              | if ($p | length) == 0 or any($p[]; type != "object" or (.reviewThreads.nodes | type) != "array" or (.latestOpinionatedReviews.nodes | type) != "array" or (.comments.nodes | type) != "array" or (all(.latestOpinionatedReviews.nodes[]; type == "object" and (.author | isObjOrNull) and (.commit | isObjOrNull)) | not) or (all(.comments.nodes[]; type == "object" and (.author | isObjOrNull)) | not) or (all(.reviewThreads.nodes[]; type == "object" and (.comments.nodes | type) == "array" and all(.comments.nodes[]; type == "object" and (.author | isObjOrNull) and (.originalCommit | isObjOrNull) and (.pullRequestReview | isObjOrNull))) | not))
-                then error("malformed review state")
-                else {threads: [$p[].reviewThreads.nodes[]
-                  | {resolved: .isResolved, outdated: .isOutdated, path, line, originalLine,
-                     commentCount: .comments.totalCount,
-                     comments: [.comments.nodes[] | who + {createdAt, url,
-                       review: .pullRequestReview.url, commit: .originalCommit.oid, body}]}],
-                 changeRequests: [$p[0].latestOpinionatedReviews.nodes[]
-                  | select(.state == "CHANGES_REQUESTED")
-                  | who + {submittedAt, commit: .commit.oid, url, body}],
-                 issueCommentCount: $p[0].comments.totalCount,
-                 issueComments: [$p[0].comments.nodes[]
-                  | select((.isMinimized | not) and isMaintainer)
-                  | who + {createdAt, updatedAt, url, body}]}
-                end' \
-              > "$RUNNER_TEMP/verify-context/review-threads.json" ||
-            [ ! -s "$RUNNER_TEMP/verify-context/review-threads.json" ]; then
-            rm -f "$RUNNER_TEMP/verify-context/review-threads.json"
-            echo "::warning::Could not snapshot the PR's review threads; the round reports them as not covered."
-          fi
           # How far back 'Deepen history for the verify round' fetches: the
           # oldest date among the PR's commits AND their parents. A fetch cut
           # at a date also cuts every commit with one parent older than it,
@@ -3855,6 +3820,23 @@ jobs:
             echo "verdict=skipped" >> "$GITHUB_OUTPUT"
             echo "skip_reason=the PR closed before verification started (state=${live_state})" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # Snapshot PR review threads/changeRequests/reviews/comments AFTER
+          # the verify-state=running comment is posted/updated so the bot's own
+          # running comment is included in review_sha256 and never triggers a
+          # spurious review-state-advanced reclassification at publish time (R17-5).
+          # shellcheck disable=SC2016 # $owner and friends are GraphQL's
+          if ! gh api graphql --paginate --slurp -f owner="${GITHUB_REPOSITORY%/*}" \
+              -f name="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" \
+              -f query='query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }' |
+            jq 'def who:{author:.author.login,association:.authorAssociation}; def isMaintainer:.authorAssociation=="OWNER" or .authorAssociation=="MEMBER" or .authorAssociation=="COLLABORATOR"; def isObjOrNull:.==null or type=="object"; [.[].data.repository.pullRequest] as $p|if ($p|length)==0 or any($p[];type!="object" or (.reviewThreads.nodes|type)!="array" or (.latestOpinionatedReviews.nodes|type)!="array" or (.reviews.nodes|type)!="array" or (.comments.nodes|type)!="array" or (all(.latestOpinionatedReviews.nodes[];type=="object" and (.author|isObjOrNull) and (.commit|isObjOrNull))|not) or (all(.reviews.nodes[];type=="object" and (.author|isObjOrNull) and (.commit|isObjOrNull))|not) or (all(.comments.nodes[];type=="object" and (.author|isObjOrNull))|not) or (all(.reviewThreads.nodes[];type=="object" and (.comments.nodes|type)=="array" and all(.comments.nodes[];type=="object" and (.author|isObjOrNull) and (.originalCommit|isObjOrNull) and (.pullRequestReview|isObjOrNull)))|not)) then error("malformed review state") else {threads:[$p[].reviewThreads.nodes[]|{resolved:.isResolved,outdated:.isOutdated,path,line,originalLine,commentCount:.comments.totalCount,comments:[.comments.nodes[]|who+{createdAt,url,review:.pullRequestReview.url,commit:.originalCommit.oid,body}]}],changeRequests:[$p[0].latestOpinionatedReviews.nodes[]|select(.state=="CHANGES_REQUESTED")|who+{submittedAt,commit:.commit.oid,url,body}],reviewCount:$p[0].reviews.totalCount,reviewBodies:[$p[0].reviews.nodes[]|select(isMaintainer and (.body|type)=="string" and (.body|test("\\A(?:(?!\u0085)\\s|\ufeff)*\\z")|not))|who+{state,submittedAt,commit:.commit.oid,url,body}],issueCommentCount:$p[0].comments.totalCount,issueComments:[$p[0].comments.nodes[]|select((.isMinimized|not) and isMaintainer)|who+{createdAt,updatedAt,url,body}]} end' \
+              > "$RUNNER_TEMP/verify-context/review-threads.json" ||
+            [ ! -s "$RUNNER_TEMP/verify-context/review-threads.json" ]; then
+            rm -f "$RUNNER_TEMP/verify-context/review-threads.json"
+            echo "::warning::Could not snapshot the PR's review threads; the round reports them as not covered."
+          else
+            review_sha256="$(node -e 'const f=require("node:fs"),c=require("node:crypto"),p=process.argv[1],o=JSON.stringify(JSON.parse(f.readFileSync(p,"utf8")),null,2)+"\n";f.writeFileSync(p,o);process.stdout.write(c.createHash("sha256").update(o,"utf8").digest("hex"))' "$RUNNER_TEMP/verify-context/review-threads.json" || true)"
+            [[ "$review_sha256" =~ ^[0-9a-f]{64}$ ]] && echo "review_sha256=${review_sha256}" >> "$GITHUB_OUTPUT"
           fi
           echo "decision=run" >> "$GITHUB_OUTPUT"
 
@@ -6747,6 +6729,8 @@ jobs:
           VERIFY_CLI_VERSION: '${{ needs.verify.outputs.cli_version }}'
           VERIFY_SKILL_HASH: '${{ needs.verify.outputs.skill_hash }}'
           VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'
+          VERIFY_REVIEW_SHA256: '${{ needs.verify.outputs.review_sha256 }}'
+          VERIFY_CONTAINER_UID: '${{ needs.verify.outputs.container_uid }}'
           FLAKE_VERDICT: '${{ needs.verify.outputs.flake_verdict }}'
           FLAKE_SUMMARY: '${{ needs.verify.outputs.flake_summary }}'
           SKIP_REASON: '${{ needs.verify.outputs.skip_reason }}'
@@ -6790,20 +6774,8 @@ jobs:
             local summary="$1" file="$2" max="$3" esc truncated='' summary_html
             [ -n "$file" ] && [ -f "$file" ] || return 0
             summary_html="$(printf '%s' "$summary" | html_escape)"
-            # Escape FIRST, then cap: the cap must bound what actually lands
-            # in the comment, and escaping inflates every & < > by 4-5 bytes —
-            # a raw-side cap can push the assembled body past GitHub's 65,536
-            # char comment limit, 422 the post, and strand the "running"
-            # status comment with no report at all. head -c 400000 bounds the
-            # escaping work itself; iconv -c drops a UTF-8 sequence the byte
-            # cut split (the mandated 中文 summary makes that likely) instead
-            # of shipping a broken character.
-            # Materialize the escaped text and let `head` read the FILE, so
-            # no producer can take SIGPIPE at the cut. (Measured: the old
-            # `printf | head` chain self-healed even at ~2 MB of escaped
-            # content — the first capture already held the truncated value,
-            # so the `||` fallback re-truncated something short. Correct by
-            # accident is not a property to keep.)
+            # Escape first, materialize to a file (avoids pipe SIGPIPE), then cap
+            # on a UTF-8 char boundary so the body stays under GitHub's 65,536-char limit.
             local esc_file="${TMPDIR:-/tmp}/verify-emit-$$"
             if ! (
               set -o pipefail
@@ -6927,18 +6899,8 @@ jobs:
             printf '\n'
           }
 
-          # Host the agent's evidence images in the external assets repo and
-          # record their trusted URLs + round-relative paths so emit_report can
-          # inline referenced screenshots beside the claims (matching local
-          # `--publish`) without cross-linking colliding basenames, and
-          # emit_remaining_evidence can append any unreferenced ones below.
-          # Image bytes come from a run that executed PR code: inert but
-          # untrusted, so filenames pass a strict allowlist, count/size are
-          # capped (8 files, <2 MB each; the find predicates enforce both), and
-          # any failure degrades to a text-only comment rather than blocking
-          # the report. The VERIFY_ASSETS_UPLOADER override exists as a test
-          # seam only. $1 is the round directory the comment publishes: its
-          # images illustrate its report, never another round's.
+          # Upload evidence PNGs (<=8 files, <2 MB each, allowlisted names) from
+          # round $1 to the external assets repo; any failure degrades to text-only.
           EVIDENCE_SECTION=''
           EVIDENCE_MANIFEST=''
           EVIDENCE_SKIPPED=0
@@ -7118,18 +7080,31 @@ jobs:
           # Writes the lane's own boundary declaration and gate record, then
           # runs the consistency checker. Echoes ok | refused | error.
           run_artifact_check() {
-            local dir="$1" word="$2" check_log check_status=0
+            local dir="$1" word="$2" check_log check_status=0 prep_out=''
+            local pub_ctx_dir="${RUNNER_TEMP:-/tmp}/verify-publish-context"
+            local rev_helper="${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}"
+            local -a check_extra_args=()
             check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
             rm -rf -- "$dir/boundary.json"
             printf '%s\n' '{"mode":"container","detail":"CI verify lane (credential-free container)"}' > "$dir/boundary.json"
             rm -rf -- "$dir/boundary-gate.json"
-            printf '%s\n' '{"gate":"ci-lane","passed":true}' > "$dir/boundary-gate.json"
-            node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" --publish-lane "$dir" > "$check_log" 2> "$check_log.err" || check_status=$?
+            if [[ "${VERIFY_CONTAINER_UID:-}" =~ ^[0-9]+$ ]]; then
+              printf '{"gate":"ci-lane","passed":true,"uid":%s}\n' "$VERIFY_CONTAINER_UID" > "$dir/boundary-gate.json"
+            else
+              printf '%s\n' '{"gate":"ci-lane","passed":true}' > "$dir/boundary-gate.json"
+            fi
+            if [[ "${VERIFY_HEAD_OID:-}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${PR_NUMBER:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+              if ! prep_out="$(node "$rev_helper" --prepare-check "$pub_ctx_dir" "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID")" || [ -z "$prep_out" ]; then
+                printf 'error'
+                return 0
+              fi
+              mapfile -t check_extra_args <<< "$prep_out"
+            fi
+            node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" ${check_extra_args[@]+"${check_extra_args[@]}"} --publish-lane "$dir" > "$check_log" 2> "$check_log.err" || check_status=$?
             case "${check_status}:$(tail -n 1 "$check_log")" in
               "0:  ok: verdict=${word} ("*) printf 'ok' ;;
               '1:  failed: verdict='*)
-                printf 'refused'
-                grep '^  error ' "$check_log" | head -20 | cut -c1-300 >&2 || true
+                node "$rev_helper" --classify-refusal "$dir" "$check_log" "$pub_ctx_dir" "${VERIFY_REVIEW_SHA256:-}" || printf 'error'
                 ;;
               *)
                 printf 'error'
@@ -7179,7 +7154,11 @@ jobs:
                 [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; }; then
               ROUND_CHECK="$(run_artifact_check "$ROUND_DIR_PROBE" "$ROUND_VERDICT")"
               if [ "$ROUND_CHECK" != 'ok' ]; then
-                ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
+                if [ "$ROUND_CHECK" = 'review-state-advanced' ]; then
+                  ROUND_VERDICT_UNTRUSTED='review-state-advanced'
+                else
+                  ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
+                fi
                 ROUND_VERDICT=''
               fi
             fi
@@ -7206,6 +7185,8 @@ jobs:
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
+              printf '. The PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
@@ -7225,6 +7206,8 @@ jobs:
             printf '验证轮次在作业结束前已生成报告'
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
+              printf '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
@@ -7512,18 +7495,8 @@ jobs:
                 read -r A_PASS A_FAIL A_TOTAL <<< "$ASSERT_META"
                 ASSERT_LINE="Scripted assertions: ${A_PASS} passed · ${A_FAIL} failed · ${A_TOTAL} total"
                 ASSERT_LINE_ZH="脚本断言：${A_PASS} 通过 · ${A_FAIL} 失败 · ${A_TOTAL} 总计"
-                # Existing test suites run as targeted gates are counted
-                # apart from the round's own assertions: folded in, a
-                # workspace's thousands of tests made "N scripted
-                # assertions" a measure of the repo, not of the round. Totals
-                # only, so no agent-chosen suite name reaches the body; a
-                # malformed list gets no line, and the checker refuses it.
-                # Shape rules mirror the checker's, and one shared fixture
-                # table pins the parity: a blank suite or a non-count skipped
-                # (false/null) is refused, not defaulted, and counts stop at
-                # 2^53-1, the last integer JSON literals parse to exactly.
-                # Blank means JSON whitespace only: jq's \S and JS's trim()
-                # disagree on U+0085 and U+FEFF.
+                # Targeted gate totals mirror verify-pr-check.mjs (totals only,
+                # safe integers <=2^53-1, JSON-whitespace-only blank suite check).
                 GATES_META="$(
                   jq -r 'def count: type == "number" and . >= 0 and . == floor and . <= 9007199254740991;
                          if (.gates | type) == "array" and (.gates | length) > 0
@@ -7674,6 +7647,10 @@ jobs:
             if [ "$TRUST_AGENT_VERDICT" != true ] &&
                ! { [ "${AGENT_VERDICT:-}" = 'merge-ready' ] && [ "${A_FAIL:-0}" != '0' ]; }; then
               case "$ARTIFACT_CHECK" in
+                review-state-advanced)
+                  CHECK_NOTE='the PR review state moved after this round started (new blocking items, or a review/comment window that outgrew the snapshot): its artifacts are consistent, but a fresh round is required'
+                  CHECK_NOTE_ZH='本轮开始后 PR 评审状态发生变化（新增阻塞项，或评审/评论超出快照窗口）：本轮产物本身一致，但需重新验证一轮'
+                  ;;
                 refused)
                   CHECK_NOTE='its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
                   CHECK_NOTE_ZH='其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'

@@ -70,6 +70,13 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
+import {
+  REVIEW_STATE_QUERY,
+  detectFidelityTriggerPaths,
+  reviewState,
+} from './lib/verify-pr-review-state.js';
+
+export { detectFidelityTriggerPaths };
 import { checkBoundary, MAX_HOST_CONTEXT_BYTES } from './verify-pr-check.mjs';
 import {
   inFlightRegistration,
@@ -621,108 +628,7 @@ export function validateContext(json) {
   };
 }
 
-const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
-
-// The CI lane's verify job runs this query and reshapes it with jq into the
-// same review-threads.json; a test runs both over the same pages.
-export const REVIEW_STATE_QUERY =
-  'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }';
-
-/**
- * Reshapes `gh api graphql --paginate --slurp` pages of REVIEW_STATE_QUERY into
- * the review state a round reads: every review thread, resolved ones included
- * (resolving is the author's claim, not a measurement), each reviewer's
- * standing CHANGES_REQUESTED review, and non-minimized top-level PR comments
- * from OWNER/MEMBER/COLLABORATOR reviewers (so top-level `[P1]` / `Critical`
- * reviews are visible without exposing untrusted commenter prose). Null when
- * the pages are not that query's answer.
- */
-export function reviewState(pages) {
-  if (!Array.isArray(pages) || pages.length === 0) return null;
-  const isObject = (value) =>
-    value !== null && typeof value === 'object' && !Array.isArray(value);
-  const isObjectOrNull = (value) => value == null || isObject(value);
-  const pulls = pages.map((page) => page?.data?.repository?.pullRequest);
-  if (
-    pulls.some(
-      (pull) =>
-        !isObject(pull) ||
-        !Array.isArray(pull?.reviewThreads?.nodes) ||
-        !Array.isArray(pull?.latestOpinionatedReviews?.nodes) ||
-        !Array.isArray(pull?.comments?.nodes) ||
-        !pull.latestOpinionatedReviews.nodes.every(
-          (review) =>
-            isObject(review) &&
-            isObjectOrNull(review.author) &&
-            isObjectOrNull(review.commit),
-        ) ||
-        !pull.comments.nodes.every(
-          (comment) => isObject(comment) && isObjectOrNull(comment.author),
-        ) ||
-        !pull.reviewThreads.nodes.every(
-          (thread) =>
-            isObject(thread) &&
-            Array.isArray(thread.comments?.nodes) &&
-            thread.comments.nodes.every(
-              (comment) =>
-                isObject(comment) &&
-                isObjectOrNull(comment.author) &&
-                isObjectOrNull(comment.originalCommit) &&
-                isObjectOrNull(comment.pullRequestReview),
-            ),
-        ),
-    )
-  ) {
-    return null;
-  }
-  const who = (node) => ({
-    author: node.author?.login ?? null,
-    association: node.authorAssociation ?? null,
-  });
-  return {
-    threads: pulls
-      .flatMap((pull) => pull.reviewThreads.nodes)
-      .map((thread) => ({
-        resolved: thread.isResolved ?? null,
-        outdated: thread.isOutdated ?? null,
-        path: thread.path ?? null,
-        line: thread.line ?? null,
-        originalLine: thread.originalLine ?? null,
-        commentCount: thread.comments.totalCount ?? null,
-        comments: thread.comments.nodes.map((comment) => ({
-          ...who(comment),
-          createdAt: comment.createdAt ?? null,
-          url: comment.url ?? null,
-          review: comment.pullRequestReview?.url ?? null,
-          commit: comment.originalCommit?.oid ?? null,
-          body: comment.body ?? null,
-        })),
-      })),
-    changeRequests: pulls[0].latestOpinionatedReviews.nodes
-      .filter((review) => review.state === 'CHANGES_REQUESTED')
-      .map((review) => ({
-        ...who(review),
-        submittedAt: review.submittedAt ?? null,
-        commit: review.commit?.oid ?? null,
-        url: review.url ?? null,
-        body: review.body ?? null,
-      })),
-    issueCommentCount: pulls[0].comments.totalCount ?? null,
-    issueComments: pulls[0].comments.nodes
-      .filter(
-        (comment) =>
-          !comment.isMinimized &&
-          MAINTAINER_ASSOCIATIONS.has(comment.authorAssociation),
-      )
-      .map((comment) => ({
-        ...who(comment),
-        createdAt: comment.createdAt ?? null,
-        updatedAt: comment.updatedAt ?? null,
-        url: comment.url ?? null,
-        body: comment.body ?? null,
-      })),
-  };
-}
+export { REVIEW_STATE_QUERY, reviewState };
 
 /** Drops C0/C1 control characters, which a terminal would interpret. */
 export function printable(text) {
@@ -2407,17 +2313,33 @@ function main(argv) {
   // modes (100755 executables, 120000 symlinks, 160000 submodules) are captured
   // in the same command. Extensionless 100644 files are also magic-sniffed
   // (4 bytes, O_NOFOLLOW) for shebang/ELF/Mach-O/PE headers.
-  const diffRes = runGitRoot([
+  // R17-10: prefer the three-dot merge-base diff (`base...head`) so commits
+  // that landed on `base` after the PR branched off do not trigger spurious
+  // trust escalations or false `fidelityTriggerPaths` on untouched PRs.
+  // R18-6: the shallow CI lane can fetch both tips without any merge base, and
+  // `base...head` then exits 128. Fall back to the two-dot range in that case:
+  // it is a superset of the merge-base diff, so escalation can only add paths,
+  // never silently drop them.
+  const diffArgs = [
     'diff',
     '--raw',
     '--no-renames',
     '--ignore-submodules=none',
     '-z',
-    `${context.base}..${context.head}`,
+  ];
+  const mergeBaseRes = runGitRoot(['merge-base', context.base, context.head]);
+  const hasMergeBase = mergeBaseRes.status === 0;
+  let diffRes = runGitRoot([
+    ...diffArgs,
+    `${context.base}${hasMergeBase ? '...' : '..'}${context.head}`,
   ]);
+  if (hasMergeBase && diffRes.status !== 0) {
+    diffRes = runGitRoot([...diffArgs, `${context.base}..${context.head}`]);
+  }
   let changedPaths = null;
   let executablePaths = [];
   let specialModePaths = [];
+  let fidelityTriggerPaths = null;
   if (diffRes.status === 0) {
     const parsedDiff = parseRawDiffEntries(diffRes.stdout);
     changedPaths = parsedDiff.changedPaths;
@@ -2428,6 +2350,7 @@ function main(argv) {
         executablePaths.push(rel);
       }
     }
+    fidelityTriggerPaths = detectFidelityTriggerPaths(changedPaths);
   }
   const authorPerm = fetchAuthorPermission(owner, name, snapshot.author?.login);
   const trust = classifyPrTrust({
@@ -2468,6 +2391,9 @@ function main(argv) {
   const reviewBytes = review.state
     ? `${JSON.stringify(review.state, null, 2)}\n`
     : null;
+  const reviewSha256 = reviewBytes
+    ? createHash('sha256').update(reviewBytes, 'utf8').digest('hex')
+    : null;
   // For `--execution bwrap --context-out`, embed the review snapshot directly
   // inside the digest-bound host context (`reviewState`) rather than writing a
   // second sibling file beside `--context-out`, so one `prepare` can never
@@ -2478,12 +2404,16 @@ function main(argv) {
   // The host-held snapshot carries the slug too: the checker compares a
   // waiver's approval permalink against these coordinates, and gh's field
   // selector has no repo member, so it is added where the snapshot is
-  // written, not to FIELDS.
+  // written, not to FIELDS. Binding reviewSha256 here ties the exact
+  // review-threads.json bytes (including an empty snapshot) to this PR and
+  // prepare run so another PR's empty snapshot cannot be substituted.
   const contextBytes = `${JSON.stringify(
     {
       ...snapshot,
       repo: slug,
       trustClassification,
+      reviewSha256,
+      fidelityTriggerPaths,
       ...(executionApproval ? { executionApproval } : {}),
       ...(includeEmbeddedReviewState
         ? { reviewState: review.state ?? null }
@@ -2684,6 +2614,8 @@ function main(argv) {
           pr: context.pr,
           baseRefOid: context.base,
           headRefOid: context.head,
+          trustClassification,
+          reviewSha256,
         })}\n`,
       },
       // A same-directory container retry must not retain an earlier host/VM
@@ -2708,6 +2640,22 @@ function main(argv) {
       },
     ];
     if (outPath) {
+      const outReviewPath = join(
+        dirname(outPath),
+        `pr${context.pr}-review-threads.json`,
+      );
+      if (outPath === outReviewPath) {
+        return fail(
+          3,
+          '--context-out must not reuse the companion review-snapshot filename',
+        );
+      }
+      planned.push({
+        path: outReviewPath,
+        label: 'out-of-clone review snapshot',
+        expectedParent: outParentCanonical,
+        next: reviewBytes,
+      });
       planned.unshift({
         path: outPath,
         label: 'host snapshot',
@@ -2730,8 +2678,8 @@ function main(argv) {
     }
     const { error } = commitWriteRecords(records);
     if (error) return fail(3, error);
-    // The digest binds the snapshot's content for the checker
-    // (--context-sha256): it is computed only after every write succeeded.
+    // The digests bind the snapshot bytes for the checker (--context-sha256,
+    // --review-threads-sha256): computed only after every write succeeded.
     const contextSha256 = createHash('sha256')
       .update(contextBytes, 'utf8')
       .digest('hex');
@@ -2772,6 +2720,7 @@ function main(argv) {
     review.state
       ? `  review     ${reviewPath} (${review.state.threads.filter((thread) => !thread.resolved).length} of ${review.state.threads.length} threads unresolved, ${review.state.changeRequests.length} change requests)`
       : `  review     not written — ${printable(review.error)}; the round lists review findings as not covered`,
+    ...(reviewSha256 ? [`  review-sha256  ${reviewSha256}`] : []),
     `  artifacts  ${artifacts}`,
     `  execution  ${options.execution}${executionApproval ? ` (${executionApproval.source}, head ${executionApproval.head}, round ${executionApproval.round})` : ''}`,
     `  trust      ${trust.prTrust} -> ${trust.executionClass}${trust.escalationReasons.length > 0 ? ` (${trust.escalationReasons.slice(0, 3).join(', ')}${trust.escalationReasons.length > 3 ? ', …' : ''})` : ''}`,
@@ -2954,6 +2903,12 @@ export function requireBoundary(artifactDir = null, options = {}) {
     // record itself, this corroborates an operator who ran the round in the
     // container — it is not proof against a round that forges both.
     const nonce = randomBytes(16).toString('hex');
+    const uid =
+      options.uid !== undefined
+        ? options.uid
+        : typeof process.getuid === 'function'
+          ? process.getuid()
+          : undefined;
     const record = {
       gate: 'require-isolation',
       passed: true,
@@ -2963,6 +2918,7 @@ export function requireBoundary(artifactDir = null, options = {}) {
       // the checker requires one to back a container claim.
       observed: isolation.observed,
       credentialFree: true,
+      ...(Number.isInteger(uid) && uid >= 0 ? { uid } : {}),
       nonceSha256: createHash('sha256').update(nonce).digest('hex'),
     };
     // An unresolvable $HOME (no passwd entry for this UID with HOME unset, or

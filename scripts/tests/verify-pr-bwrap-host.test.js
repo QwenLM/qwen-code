@@ -246,6 +246,30 @@ function writeHostContext(dir, overrides = {}) {
   return { path, sha256: sha256Text(text), snapshot };
 }
 
+// A round that publishes merge-ready needs the review binding `prepare
+// --execution bwrap` embeds: without it the review-coverage gate refuses the
+// verdict. Plan-level tests keep using writeHostContext so the legacy
+// companion-resolution paths stay reachable.
+const EMPTY_REVIEW_STATE = {
+  threads: [],
+  changeRequests: [],
+  reviewCount: 0,
+  reviewBodies: [],
+  issueCommentCount: 0,
+  issueComments: [],
+};
+
+function writePublishableHostContext(dir, overrides = {}) {
+  return writeHostContext(dir, {
+    reviewState: EMPTY_REVIEW_STATE,
+    reviewSha256: sha256Text(
+      `${JSON.stringify(EMPTY_REVIEW_STATE, null, 2)}\n`,
+    ),
+    fidelityTriggerPaths: [],
+    ...overrides,
+  });
+}
+
 function nodeToolchainForHost() {
   const binDir = dirname(realpathSync(process.execPath));
   // Guest PATH only includes /usr/bin and /bin, not /usr/local/bin.
@@ -278,6 +302,7 @@ function seedPassingArtifacts(artifactDir, headOid = HEAD_OID) {
         pass: 1,
         fail: 0,
         total: 1,
+        transform: 'none',
         assertions: [
           {
             id: 'A1',
@@ -304,6 +329,7 @@ function seedPassingArtifacts(artifactDir, headOid = HEAD_OID) {
       '## Methodology',
       '',
       '**Boundary.** Executed inside a host-orchestrated Bubblewrap (`bwrap`) `trusted-shared-kernel` sandbox with minimal tmpfs root and `--unshare-all`.',
+      '**Transform.** none.',
       '',
     ].join('\n'),
   );
@@ -3240,7 +3266,7 @@ esac
       const collideArt = join(root, 'art-ctx-collide');
       mkdirSync(collideArt, { recursive: true });
       seedPassingArtifacts(collideArt, headOid);
-      const collideCtx = writeHostContext(collideLauncher, {
+      const collideCtx = writePublishableHostContext(collideLauncher, {
         headRefOid: headOid,
       });
       const collideCtxPath = join(collideLauncher, 'context.json');
@@ -3312,6 +3338,21 @@ esac
       const bigArt = join(root, 'art-big-ctx');
       mkdirSync(bigArt, { recursive: true });
       seedPassingArtifacts(bigArt, headOid);
+      const bigReviewState = {
+        ...EMPTY_REVIEW_STATE,
+        threads: [
+          {
+            id: 'PRRT_big',
+            resolved: true,
+            comments: [
+              {
+                url: 'https://github.com/QwenLM/qwen-code/pull/18900#discussion_r18900001',
+                body: 'R'.repeat(16_900_000),
+              },
+            ],
+          },
+        ],
+      };
       const bigCtxObj = {
         repo: 'QwenLM/qwen-code',
         pr: 18900,
@@ -3324,9 +3365,11 @@ esac
           executionClass: 'trusted-shared-kernel',
           escalationReasons: [],
         },
-        reviewState: {
-          threads: [{ id: 'PRRT_big', body: 'R'.repeat(16_900_000) }],
-        },
+        reviewState: bigReviewState,
+        reviewSha256: createHash('sha256')
+          .update(`${JSON.stringify(bigReviewState, null, 2)}\n`, 'utf8')
+          .digest('hex'),
+        fidelityTriggerPaths: [],
       };
       const bigCtxText = JSON.stringify(bigCtxObj);
       expect(Buffer.byteLength(bigCtxText, 'utf8')).toBeGreaterThan(
@@ -4241,7 +4284,7 @@ describe.skipIf(!liveProbe.ok)(
       mkdirSync(ctxDir, { recursive: true });
       mkdirSync(artifactDir, { recursive: true });
 
-      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+      const ctx = writePublishableHostContext(ctxDir, { headRefOid: headOid });
       seedPassingArtifacts(artifactDir, headOid);
 
       // Spin up a real host-side upstream HTTP server for createModelProxy.
@@ -5360,7 +5403,7 @@ describe.skipIf(!liveProbe.ok)(
       mkdirSync(ctxDir, { recursive: true });
       mkdirSync(artifactDir, { recursive: true });
 
-      const ctx = writeHostContext(ctxDir, { headRefOid: headOid });
+      const ctx = writePublishableHostContext(ctxDir, { headRefOid: headOid });
       seedPassingArtifacts(artifactDir, headOid);
 
       const res = spawnSync(
@@ -5607,7 +5650,9 @@ describe.skipIf(!liveProbe.ok)(
       symlinkSync(join(root, 'does-not-exist'), join(prClone, 'dangling'));
       headOid = commitFixtureTree(prClone, 'hostile symlink fixtures');
 
-      const okCtx = writeHostContext(ctxDir, { headRefOid: headOid });
+      const okCtx = writePublishableHostContext(ctxDir, {
+        headRefOid: headOid,
+      });
       seedPassingArtifacts(standaloneArt, headOid);
 
       // 1. #A1 intermediate symlink (<clone>/tmp -> <outside>) refused before mkdirSync.
@@ -5729,7 +5774,10 @@ describe.skipIf(!liveProbe.ok)(
       // commit them so this successful round runs on a clean tree, and re-seed
       // the standalone artifacts against the new head.
       headOid = commitFixtureTree(prClone, 'drift and escape fixtures');
-      Object.assign(okCtx, writeHostContext(ctxDir, { headRefOid: headOid }));
+      Object.assign(
+        okCtx,
+        writePublishableHostContext(ctxDir, { headRefOid: headOid }),
+      );
       seedPassingArtifacts(standaloneArt, headOid);
       const { toolchainBinds, nodeCmd } = nodeToolchainForHost();
       const standOut = await runBwrapRound({
@@ -5827,7 +5875,9 @@ describe.skipIf(!liveProbe.ok)(
       // HEAD, so it needs its own context rather than okCtx.
       const nzCtxDir = join(root, 'nz-ctx');
       mkdirSync(nzCtxDir, { recursive: true });
-      const nzCtx = writeHostContext(nzCtxDir, { headRefOid: nzHead });
+      const nzCtx = writePublishableHostContext(nzCtxDir, {
+        headRefOid: nzHead,
+      });
       const nzOut = await runBwrapRound({
         contextPath: nzCtx.path,
         contextSha256: nzCtx.sha256,
@@ -5898,7 +5948,7 @@ describe.skipIf(!liveProbe.ok)(
       seedPassingArtifacts(proxyArt, proxyHead);
       const proxyCtxDir = join(root, 'proxy-ctx');
       mkdirSync(proxyCtxDir, { recursive: true });
-      const proxyCtx = writeHostContext(proxyCtxDir, {
+      const proxyCtx = writePublishableHostContext(proxyCtxDir, {
         headRefOid: proxyHead,
       });
       const cliProxyArgs = [
@@ -5972,6 +6022,153 @@ describe.skipIf(!liveProbe.ok)(
         guestKeyHasHostSecret: false,
       });
       expect(cliUpstreamAuth).toBe('Bearer sk-cli-host-secret');
+    });
+
+    it('R16-1 transform half: validates and forwards --fidelity-probe + --fidelity-probe-sha256 through --run-checker', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'verify-bwrap-r16-1-'));
+      try {
+        const cloneDir = join(root, 'pr-clone');
+        const artDir = join(root, 'artifacts');
+        const hostDir = join(root, 'host');
+        mkdirSync(artDir, { recursive: true });
+        mkdirSync(hostDir, { recursive: true });
+        initGitPrClone(cloneDir);
+        writeFileSync(join(cloneDir, 'app.txt'), 'ok\n');
+        const head = commitFixtureTree(cloneDir, 'base');
+        const ctx = writeHostContext(hostDir, { headRefOid: head });
+        const probeText = `${JSON.stringify({ schema: 'verify-pr-fidelity-probe-v1' })}\n`;
+        const probePath = join(hostDir, 'probe.json');
+        const probeSha = createHash('sha256')
+          .update(probeText, 'utf8')
+          .digest('hex');
+        writeFileSync(probePath, probeText);
+
+        // 1. CLI refuses unpaired --fidelity-probe with exit 2.
+        const unpairedCli = spawnSync(
+          process.execPath,
+          [
+            BWRAP_SCRIPT,
+            'run',
+            '--context',
+            ctx.path,
+            '--context-sha256',
+            ctx.sha256,
+            '--launcher-dir',
+            join(root, 'l-unpaired'),
+            '--artifact-dir',
+            artDir,
+            '--pr-clone',
+            cloneDir,
+            '--fidelity-probe',
+            probePath,
+            '--',
+            '/usr/bin/true',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(unpairedCli.status).toBe(2);
+        expect(unpairedCli.stderr).toMatch(/must be supplied together/);
+
+        // 2. runBwrapRound refuses digest mismatch.
+        const badSha = await runBwrapRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'l-badsha'),
+          artifactDir: artDir,
+          prCloneDir: cloneDir,
+          fidelityProbePath: probePath,
+          fidelityProbeSha256: '0'.repeat(64),
+          command: ['/usr/bin/true'],
+        });
+        expect(badSha.ok).toBe(false);
+        expect(badSha.errors.join('\n')).toMatch(
+          /fidelityProbePath sha256 mismatch/,
+        );
+
+        // 3. runBwrapRound refuses PR-writable probe path inside artifactDir.
+        const plantedProbe = join(artDir, 'planted-probe.json');
+        writeFileSync(plantedProbe, probeText);
+        const planted = await runBwrapRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'l-planted'),
+          artifactDir: artDir,
+          prCloneDir: cloneDir,
+          fidelityProbePath: plantedProbe,
+          fidelityProbeSha256: probeSha,
+          command: ['/usr/bin/true'],
+        });
+        expect(planted.ok).toBe(false);
+        expect(planted.errors.join('\n')).toMatch(
+          /must live outside prCloneDir and artifactDir/,
+        );
+
+        // 4. Positive half (deferred R18): a valid host probe is frozen into
+        //    the launcher directory and handed to the checker, so the round
+        //    completes with checkerExitCode 0 and byte-identical probe files.
+        const okArt = join(root, 'artifacts-ok');
+        const okLauncher = join(root, 'l-ok');
+        const okHost = join(root, 'host-ok');
+        const stubBin = join(root, 'stub-bin');
+        mkdirSync(okArt, { recursive: true });
+        mkdirSync(okHost, { recursive: true });
+        mkdirSync(stubBin, { recursive: true });
+        const okCtx = writePublishableHostContext(okHost, { headRefOid: head });
+        seedPassingArtifacts(okArt, head);
+        const stubPrlimit = join(stubBin, 'prlimit');
+        writeFileSync(stubPrlimit, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        const stubBwrap = join(stubBin, 'bwrap');
+        writeFileSync(
+          stubBwrap,
+          `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "bubblewrap 0.11.0"; exit 0; fi
+case "$*" in
+  *"/proc/self/status"*)
+    for n in user mnt pid net ipc uts; do printf 'NS:%s=%s:[999999999]\\n' "$n" "$n"; done
+    echo "---MOUNTINFO---"
+    echo "1 0 0:1 / / rw - tmpfs tmpfs rw"
+    echo "---STATUS---"
+    printf 'Seccomp:\\t2\\nNoNewPrivs:\\t1\\nCapEff:\\t0000000000000000\\n'
+    echo "---NESTED---"
+    printf 'RC=1\\nbwrap: Creating new namespace failed: Operation not permitted\\n'
+    echo "---PYTHON3---"
+    echo "PY3:ok"
+    exit 0
+    ;;
+  *)
+    if [ -n "$STUB_MARKER" ]; then : > "$STUB_MARKER"; fi
+    exit 0
+    ;;
+esac
+`,
+          { mode: 0o755 },
+        );
+        const forwarded = await runBwrapRound({
+          contextPath: okCtx.path,
+          contextSha256: okCtx.sha256,
+          launcherDir: okLauncher,
+          artifactDir: okArt,
+          prCloneDir: cloneDir,
+          bwrapBin: stubBwrap,
+          prlimitBin: stubPrlimit,
+          fidelityProbePath: probePath,
+          fidelityProbeSha256: probeSha,
+          runChecker: true,
+          envVars: { STUB_MARKER: join(okArt, ROUND_START_MARKER) },
+          command: ['/usr/bin/true'],
+        });
+        expect(forwarded.errors).toEqual([]);
+        expect(forwarded.ok).toBe(true);
+        expect(forwarded.checkerExitCode).toBe(0);
+        expect(
+          readFileSync(
+            join(okLauncher, `fidelity-probe-${forwarded.runId}.json`),
+            'utf8',
+          ),
+        ).toBe(probeText);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   },
 );

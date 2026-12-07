@@ -1631,12 +1631,12 @@ esac
 
     writeFileSync(
       join(rd, 'report.md'),
-      `**Verdict: merge-ready** — head \`${HEAD}\`.\n\n## Methodology\n\n**Boundary.** Credential-free \`node:22\` container with \`--network none\`.\n`,
+      `**Verdict: merge-ready** — head \`${HEAD}\`.\n\n## Methodology\n\n**Boundary.** Credential-free \`node:22\` container with \`--network none\`.\n**Transform.** none.\n`,
     );
     writeFileSync(join(rd, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(rd, 'assertions.json'),
-      JSON.stringify({ total: 2, pass: 2, fail: 0 }),
+      JSON.stringify({ total: 2, pass: 2, fail: 0, transform: 'none' }),
     );
     writeFileSync(
       join(rd, 'boundary.json'),
@@ -1657,11 +1657,29 @@ esac
     writeFileSync(join(rd, 'logs', 'run.log'), `container-nonce: ${NONCE}\n`);
     writeFileSync(join(rd, 'evidence', '01-ab.png'), 'png');
 
+    const revPath = join(verifyCtxDir, 'review-threads.json');
+    const revRaw = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    });
+    writeFileSync(revPath, revRaw);
+    const revSha = createHash('sha256').update(revRaw, 'utf8').digest('hex');
     const ctxPath = join(verifyCtxDir, 'pr.json');
     const ctxRaw = JSON.stringify({
       repo: 'owner/repo',
       pr: 7,
       headRefOid: HEAD,
+      reviewSha256: revSha,
+      fidelityTriggerPaths: [],
+      trustClassification: {
+        prTrust: 'local-owner',
+        executionClass: 'trusted-shared-kernel',
+        headRefOid: HEAD,
+      },
     });
     writeFileSync(ctxPath, ctxRaw);
     const ctxSha = createHash('sha256').update(ctxRaw, 'utf8').digest('hex');
@@ -1704,6 +1722,10 @@ esac
           verdictPath,
           '--guard-sha256',
           shaMatch ? shaMatch[1] : '0'.repeat(64),
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          revSha,
           rd,
         ],
         { encoding: 'utf8' },

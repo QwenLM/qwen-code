@@ -1243,6 +1243,9 @@ export function deriveCollectorAcceptDeadlineMs(plan, collectorOptions = {}) {
 export async function runHardwareRound({
   contextPath,
   contextSha256,
+  reviewThreadsPath = null,
+  fidelityProbePath = null,
+  fidelityProbeSha256 = null,
   launcherDir,
   vaultDir,
   approvedRoots = [],
@@ -1332,6 +1335,99 @@ export async function runHardwareRound({
     };
   }
   const contextSnapshot = ctxRead.parsed;
+  let realReviewThreads = null;
+  let reviewThreadsSha256 = null;
+  const resolvedReviewThreadsPath =
+    reviewThreadsPath ??
+    defaultReviewThreadsPathForContext(contextPath, contextSnapshot);
+  if (resolvedReviewThreadsPath !== null) {
+    const revRead = readSingleLinkJsonFile(resolvedReviewThreadsPath);
+    if (revRead.error) {
+      return {
+        ok: false,
+        errors: [`host reviewThreadsPath rejected: ${revRead.error}`],
+      };
+    }
+    realReviewThreads = realpathSync(resolve(resolvedReviewThreadsPath));
+    if (withinDir(realVault, realReviewThreads)) {
+      return {
+        ok: false,
+        errors: ['reviewThreadsPath must not reside inside vaultDir'],
+      };
+    }
+    reviewThreadsSha256 = createHash('sha256')
+      .update(revRead.text, 'utf8')
+      .digest('hex');
+    if (
+      typeof contextSnapshot.reviewSha256 === 'string' &&
+      reviewThreadsSha256 !== contextSnapshot.reviewSha256
+    ) {
+      return {
+        ok: false,
+        errors: ['reviewThreadsPath bytes do not match context reviewSha256'],
+      };
+    }
+  }
+  let realFidelityProbe = null;
+  let validatedFidelityProbeSha256 = null;
+  if (fidelityProbePath !== null || fidelityProbeSha256 !== null) {
+    const normalizedProbeSha =
+      typeof fidelityProbeSha256 === 'string'
+        ? fidelityProbeSha256.trim().toLowerCase()
+        : '';
+    if (
+      typeof fidelityProbePath !== 'string' ||
+      fidelityProbePath.trim() === '' ||
+      !SHA256_RE.test(normalizedProbeSha)
+    ) {
+      return {
+        ok: false,
+        errors: [
+          'fidelityProbePath and 64-hex fidelityProbeSha256 must be supplied together',
+        ],
+      };
+    }
+    const probeRead = readSingleLinkJsonFile(fidelityProbePath);
+    if (probeRead.error) {
+      return {
+        ok: false,
+        errors: [`host fidelityProbePath rejected: ${probeRead.error}`],
+      };
+    }
+    realFidelityProbe = realpathSync(resolve(fidelityProbePath));
+    if (withinDir(realVault, realFidelityProbe)) {
+      return {
+        ok: false,
+        errors: ['fidelityProbePath must not reside inside vaultDir'],
+      };
+    }
+    if (
+      typeof roundInput?.repoDir === 'string' &&
+      roundInput.repoDir.trim() !== ''
+    ) {
+      try {
+        const realRepo = realpathSync(resolve(roundInput.repoDir));
+        if (withinDir(realRepo, realFidelityProbe)) {
+          return {
+            ok: false,
+            errors: ['fidelityProbePath must not reside inside PR repoDir'],
+          };
+        }
+      } catch {
+        // repoDir validation occurs below.
+      }
+    }
+    const actualProbeSha = createHash('sha256')
+      .update(probeRead.text, 'utf8')
+      .digest('hex');
+    if (actualProbeSha !== normalizedProbeSha) {
+      return {
+        ok: false,
+        errors: ['fidelityProbePath bytes do not match fidelityProbeSha256'],
+      };
+    }
+    validatedFidelityProbeSha256 = actualProbeSha;
+  }
   const tcCheck = checkTrustClassification(
     contextSnapshot.trustClassification,
     contextSnapshot.headRefOid ?? null,
@@ -2723,22 +2819,35 @@ export async function runHardwareRound({
   let checkStdout = '';
   let checkStderr = '';
   if (runChecker && finalized.executionRecordPath) {
-    const chk = spawnSync(
-      process.execPath,
-      [
-        CHECK_SCRIPT,
-        '--context',
-        realContext,
-        '--context-sha256',
-        contextSha256,
-        '--execution-record',
-        finalized.executionRecordPath,
-        '--execution-record-sha256',
-        finalized.executionRecordSha256,
-        realVault,
-      ],
-      { encoding: 'utf8' },
-    );
+    const checkArgs = [
+      CHECK_SCRIPT,
+      '--context',
+      realContext,
+      '--context-sha256',
+      contextSha256,
+      '--execution-record',
+      finalized.executionRecordPath,
+      '--execution-record-sha256',
+      finalized.executionRecordSha256,
+    ];
+    if (realReviewThreads && reviewThreadsSha256) {
+      checkArgs.push(
+        '--review-threads',
+        realReviewThreads,
+        '--review-threads-sha256',
+        reviewThreadsSha256,
+      );
+    }
+    if (realFidelityProbe && validatedFidelityProbeSha256) {
+      checkArgs.push(
+        '--fidelity-probe',
+        realFidelityProbe,
+        '--fidelity-probe-sha256',
+        validatedFidelityProbeSha256,
+      );
+    }
+    checkArgs.push(realVault);
+    const chk = spawnSync(process.execPath, checkArgs, { encoding: 'utf8' });
     checkExitCode = chk.status;
     checkStdout = chk.stdout ?? '';
     checkStderr = chk.stderr ?? '';
@@ -2774,13 +2883,60 @@ export async function runHardwareRound({
   };
 }
 
+// `verify-pr-prepare.mjs` writes `pr<N>.json` plus `pr<N>-review-threads.json`
+// into the same host-held directory; a caller may instead pass a context copied
+// beside a plain `review-threads.json`. Probe both names, preferring prepare's
+// own. Absent file -> null, and the checker then refuses merge-ready.
+export function defaultReviewThreadsPathForContext(
+  contextPath,
+  contextSnapshot = null,
+) {
+  if (typeof contextPath !== 'string' || contextPath.trim() === '') return null;
+  // R17-7: when prepare explicitly recorded `reviewSha256: null` (fetch
+  // failed), do not fall back to a stale hand-copied `review-threads.json`
+  // sitting beside the context file.
+  if (
+    contextSnapshot &&
+    typeof contextSnapshot === 'object' &&
+    contextSnapshot.reviewSha256 === null
+  ) {
+    return null;
+  }
+  const real = resolve(contextPath);
+  const dir = dirname(real);
+  const stem = basename(real).replace(/\.json$/i, '');
+  const pr = contextSnapshot?.pr ?? contextSnapshot?.number;
+  const candidates = [
+    ...(Number.isInteger(pr) && pr > 0
+      ? [join(dir, `pr${pr}-review-threads.json`)]
+      : []),
+    join(dir, `${stem}-review-threads.json`),
+    join(dir, 'review-threads.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (lstatSync(candidate).isFile()) return candidate;
+    } catch {
+      // keep probing
+    }
+  }
+  return null;
+}
+
 async function main(argv) {
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(
       'Usage:\n' +
         '  node scripts/verify-pr-vm-runner.mjs probe [--firecracker-bin <path>] [--jailer-bin <path>] [--vfkit-bin <path>] [--seatbelt-profile <path>] [--vmm-uid <n>] [--vmm-gid <n>] [--provider-configured]\n' +
         '  node scripts/verify-pr-vm-runner.mjs select --context <snapshot> [--backend <name>] [--probe | --kvm | --vfkit --seatbelt-enforcing | --bwrap] [--provider-configured]\n' +
-        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json>\n',
+        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json> [--review-threads <host-review-threads.json>] [--fidelity-probe <host-probe.json> --fidelity-probe-sha256 <64-hex>]\n' +
+        '\n' +
+        'run: the final check needs the review snapshot whenever the host context\n' +
+        'records reviewSha256. It defaults to pr<N>-review-threads.json beside\n' +
+        'pr<N>.json (the name verify-pr-prepare.mjs writes), falling back to a\n' +
+        'plain review-threads.json in the same directory, and is hash-checked\n' +
+        'against that digest; --review-threads overrides the path. With no\n' +
+        'snapshot the round cannot claim merge-ready.\n',
     );
     return 0;
   }
@@ -2915,9 +3071,47 @@ async function main(argv) {
   }
   if (argv[0] === 'run') {
     let configPath = null;
+    let reviewThreadsFlag = null;
+    let fidelityProbeFlag = null;
+    let fidelityProbeShaFlag = null;
     for (let i = 1; i < argv.length; i += 1) {
-      if (argv[i] === '--config') configPath = argv[(i += 1)] ?? null;
-      else {
+      if (argv[i] === '--config') {
+        const val = argv[(i += 1)];
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --config requires a value\n',
+          );
+          return 2;
+        }
+        configPath = val;
+      } else if (argv[i] === '--review-threads') {
+        const val = argv[(i += 1)];
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --review-threads requires a path\n',
+          );
+          return 2;
+        }
+        reviewThreadsFlag = val;
+      } else if (argv[i] === '--fidelity-probe') {
+        const val = argv[(i += 1)];
+        if (!val || !val.trim() || val.trim().startsWith('-')) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --fidelity-probe requires a path\n',
+          );
+          return 2;
+        }
+        fidelityProbeFlag = val;
+      } else if (argv[i] === '--fidelity-probe-sha256') {
+        const val = argv[(i += 1)];
+        if (!val || !SHA256_RE.test(val.trim())) {
+          process.stderr.write(
+            'verify-pr vm-runner run: --fidelity-probe-sha256 requires a 64-hex sha256\n',
+          );
+          return 2;
+        }
+        fidelityProbeShaFlag = val.trim().toLowerCase();
+      } else {
         process.stderr.write(
           `verify-pr vm-runner run: unknown option ${argv[i]}\n`,
         );
@@ -2936,6 +3130,8 @@ async function main(argv) {
       return 1;
     }
     const cfg = cfgRead.parsed;
+    const hostContext = readSingleLinkJsonFile(cfg.contextPath);
+    const contextSnapshot = hostContext.error ? null : hostContext.parsed;
     let plan;
     try {
       if (cfg.backend === 'firecracker') {
@@ -3049,6 +3245,16 @@ async function main(argv) {
     const result = await runHardwareRound({
       contextPath: cfg.contextPath,
       contextSha256: cfg.contextSha256,
+      // The requirement must have a producer: prepare writes the snapshot
+      // beside the host context, so default to that sibling rather than
+      // failing every `run --config` round on a flag nothing supplies.
+      reviewThreadsPath:
+        reviewThreadsFlag ??
+        cfg.reviewThreadsPath ??
+        defaultReviewThreadsPathForContext(cfg.contextPath, contextSnapshot),
+      fidelityProbePath: fidelityProbeFlag ?? cfg.fidelityProbePath ?? null,
+      fidelityProbeSha256:
+        fidelityProbeShaFlag ?? cfg.fidelityProbeSha256 ?? null,
       launcherDir: cfg.launcherDir,
       vaultDir: cfg.vaultDir,
       approvedRoots: Array.isArray(cfg.approvedRoots) ? cfg.approvedRoots : [],

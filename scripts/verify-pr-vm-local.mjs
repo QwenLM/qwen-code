@@ -62,6 +62,7 @@ import {
 import {
   buildFirecrackerLaunchPlan,
   buildVfkitLaunchPlan,
+  defaultReviewThreadsPathForContext,
   runHardwareRound,
   selectBackend,
 } from './verify-pr-vm-runner.mjs';
@@ -145,6 +146,7 @@ const HELP = `Usage:
     [--model <model-id>] [--upstream-url <url>] [--api-key-file <path>] \\
     [--out-dir <host-dir>] [--jail-base-dir <short-dir>] \\
     [--skip-prepare --context <path> --context-sha256 <64hex>] [--skip-guard] \\
+    [--fidelity-probe <host-probe.json> --fidelity-probe-sha256 <64hex>] \\
     [--previous-report <file>] [--local-owner] [--sponsored] [vm-options]
 
 VM options:
@@ -199,6 +201,8 @@ export function parseLocalCliArgs(argv) {
     skipPrepare: false,
     contextPath: null,
     contextSha256: null,
+    fidelityProbePath: null,
+    fidelityProbeSha256: null,
     skipGuard: false,
     previousReportPath: null,
     localOwner: false,
@@ -326,6 +330,16 @@ export function parseLocalCliArgs(argv) {
       const v = take(arg, i);
       if (v === null) return opts;
       opts.contextSha256 = v;
+      i += 1;
+    } else if (arg === '--fidelity-probe') {
+      const v = take(arg, i);
+      if (v === null) return opts;
+      opts.fidelityProbePath = v;
+      i += 1;
+    } else if (arg === '--fidelity-probe-sha256') {
+      const v = take(arg, i);
+      if (v === null) return opts;
+      opts.fidelityProbeSha256 = v;
       i += 1;
     } else if (arg === '--previous-report') {
       const v = take(arg, i);
@@ -478,6 +492,18 @@ export function parseLocalCliArgs(argv) {
     opts.error =
       '--context and --context-sha256 apply only with --skip-prepare';
     return opts;
+  }
+  if (opts.fidelityProbePath || opts.fidelityProbeSha256) {
+    if (!opts.fidelityProbePath || !opts.fidelityProbeSha256) {
+      opts.error =
+        '--fidelity-probe and --fidelity-probe-sha256 must be supplied together';
+      return opts;
+    }
+    if (!SHA256_RE.test(opts.fidelityProbeSha256)) {
+      opts.error =
+        '--fidelity-probe-sha256 must be a 64-char lowercase hex digest';
+      return opts;
+    }
   }
   return opts;
 }
@@ -891,6 +917,8 @@ export async function runLocalMicrovmRound({
   skipPrepare = false,
   contextPath = null,
   contextSha256 = null,
+  fidelityProbePath = null,
+  fidelityProbeSha256 = null,
   skipGuard = false,
   previousReportPath = null,
   localOwner = false,
@@ -1757,6 +1785,14 @@ export async function runLocalMicrovmRound({
   const roundResult = await runRound({
     contextPath: activeContextPath,
     contextSha256: activeContextSha256,
+    reviewThreadsPath: defaultReviewThreadsPathForContext(
+      activeContextPath,
+      snapshot,
+    ),
+    // R18-7: a transform round can only certify with a host-held probe, so the
+    // local microVM flow must forward the pair exactly like the bwrap host.
+    fidelityProbePath,
+    fidelityProbeSha256,
     launcherDir,
     vaultDir,
     approvedRoots: [realRunRoot, realJailBase],
@@ -1889,6 +1925,7 @@ export async function runLocalMicrovmRound({
     outputStatus: roundResult.outputStatus ?? null,
     teardownStatus: roundResult.teardownStatus ?? null,
     checkExitCode: roundResult.checkExitCode ?? null,
+    checkStdout: roundResult.checkStdout ?? '',
     sourceRootfsUnchanged: roundResult.sourceRootfsUnchanged ?? null,
     modelProxyStats: roundResult.modelProxyStats ?? null,
     depGatewayStats: roundResult.depGatewayStats ?? null,
@@ -1948,6 +1985,8 @@ async function main(argv) {
       skipPrepare: opts.skipPrepare,
       contextPath: opts.contextPath,
       contextSha256: opts.contextSha256,
+      fidelityProbePath: opts.fidelityProbePath,
+      fidelityProbeSha256: opts.fidelityProbeSha256,
       skipGuard: opts.skipGuard,
       previousReportPath: opts.previousReportPath,
       localOwner: opts.localOwner,

@@ -51,6 +51,7 @@ import {
   buildVfkitLaunchPlan,
   isAliyunInvocationComplete,
   isAliyunTransientDeleteError,
+  defaultReviewThreadsPathForContext,
   runHardwareRound,
   selectBackend,
 } from '../../scripts/verify-pr-vm-runner.mjs';
@@ -523,10 +524,13 @@ describe('verify-pr-vm-runner backend launch plans', () => {
       Buffer.concat([
         makeFrame('H', 'report-v1'),
         makeWholeFile('verdict.txt', 'merge-ready\n'),
-        makeWholeFile('assertions.json', '{"pass":2,"fail":0,"total":2}\n'),
+        makeWholeFile(
+          'assertions.json',
+          '{"pass":2,"fail":0,"total":2,"transform":"none"}\n',
+        ),
         makeWholeFile(
           'report.md',
-          `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n`,
+          `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Firecracker microVM (hardware-isolated).\n**Transform.** none.\n`,
         ),
         makeFrame('R'),
       ]),
@@ -541,11 +545,17 @@ describe('verify-pr-vm-runner backend launch plans', () => {
       firecrackerBin: '/opt/firecracker-v1.18.0-aarch64',
       jailerBin: '/opt/jailer-v1.18.0-aarch64',
     });
+    const revPath = join(root, 'review-threads.json');
+    const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+    writeFileSync(revPath, revText);
+    const revSha = createHash('sha256').update(revText, 'utf8').digest('hex');
     const snap = {
       repo: 'QwenLM/qwen-code',
       number: 18099,
       baseRefOid: BASE_OID,
       headRefOid: HEAD_OID,
+      reviewSha256: revSha,
+      fidelityTriggerPaths: [],
       trustClassification: {
         prTrust: 'external',
         executionClass: 'hardware-isolated',
@@ -600,6 +610,10 @@ describe('verify-pr-vm-runner backend launch plans', () => {
         fin.executionRecordPath,
         '--execution-record-sha256',
         fin.executionRecordSha256,
+        '--review-threads',
+        revPath,
+        '--review-threads-sha256',
+        revSha,
         vault,
       ],
       { encoding: 'utf8' },
@@ -628,11 +642,19 @@ describe('verify-pr-vm-runner runHardwareRound orchestrator', () => {
   }
 
   function writeHostContext(root, overrides = {}) {
+    const revPath = join(root, 'review-threads.json');
+    const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+    writeFileSync(revPath, revText);
+    const reviewSha256 = createHash('sha256')
+      .update(revText, 'utf8')
+      .digest('hex');
     const snap = {
       repo: 'QwenLM/qwen-code',
       number: 18181,
       baseRefOid: BASE_OID,
       headRefOid: HEAD_OID,
+      reviewSha256,
+      fidelityTriggerPaths: [],
       trustClassification: {
         prTrust: 'external',
         executionClass: 'hardware-isolated',
@@ -647,6 +669,7 @@ describe('verify-pr-vm-runner runHardwareRound orchestrator', () => {
     return {
       contextPath: path,
       contextSha256: createHash('sha256').update(text, 'utf8').digest('hex'),
+      reviewThreadsPath: revPath,
     };
   }
 
@@ -1257,7 +1280,8 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
   it('orchestrates model proxy (auth/budget/revocation), UDS collector (incl. PNG), live worker reap, finalize, and verify-pr-check end to end', async () => {
     const root = mkdtempSync('/tmp/qc-orch-');
     tmpDirs.push(root);
-    const { contextPath, contextSha256 } = writeHostContext(root);
+    const { contextPath, contextSha256, reviewThreadsPath } =
+      writeHostContext(root);
     const launcherDir = join(root, 'launcher');
     const vaultDir = join(root, 'vault');
     const sockDir = join(root, 's');
@@ -1300,6 +1324,7 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       const res = await runHardwareRound({
         contextPath,
         contextSha256,
+        reviewThreadsPath,
         launcherDir,
         vaultDir,
         approvedRoots: [root],
@@ -1351,11 +1376,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":2,"fail":0,"total":2}\n',
+                '{"pass":2,"fail":0,"total":2,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM (hardware-isolated).\n`,
+                `merge-ready · 2 passed · 0 failed · 2 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM (hardware-isolated).\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -1451,11 +1476,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       writeFileSync(join(vault, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
         join(vault, 'assertions.json'),
-        '{"pass":1,"fail":0,"total":1}\n',
+        '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
       );
       writeFileSync(
         join(vault, 'report.md'),
-        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Aliyun provider-vm (hardware-isolated).\n`,
+        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Aliyun provider-vm (hardware-isolated).\n**Transform.** none.\n`,
       );
       const pvRes = await runHardwareRound({
         ...ctx,
@@ -1542,10 +1567,13 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
           Buffer.concat([
             makeFrame('H', 'report-v1'),
             makeWholeFile('verdict.txt', 'merge-ready\n'),
-            makeWholeFile('assertions.json', '{"pass":1,"fail":0,"total":1}\n'),
+            makeWholeFile(
+              'assertions.json',
+              '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
+            ),
             makeWholeFile(
               'report.md',
-              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
             ),
             makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
             makeFrame('R'),
@@ -1731,10 +1759,13 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
           Buffer.concat([
             makeFrame('H', 'report-v1'),
             makeWholeFile('verdict.txt', 'merge-ready\n'),
-            makeWholeFile('assertions.json', '{"pass":1,"fail":0,"total":1}\n'),
+            makeWholeFile(
+              'assertions.json',
+              '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
+            ),
             makeWholeFile(
               'report.md',
-              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
             ),
             makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
             makeFrame('R'),
@@ -1952,11 +1983,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -2292,11 +2323,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
     writeFileSync(join(vault, 'verdict.txt'), 'merge-ready\n');
     writeFileSync(
       join(vault, 'assertions.json'),
-      '{"pass":1,"fail":0,"total":1}\n',
+      '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
     );
     writeFileSync(
       join(vault, 'report.md'),
-      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Explicit hardware upgrade.\n`,
+      `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Explicit hardware upgrade.\n**Transform.** none.\n`,
     );
     const upgraded = await runHardwareRound({
       ...upCtx,
@@ -2404,11 +2435,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
                 makeWholeFile('verdict.txt', 'merge-ready\n'),
                 makeWholeFile(
                   'assertions.json',
-                  '{"pass":1,"fail":0,"total":1}\n',
+                  '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
                 ),
                 makeWholeFile(
                   'report.md',
-                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
                 ),
                 makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
                 makeFrame('R'),
@@ -2502,11 +2533,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -2945,11 +2976,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit 3-port.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit 3-port.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -3037,11 +3068,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${headOid}\n\n## Methodology\n\n**Boundary.** vfkit.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -3072,7 +3103,8 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
     async () => {
       const root = mkdtempSync('/tmp/qc-2g-rootfs-');
       tmpDirs.push(root);
-      const { contextPath, contextSha256 } = writeHostContext(root);
+      const { contextPath, contextSha256, reviewThreadsPath } =
+        writeHostContext(root);
       const kernel = join(root, 'vmlinuz');
       const bigRootfs = join(root, 'golden-2g.ext4');
       const workDisk = join(root, 'work.ext4');
@@ -3103,6 +3135,7 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       const res = await runHardwareRound({
         contextPath,
         contextSha256,
+        reviewThreadsPath,
         launcherDir: join(root, 'launcher'),
         vaultDir: join(root, 'vault'),
         approvedRoots: [root],
@@ -3125,11 +3158,11 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
               makeWholeFile('verdict.txt', 'merge-ready\n'),
               makeWholeFile(
                 'assertions.json',
-                '{"pass":1,"fail":0,"total":1}\n',
+                '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
               ),
               makeWholeFile(
                 'report.md',
-                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n`,
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n**Transform.** none.\n`,
               ),
               makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
               makeFrame('R'),
@@ -3166,4 +3199,261 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       );
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'R3-1: binds the default review snapshot and refuses an explicit missing snapshot',
+    async () => {
+      const root = mkdtempSync('/tmp/qc-r31-');
+      tmpDirs.push(root);
+      const { contextPath, contextSha256, reviewThreadsPath } =
+        writeHostContext(root);
+      const kernel = join(root, 'vmlinuz');
+      const rootfs = join(root, 'golden.ext4');
+      writeFileSync(kernel, 'kernel');
+      writeFileSync(rootfs, 'rootfs');
+      const runWith = async (runId, passRev) => {
+        const sub = join(root, runId);
+        const sockDir = join(sub, 's');
+        mkdirSync(sockDir, { recursive: true });
+        const workDisk = join(sub, 'work.ext4');
+        writeFileSync(workDisk, 'rootfs');
+        const plan = buildVfkitLaunchPlan({
+          runId,
+          vfkitBin: '/opt/vfkit',
+          seatbeltProfile: '/opt/vfkit.sb',
+          pocDir: sub,
+          socketDir: sockDir,
+          kernelPath: kernel,
+          initramfsPath: kernel,
+          rootfsPath: workDisk,
+          guestLogPath: join(sub, 'guest.log'),
+          pidFile: join(sub, 'vf.pid'),
+          homeDir: join(sub, 'h'),
+          tmpDir: sub,
+        });
+        return runHardwareRound({
+          contextPath,
+          contextSha256,
+          reviewThreadsPath: passRev ? reviewThreadsPath : null,
+          launcherDir: join(sub, 'launcher'),
+          vaultDir: join(sub, 'vault'),
+          approvedRoots: [root],
+          plan,
+          sourceKernelPath: kernel,
+          sourceRootfsPath: rootfs,
+          trustedInputDigest: SHA('c'),
+          launchBackend: async ({ collectorSocketPath }) => {
+            const worker = spawn(
+              process.execPath,
+              ['-e', 'setTimeout(()=>{},60000)'],
+              { stdio: 'ignore' },
+            );
+            void sendRoundFiles(
+              collectorSocketPath,
+              Buffer.concat([
+                makeFrame('H', 'report-v1'),
+                makeWholeFile('verdict.txt', 'merge-ready\n'),
+                makeWholeFile(
+                  'assertions.json',
+                  '{"pass":1,"fail":0,"total":1,"transform":"none"}\n',
+                ),
+                makeWholeFile(
+                  'report.md',
+                  `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n**Transform.** none.\n`,
+                ),
+                makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
+                makeFrame('R'),
+              ]),
+            );
+            return {
+              workerPid: worker.pid,
+              supervisorPid: worker.pid,
+              workerExe: process.execPath,
+              expectedExeTokens: ['node'],
+              waitForExit: async () => {
+                worker.kill('SIGKILL');
+                await new Promise((r) => worker.once('exit', r));
+                return { exitCode: 0, signal: null };
+              },
+            };
+          },
+        });
+      };
+
+      const withReview = await runWith('r31-pass', true);
+      expect(withReview.ok, withReview.errors.join('\n')).toBe(true);
+      expect(withReview.checkExitCode).toBe(0);
+      expect(withReview.errors).toEqual([]);
+
+      const withoutReview = await runWith('r31-omit', false);
+      expect(withoutReview.ok, JSON.stringify(withoutReview)).toBe(true);
+      expect(withoutReview.checkExitCode).toBe(0);
+      const missingSocketDir = join(root, 'missing-sockets');
+      mkdirSync(missingSocketDir, { recursive: true });
+      const missingWorkDisk = join(root, 'missing-work.ext4');
+      writeFileSync(missingWorkDisk, '');
+      const missing = await runHardwareRound({
+        contextPath,
+        contextSha256,
+        reviewThreadsPath: join(root, 'missing-review-threads.json'),
+        launcherDir: join(root, 'missing-launcher'),
+        vaultDir: join(root, 'missing-vault'),
+        approvedRoots: [root],
+        plan: buildVfkitLaunchPlan({
+          runId: 'r31-missing',
+          vfkitBin: '/opt/vfkit',
+          seatbeltProfile: '/opt/vfkit.sb',
+          pocDir: root,
+          socketDir: missingSocketDir,
+          kernelPath: kernel,
+          initramfsPath: kernel,
+          rootfsPath: missingWorkDisk,
+          guestLogPath: join(root, 'guest.log'),
+          pidFile: join(root, 'vf.pid'),
+          homeDir: join(root, 'h'),
+          tmpDir: root,
+        }),
+        sourceKernelPath: kernel,
+        sourceRootfsPath: rootfs,
+        trustedInputDigest: SHA('c'),
+      });
+      expect(missing.ok).toBe(false);
+      expect(missing.errors.join('\n')).toMatch(
+        /host reviewThreadsPath rejected/,
+      );
+    },
+  );
+});
+
+describe('R3-2: the review-snapshot requirement has a producer on the run path', () => {
+  const tmpDirs = [];
+  afterEach(() => {
+    while (tmpDirs.length > 0)
+      rmSync(tmpDirs.pop(), { recursive: true, force: true });
+  });
+
+  it('defaults to review-threads.json beside the host context and null when absent', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qc-r32-default-'));
+    tmpDirs.push(root);
+    const ctxPath = join(root, 'pr.json');
+    writeFileSync(ctxPath, '{}\n');
+    expect(defaultReviewThreadsPathForContext(ctxPath)).toBeNull();
+    const sibling = join(root, 'review-threads.json');
+    writeFileSync(sibling, '{"threads":[]}\n');
+    expect(defaultReviewThreadsPathForContext(ctxPath)).toBe(sibling);
+    // prepare writes pr<N>.json + pr<N>-review-threads.json; that name wins.
+    const numbered = join(root, 'pr18609.json');
+    writeFileSync(numbered, '{}\n');
+    const numberedSnap = join(root, 'pr18609-review-threads.json');
+    writeFileSync(numberedSnap, '{"threads":[]}\n');
+    expect(defaultReviewThreadsPathForContext(numbered)).toBe(numberedSnap);
+    expect(defaultReviewThreadsPathForContext(ctxPath, { number: 18609 })).toBe(
+      numberedSnap,
+    );
+    expect(defaultReviewThreadsPathForContext(null)).toBeNull();
+    expect(defaultReviewThreadsPathForContext('')).toBeNull();
+  });
+
+  it('documents --review-threads in run --help and accepts it on the CLI', () => {
+    const help = spawnSync(process.execPath, [RUNNER_SCRIPT, '--help'], {
+      encoding: 'utf8',
+    });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain(
+      'run --config <host-run-config.json> [--review-threads',
+    );
+    expect(help.stdout).toContain(
+      'defaults to pr<N>-review-threads.json beside',
+    );
+    expect(help.stdout).toContain('plain review-threads.json in the same');
+    const root = mkdtempSync(join(tmpdir(), 'qc-r32-cli-'));
+    tmpDirs.push(root);
+    const cfgPath = join(root, 'cfg.json');
+    writeFileSync(cfgPath, '{}\n');
+    const accepted = spawnSync(
+      process.execPath,
+      [
+        RUNNER_SCRIPT,
+        'run',
+        '--config',
+        cfgPath,
+        '--review-threads',
+        join(root, 'review-threads.json'),
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(`${accepted.stdout}${accepted.stderr}`).not.toMatch(
+      /unknown option/,
+    );
+    const unknown = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'run', '--config', cfgPath, '--bogus'],
+      { encoding: 'utf8' },
+    );
+    expect(unknown.status).toBe(2);
+    expect(unknown.stderr).toMatch(/unknown option --bogus/);
+    const missingVal = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'run', '--config', cfgPath, '--review-threads'],
+      { encoding: 'utf8' },
+    );
+    expect(missingVal.status).toBe(2);
+    expect(missingVal.stderr).toMatch(/--review-threads requires a path/);
+    const blankVal = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'run', '--config', cfgPath, '--review-threads', '   '],
+      { encoding: 'utf8' },
+    );
+    expect(blankVal.status).toBe(2);
+    expect(blankVal.stderr).toMatch(/--review-threads requires a path/);
+  });
+
+  it('R17-7 & transform support: defaultReviewThreadsPathForContext prefers pr<N>-review-threads.json with snapshot, returns null when reviewSha256 is null, and CLI accepts --fidelity-probe flags', () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-vm-r17-7-'));
+    try {
+      const ctxPath = join(root, 'pr.json');
+      const perPr = join(root, 'pr18609-review-threads.json');
+      const stale = join(root, 'review-threads.json');
+      writeFileSync(ctxPath, '{}\n');
+      writeFileSync(perPr, '{"threads":[]}\n');
+      writeFileSync(stale, '{"stale":true}\n');
+      expect(
+        defaultReviewThreadsPathForContext(ctxPath, {
+          pr: 18609,
+          reviewSha256: 'a'.repeat(64),
+        }),
+      ).toBe(perPr);
+      expect(
+        defaultReviewThreadsPathForContext(ctxPath, {
+          pr: 18609,
+          reviewSha256: null,
+        }),
+      ).toBeNull();
+      const missingProbeVal = spawnSync(
+        process.execPath,
+        [RUNNER_SCRIPT, 'run', '--config', ctxPath, '--fidelity-probe'],
+        { encoding: 'utf8' },
+      );
+      expect(missingProbeVal.status).toBe(2);
+      expect(missingProbeVal.stderr).toMatch(
+        /--fidelity-probe requires a path/,
+      );
+      const badProbeSha = spawnSync(
+        process.execPath,
+        [
+          RUNNER_SCRIPT,
+          'run',
+          '--config',
+          ctxPath,
+          '--fidelity-probe-sha256',
+          'not-hex',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badProbeSha.status).toBe(2);
+      expect(badProbeSha.stderr).toMatch(/64-hex sha256/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

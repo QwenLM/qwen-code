@@ -46,6 +46,13 @@ import {
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isEntryPoint } from './lib/entry-point.js';
+import {
+  hasBlockingLabel,
+  htmlBlocks,
+  lineMap,
+  visibleText,
+  visibleTextWithLinks,
+} from './lib/verify-pr-markdown.mjs';
 
 export const VERDICTS = ['merge-ready', 'findings', 'blocked', 'inconclusive'];
 
@@ -76,16 +83,39 @@ export const BWRAP_REQUIRED_NAMESPACES = Object.freeze([
 export const BWRAP_BUDGET_MODES = Object.freeze(['prlimit-only']);
 export const EXECUTION_RECORD_SCHEMA = 'verify-pr-exec-record-v1';
 export const GUARD_VERDICT_SCHEMA = 'verify-pr-guard-verdict-v1';
+export const FIDELITY_AXES = [
+  'file-type',
+  'inode-topology',
+  'metadata',
+  'content',
+  'sparse-layout',
+];
 export const DEFAULT_GUARD_MAX_AGE_SEC = 600;
 export const MAX_GUARD_AGE_SEC = 86400;
+export const REVIEW_COVERAGE_STATUSES = [
+  'reproduced',
+  'not-reproduced',
+  'not-measured',
+  'no-defect-claimed',
+];
+
 const GUARD_FUTURE_SKEW_MS = 60_000;
 const GUARD_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const TRUSTED_REVIEW_BOT_LOGINS = new Set(['qwen-code-review-bot']);
+const IGNORED_BOT_COMMENT_HEADER =
+  /^\s*<!--\s*(?:qwen-triage:verify-state=running|qwen-triage\s+lifecycle|qwen-review-fallback|qwen-release-comment|qwen-autofix|pr-ui-verify|qwen-pr-precheck|qwen-review-ack|qwen-resolve-result|td-patrol|qwen:web-shell-visuals|pr-evidence)\b/i;
+const VERIFY_REPORT_HEADER_RE =
+  /^\s*<!--\s*(?:qwen-triage:verify|qwen-verify)(?:\s+[^>]*)?-->/i;
+const PR_URL_COORDINATES_RE =
+  /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
+const REVIEW_URL_ANCHOR_RE =
+  /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)#(discussion_r\d+|issuecomment-\d+|pullrequestreview-\d+)$/i;
+const REVIEW_LEDGER_COMMENT_RE =
+  /^[ \t]*<!--\s*qwen-review-ledger\s+([\s\S]*?)\s*-->[ \t]*$/gim;
+const LEDGER_BLOCKING_SEV_RE = /^(?:c|critical|blocker|p0|p1)$/i;
+const GRAPHQL_WINDOW_LIMIT = 100;
 
-/**
- * Who caused a failed assertion. `pr` is the only one that can stamp a defect
- * on the PR: an `environment` red belongs in an expected-red assertion once an
- * A/A control proves both arms fail, and a `harness` fault is `inconclusive`.
- */
 export const ATTRIBUTIONS = ['pr', 'harness', 'environment'];
 
 /**
@@ -109,7 +139,7 @@ const HEADING_TITLE_MAX = 120;
 const FOOTER =
   /^_— .+ via Qwen Code \/verify-pr \(v[^;]+; skill [0-9a-f]{12}\)_$/;
 
-const HELP = `Usage: node scripts/verify-pr-check.mjs [--context <snapshot>] [--context-root <pr-clone>] [--context-sha256 <digest>] [--execution-record <record>] [--execution-record-sha256 <digest>] [--guard <verdict>] [--guard-sha256 <digest>] [--guard-max-age-sec <sec>] [--require-guard] [--publish-lane] <artifact-dir>
+const HELP = `Usage: node scripts/verify-pr-check.mjs [--context <snapshot>] [--context-root <pr-clone>] [--context-sha256 <digest>] [--execution-record <record>] [--execution-record-sha256 <digest>] [--guard <verdict>] [--guard-sha256 <digest>] [--guard-max-age-sec <sec>] [--require-guard] [--review-threads <snapshot>] [--review-threads-sha256 <digest>] [--fidelity-probe <probe>] [--fidelity-probe-sha256 <digest>] [--publish-lane] <artifact-dir>
 
 Checks a local round against the rules the CI publisher enforces:
 
@@ -188,6 +218,32 @@ Pass --require-guard before local publication so missing guard evidence or a
 missing --guard-sha256 fails closed. A guard-verdict.json planted inside the
 PR-writable artifact directory is always refused.
 
+With --review-threads <snapshot> (host-held review-threads.json prepared by
+verify-pr-prepare.mjs), the checker extracts blocking review URLs keyed 1-to-1
+by canonical GitHub URL (unresolved threads, resolved maintainer blocking
+threads, standing change requests, and non-DISMISSED maintainer or trusted-bot
+formal review bodies or top-level comments carrying explicit
+[P0]/[P1]/[Critical]/[Blocker] markers, non-zero line-leading or heading
+severity labels, standalone Markdown table severity cells, or a
+<!-- qwen-review-ledger --> JSON block with Critical findings outside
+fenced/indented code blocks, inline code, and HTML comments) and verifies that assertions.json reviewCoverage
+accounts for every blocking URL before allowing merge-ready, with deterministic
+URL/anchor citations in both report.md and comment.md (when present) for
+not-reproduced items. Pass --review-threads-sha256 <digest> (printed by prepare
+as review-sha256) to bind its bytes; when the bound host --context snapshot
+carries reviewSha256, the checker enforces exact digest agreement to block
+cross-PR empty/stale snapshot substitution. A review-threads.json planted inside
+the PR-writable artifact directory is always refused.
+
+With --fidelity-probe <probe> and --fidelity-probe-sha256 <digest> (host-held
+output of verify-pr-fidelity-probe.mjs), the checker binds extract-repack and
+full-differential-oracle merge-ready rounds to real five-axis host probe
+measurements (file-type, inode-topology, metadata with xattrs, content, and
+sparse-layout), verifying manifestSha256, non-root uid agreement, transformRecord
+paths, and visible manifestSha256 prefix citation in report.md. A
+fidelity-probe.json planted inside the PR-writable artifact directory is always
+refused.
+
 Exit codes: 0 no errors, 1 errors found, 2 usage.
 `;
 
@@ -253,9 +309,11 @@ function withinRoot(root, p) {
   );
 }
 
-/** OIDs are quoted at every length from 7 to 40; compare by prefix. */
+/** OIDs are quoted at every length from 7 to 40; compare case-insensitively by prefix. */
 function sameCommit(a, b) {
-  return a.startsWith(b) || b.startsWith(a);
+  const al = String(a).toLowerCase();
+  const bl = String(b).toLowerCase();
+  return al.startsWith(bl) || bl.startsWith(al);
 }
 
 /**
@@ -384,6 +442,14 @@ function gateRecordErrors(gateText, { publishLane = false } = {}) {
     if (!Array.isArray(gate.signals) || gate.signals.length === 0) {
       return ['boundary-gate.json records no isolation signals'];
     }
+  }
+  if (
+    gate.uid !== undefined &&
+    (!Number.isInteger(gate.uid) ||
+      gate.uid < 0 ||
+      gate.uid > Number.MAX_SAFE_INTEGER)
+  ) {
+    return ['boundary-gate.json uid must be a non-negative integer'];
   }
   return [];
 }
@@ -1450,6 +1516,44 @@ function leadShapeWarnings(text, verdict, label) {
   ];
 }
 
+function normalizeMethodologyHeading(line) {
+  return line
+    .trim()
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:[-*•]\s+|\d+[.)]\s+)+/, '')
+    .replace(/^(\*{1,2}|_{1,2})([^*_]+?)\1(?=$|[\s.:：—–-])/, '$2')
+    .replace(/^(\*{1,2}|_{1,2})/, '')
+    .replace(/(\*{1,2}|_{1,2})$/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .trim();
+}
+
+function isMethodologyOpeningLine(
+  line,
+  nextNonBlankLine,
+  { requireBoundaryAfterBareList = false } = {},
+) {
+  if (!/^Methodology\b/i.test(normalizeMethodologyHeading(line))) return false;
+  const trimmed = line.trim();
+  const isList = /^(?:[-*•]\s+|\d+[.)]\s+)/.test(trimmed);
+  const isBoldHeading = /(?:\*{1,2}|_{1,2})Methodology/i.test(trimmed);
+  if (!isList || isBoldHeading || trimmed.includes('**Boundary.**')) {
+    return (
+      /^#{1,6}\s+/.test(trimmed) ||
+      /^(?:>\s*)+/.test(trimmed) ||
+      isBoldHeading ||
+      /^\d+[.)]\s+/.test(trimmed) ||
+      /^[-*•]\s+Methodology\b/i.test(trimmed)
+    );
+  }
+  if (!requireBoundaryAfterBareList) return true;
+  return (
+    typeof nextNonBlankLine === 'string' &&
+    nextNonBlankLine.trim().startsWith('**Boundary.**')
+  );
+}
+
 /**
  * The Methodology must OPEN with the Boundary line, not merely mention the
  * rule somewhere: a bare token search passes a report that discusses the
@@ -1484,39 +1588,11 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
     }
     if (fence === null) prose.push(line);
   }
-  // Locate the Methodology label by its first word after stripping the
-  // shapes a report may wrap it in — blockquote, list marker, ATX hashes,
-  // bold/italic wrapping — so a bold-only "**Methodology**" or a Setext
-  // heading is found, not just the hand-listed ATX/numbered forms.
-  // Strip the outer heading marker before the list marker so an ATX heading
-  // that itself carries a number ("## 8. Methodology") normalises fully
-  // (R12 deferred); a single fixed order missed the nested shape.
-  const normalize = (line) =>
-    line
-      .trim()
-      .replace(/^(?:>\s*)+/, '')
-      .replace(/^#{1,6}\s+/, '')
-      .replace(/^(?:[-*]\s+|\d+\.\s+)+/, '')
-      .replace(/^(\*{1,2}|_{1,2})/, '')
-      .replace(/(\*{1,2}|_{1,2})$/, '')
-      .trim();
   const isMethodology = (line, i) => {
-    if (!/^Methodology\b/i.test(normalize(line))) return false;
-    const trimmed = line.trim();
-    const isList = /^(?:[-*]\s+|\d+\.\s+)/.test(trimmed);
-    // Headings (ATX/Setext) and the bold numbered label are always sections.
-    if (
-      !isList ||
-      /\*\*Methodology/i.test(trimmed) ||
-      trimmed.includes(token)
-    ) {
-      return true;
-    }
-    // A bare list bullet ("− Methodology", "1. Methodology") is a section
-    // only when the Boundary line follows it; otherwise it is a table-of-
-    // contents entry and must not claim the section (R11 deferred).
-    const next = prose.slice(i + 1).find((l) => l.trim() !== '');
-    return !!next && next.trim().startsWith(token);
+    const next = prose.slice(i + 1).find((l) => l.trim() !== '') ?? null;
+    return isMethodologyOpeningLine(line, next, {
+      requireBoundaryAfterBareList: true,
+    });
   };
   let idx = prose.findIndex((line, i) => isMethodology(line, i));
   if (idx === -1) {
@@ -1651,6 +1727,128 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
     }
   }
   return warnings;
+}
+
+/**
+ * Extracts structured `**Transform.** <value>` (or `**Transform:** <value>`)
+ * declarations from the report's visible `Methodology` section (ignoring fenced
+ * and indented code blocks and HTML comments). Returns `{ present, raw,
+ * normalized, conflicting }` so `merge-ready` can verify exact agreement
+ * between `report.md` and `assertions.json transform`.
+ */
+function extractMethodologyTransform(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
+  const { lines, code, rawHtml, heading, fold, visibleBlocks } = lineMap(text);
+  const prose = (i) => !code[i] && !rawHtml[i] && fold[i] === 0;
+  // Mirror boundaryLineWarnings: a bare list entry only opens a Methodology
+  // when the next visible line is the Boundary declaration, so a table-of-
+  // contents entry (`2. Methodology`) cannot host the Transform declaration.
+  const nextVisible = (i) => {
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!prose(j) || lines[j].trim() === '') continue;
+      return lines[j];
+    }
+    return null;
+  };
+  const findSectionEnd = (openIdx, level) => {
+    for (let i = openIdx + 1; i < lines.length; i++) {
+      if (code[i] || rawHtml[i] || fold[i] > 0) continue;
+      if (heading[i] && heading[i] <= level) return i;
+    }
+    return lines.length;
+  };
+  // Collect every visible (fold === 0) candidate Methodology opening (ATX,
+  // numbered/bold, Setext) and skip bare TOC list entries so a TOC never
+  // hijacks the real Methodology section below.
+  const candidates = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!prose(i)) continue;
+    if (
+      isMethodologyOpeningLine(lines[i], nextVisible(i), {
+        requireBoundaryAfterBareList: true,
+      })
+    ) {
+      candidates.push({
+        idx: i,
+        level: heading[i] || 2,
+        inQuote: /^\s*>/.test(lines[i]),
+      });
+    } else if (heading[i] && /^Methodology\s*$/i.test(lines[i].trim())) {
+      candidates.push({ idx: i, level: heading[i], inQuote: false });
+    }
+  }
+  if (candidates.length === 0) {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
+  // `[*_`]` already spells `\*\*` and `__`; listing both alternatives made the
+  // group ambiguous, so a run of asterisks after `**Transform.**` partitioned
+  // exponentially and hung the checker on a short report line.
+  const transformValSource =
+    String.raw`((?:[*_` +
+    '`' +
+    String.raw`]|<(?:b|strong|em|i)>)*[A-Za-z0-9][A-Za-z0-9_/-]*(?:[*_` +
+    '`' +
+    String.raw`]|<\/(?:b|strong|em|i)>)*)`;
+  const lineStartTokenRe = new RegExp(
+    String.raw`^\s*(?:[-*+•]\s+|\d+[.)]\s+)?\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
+    'i',
+  );
+  const anyTokenRe = new RegExp(
+    String.raw`(?:^|\s)\*\*Transform[.:：]?\*\*\s*[:：]?\s*${transformValSource}`,
+    'gi',
+  );
+  // Read visible inline blocks produced from the markdown-it token stream so
+  // inline `<details>` / `</details>` and inline code spans (including code
+  // spans preceding `**Transform.**` on the same line) are resolved by the
+  // parser rather than by raw-line regexes.
+  const collectFromRange = (openIdx, endIdx, allowQuoted) => {
+    const hits = [];
+    for (const block of visibleBlocks) {
+      if (block.startLine < openIdx || block.startLine >= endIdx) continue;
+      if (block.inQuote && !allowQuoted) continue;
+      const blockLines = block.text.split('\n');
+      for (let li = 0; li < blockLines.length; li++) {
+        const cleanLine = blockLines[li];
+        if (cleanLine.trim() === '') continue;
+        const isOpening = block.startLine === openIdx && li === 0;
+        if (isOpening || lineStartTokenRe.test(cleanLine)) {
+          for (const m of cleanLine.matchAll(anyTokenRe)) {
+            const raw = normalizeTableCellToken(
+              m[1].replace(/<\/?(?:b|strong|em|i)>/gi, ''),
+            );
+            hits.push({
+              raw,
+              normalized: raw
+                .trim()
+                .toLowerCase()
+                .replace(/[\s_]+/g, '-'),
+            });
+          }
+        }
+      }
+    }
+    return hits;
+  };
+  let found = [];
+  for (const cand of candidates) {
+    const endIdx = findSectionEnd(cand.idx, cand.level);
+    const hits = collectFromRange(cand.idx, endIdx, cand.inQuote);
+    if (hits.length > 0) {
+      found = found.concat(hits);
+    }
+  }
+  if (found.length === 0) {
+    return { present: false, raw: null, normalized: null, conflicting: false };
+  }
+  const distinct = new Set(found.map((f) => f.normalized));
+  return {
+    present: true,
+    raw: found[0].raw,
+    normalized: found[0].normalized,
+    conflicting: distinct.size > 1,
+  };
 }
 
 function parseGuardTimestamp(value) {
@@ -1805,14 +2003,660 @@ export function checkGuardVerdict(
   return errors;
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeFullwidthSeverity(text) {
+  return text
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0xfee0),
+    )
+    .replace(/［/g, '[')
+    .replace(/］/g, ']');
+}
+
+function normalizeTableCellToken(cell) {
+  let text = normalizeFullwidthSeverity(cell.trim());
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = text;
+    text = text
+      .replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)\s*/u, '')
+      .replace(/^\[([^\]]+)\]\((?:[^()\s]|\([^()\s]*\))*\)$/, '$1')
+      .replace(/^\*\*(.*)\*\*$/, '$1')
+      .replace(/^__(.*)__$/, '$1')
+      .replace(/^\*(.*)\*$/, '$1')
+      .replace(/^_(.*)_$/, '$1')
+      .replace(/^\\`(.*)\\`$/, '$1')
+      .replace(/^`(.*)`$/, '$1')
+      .replace(/^\[(.*)\]$/, '$1')
+      .replace(/^【(.*)】$/, '$1')
+      .trim();
+    if (text === prev) break;
+  }
+  return text;
+}
+
+function parseReviewUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const m = REVIEW_URL_ANCHOR_RE.exec(trimmed);
+  if (!m) return null;
+  const [, owner, repo, prStr, anchor] = m;
+  const canonical = `https://github.com/${owner.toLowerCase()}/${repo.toLowerCase()}/pull/${prStr}#${anchor.toLowerCase()}`;
+  return {
+    raw: trimmed,
+    owner: owner.toLowerCase(),
+    repo: repo.toLowerCase(),
+    number: Number(prStr),
+    anchor: `#${anchor.toLowerCase()}`,
+    canonical,
+  };
+}
+
+function urlMatchesCoordinates(url, coordinates) {
+  if (!coordinates) return true;
+  const m = PR_URL_COORDINATES_RE.exec(String(url ?? '').trim());
+  if (!m) return false;
+  return (
+    m[1].toLowerCase() === coordinates.owner.toLowerCase() &&
+    m[2].toLowerCase() === coordinates.repo.toLowerCase() &&
+    Number(m[3]) === coordinates.number
+  );
+}
+
+function isMaintainerOrTrustedBot(entry) {
+  const assoc =
+    typeof entry?.association === 'string'
+      ? entry.association.trim().toUpperCase()
+      : '';
+  if (MAINTAINER_ASSOCIATIONS.has(assoc)) return true;
+  const author =
+    typeof entry?.author === 'string' ? entry.author.trim().toLowerCase() : '';
+  return TRUSTED_REVIEW_BOT_LOGINS.has(author);
+}
+
+function isBotAuthor(author) {
+  if (typeof author !== 'string') return false;
+  const login = author.trim().toLowerCase();
+  return (
+    login === 'github-actions' ||
+    login.endsWith('[bot]') ||
+    login.endsWith('-bot')
+  );
+}
+
+function isVerifyOrIgnoredBotComment(body, author = undefined) {
+  if (typeof body !== 'string') return false;
+  const trimmed = body.trim();
+  // Lifecycle bot headers (including `qwen-triage:verify-state=running`) are
+  // decided right here: a non-bot human adopting a lifecycle header must NOT
+  // fall through into the /verify-pr report header exemption below (R17-6).
+  if (IGNORED_BOT_COMMENT_HEADER.test(trimmed)) {
+    return author === undefined || isBotAuthor(author);
+  }
+  const lastLine =
+    trimmed
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .pop() ?? '';
+  if (FOOTER.test(lastLine)) return true;
+  if (VERIFY_REPORT_HEADER_RE.test(trimmed)) {
+    const headerSlice = trimmed.split('\n').slice(0, 6).join('\n');
+    if (
+      /^\s*<!--\s*qwen-triage:verify-(?:run=|head=|substantive\b|flaky\b)/im.test(
+        headerSlice,
+      )
+    ) {
+      return true;
+    }
+    const visibleLead = visibleText(trimmed)
+      .split('\n')
+      .map((l) => l.trim().replace(/[*_`]/g, ''))
+      .filter(Boolean)
+      .slice(0, 4);
+    return visibleLead.some((l) =>
+      /^(?:sandboxed\s+verification|verdict|判定)\s*[:：]/i.test(l),
+    );
+  }
+  return false;
+}
+
+function hasBlockingReviewLedger(body) {
+  if (
+    typeof body !== 'string' ||
+    !body.toLowerCase().includes('qwen-review-ledger')
+  ) {
+    return false;
+  }
+  const codeStripped = htmlBlocks(body).join('\n');
+  REVIEW_LEDGER_COMMENT_RE.lastIndex = 0;
+  let match;
+  while ((match = REVIEW_LEDGER_COMMENT_RE.exec(codeStripped)) !== null) {
+    let parsed;
+    try {
+      parsed = JSON.parse(match[1]);
+    } catch {
+      continue;
+    }
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.findings)) continue;
+    if (
+      parsed.findings.some(
+        (f) =>
+          isPlainObject(f) &&
+          typeof f.sev === 'string' &&
+          LEDGER_BLOCKING_SEV_RE.test(f.sev.trim()),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasBlockingSeverityTag(body, { author = undefined } = {}) {
+  if (typeof body !== 'string' || body.trim() === '') return false;
+  if (isVerifyOrIgnoredBotComment(body, author)) return false;
+  if (hasBlockingReviewLedger(body)) return true;
+  return hasBlockingLabel(body);
+}
+
+function firstNonEmptyLine(body) {
+  const prose = visibleText(body);
+  const line = prose
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean);
+  return line ? line.slice(0, 140) : '';
+}
+
 /**
- * Pure check over already-read artifacts. `files` carries raw text or null;
- * `evidence` is the PNG file names under evidence/.
- * `publisherOwnsBoundary` marks the CI entry path, where the publish job
- * writes the declaration after the round finishes: a round's own pre-finish
- * self-check (which a base-pinned skill still instructs) must not see a
- * false error for a file only the later job writes.
+ * Extracts deterministic blocking review items keyed 1-to-1 by canonical
+ * GitHub URL (no bilingual translation-pairing or free-prose state inference):
+ * - Every unresolved review thread (always blocking, resolved: false).
+ * - Every resolved review thread with an explicit maintainer blocking tag
+ *   (resolved: true; dischargeable via not-reproduced or no-defect-claimed +
+ *   resolving commit OID).
+ * - Every standing CHANGES_REQUESTED review (resolved: false).
+ * - Every maintainer / trusted-bot reviewBody or issueComment carrying an
+ *   explicit blocking tag outside code fences/HTML comments (1 item per URL).
  */
+export function extractBlockingReviewItems(
+  reviewData,
+  { coordinates = null } = {},
+) {
+  const errors = [];
+  const items = [];
+  const hardTruncations = [];
+  const windowTruncations = [];
+  const seenItemUrls = new Set();
+
+  if (!isPlainObject(reviewData)) {
+    return {
+      errors: ['--review-threads snapshot must be a JSON object'],
+      items,
+      hardTruncations,
+      windowTruncations,
+    };
+  }
+  if (!Array.isArray(reviewData.threads)) {
+    errors.push('--review-threads snapshot threads must be an array');
+  }
+  if (!Array.isArray(reviewData.changeRequests)) {
+    errors.push('--review-threads snapshot changeRequests must be an array');
+  }
+  if (!Array.isArray(reviewData.issueComments)) {
+    errors.push('--review-threads snapshot issueComments must be an array');
+  }
+  if (
+    reviewData.reviewBodies !== undefined &&
+    !Array.isArray(reviewData.reviewBodies)
+  ) {
+    errors.push('--review-threads snapshot reviewBodies must be an array');
+  }
+  if (errors.length > 0) {
+    return {
+      errors,
+      items,
+      hardTruncations,
+      windowTruncations,
+    };
+  }
+
+  if (
+    typeof reviewData.issueCommentCount === 'number' &&
+    reviewData.issueCommentCount > GRAPHQL_WINDOW_LIMIT
+  ) {
+    windowTruncations.push({
+      kind: 'issueComments',
+      message: `issueComments truncated (${reviewData.issueCommentCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`,
+    });
+  }
+  if (
+    typeof reviewData.reviewCount === 'number' &&
+    reviewData.reviewCount > GRAPHQL_WINDOW_LIMIT
+  ) {
+    const bodyCount = Array.isArray(reviewData.reviewBodies)
+      ? reviewData.reviewBodies.length
+      : 0;
+    const msg = `reviews truncated (${reviewData.reviewCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`;
+    if (bodyCount >= GRAPHQL_WINDOW_LIMIT) {
+      hardTruncations.push(msg);
+    } else {
+      windowTruncations.push({ kind: 'reviews', message: msg });
+    }
+  }
+
+  const recordUrl = (rawUrl, label) => {
+    const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    if (!url) return null;
+    if (!urlMatchesCoordinates(url, coordinates)) {
+      errors.push(
+        `--review-threads ${label} URL ${JSON.stringify(url)} does not belong to ${coordinates.owner}/${coordinates.repo}#${coordinates.number}`,
+      );
+      return null;
+    }
+    return url;
+  };
+
+  const standingCrUrls = new Set();
+  for (const cr of reviewData.changeRequests) {
+    if (!isPlainObject(cr) || typeof cr.url !== 'string') continue;
+    const trimmed = cr.url.trim();
+    if (!trimmed) continue;
+    standingCrUrls.add(parseReviewUrl(trimmed)?.canonical ?? trimmed);
+  }
+
+  for (const thread of reviewData.threads) {
+    if (!isPlainObject(thread) || !Array.isArray(thread.comments)) {
+      errors.push('--review-threads contains a malformed thread entry');
+      continue;
+    }
+    if (thread.comments.length === 0) {
+      errors.push(
+        '--review-threads thread is missing a comment URL (no comments fetched)',
+      );
+      continue;
+    }
+    const firstComment = thread.comments.find(
+      (c) =>
+        isPlainObject(c) && typeof c.url === 'string' && c.url.trim() !== '',
+    );
+    if (!firstComment) {
+      errors.push('--review-threads thread is missing a comment URL');
+      continue;
+    }
+    const firstUrl = recordUrl(firstComment.url, 'thread');
+    for (const c of thread.comments) {
+      if (
+        isPlainObject(c) &&
+        typeof c.url === 'string' &&
+        c.url.trim() !== ''
+      ) {
+        recordUrl(c.url, 'thread comment');
+      }
+    }
+    if (!firstUrl) continue;
+    if (
+      typeof thread.commentCount === 'number' &&
+      thread.commentCount > thread.comments.length
+    ) {
+      hardTruncations.push(
+        `review thread ${firstUrl} truncated (${thread.comments.length} of ${thread.commentCount} comments fetched)`,
+      );
+    }
+    const canon = parseReviewUrl(firstUrl)?.canonical ?? firstUrl;
+    const isResolved = thread.resolved === true;
+    const blockingIdx = thread.comments.findIndex(
+      (c) =>
+        isPlainObject(c) &&
+        isMaintainerOrTrustedBot(c) &&
+        hasBlockingSeverityTag(c.body, { author: c.author }),
+    );
+    const maintainerBlockingComment =
+      blockingIdx !== -1 ? thread.comments[blockingIdx] : null;
+    if (!isResolved) {
+      if (!seenItemUrls.has(canon)) {
+        seenItemUrls.add(canon);
+        items.push({
+          kind: 'review-thread',
+          resolved: false,
+          url: firstUrl,
+          author: firstComment.author ?? null,
+          excerpt: firstNonEmptyLine(firstComment.body),
+        });
+      }
+    } else if (maintainerBlockingComment && !seenItemUrls.has(canon)) {
+      const reviewUrl =
+        typeof maintainerBlockingComment.review === 'string'
+          ? maintainerBlockingComment.review.trim()
+          : '';
+      const reviewCanon = reviewUrl
+        ? (parseReviewUrl(reviewUrl)?.canonical ?? reviewUrl)
+        : '';
+      const tiedToStandingCr =
+        reviewCanon !== '' && standingCrUrls.has(reviewCanon);
+      const hasLaterMaintainerReply = thread.comments
+        .slice(blockingIdx + 1)
+        .some((c) => isPlainObject(c) && isMaintainerOrTrustedBot(c));
+      const treatedAsOpen =
+        tiedToStandingCr || blockingIdx > 0 || hasLaterMaintainerReply;
+      seenItemUrls.add(canon);
+      items.push({
+        kind: 'review-thread',
+        resolved: !treatedAsOpen,
+        url: firstUrl,
+        author: maintainerBlockingComment.author ?? firstComment.author ?? null,
+        excerpt: firstNonEmptyLine(maintainerBlockingComment.body),
+      });
+    }
+  }
+
+  for (const cr of reviewData.changeRequests) {
+    if (!isPlainObject(cr) || typeof cr.url !== 'string' || !cr.url.trim()) {
+      errors.push('--review-threads changeRequest is missing a URL');
+      continue;
+    }
+    const url = recordUrl(cr.url, 'changeRequest');
+    if (!url) continue;
+    const canon = parseReviewUrl(url)?.canonical ?? url;
+    if (!seenItemUrls.has(canon)) {
+      seenItemUrls.add(canon);
+      items.push({
+        kind: 'change-request',
+        resolved: false,
+        url,
+        author: cr.author ?? null,
+        excerpt: firstNonEmptyLine(cr.body ?? 'CHANGES_REQUESTED'),
+      });
+    }
+  }
+
+  const scanBodyList = (list, kind) => {
+    if (!Array.isArray(list)) return;
+    for (const entry of list) {
+      if (!isPlainObject(entry)) continue;
+      const url = recordUrl(entry.url, kind);
+      if (!url) continue;
+      if (kind === 'review-body' && entry.state === 'DISMISSED') continue;
+      if (!isMaintainerOrTrustedBot(entry)) continue;
+      if (!hasBlockingSeverityTag(entry.body, { author: entry.author })) {
+        continue;
+      }
+      const canon = parseReviewUrl(url)?.canonical ?? url;
+      if (!seenItemUrls.has(canon)) {
+        seenItemUrls.add(canon);
+        items.push({
+          kind,
+          resolved: false,
+          url,
+          author: entry.author ?? null,
+          excerpt: firstNonEmptyLine(entry.body),
+        });
+      }
+    }
+  };
+  scanBodyList(reviewData.reviewBodies, 'review-body');
+  scanBodyList(reviewData.issueComments, 'issue-comment');
+
+  return {
+    errors,
+    items,
+    hardTruncations,
+    windowTruncations,
+  };
+}
+
+export function checkReviewThreads(
+  reviewThreadsText,
+  { coordinates = null } = {},
+) {
+  let parsed;
+  try {
+    parsed = JSON.parse(reviewThreadsText);
+  } catch {
+    return {
+      errors: ['--review-threads is not valid JSON'],
+      items: [],
+      hardTruncations: [],
+      windowTruncations: [],
+    };
+  }
+  return extractBlockingReviewItems(parsed, { coordinates });
+}
+
+/**
+ * Pure deterministic URL/anchor presence check on comment-, code-fence-, and
+ * fold-stripped text that retains Markdown link destinations (`[text](url)`,
+ * `<url>`) and inline-code anchors. Authoritative disposition lives in
+ * structured `assertions.json reviewCoverage`, never in free-prose negation
+ * regexes.
+ */
+export function reportMentionsReviewUrl(reportText, url) {
+  if (typeof reportText !== 'string' || reportText.trim() === '') return false;
+  const prose = visibleTextWithLinks(reportText).toLowerCase();
+  const parsed = parseReviewUrl(url);
+  if (parsed) {
+    const escapedUrl = parsed.canonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedAnchor = parsed.anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return (
+      new RegExp(`${escapedUrl}(?!\\d)`, 'i').test(prose) ||
+      new RegExp(`${escapedAnchor}(?!\\d)`, 'i').test(prose)
+    );
+  }
+  const trimmed = String(url ?? '')
+    .trim()
+    .toLowerCase();
+  return trimmed !== '' && prose.includes(trimmed);
+}
+
+function checkReviewCoverage(
+  reviewCoverage,
+  blockingItems,
+  {
+    verdict = null,
+    reportText = null,
+    commentText = null,
+    prCommitOids = null,
+    hasHostContext = false,
+  } = {},
+) {
+  const errors = [];
+  const warnings = [];
+  const coverageByUrl = new Map();
+
+  if (reviewCoverage !== undefined) {
+    if (!Array.isArray(reviewCoverage)) {
+      errors.push(
+        `assertions.json reviewCoverage must be an array of { url, status, evidence | reason } entries (${REVIEW_COVERAGE_STATUSES.join(' | ')})`,
+      );
+    } else {
+      for (const entry of reviewCoverage) {
+        if (
+          !isPlainObject(entry) ||
+          typeof entry.url !== 'string' ||
+          entry.url.trim() === '' ||
+          !REVIEW_COVERAGE_STATUSES.includes(entry.status)
+        ) {
+          errors.push(
+            `assertions.json reviewCoverage entries each need a non-empty url and status of ${REVIEW_COVERAGE_STATUSES.join(' | ')}`,
+          );
+          continue;
+        }
+        const rawUrl = entry.url.trim();
+        const key = parseReviewUrl(rawUrl)?.canonical ?? rawUrl;
+        if (coverageByUrl.has(key)) {
+          errors.push(
+            `assertions.json reviewCoverage lists duplicate url ${rawUrl}`,
+          );
+          continue;
+        }
+        if (
+          (entry.status === 'reproduced' ||
+            entry.status === 'not-reproduced') &&
+          (typeof entry.evidence !== 'string' || entry.evidence.trim() === '')
+        ) {
+          errors.push(
+            `assertions.json reviewCoverage entry for ${rawUrl} (${entry.status}) needs a non-empty evidence string`,
+          );
+          continue;
+        }
+        if (
+          (entry.status === 'not-measured' ||
+            entry.status === 'no-defect-claimed') &&
+          (typeof entry.reason !== 'string' || entry.reason.trim() === '')
+        ) {
+          errors.push(
+            `assertions.json reviewCoverage entry for ${rawUrl} (${entry.status}) needs a non-empty reason string`,
+          );
+          continue;
+        }
+        if (entry.resolvedBy !== undefined) {
+          if (
+            typeof entry.resolvedBy !== 'string' ||
+            !OID.test(entry.resolvedBy.trim().toLowerCase())
+          ) {
+            errors.push(
+              `assertions.json reviewCoverage entry for ${rawUrl} has invalid resolvedBy ${JSON.stringify(entry.resolvedBy)}: expected a 7-40 hex commit OID`,
+            );
+            continue;
+          }
+        }
+        coverageByUrl.set(key, entry);
+        if (
+          verdict === 'merge-ready' &&
+          (entry.status === 'reproduced' ||
+            (!Array.isArray(blockingItems) && entry.status === 'not-measured'))
+        ) {
+          errors.push(
+            `merge-ready with blocking review item ${rawUrl} marked ${entry.status}: open blocking review findings must be verified not-reproduced before merge-ready`,
+          );
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(blockingItems)) {
+    const hasCommentText =
+      typeof commentText === 'string' && commentText.trim() !== '';
+    for (const item of blockingItems) {
+      const key = parseReviewUrl(item.url)?.canonical ?? item.url;
+      const entry = coverageByUrl.get(key);
+      if (!entry) {
+        const who = item.author ? ` by ${item.author}` : '';
+        const stateLabel = item.resolved
+          ? 'resolved blocking'
+          : 'open blocking';
+        if (verdict === 'merge-ready') {
+          errors.push(
+            `merge-ready omits ${stateLabel} ${item.kind} ${item.url}${who}: verify it on the verified head and record it in assertions.json reviewCoverage before merge-ready`,
+          );
+        } else {
+          warnings.push(
+            `assertions.json reviewCoverage omits ${stateLabel} ${item.kind} ${item.url}${who}`,
+          );
+        }
+      } else if (verdict === 'merge-ready') {
+        if (entry.status === 'not-measured') {
+          errors.push(
+            `merge-ready with blocking review item ${item.url} marked not-measured: open blocking review findings must be verified not-reproduced before merge-ready`,
+          );
+        } else if (entry.status === 'no-defect-claimed' && !item.resolved) {
+          const who = item.author ? ` by maintainer ${item.author}` : '';
+          errors.push(
+            `merge-ready cannot dismiss open blocking ${item.kind} ${item.url}${who} as no-defect-claimed: verify on the verified head and record not-reproduced with evidence and published citations`,
+          );
+        } else if (entry.status === 'no-defect-claimed' && item.resolved) {
+          const reasonText =
+            typeof entry.reason === 'string' ? entry.reason : '';
+          const citedOids = [];
+          // Substantiation is positive evidence, not a prose blacklist: the
+          // authority is the structured `resolvedBy` OID or a commit OID that
+          // is the *object of an explicit resolution assertion* ("fixed in
+          // commit abc1234"). A bare mention ("Reviewed commit 1234567",
+          // "Reverted in commit 1234567; the race is back") substantiates
+          // nothing, and a negated assertion ("not fixed by commit …") is
+          // refused. An explicit open/revert admission vetoes both sources so
+          // a contradictory reason cannot ride on `resolvedBy`.
+          const REASON_OPEN_ADMISSION_RE =
+            /(?:\b(?:not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|does\s+not\s+fix|doesn't\s+fix|did\s+not\s+fix|didn't\s+fix|failed\s+to\s+fix|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?)|only\s+touched\s+unrelated|reverted|rolled\s+back|reintroduced|regressed|is\s+back)\b|未(?:修复|解决)|没有(?:修复|解决)|仍(?:崩溃|失败|存在)|已(?:回滚|还原))/i;
+          const RESOLVING_COMMIT_RE =
+            /\b(?:fixed|resolved|addressed|closed|corrected|mitigated|repaired)\s+(?:(?:in|by|at|via|on|with|as\s+of)\s+)?(?:(?:commit|commits|revision|sha|rev)\s+)?([0-9a-f]{7,40})\b|(?:修复|解决)(?:于|在)?\s*(?:commit\s+)?([0-9a-f]{7,40})\b/gi;
+          const COMMIT_NEGATION_BEFORE_RE =
+            /(?:\b(?:not|never|unfixed|unresolved|unverified|wasn't|isn't|didn't|without|no\s+longer|fail(?:s|ed)?\s+to)\b|未(?:修复|解决|合入)|没有(?:修复|解决))/i;
+          if (!REASON_OPEN_ADMISSION_RE.test(reasonText)) {
+            if (
+              typeof entry.resolvedBy === 'string' &&
+              OID.test(entry.resolvedBy.trim().toLowerCase())
+            ) {
+              citedOids.push(entry.resolvedBy.trim().toLowerCase());
+            }
+            for (const m of reasonText.matchAll(RESOLVING_COMMIT_RE)) {
+              const oid = (m[1] ?? m[2] ?? '').toLowerCase();
+              if (!oid) continue;
+              const matchStart = m.index ?? 0;
+              const clauseStart = Math.max(
+                0,
+                reasonText.lastIndexOf('\n', matchStart - 1) + 1,
+                reasonText.lastIndexOf('.', matchStart - 1) + 1,
+                reasonText.lastIndexOf(';', matchStart - 1) + 1,
+              );
+              if (
+                COMMIT_NEGATION_BEFORE_RE.test(
+                  reasonText.slice(clauseStart, matchStart),
+                )
+              ) {
+                continue;
+              }
+              citedOids.push(oid);
+            }
+          }
+          const hasHostCommitList =
+            Array.isArray(prCommitOids) && prCommitOids.length > 0;
+          const hasValidCommitOid =
+            citedOids.length > 0 &&
+            (hasHostCommitList
+              ? citedOids.some((cited) =>
+                  prCommitOids.some((realOid) => sameCommit(realOid, cited)),
+                )
+              : !hasHostContext);
+          const citedInReport = reportMentionsReviewUrl(reportText, item.url);
+          if (!hasValidCommitOid && !citedInReport) {
+            const prHint =
+              citedOids.length > 0 && hasHostCommitList
+                ? ` (cited OID ${JSON.stringify(citedOids[0])} does not match any commit in host --context)`
+                : citedOids.length > 0 && hasHostContext
+                  ? ' (host --context carries no PR commits list to verify the cited OID)'
+                  : '';
+            errors.push(
+              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url} as no-defect-claimed without a resolving-commit OID (resolvedBy or commit <7-40 hex> / 40-hex SHA) in reason or a published citation in report.md${prHint}`,
+            );
+          }
+        } else if (entry.status === 'not-reproduced') {
+          if (!reportMentionsReviewUrl(reportText, item.url)) {
+            errors.push(
+              `report.md does not reference verified blocking ${item.kind} ${item.url} recorded as not-reproduced in assertions.json reviewCoverage`,
+            );
+          }
+          if (
+            hasCommentText &&
+            !reportMentionsReviewUrl(commentText, item.url)
+          ) {
+            errors.push(
+              `comment.md does not reference verified blocking ${item.kind} ${item.url} recorded as not-reproduced in assertions.json reviewCoverage`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return { errors, warnings };
+}
+
+export const FIDELITY_PROBE_SCHEMA = 'verify-pr-fidelity-probe-v1';
+
 export function checkArtifacts({
   files,
   evidence = [],
@@ -1828,6 +2672,12 @@ export function checkArtifacts({
   expectedContextSha256 = null,
   requiredExecutionClass = null,
   trustClassification = undefined,
+  reviewThreadsText = null,
+  expectedReviewSha256 = undefined,
+  hasHostContext = false,
+  prCommitOids = null,
+  fidelityTriggerPaths = undefined,
+  fidelityProbeText = null,
 }) {
   const errors = [];
   const warnings = [];
@@ -1860,6 +2710,16 @@ export function checkArtifacts({
   let counts = null;
   let attributions = null;
   let ledgerPresent = false;
+  let reviewCoverage = undefined;
+  let notCoveredEntries = null;
+  let fidelityAxes = null;
+  let fidelityAxesMalformed = false;
+  let fidelityAxesHead = null;
+  let fidelityAxesHeadError = null;
+  let transform = null;
+  let transformError = null;
+  let transformRecord = null;
+  let transformRecordError = null;
   if (files.assertions && files.assertions.trim() !== '') {
     let parsed;
     let parsedOk = true;
@@ -1880,6 +2740,83 @@ export function checkArtifacts({
         'assertions.json must be an object with pass, fail and total',
       );
     } else if (parsedOk) {
+      reviewCoverage = parsed.reviewCoverage;
+      if (parsed.notCovered !== undefined) {
+        if (Array.isArray(parsed.notCovered)) {
+          notCoveredEntries = parsed.notCovered;
+        } else {
+          errors.push(
+            'assertions.json notCovered must be an array of { kind, ... } entries',
+          );
+        }
+      }
+      if (parsed.fidelityAxes !== undefined) {
+        if (Array.isArray(parsed.fidelityAxes)) {
+          fidelityAxes = parsed.fidelityAxes;
+        } else {
+          fidelityAxesMalformed = true;
+          errors.push(
+            'assertions.json fidelityAxes must be an array of { axis, measured, logicalBytes } entries',
+          );
+        }
+      }
+      if (parsed.fidelityAxesHead !== undefined) {
+        if (
+          typeof parsed.fidelityAxesHead === 'string' &&
+          /^[0-9a-f]{7,40}$/i.test(parsed.fidelityAxesHead.trim())
+        ) {
+          fidelityAxesHead = parsed.fidelityAxesHead.trim();
+        } else {
+          fidelityAxesHeadError = `assertions.json fidelityAxesHead must be a 7-40 hex commit OID (got ${JSON.stringify(parsed.fidelityAxesHead)})`;
+          errors.push(fidelityAxesHeadError);
+        }
+      }
+      if (parsed.transformRecord !== undefined) {
+        if (
+          !isPlainObject(parsed.transformRecord) ||
+          typeof parsed.transformRecord.sourcePath !== 'string' ||
+          parsed.transformRecord.sourcePath.trim() === '' ||
+          typeof parsed.transformRecord.targetPath !== 'string' ||
+          parsed.transformRecord.targetPath.trim() === ''
+        ) {
+          transformRecordError =
+            'assertions.json transformRecord must be { sourcePath, targetPath } with non-empty directory paths';
+          errors.push(transformRecordError);
+        } else {
+          transformRecord = {
+            sourcePath: parsed.transformRecord.sourcePath
+              .trim()
+              .replace(/[\\/]+$/, ''),
+            targetPath: parsed.transformRecord.targetPath
+              .trim()
+              .replace(/[\\/]+$/, ''),
+          };
+        }
+      }
+      if (parsed.transform !== undefined) {
+        if (
+          typeof parsed.transform !== 'string' ||
+          parsed.transform.trim() === ''
+        ) {
+          transformError =
+            'assertions.json transform must be a non-empty string when present';
+        } else {
+          const normalized = parsed.transform
+            .trim()
+            .toLowerCase()
+            .replace(/[\s_]+/g, '-');
+          if (
+            !['none', 'extract-repack', 'full-differential-oracle'].includes(
+              normalized,
+            )
+          ) {
+            transformError = `assertions.json has unknown transform ${JSON.stringify(parsed.transform)}`;
+          } else {
+            transform = normalized;
+          }
+        }
+      }
+      if (transformError) errors.push(transformError);
       const fields = ['pass', 'fail', 'total'];
       const valid = fields.every(
         (field) => Number.isInteger(parsed?.[field]) && parsed[field] >= 0,
@@ -1993,6 +2930,187 @@ export function checkArtifacts({
         `${verdict} with ${counts.fail} failed assertion${plural} and none attributed to the PR (${[...new Set(attributions)].join(', ')}): re-encode an A/A-proven environment red as an expected-red pass and move the lost coverage to Not covered, and report a harness fault as inconclusive`,
       );
     }
+  }
+
+  if (expectedReviewSha256 === null && verdict === 'merge-ready') {
+    errors.push(
+      'merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed): re-run prepare to capture review state or degrade verdict to inconclusive',
+    );
+  }
+  // The publish lane is the surface that turns a verdict into a published
+  // "verified" claim, so it must never run without the host context that makes
+  // the review-coverage rules fire. Other invocations stay advisory.
+  if (publishLane && !hasHostContext && verdict === 'merge-ready') {
+    errors.push(
+      'merge-ready on the publish lane requires a host --context snapshot: without it no review-coverage rule can run, so the round cannot be published as verified',
+    );
+  }
+  if (hasHostContext && expectedReviewSha256 === undefined) {
+    const legacyMsg =
+      'the bound host --context snapshot predates reviewSha256: re-run verify-pr-prepare.mjs to bind the review snapshot digest';
+    warnings.push(legacyMsg);
+    if (verdict === 'merge-ready') {
+      errors.push(`merge-ready is not allowed because ${legacyMsg}`);
+    }
+  }
+  if (
+    typeof expectedReviewSha256 === 'string' &&
+    (reviewThreadsText === null || reviewThreadsText === undefined)
+  ) {
+    if (verdict === 'merge-ready') {
+      errors.push(
+        'merge-ready requires --review-threads matching reviewSha256 recorded in the bound host --context snapshot',
+      );
+    } else {
+      warnings.push(
+        'host --context recorded reviewSha256, but --review-threads was not passed to verify blocking review coverage',
+      );
+    }
+  }
+
+  const readableReportText = unreadableKeys.has('report')
+    ? null
+    : (files.report ?? null);
+  const readableCommentText = unreadableKeys.has('comment')
+    ? null
+    : (files.comment ?? null);
+  if (reviewThreadsText !== null && reviewThreadsText !== undefined) {
+    const reviewCheck = checkReviewThreads(reviewThreadsText, {
+      coordinates,
+    });
+    errors.push(...reviewCheck.errors);
+    if (reviewCheck.errors.length === 0) {
+      if (reviewCheck.hardTruncations.length > 0) {
+        const msg = `--review-threads snapshot is truncated (${reviewCheck.hardTruncations.join('; ')}): older review comments outside the GraphQL window cannot be verified mechanically`;
+        if (verdict === 'merge-ready') {
+          errors.push(
+            `merge-ready is not allowed when ${msg}; degrade verdict to inconclusive`,
+          );
+        } else {
+          warnings.push(msg);
+        }
+      }
+      if (reviewCheck.windowTruncations.length > 0) {
+        let notCoveredSection = '';
+        if (typeof readableReportText === 'string') {
+          const {
+            lines: rLines,
+            code: rCode,
+            rawHtml: rRawHtml,
+            heading: rHeading,
+            fold: rFold,
+          } = lineMap(readableReportText);
+          let sectionLevel = 0;
+          const captured = [];
+          for (let li = 0; li < rLines.length; li++) {
+            if (rCode[li] || rRawHtml[li] || rFold[li] > 0) continue;
+            const ln = rLines[li];
+            if (sectionLevel === 0) {
+              if (
+                rHeading[li] &&
+                /(?:\bnot\s+covered\b|未覆盖)/i.test(
+                  ln.replace(/^#{1,6}\s*/, '').replace(/[*_~`]/g, ''),
+                )
+              ) {
+                sectionLevel = rHeading[li];
+                captured.push(ln);
+              } else if (
+                // `\b` never holds after a CJK character, so the bold Chinese
+                // spelling needs the same non-word lookahead the other
+                // CJK-aware matchers use.
+                /^\s*\*\*(?:not\s+covered\b|未覆盖(?![\w]))/i.test(ln)
+              ) {
+                sectionLevel = 7;
+                captured.push(ln);
+              }
+            } else {
+              if (rHeading[li] && rHeading[li] <= sectionLevel) break;
+              captured.push(ln);
+            }
+          }
+          notCoveredSection = captured.join('\n');
+        }
+        const structuredHasKind = (kind) =>
+          Array.isArray(notCoveredEntries) &&
+          notCoveredEntries.some(
+            (e) =>
+              e &&
+              typeof e === 'object' &&
+              e.kind === kind &&
+              typeof e.detail === 'string' &&
+              e.detail.trim() !== '',
+          );
+        const proseDisclosesKind = (kind) => {
+          if (notCoveredSection === '') return false;
+          const subjectRe =
+            kind === 'issueComments'
+              ? /(?:\b(?:issue\s*comments?|top[- ]level\s+comments?|comments?)\b|评论)/i
+              : /(?:\b(?:formal\s+)?reviews?\b|\breview\s+bod(?:y|ies)\b|评审|复评)/i;
+          const boundRe = new RegExp(
+            `(?:\\b${GRAPHQL_WINDOW_LIMIT}\\b|最新\\s*${GRAPHQL_WINDOW_LIMIT})`,
+            'i',
+          );
+          // Co-occurrence of a subject word and `GRAPHQL_WINDOW_LIMIT` certifies
+          // nothing: the entry must also state the TRUNCATION the checker
+          // detected, in the same entry, so a bullet about a "100-line fixture"
+          // cannot stand in for "104 comments were truncated to the latest 100".
+          const truncationRe = new RegExp(
+            `(?:truncat\\w*|snapshot\\w*|only\\s+the\\s+latest|latest\\s+${GRAPHQL_WINDOW_LIMIT}|not\\s+(?:been\\s+)?(?:read|fetched|reviewed)|仅|只|快照|截断|未(?:被)?(?:读取|抓取|复核))`,
+            'i',
+          );
+          return notCoveredSection
+            .split(/\n\s*\n|\n(?=\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+))/)
+            .some(
+              (entry) =>
+                subjectRe.test(entry) &&
+                boundRe.test(entry) &&
+                truncationRe.test(entry),
+            );
+        };
+        for (const wt of reviewCheck.windowTruncations) {
+          const msg = `--review-threads snapshot is truncated (${wt.message})`;
+          warnings.push(msg);
+          // Prose co-occurrence certifies nothing: an unrelated "2000-line log"
+          // bullet mentions a subject, `100` and `truncation` too. Only the
+          // structured entry is authoritative; prose is advisory.
+          if (verdict === 'merge-ready' && !structuredHasKind(wt.kind)) {
+            errors.push(
+              `merge-ready requires { kind: "${wt.kind}", detail } in assertions.json notCovered for the detected window truncation: ${msg}`,
+            );
+          } else if (
+            verdict === 'merge-ready' &&
+            !proseDisclosesKind(wt.kind)
+          ) {
+            warnings.push(
+              `the Not covered section does not name the ${wt.kind} window in prose; the structured notCovered entry is what the gate reads`,
+            );
+          }
+        }
+      }
+      const coverageCheck = checkReviewCoverage(
+        reviewCoverage,
+        reviewCheck.items,
+        {
+          verdict,
+          reportText: readableReportText,
+          commentText: readableCommentText,
+          prCommitOids,
+          hasHostContext,
+        },
+      );
+      errors.push(...coverageCheck.errors);
+      warnings.push(...coverageCheck.warnings);
+    }
+  } else if (reviewCoverage !== undefined) {
+    const coverageCheck = checkReviewCoverage(reviewCoverage, null, {
+      verdict,
+      reportText: readableReportText,
+      commentText: readableCommentText,
+      prCommitOids,
+      hasHostContext,
+    });
+    errors.push(...coverageCheck.errors);
+    warnings.push(...coverageCheck.warnings);
   }
 
   errors.push(...checkMutationCoverage(files.mutations).errors);
@@ -2134,6 +3252,551 @@ export function checkArtifacts({
     (boundaryBackend === 'provider-vm' ||
       executionRecord?.backend === 'provider-vm');
 
+  const effectiveHead =
+    expectedHead ??
+    (FULL_OID_RE.test(executionRecord?.headRefOid ?? '')
+      ? executionRecord.headRefOid
+      : null);
+
+  // Validate every entry in assertions.json fidelityAxes strictly whenever the
+  // array is present: reject non-objects, non-canonical/unknown axis names,
+  // duplicate axes (no silent Map overwrite), and empty arrays under merge-ready.
+  const declaredAxes = new Map();
+  let fidelityAxesEntriesValid = true;
+  if (Array.isArray(fidelityAxes)) {
+    if (verdict === 'merge-ready' && fidelityAxes.length === 0) {
+      fidelityAxesEntriesValid = false;
+      errors.push(
+        'assertions.json fidelityAxes must not be an empty array: omit it when transform="none" or record all five axes',
+      );
+    }
+    for (const entry of fidelityAxes) {
+      if (!isPlainObject(entry)) {
+        fidelityAxesEntriesValid = false;
+        errors.push(
+          'assertions.json fidelityAxes entries must each be an object with { axis, measured, logicalBytes }',
+        );
+        continue;
+      }
+      if (
+        typeof entry.axis !== 'string' ||
+        !FIDELITY_AXES.includes(entry.axis)
+      ) {
+        fidelityAxesEntriesValid = false;
+        errors.push(
+          `assertions.json fidelityAxes has invalid axis ${JSON.stringify(entry.axis)}: expected exact identifier (${FIDELITY_AXES.join(' | ')})`,
+        );
+        continue;
+      }
+      if (declaredAxes.has(entry.axis)) {
+        fidelityAxesEntriesValid = false;
+        errors.push(
+          `assertions.json fidelityAxes lists duplicate axis ${JSON.stringify(entry.axis)}`,
+        );
+        continue;
+      }
+      declaredAxes.set(entry.axis, entry);
+    }
+  }
+
+  // Root execution (uid=0) skips non-root permission, chown, and ownership-
+  // warning paths (`metadata`, and optionally `file-type` / `inode-topology`).
+  // `content` is unaffected by root and CANNOT discharge the gate; `sparse-layout`
+  // must be measured with real sparse bytes on every lane; and an axis cannot
+  // simultaneously be certified `measured: true` and disclosed `kind: "root-only"`.
+  const ROOT_AFFECTED_AXES = ['metadata', 'file-type', 'inode-topology'];
+  // Enforce mutual exclusion on ANY lane/uid: an axis cannot simultaneously be
+  // certified `measured: true` in fidelityAxes and disclosed as `kind: "root-only"`.
+  if (verdict === 'merge-ready' && Array.isArray(notCoveredEntries)) {
+    for (const e of notCoveredEntries) {
+      if (
+        isPlainObject(e) &&
+        e.kind === 'root-only' &&
+        typeof e.axis === 'string' &&
+        declaredAxes.get(e.axis)?.measured === true
+      ) {
+        errors.push(
+          `assertions.json contradicts itself: axis ${JSON.stringify(e.axis)} cannot be both measured:true in fidelityAxes and disclosed as kind:"root-only" in notCovered`,
+        );
+      }
+    }
+  }
+  // Track numeric uid from boundary-gate.json so fidelity-probe.json can be
+  // cross-checked against the isolation gate's real kernel uid.
+  let boundaryGateUid = null;
+  if (
+    boundaryMode === 'container' &&
+    files.boundaryGate &&
+    files.boundaryGate.trim() !== ''
+  ) {
+    try {
+      const parsedGate = JSON.parse(files.boundaryGate);
+      if (isPlainObject(parsedGate) && typeof parsedGate.uid === 'number') {
+        boundaryGateUid = parsedGate.uid;
+      }
+      if (isPlainObject(parsedGate) && parsedGate.uid === 0) {
+        warnings.push(
+          'boundary-gate.json records uid=0 (root) inside the verification container: root bypasses non-root permission, chown, and ownership-warning code paths (such as debugfs rdump ownership warnings); run the container with --user "$(id -u):$(id -g)" or explicitly exercise non-root paths and record any root-only coverage under Not covered',
+        );
+        const rootOnlyEntries = Array.isArray(notCoveredEntries)
+          ? notCoveredEntries.filter(
+              (e) => isPlainObject(e) && e.kind === 'root-only',
+            )
+          : [];
+        if (verdict === 'merge-ready') {
+          const validRootOnlyAxes = new Set();
+          for (const e of rootOnlyEntries) {
+            const hasDetail =
+              typeof e.detail === 'string' && e.detail.trim() !== '';
+            if (
+              typeof e.axis !== 'string' ||
+              !ROOT_AFFECTED_AXES.includes(e.axis) ||
+              !hasDetail
+            ) {
+              errors.push(
+                `assertions.json notCovered root-only entry for axis ${JSON.stringify(e.axis)} is invalid: root-only entries must each carry a root-affected axis (${ROOT_AFFECTED_AXES.join(' | ')}) and a non-empty detail string (content cannot discharge the root-only gate; sparse-layout must be measured on every lane)`,
+              );
+              continue;
+            }
+            if (declaredAxes.get(e.axis)?.measured === true) {
+              continue;
+            }
+            validRootOnlyAxes.add(e.axis);
+          }
+          if (rootOnlyEntries.length === 0) {
+            errors.push(
+              'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis: "metadata", detail } in assertions.json notCovered for each unmeasured root-affected axis (metadata required; file-type/inode-topology when affected): root skips non-root permission, chown and ownership-warning paths; sparse-layout must be measured with real sparse bytes on every lane',
+            );
+          } else if (!validRootOnlyAxes.has('metadata')) {
+            errors.push(
+              'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", axis: "metadata", detail } in assertions.json notCovered because root unconditionally bypasses non-root ownership and permission paths',
+            );
+          }
+        }
+      }
+    } catch {
+      // Malformed boundary-gate.json is reported by checkBoundary above.
+    }
+  }
+
+  // R6-1: Every merge-ready round must explicitly declare `transform` in
+  // assertions.json ("none" | "extract-repack" | "full-differential-oracle")
+  // AND a matching structured `**Transform.** <value>` line in report.md's
+  // Methodology section. Host-held `fidelityTriggerPaths` (computed by
+  // prepare from the PR git diff, independent of round prose) prevents a
+  // transform-touching PR from silently opting out via transform="none".
+  if (verdict === 'merge-ready' && !fidelityAxesMalformed) {
+    if (transformError === null && transform === null) {
+      errors.push(
+        'merge-ready requires assertions.json transform ("none" | "extract-repack" | "full-differential-oracle")',
+      );
+    }
+    if (readableReportText !== null) {
+      const reportTransform = extractMethodologyTransform(readableReportText);
+      if (!reportTransform.present) {
+        errors.push(
+          'report.md Methodology must include a **Transform.** line declaring none | extract-repack | full-differential-oracle matching assertions.json transform',
+        );
+      } else if (reportTransform.conflicting) {
+        errors.push(
+          'report.md Methodology contains conflicting **Transform.** declarations',
+        );
+      } else if (
+        !['none', 'extract-repack', 'full-differential-oracle'].includes(
+          reportTransform.normalized,
+        )
+      ) {
+        errors.push(
+          `report.md **Transform.** declares unknown transform ${JSON.stringify(reportTransform.raw)}: expected none | extract-repack | full-differential-oracle`,
+        );
+      } else if (
+        transform !== null &&
+        reportTransform.normalized !== transform
+      ) {
+        errors.push(
+          `report.md **Transform.** declares "${reportTransform.normalized}" but assertions.json declares transform="${transform}"`,
+        );
+      }
+    }
+    if (transform === 'none') {
+      // R6-1: fail closed whenever a review-bound host --context cannot supply
+      // an array of changed-path triggers (BOTH explicit `null` AND omitted
+      // `undefined`), while keeping pre-reviewSha256 legacy snapshots working
+      // and preserving single-line reviewSha256=null awk error routing (when
+      // expectedReviewSha256 === null, the reviewSha256=null refusal already
+      // blocks merge-ready fail-closed).
+      if (
+        expectedReviewSha256 !== null &&
+        (fidelityTriggerPaths === null ||
+          (hasHostContext &&
+            expectedReviewSha256 !== undefined &&
+            !Array.isArray(fidelityTriggerPaths)))
+      ) {
+        errors.push(
+          'host --context could not compute changed paths (fidelityTriggerPaths is missing or null): merge-ready cannot certify transform="none" fail-closed — re-run prepare/publish metadata fetch',
+        );
+      } else if (
+        Array.isArray(fidelityTriggerPaths) &&
+        fidelityTriggerPaths.length > 0
+      ) {
+        errors.push(
+          `host --context recorded extract-repack / image-derivation diff paths (${fidelityTriggerPaths.join(', ')}): merge-ready cannot opt out with transform="none" — run five-axis fidelity measurement with transform="extract-repack" or "full-differential-oracle"`,
+        );
+      }
+      if (Array.isArray(fidelityAxes) && fidelityAxes.length > 0) {
+        errors.push(
+          'assertions.json declares transform="none", but also carries non-empty fidelityAxes',
+        );
+      }
+    }
+  }
+
+  // Both transform protocols (`extract-repack` and `full-differential-oracle`)
+  // prove image fidelity, so neither label may waive the five-axis measurements,
+  // head binding (`measuredAt` / `fidelityAxesHead` matching verified head),
+  // or independent probe artifact binding (`fidelity-probe.json` / `--fidelity-probe`).
+  if (
+    verdict === 'merge-ready' &&
+    !fidelityAxesMalformed &&
+    fidelityAxesEntriesValid &&
+    (transform === 'extract-repack' || transform === 'full-differential-oracle')
+  ) {
+    // R8-1 + deferred 7886: bind transform rounds directly to host/explicit
+    // `expectedHead` (never scraping OIDs from free-form report prose).
+    const bindingHead = effectiveHead;
+    if (bindingHead === null) {
+      errors.push(
+        `merge-ready on a ${transform} round requires a verified headRefOid in --context (expectedHead) to bind fidelityAxes and --fidelity-probe`,
+      );
+    }
+    const missing = FIDELITY_AXES.filter((axis) => {
+      const row = declaredAxes.get(axis);
+      if (!row || row.measured !== true) return true;
+      if (
+        typeof row.logicalBytes !== 'number' ||
+        !Number.isSafeInteger(row.logicalBytes) ||
+        row.logicalBytes <= 0
+      ) {
+        return true;
+      }
+      if (axis !== 'sparse-layout') return false;
+      return !(
+        row.sparse === true &&
+        Number.isSafeInteger(row.sparseBytes) &&
+        row.sparseBytes >= 0 &&
+        row.sparseBytes < row.logicalBytes
+      );
+    });
+    if (missing.length > 0) {
+      errors.push(
+        `merge-ready on a ${transform} round requires assertions.json fidelityAxes to measure a real difference on every axis (including sparse-layout); missing or vacuous: ${missing.join(', ')}`,
+      );
+    }
+    if (fidelityAxesHeadError === null) {
+      for (const axis of FIDELITY_AXES) {
+        const row = declaredAxes.get(axis);
+        if (!row) continue;
+        const axisHead =
+          row.measuredAt !== undefined ? row.measuredAt : fidelityAxesHead;
+        if (axisHead === null || axisHead === undefined) {
+          errors.push(
+            `merge-ready on a ${transform} round requires fidelityAxes axis ${JSON.stringify(axis)} to carry measuredAt (or top-level fidelityAxesHead) bound to the verified head`,
+          );
+          continue;
+        }
+        if (
+          typeof axisHead !== 'string' ||
+          !/^[0-9a-f]{7,40}$/i.test(axisHead.trim())
+        ) {
+          errors.push(
+            `assertions.json fidelityAxes axis ${JSON.stringify(axis)} has invalid measuredAt ${JSON.stringify(axisHead)}: expected 7-40 hex commit OID`,
+          );
+          continue;
+        }
+        const trimmedHead = axisHead.trim();
+        if (
+          fidelityAxesHead !== null &&
+          row.measuredAt !== undefined &&
+          !sameCommit(fidelityAxesHead, trimmedHead)
+        ) {
+          errors.push(
+            `assertions.json fidelityAxes axis ${JSON.stringify(axis)} measuredAt ${trimmedHead} disagrees with fidelityAxesHead ${fidelityAxesHead}`,
+          );
+          continue;
+        }
+        if (bindingHead !== null && !sameCommit(bindingHead, trimmedHead)) {
+          errors.push(
+            `assertions.json fidelityAxes axis ${JSON.stringify(axis)} is bound to ${trimmedHead}, which does not match verified head ${bindingHead}`,
+          );
+        }
+      }
+    }
+
+    // R8-1: Bind every declared axis in fidelityAxes to an independently
+    // measured, host-held `--fidelity-probe` artifact (never a round-written
+    // file inside the PR-writable artifact directory). Shape-only declarations
+    // or a missing host probe fail closed and name the exact failing axis.
+    if (transformRecordError === null && transformRecord === null) {
+      errors.push(
+        `merge-ready on a ${transform} round requires assertions.json transformRecord { sourcePath, targetPath } matching --fidelity-probe sourceRealpath and targetRealpath`,
+      );
+    }
+    const rawProbe =
+      typeof fidelityProbeText === 'string' ? fidelityProbeText : null;
+    if (rawProbe === null || rawProbe.trim() === '') {
+      const probeHint = publishLane
+        ? 'the CI publish lane has no host-held fidelity-probe.json in its publish context — certify transform rounds via the local --publish path with a host-held --fidelity-probe + --fidelity-probe-sha256, or degrade verdict to inconclusive'
+        : 'run scripts/verify-pr-fidelity-probe.mjs --source <src> --target <dst> --head <sha> --out <host-path>/fidelity-probe.json and pass --fidelity-probe + --fidelity-probe-sha256';
+      errors.push(
+        `merge-ready on a ${transform} round requires a host-bound --fidelity-probe measurement artifact binding all five axes (${FIDELITY_AXES.join(', ')}): ${probeHint}`,
+      );
+    } else {
+      let parsedProbe = null;
+      let probeParseFailed = false;
+      try {
+        parsedProbe = JSON.parse(rawProbe);
+      } catch {
+        probeParseFailed = true;
+        errors.push('fidelity-probe.json is not valid JSON');
+      }
+      // JSON.parse('null') succeeds, so a null sentinel cannot double as the
+      // parse-failure flag: the four-byte artifact `null` would skip every
+      // probe check and let round-written declarations certify the five axes.
+      if (!probeParseFailed) {
+        if (
+          !isPlainObject(parsedProbe) ||
+          parsedProbe.schema !== FIDELITY_PROBE_SCHEMA
+        ) {
+          errors.push(
+            `fidelity-probe.json schema must be ${JSON.stringify(FIDELITY_PROBE_SCHEMA)}`,
+          );
+        } else {
+          // Verify manifestSha256 over the canonical probe payload.
+          const canonicalPayload = {
+            schema: parsedProbe.schema,
+            headRefOid: parsedProbe.headRefOid,
+            uid: parsedProbe.uid,
+            sourceRealpath: parsedProbe.sourceRealpath,
+            targetRealpath: parsedProbe.targetRealpath,
+            axes: parsedProbe.axes,
+          };
+          const expectedManifestSha = createHash('sha256')
+            .update(JSON.stringify(canonicalPayload), 'utf8')
+            .digest('hex');
+          if (
+            typeof parsedProbe.manifestSha256 !== 'string' ||
+            parsedProbe.manifestSha256.toLowerCase() !== expectedManifestSha
+          ) {
+            errors.push(
+              'fidelity-probe.json manifestSha256 does not match its payload (probe record was edited or forged)',
+            );
+          }
+          if (
+            typeof parsedProbe.headRefOid !== 'string' ||
+            !/^[0-9a-f]{7,40}$/i.test(parsedProbe.headRefOid.trim())
+          ) {
+            errors.push(
+              `fidelity-probe.json headRefOid is invalid (${JSON.stringify(parsedProbe.headRefOid)})`,
+            );
+          } else if (
+            bindingHead !== null &&
+            !sameCommit(bindingHead, parsedProbe.headRefOid.trim())
+          ) {
+            errors.push(
+              `fidelity-probe.json headRefOid ${parsedProbe.headRefOid.trim()} does not match verified head ${bindingHead}`,
+            );
+          }
+          const srcPath =
+            typeof parsedProbe.sourceRealpath === 'string'
+              ? parsedProbe.sourceRealpath.trim()
+              : '';
+          const dstPath =
+            typeof parsedProbe.targetRealpath === 'string'
+              ? parsedProbe.targetRealpath.trim()
+              : '';
+          const normSrc = srcPath.replace(/[\\/]+$/, '');
+          const normDst = dstPath.replace(/[\\/]+$/, '');
+          if (
+            !normSrc ||
+            !normDst ||
+            normSrc === normDst ||
+            normDst.startsWith(`${normSrc}/`) ||
+            normDst.startsWith(`${normSrc}\\`) ||
+            normSrc.startsWith(`${normDst}/`) ||
+            normSrc.startsWith(`${normDst}\\`)
+          ) {
+            errors.push(
+              'fidelity-probe.json sourceRealpath and targetRealpath must be distinct non-overlapping directories (validating the extract directory against itself is refused)',
+            );
+          }
+          // R8-1: tie the host probe's sourceRealpath/targetRealpath directly
+          // to the round's declared `assertions.json transformRecord` and bind
+          // visible `report.md` text (HTML comments stripped) to the probe's
+          // `manifestSha256` prefix so a probe run against two unrelated trees
+          // cannot certify an unmeasured repack.
+          if (
+            transformRecordError === null &&
+            transformRecord !== null &&
+            (normSrc !== transformRecord.sourcePath ||
+              normDst !== transformRecord.targetPath)
+          ) {
+            errors.push(
+              `fidelity-probe.json paths (${normSrc} -> ${normDst}) do not match assertions.json transformRecord (${transformRecord.sourcePath} -> ${transformRecord.targetPath})`,
+            );
+          }
+          if (
+            readableReportText !== null &&
+            typeof parsedProbe.manifestSha256 === 'string' &&
+            /^[0-9a-f]{64}$/i.test(parsedProbe.manifestSha256)
+          ) {
+            const fullManifestSha = parsedProbe.manifestSha256.toLowerCase();
+            const visibleReport = visibleTextWithLinks(
+              normalizeNewlines(readableReportText),
+            ).toLowerCase();
+            const hexTokens =
+              visibleReport.match(
+                /(?<![0-9a-f])[0-9a-f]{12,64}(?![0-9a-f])/g,
+              ) ?? [];
+            if (!hexTokens.some((tok) => fullManifestSha.startsWith(tok))) {
+              errors.push(
+                `report.md must cite the host fidelity probe manifestSha256 prefix (${fullManifestSha.slice(0, 12)}) to bind the report to the measured transform`,
+              );
+            }
+          }
+          if (boundaryGateUid !== null && parsedProbe.uid !== boundaryGateUid) {
+            errors.push(
+              `fidelity-probe.json uid (${JSON.stringify(parsedProbe.uid)}) disagrees with boundary-gate.json uid (${boundaryGateUid})`,
+            );
+          }
+          const probeAxes = isPlainObject(parsedProbe.axes)
+            ? parsedProbe.axes
+            : null;
+          for (const axis of FIDELITY_AXES) {
+            const pAxis = probeAxes?.[axis];
+            if (!isPlainObject(pAxis)) {
+              errors.push(
+                `fidelity-probe.json is missing measurement binding for axis ${JSON.stringify(axis)}`,
+              );
+              continue;
+            }
+            if (pAxis.passed !== true) {
+              errors.push(
+                `fidelity-probe.json binding failed for axis ${JSON.stringify(axis)}: probe recorded passed=${JSON.stringify(pAxis.passed)}`,
+              );
+              continue;
+            }
+            if (pAxis.mismatches !== 0) {
+              errors.push(
+                `fidelity-probe.json binding failed for axis ${JSON.stringify(axis)}: probe recorded mismatches=${JSON.stringify(pAxis.mismatches)}`,
+              );
+              continue;
+            }
+            const declRow = declaredAxes.get(axis);
+            if (
+              declRow &&
+              Number.isSafeInteger(declRow.logicalBytes) &&
+              pAxis.logicalBytes !== declRow.logicalBytes
+            ) {
+              errors.push(
+                `fidelity-probe.json axis ${JSON.stringify(axis)} logicalBytes (${pAxis.logicalBytes}) disagrees with assertions.json fidelityAxes (${declRow.logicalBytes})`,
+              );
+            }
+            if (axis === 'file-type') {
+              const observedTypes = Array.isArray(pAxis.nonRegularTypesObserved)
+                ? pAxis.nonRegularTypesObserved
+                : [];
+              const missingTypes = Array.isArray(pAxis.missingRequiredTypes)
+                ? pAxis.missingRequiredTypes
+                : [];
+              if (
+                observedTypes.length < 1 ||
+                !observedTypes.includes('symlink') ||
+                !observedTypes.includes('dangling-symlink') ||
+                (pAxis.fifoSupported !== false &&
+                  !observedTypes.includes('fifo')) ||
+                missingTypes.length > 0
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "file-type": probe must observe symlink, dangling-symlink, and fifo (when mkfifo is supported) rather than a symlink-only fixture',
+                );
+              }
+            } else if (axis === 'inode-topology') {
+              if (
+                !Number.isSafeInteger(pAxis.hardlinkGroupsExpected) ||
+                pAxis.hardlinkGroupsExpected < 1 ||
+                pAxis.hardlinkGroupsPreserved !==
+                  pAxis.hardlinkGroupsExpected ||
+                pAxis.hardlinkGroupsUnexpected !== 0
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "inode-topology": probe must bidirectionally preserve at least one hardlink group with zero unexpected merged groups',
+                );
+              }
+            } else if (axis === 'metadata') {
+              if (parsedProbe.uid === 0) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "metadata": probe ran as uid=0 (root), which cannot certify non-root ownership and permission preservation',
+                );
+              } else if (boundaryGateUid === 0) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "metadata": boundary-gate.json recorded uid=0 (root), which cannot certify non-root ownership and permission preservation',
+                );
+              } else if (
+                pAxis.xattrsSupported !== true ||
+                !Number.isSafeInteger(pAxis.xattrsObservedCount) ||
+                pAxis.xattrsObservedCount < 1
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "metadata": probe must verify extended attributes (xattrsSupported=true and >=1 observed xattr)',
+                );
+              } else if (pAxis.ownershipVariationObserved === false) {
+                warnings.push(
+                  `fidelity-probe.json axis "metadata" observed zero cross-owner uid/gid variation (all source entries owned by probe uid ${parsedProbe.uid}): mode/mtime/xattrs were measured, while non-builder ownership preservation was not witnessed`,
+                );
+              }
+            } else if (axis === 'content') {
+              if (
+                !Number.isSafeInteger(pAxis.filesChecked) ||
+                pAxis.filesChecked < 1 ||
+                typeof pAxis.sha256Before !== 'string' ||
+                typeof pAxis.sha256After !== 'string' ||
+                !/^[0-9a-f]{64}$/i.test(pAxis.sha256Before) ||
+                !/^[0-9a-f]{64}$/i.test(pAxis.sha256After) ||
+                pAxis.sha256Before.toLowerCase() !==
+                  pAxis.sha256After.toLowerCase()
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "content": probe must verify matching 64-hex content manifests across >=1 regular file',
+                );
+              }
+            } else if (axis === 'sparse-layout') {
+              if (
+                !Number.isSafeInteger(pAxis.sparseFilesChecked) ||
+                pAxis.sparseFilesChecked < 1 ||
+                !Number.isSafeInteger(pAxis.allocatedBytes) ||
+                !Number.isSafeInteger(pAxis.logicalBytes) ||
+                pAxis.allocatedBytes < 0 ||
+                pAxis.allocatedBytes >= pAxis.logicalBytes
+              ) {
+                errors.push(
+                  'fidelity-probe.json binding failed for axis "sparse-layout": probe must measure real sparse allocation (0 <= allocatedBytes < logicalBytes)',
+                );
+              } else if (
+                declRow &&
+                Number.isSafeInteger(declRow.sparseBytes) &&
+                pAxis.allocatedBytes !== declRow.sparseBytes
+              ) {
+                errors.push(
+                  `fidelity-probe.json axis "sparse-layout" allocatedBytes (${pAxis.allocatedBytes}) disagrees with assertions.json sparseBytes (${declRow.sparseBytes})`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Disclose the coordinate-check downgrade: a waiver/vm whose approval
   // permalink was only shape-checked (no trusted repo/pr coordinates) must
   // not read as "the approval was compared against this PR".
@@ -2147,12 +3810,6 @@ export function checkArtifacts({
       "the waiver's approval target was not compared against this PR: no trusted repo/pr coordinates were available, so only the approval permalink's URL shape was checked",
     );
   }
-
-  const effectiveHead =
-    expectedHead ??
-    (FULL_OID_RE.test(executionRecord?.headRefOid ?? '')
-      ? executionRecord.headRefOid
-      : null);
 
   if (files.report && files.report.trim() !== '') {
     const report = normalizeNewlines(files.report);
@@ -2229,6 +3886,10 @@ function main(argv) {
   let guardMaxAgeSec = DEFAULT_GUARD_MAX_AGE_SEC;
   let guardMaxAgeProvided = false;
   let requireGuard = false;
+  let reviewThreadsPath = null;
+  let reviewThreadsSha = null;
+  let fidelityProbePath = null;
+  let fidelityProbeSha = null;
   let publishLane = false;
   const positional = [];
   for (let index = 0; index < argv.length; index++) {
@@ -2308,6 +3969,42 @@ function main(argv) {
       guardMaxAgeProvided = true;
     } else if (arg === '--require-guard') {
       requireGuard = true;
+    } else if (arg === '--review-threads') {
+      reviewThreadsPath = argv[++index];
+      if (!reviewThreadsPath) {
+        process.stderr.write(
+          `verify-pr check: --review-threads requires a host review snapshot path\n\n${HELP}`,
+        );
+        return 2;
+      }
+    } else if (arg === '--review-threads-sha256') {
+      reviewThreadsSha = argv[++index];
+      if (!reviewThreadsSha || !/^[0-9a-f]{64}$/.test(reviewThreadsSha)) {
+        process.stderr.write(
+          `verify-pr check: --review-threads-sha256 requires the 64-hex digest prepare printed\n\n${HELP}`,
+        );
+        return 2;
+      }
+    } else if (arg === '--fidelity-probe') {
+      fidelityProbePath = argv[++index];
+      if (
+        !fidelityProbePath ||
+        !fidelityProbePath.trim() ||
+        fidelityProbePath.trim().startsWith('-')
+      ) {
+        process.stderr.write(
+          `verify-pr check: --fidelity-probe requires a host fidelity-probe.json path\n\n${HELP}`,
+        );
+        return 2;
+      }
+    } else if (arg === '--fidelity-probe-sha256') {
+      fidelityProbeSha = argv[++index];
+      if (!fidelityProbeSha || !/^[0-9a-f]{64}$/.test(fidelityProbeSha)) {
+        process.stderr.write(
+          `verify-pr check: --fidelity-probe-sha256 requires the 64-hex digest fidelity-probe printed\n\n${HELP}`,
+        );
+        return 2;
+      }
     } else if (arg === '--publish-lane') {
       // The CI publish job's flag: honors the ci-lane gate record the job
       // writes itself. An argv claim, not an authenticated identity — a
@@ -2341,6 +4038,18 @@ function main(argv) {
   if (guardMaxAgeProvided && !guardPath) {
     process.stderr.write(
       `verify-pr check: --guard-max-age-sec applies to --guard; pass --guard too\n\n${HELP}`,
+    );
+    return 2;
+  }
+  if (reviewThreadsSha && !reviewThreadsPath) {
+    process.stderr.write(
+      `verify-pr check: --review-threads-sha256 binds a --review-threads snapshot; pass --review-threads too\n\n${HELP}`,
+    );
+    return 2;
+  }
+  if (fidelityProbeSha && !fidelityProbePath) {
+    process.stderr.write(
+      `verify-pr check: --fidelity-probe-sha256 binds a --fidelity-probe file; pass --fidelity-probe too\n\n${HELP}`,
     );
     return 2;
   }
@@ -2688,6 +4397,7 @@ function main(argv) {
   let hostContextSha256 = null;
   let requiredExecutionClass = null;
   let trustClassification = undefined;
+  let expectedReviewSha256 = undefined;
   if (contextPath) {
     // A host-held snapshot: the PR clone is mounted read-write, so the round
     // can write ANY path inside it — the artifact dir AND the
@@ -2810,6 +4520,23 @@ function main(argv) {
           expectedHead = snapshot.headRefOid;
           snapshotPath = contextPath;
         }
+        // Every non-publish-lane review-bound host snapshot comes from prepare
+        // and must carry trustClassification; extra decorative fields must not
+        // disable the execution-class gate. CI --publish-lane writes a 4-field
+        // live review context after authorize already enforced trust routing.
+        if (
+          !publishLane &&
+          snapshot &&
+          typeof snapshot === 'object' &&
+          !Array.isArray(snapshot) &&
+          snapshot.reviewSha256 !== undefined &&
+          snapshot.trustClassification === undefined
+        ) {
+          process.stderr.write(
+            `verify-pr check: --context ${contextPath} carries reviewSha256 without trustClassification; pass the full prepare host snapshot or include the validated classification\n`,
+          );
+          return 1;
+        }
         trustedSnapshot = snapshot;
         coordinates = coordinatesFrom(snapshot);
         const tc = snapshot?.trustClassification;
@@ -2823,6 +4550,19 @@ function main(argv) {
             return 1;
           }
           requiredExecutionClass = tcCheck.requiredExecutionClass;
+        }
+        if (snapshot?.reviewSha256 !== undefined) {
+          if (
+            snapshot.reviewSha256 !== null &&
+            (typeof snapshot.reviewSha256 !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(snapshot.reviewSha256))
+          ) {
+            process.stderr.write(
+              `verify-pr check: --context ${contextPath} has invalid reviewSha256 (must be a 64-hex digest or null)\n`,
+            );
+            return 1;
+          }
+          expectedReviewSha256 = snapshot.reviewSha256;
         }
       } catch {
         // Reported below; never falls back to the writable artifact copy.
@@ -3041,6 +4781,248 @@ function main(argv) {
     );
   }
 
+  // Refuse a guest-planted review-threads.json inside the PR-writable artifact dir.
+  const reviewThreadsErrors = [];
+  const plantedReviewThreadsPath = join(canonicalDir, 'review-threads.json');
+  try {
+    lstatSync(plantedReviewThreadsPath);
+    reviewThreadsErrors.push(
+      'review-threads.json must not reside inside the PR-writable artifact directory: pass the host-held review snapshot via --review-threads',
+    );
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      reviewThreadsErrors.push(
+        `could not verify absence of planted review-threads.json (${error?.code ?? 'error'})`,
+      );
+    }
+  }
+
+  let reviewThreadsText = null;
+  let reviewThreadsWarning = null;
+  if (reviewThreadsPath) {
+    let realReviewThreads;
+    try {
+      realReviewThreads = realPath(reviewThreadsPath);
+    } catch {
+      realReviewThreads = resolve(reviewThreadsPath);
+    }
+    const reviewDerivedRoots = deriveTrustRoots();
+    if (reviewDerivedRoots.error) {
+      process.stderr.write(`verify-pr check: ${reviewDerivedRoots.error}\n`);
+      return 1;
+    }
+    const reviewMatchedRoot =
+      reviewDerivedRoots.roots.find((root) => isFilesystemRoot(root)) ??
+      reviewDerivedRoots.roots.find((root) =>
+        withinRoot(root, realReviewThreads),
+      ) ??
+      null;
+    const reviewInsideByPath = reviewMatchedRoot !== null;
+    let reviewIsAlias = false;
+    let reviewLinks = 0;
+    if (!reviewInsideByPath) {
+      try {
+        const reviewStat = statSync(realReviewThreads);
+        if (reviewStat.isFile()) {
+          reviewLinks = reviewStat.nlink;
+          reviewIsAlias = reviewStat.nlink !== 1;
+        }
+      } catch {
+        // Missing/unreadable review snapshot is refused below.
+      }
+    }
+    if (reviewInsideByPath || reviewIsAlias) {
+      let reason;
+      if (reviewIsAlias) {
+        reason = `--review-threads ${reviewThreadsPath} is a hard link (${reviewLinks} names); copy the snapshot into host-held storage instead of linking it`;
+      } else if (isFilesystemRoot(reviewMatchedRoot)) {
+        reason = `--review-threads ${reviewThreadsPath} cannot be trusted under root-level trust root '${reviewMatchedRoot}'`;
+      } else {
+        reason = `--review-threads must not point inside the PR-writable worktree (${reviewThreadsPath}): pass a host-held review snapshot outside the artifact tree`;
+      }
+      process.stderr.write(`verify-pr check: ${reason}\n`);
+      return 1;
+    }
+    // Host-held snapshot, not a PR artifact: the bwrap lane embeds it in a
+    // context bounded by MAX_HOST_CONTEXT_BYTES, so the artifact budget here
+    // would refuse a snapshot that lane legitimately accepts.
+    const rawReviewThreads = readIfExists(
+      reviewThreadsPath,
+      MAX_HOST_CONTEXT_BYTES,
+    );
+    if (rawReviewThreads === null || rawReviewThreads === UNREADABLE) {
+      process.stderr.write(
+        `verify-pr check: --review-threads ${reviewThreadsPath} is missing or unreadable (symlinks, directories, FIFOs, and oversized files are refused)\n`,
+      );
+      return 1;
+    }
+    const actualReviewSha = createHash('sha256')
+      .update(rawReviewThreads, 'utf8')
+      .digest('hex');
+    if (reviewThreadsSha) {
+      if (actualReviewSha !== reviewThreadsSha) {
+        process.stderr.write(
+          `verify-pr check: --review-threads ${reviewThreadsPath} does not match --review-threads-sha256\n`,
+        );
+        return 1;
+      }
+    } else if (requireGuard) {
+      reviewThreadsErrors.push(
+        '--require-guard requires --review-threads-sha256 when --review-threads is passed',
+      );
+    } else if (
+      !(
+        typeof expectedReviewSha256 === 'string' &&
+        actualReviewSha === expectedReviewSha256
+      )
+    ) {
+      reviewThreadsWarning = `--review-threads ${reviewThreadsPath} has no --review-threads-sha256 binding; pass the host digest prepare printed to bind its bytes`;
+    }
+    if (!contextPath) {
+      reviewThreadsErrors.push(
+        '--review-threads requires a bound host --context snapshot carrying reviewSha256 so another PR or empty snapshot cannot be substituted',
+      );
+    } else if (expectedReviewSha256 === undefined) {
+      reviewThreadsErrors.push(
+        `--review-threads requires host --context ${contextPath} to carry reviewSha256 (re-run current verify-pr-prepare.mjs to bind the review snapshot digest)`,
+      );
+    } else if (expectedReviewSha256 === null) {
+      reviewThreadsErrors.push(
+        `--review-threads ${reviewThreadsPath} was provided, but the bound host --context snapshot recorded reviewSha256=null (no review snapshot was captured by prepare): re-run prepare to bind a fresh review snapshot for this PR`,
+      );
+    } else if (
+      typeof expectedReviewSha256 === 'string' &&
+      actualReviewSha !== expectedReviewSha256
+    ) {
+      reviewThreadsErrors.push(
+        `--review-threads ${reviewThreadsPath} does not match reviewSha256 recorded in the bound host --context snapshot (cross-PR or stale review snapshot)`,
+      );
+    }
+    reviewThreadsText = rawReviewThreads;
+  } else if (requireGuard && typeof expectedReviewSha256 === 'string') {
+    reviewThreadsErrors.push(
+      '--require-guard requires --review-threads matching reviewSha256 recorded in the bound host --context snapshot',
+    );
+  }
+
+  let fidelityProbeText = null;
+  const fidelityProbeErrors = [];
+  // R8-1: Unconditionally refuse a planted `fidelity-probe.json` inside the
+  // PR-writable artifact directory (exact same host-trust boundary as
+  // `review-threads.json`), regardless of whether --fidelity-probe was passed.
+  const plantedProbePath = join(canonicalDir, 'fidelity-probe.json');
+  try {
+    lstatSync(plantedProbePath);
+    fidelityProbeErrors.push(
+      'fidelity-probe.json must not reside inside the PR-writable artifact directory; pass a host-held --fidelity-probe + --fidelity-probe-sha256 outside the artifact tree',
+    );
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      fidelityProbeErrors.push(
+        `could not verify absence of planted fidelity-probe.json (${error?.code ?? 'error'})`,
+      );
+    }
+  }
+  if (fidelityProbePath) {
+    let realProbe;
+    try {
+      realProbe = realPath(fidelityProbePath);
+    } catch {
+      realProbe = resolve(fidelityProbePath);
+    }
+    const probeDerivedRoots = deriveTrustRoots();
+    if (probeDerivedRoots.error) {
+      process.stderr.write(`verify-pr check: ${probeDerivedRoots.error}\n`);
+      return 1;
+    }
+    const probeMatchedRoot =
+      probeDerivedRoots.roots.find((root) => isFilesystemRoot(root)) ??
+      probeDerivedRoots.roots.find((root) => withinRoot(root, realProbe)) ??
+      null;
+    const probeInsideByPath = probeMatchedRoot !== null;
+    let probeIsAlias = false;
+    let probeLinks = 0;
+    if (!probeInsideByPath) {
+      try {
+        const probeStat = statSync(realProbe);
+        if (probeStat.isFile()) {
+          probeLinks = probeStat.nlink;
+          probeIsAlias = probeStat.nlink !== 1;
+        }
+      } catch {
+        // Missing/unreadable probe is refused below.
+      }
+    }
+    if (probeInsideByPath || probeIsAlias) {
+      let reason;
+      if (probeIsAlias) {
+        reason = `--fidelity-probe ${fidelityProbePath} is a hard link (${probeLinks} names); copy the probe into host-held storage instead of linking it`;
+      } else if (isFilesystemRoot(probeMatchedRoot)) {
+        reason = `--fidelity-probe ${fidelityProbePath} cannot be trusted under root-level trust root '${probeMatchedRoot}'`;
+      } else {
+        reason = `--fidelity-probe must not point inside the PR-writable worktree (${fidelityProbePath}): pass a host-held probe record outside the artifact tree`;
+      }
+      process.stderr.write(`verify-pr check: ${reason}\n`);
+      return 1;
+    }
+    const rawProbeFile = readIfExists(fidelityProbePath);
+    if (rawProbeFile === null || rawProbeFile === UNREADABLE) {
+      process.stderr.write(
+        `verify-pr check: --fidelity-probe ${fidelityProbePath} is missing or unreadable (symlinks, directories, FIFOs, and oversized files are refused)\n`,
+      );
+      return 1;
+    }
+    if (fidelityProbeSha) {
+      const actualProbeSha = createHash('sha256')
+        .update(rawProbeFile, 'utf8')
+        .digest('hex');
+      if (actualProbeSha !== fidelityProbeSha) {
+        process.stderr.write(
+          `verify-pr check: --fidelity-probe ${fidelityProbePath} does not match --fidelity-probe-sha256\n`,
+        );
+        return 1;
+      }
+    } else {
+      // R17-11: unconditionally require --fidelity-probe-sha256 whenever
+      // --fidelity-probe is supplied (not only under --require-guard or
+      // --publish-lane) so the local self-check enforces the same digest
+      // binding the skill documents.
+      fidelityProbeErrors.push(
+        '--fidelity-probe requires --fidelity-probe-sha256 matching the 64-hex digest printed by verify-pr-fidelity-probe.mjs',
+      );
+    }
+    fidelityProbeText = rawProbeFile;
+  }
+
+  let prCommitOids = null;
+  let fidelityTriggerPaths = undefined;
+  if (isPlainObject(trustedSnapshot)) {
+    const oids = new Set();
+    if (Array.isArray(trustedSnapshot.commits)) {
+      for (const c of trustedSnapshot.commits) {
+        const oid =
+          typeof c === 'string'
+            ? c.trim()
+            : isPlainObject(c) && typeof c.oid === 'string'
+              ? c.oid.trim()
+              : '';
+        if (/^[0-9a-f]{7,40}$/i.test(oid)) oids.add(oid.toLowerCase());
+      }
+    }
+    if (oids.size > 0) {
+      if (expectedHead) oids.add(expectedHead.toLowerCase());
+      prCommitOids = [...oids];
+    }
+    if (trustedSnapshot.fidelityTriggerPaths === null) {
+      fidelityTriggerPaths = null;
+    } else if (Array.isArray(trustedSnapshot.fidelityTriggerPaths)) {
+      const validPaths = trustedSnapshot.fidelityTriggerPaths.filter(
+        (p) => typeof p === 'string' && p.trim() !== '',
+      );
+      fidelityTriggerPaths = validPaths;
+    }
+  }
+
   // The CI entry path is defined by $QWEN_VERIFY_CONTEXT; there the publish
   // job owns the declaration, so an absent boundary.json is a warning for
   // the round's own pre-finish self-check, not an error it cannot clear.
@@ -3060,6 +5042,12 @@ function main(argv) {
     expectedContextSha256: contextSha ?? hostContextSha256,
     requiredExecutionClass,
     trustClassification,
+    reviewThreadsText,
+    expectedReviewSha256,
+    hasHostContext: Boolean(contextPath),
+    prCommitOids,
+    fidelityTriggerPaths,
+    fidelityProbeText,
   });
   let executionMode = null;
   try {
@@ -3174,7 +5162,10 @@ function main(argv) {
     );
   }
   result.errors.push(...guardErrors);
+  result.errors.push(...reviewThreadsErrors);
+  result.errors.push(...fidelityProbeErrors);
   result.errors.unshift(...unreadableErrors);
+  if (reviewThreadsWarning) result.warnings.unshift(reviewThreadsWarning);
   if (guardWarning) result.warnings.unshift(guardWarning);
   if (executionRecordWarning) result.warnings.unshift(executionRecordWarning);
   if (snapshotWarning) result.warnings.unshift(snapshotWarning);

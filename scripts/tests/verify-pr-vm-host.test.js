@@ -69,11 +69,16 @@ function writeExecutableScript(filePath, content) {
 }
 
 function makeHostContext(dir, overrides = {}) {
+  const revPath = join(dir, 'review-threads.json');
+  const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+  writeFileSync(revPath, revText, { mode: 0o600 });
   const ctx = {
     repo: 'QwenLM/qwen-code',
     number: 18400,
     baseRefOid: BASE_OID,
     headRefOid: HEAD_OID,
+    reviewSha256: sha256Text(revText),
+    fidelityTriggerPaths: [],
     trustClassification: {
       prTrust: 'external',
       executionClass: 'hardware-isolated',
@@ -85,7 +90,7 @@ function makeHostContext(dir, overrides = {}) {
   const text = `${JSON.stringify(ctx, null, 2)}\n`;
   const path = join(dir, 'context.json');
   writeFileSync(path, text, { mode: 0o600 });
-  return { path, sha256: sha256Text(text), ctx };
+  return { path, sha256: sha256Text(text), reviewThreadsPath: revPath, ctx };
 }
 
 function encodeFrame(kind, payload) {
@@ -102,6 +107,7 @@ async function uploadMinimalValidReport(socketPath) {
     '## Methodology',
     '',
     '**Boundary.** Hardware-isolated microVM staged by verify-pr-vm-host.',
+    '**Transform.** none.',
     '',
   ].join('\n');
   const assertionsText = `${JSON.stringify(
@@ -109,6 +115,7 @@ async function uploadMinimalValidReport(socketPath) {
       pass: 1,
       fail: 0,
       total: 1,
+      transform: 'none',
     },
     null,
     2,
@@ -1069,6 +1076,7 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir,
         vaultDir,
         approvedRoots: [root],

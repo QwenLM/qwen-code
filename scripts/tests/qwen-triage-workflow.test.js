@@ -5,6 +5,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import {
   chmodSync,
@@ -1961,14 +1962,50 @@ describe('qwen-triage verify workflow', () => {
             },
           ],
         };
+        const allReviews = {
+          totalCount: 6,
+          nodes: [
+            ...opinionated.nodes,
+            {
+              state: 'COMMENTED',
+              submittedAt: '2026-11-01T03:15:00Z',
+              url: 'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-4',
+              body: '[P1] data loss on resume',
+              author: { login: 'colleague' },
+              authorAssociation: 'MEMBER',
+              commit: { oid: 'b'.repeat(40) },
+            },
+            {
+              state: 'COMMENTED',
+              submittedAt: '2026-11-01T03:20:00Z',
+              url: 'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-5',
+              body: '   ',
+              author: { login: 'colleague' },
+              authorAssociation: 'MEMBER',
+              commit: { oid: 'b'.repeat(40) },
+            },
+            // R3-8: non-maintainer review with a non-empty blocking body must
+            // be excluded by `isMaintainer` in both workflow jq and reviewState().
+            {
+              state: 'COMMENTED',
+              submittedAt: '2026-11-01T03:25:00Z',
+              url: 'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-6',
+              body: '[P0] outsider review body',
+              author: { login: 'outsider' },
+              authorAssociation: 'NONE',
+              commit: { oid: 'b'.repeat(40) },
+            },
+          ],
+        };
         // Two pages, as --paginate --slurp returns them: the threads continue,
-        // and the change requests and top-level comments repeat with every page.
+        // and the change requests, formal reviews, and top-level comments repeat with every page.
         const pages = [
           {
             data: {
               repository: {
                 pullRequest: {
                   latestOpinionatedReviews: opinionated,
+                  reviews: allReviews,
                   comments: issueComments,
                   reviewThreads: {
                     pageInfo: { hasNextPage: true, endCursor: 'c1' },
@@ -2013,6 +2050,7 @@ describe('qwen-triage verify workflow', () => {
               repository: {
                 pullRequest: {
                   latestOpinionatedReviews: opinionated,
+                  reviews: allReviews,
                   comments: issueComments,
                   reviewThreads: {
                     pageInfo: { hasNextPage: false, endCursor: 'c2' },
@@ -2078,6 +2116,26 @@ describe('qwen-triage verify workflow', () => {
           ['maintainer', 'a'.repeat(40)],
           [null, null],
         ]);
+        expect(ok.state.reviewCount).toBe(6);
+        expect(
+          ok.state.reviewBodies.map((r) => [r.author, r.state, r.url]),
+        ).toEqual([
+          [
+            'maintainer',
+            'CHANGES_REQUESTED',
+            'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-1',
+          ],
+          [
+            'colleague',
+            'APPROVED',
+            'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-2',
+          ],
+          [
+            'colleague',
+            'COMMENTED',
+            'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-4',
+          ],
+        ]);
         expect(ok.state.issueCommentCount).toBe(104);
         expect(
           ok.state.issueComments.map((c) => [c.author, c.association, c.url]),
@@ -2122,6 +2180,25 @@ describe('qwen-triage verify workflow', () => {
             {
               data: {
                 repository: { pullRequest: { ...pull0, comments: null } },
+              },
+            },
+          ],
+          [
+            {
+              data: {
+                repository: { pullRequest: { ...pull0, reviews: null } },
+              },
+            },
+          ],
+          [
+            {
+              data: {
+                repository: {
+                  pullRequest: {
+                    ...pull0,
+                    reviews: { totalCount: 1, nodes: [[]] },
+                  },
+                },
               },
             },
           ],
@@ -2285,23 +2362,29 @@ describe('qwen-triage verify workflow', () => {
     );
     // Absent is unknown: disclosed, and not a verdict of its own.
     expect(flat).toContain(
-      'A missing file means the snapshot failed, not that nothing is open: it does not change the verdict by itself, but say so under _Not covered_ and in the verdict line',
+      'A missing file means the snapshot failed, not that nothing is open: `merge-ready` is then forbidden, because the checker refuses it when the host context recorded a null `reviewSha256`, so re-run prepare to capture the review state or degrade the verdict to `inconclusive`, and say so under _Not covered_ and in the verdict line',
     );
     // PR code the round runs can rewrite the directory.
     expect(flat).toContain('Read it before you run any PR code');
     // Every term the verdict turns on is computed from snapshot fields, so
     // two rounds reading one snapshot reach one verdict.
     expect(flat).toContain(
-      "A thread is **blocking** when its first comment is tagged Critical, Blocker, P0 or P1 and that comment's `association` is `OWNER`, `MEMBER` or `COLLABORATOR`",
+      'A thread comment or review body is **blocking** when any comment in the thread (not only the first) or the review body is tagged Critical, Blocker, P0, or P1 and its `association` is `OWNER`, `MEMBER`, or `COLLABORATOR`',
     );
-    // An author resolving a change request's thread does not close it:
-    // GitHub's review decision still counts the change request.
+    // An author resolving a maintainer's blocking thread does not clear it:
+    // resolving is a claim, not a measurement.
     expect(flat).toContain(
-      "A blocking thread is **open** when it is unresolved, or when its first comment's `review` is a standing change request's `url`, resolved or not: resolving a thread is a claim, not a measurement",
+      "including resolved maintainer blocking threads, because resolving is the author's claim rather than a measurement",
     );
     // A body is prose: listed and counted, never parsed into the verdict.
     expect(flat).toContain(
-      'It does not hold the verdict by itself, because a body carries no severity the round can read the same way twice; a blocker its body names with no thread of its own is counted with the blocking threads that are not open',
+      "A standing change request's body or any formal review body that carries one of those blocking tags requires its own `reviewCoverage` entry and blocks `merge-ready` while `not-measured`",
+    );
+    // R2-5 & R8-2: resolved maintainer threads tied to a standing
+    // CHANGES_REQUESTED review, carrying a non-opening blocking reply, or
+    // followed by ANY later maintainer reply are structurally treated as open.
+    expect(flat).toContain(
+      "A resolved maintainer thread whose blocking comment belongs to a standing `CHANGES_REQUESTED` review, appears after the thread's opening comment, or is followed by ANY later maintainer reply is structurally treated as an **open** blocking item",
     );
     expect(flat).toContain(
       'a finding the previous-finding table already carries keeps that row instead of a second one here',
@@ -2323,10 +2406,13 @@ describe('qwen-triage verify workflow', () => {
     expect(flat).toContain(
       'central claim, or an open blocking review thread, from being tested',
     );
-    // A blocker that is not open, left unmeasured, is disclosed, not
-    // silently covered.
+    // Resolved maintainer blocking threads must be accounted for under merge-ready;
+    // non-blocking closed threads left unmeasured are disclosed on the verdict line.
     expect(flat).toContain(
-      'the verdict line says how many there are, so a `merge-ready` cannot read as having checked them',
+      'Every resolved maintainer blocking thread must also be accounted for in `reviewCoverage` and cannot remain `not-measured` under `merge-ready`',
+    );
+    expect(flat).toContain(
+      'the verdict line notes any skipped non-blocking threads',
     );
     expect(flat).toContain(
       'the verdict line also gives the open blocking threads measured out of their total and how many of the others were left unmeasured',
@@ -2334,7 +2420,7 @@ describe('qwen-triage verify workflow', () => {
     // The plan the agent follows is the budget list, not the report contract.
     expect(verifySkill).toMatch(/^5\. \*\*Open blocking review threads\*\*/m);
     expect(flat).toContain(
-      'measure each at the verified head (report item 4 has the rule). One left unmeasured rules out `merge-ready`, so this is budget, not breadth. The blocking threads that are not open get what is left after this list, and are not out of scope',
+      'measure each at the verified head (report item 4 has the rule). One left unmeasured rules out `merge-ready`, so this is budget, not breadth. Every **resolved maintainer blocking** thread must also be measured before `merge-ready`, because the checker refuses a `not-measured` entry for it, so it competes for the same budget rather than getting whatever is left. Only **resolved non-blocking** threads may be deferred (every unresolved review thread is mandatory regardless of severity tag)',
     );
     // A VM boundary gets the file under the name the agent looks for.
     expect(flat).toContain(
@@ -2346,15 +2432,20 @@ describe('qwen-triage verify workflow', () => {
     expect(flat).toContain('report item 7 (_Not covered_)');
     expect(verifySkill).toMatch(/^7\. \*\*Not covered\*\*/m);
     expect(flat).toContain('Title, body, comments, review threads,');
-    // Top-level maintainer blocking comments carry the same merge-ready bar.
+    // Top-level maintainer blocking comments carry the same merge-ready bar
+    // (excluding /verify-pr reports — carried via previous-report.md — and
+    // bot lifecycle/fallback comments).
     expect(flat).toContain(
       "top-level blocking review comments in `review-threads.json`'s `issueComments`",
     );
     expect(flat).toContain(
-      'treat every remaining top-level comment tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on par with open blocking review threads',
+      'excluding `/verify-pr` reports — whose findings are already carried forward via `previous-report.md` and the previous-finding status table — and bot lifecycle/fallback comments',
     );
     expect(flat).toContain(
-      'When `issueCommentCount > 100`, disclose under _Not covered_ that only the latest 100 top-level comments were snapshotted',
+      'Treat every remaining top-level comment tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on par with open blocking review threads',
+    );
+    expect(flat).toContain(
+      'When `issueCommentCount > 100`, record `{ kind: "issueComments", detail }` in `assertions.json` `notCovered`',
     );
   });
 
@@ -10126,10 +10217,16 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(verifySkill).toContain(
       '--context-out ~/.cache/qwen-verify/pr<n>/pr.json',
     );
-    // Both checker overview spellings carry the binding flag.
+    // Both checker overview spellings carry the context binding and guarded review-threads flags (R2-6).
     expect(
       verifySkill.split(
-        'verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>',
+        [
+          'if [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then',
+          '  node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
+          'else',
+          '  node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>',
+          'fi',
+        ].join('\n'),
       ).length - 1,
     ).toBeGreaterThanOrEqual(2);
     // Both prepare overview spellings point at the step-1 digest capture.
@@ -10974,15 +11071,55 @@ describe('qwen-triage verify publish fidelity', () => {
       reportRemovedByHelper = true;
     } else if (reportRemovedByHelper) {
       if (!existsSync(reportFile)) {
-        writeFileSync(reportFile, '## real report\n');
+        writeFileSync(
+          reportFile,
+          '## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n',
+        );
       }
       reportRemovedByHelper = false;
     }
+    // The publish lane now refuses merge-ready without a host context (R5-12),
+    // so every fidelity fixture must supply one. These cases assert headline
+    // formatting, so a deterministic review-state writer stands in for gh; the
+    // real sparse-checkout lib is exercised by the R2-3 binding test.
+    const reviewStateStub = join(dir, 'review-state-stub.mjs');
+    writeFileSync(
+      reviewStateStub,
+      [
+        "import { createHash } from 'node:crypto';",
+        "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+        'if (process.argv[2] === "--classify-refusal") {',
+        '  try {',
+        '    for (const l of readFileSync(process.argv[4], "utf8").split("\\n").filter((x) => x.startsWith("  error ")).slice(0, 20)) {',
+        '      process.stderr.write(`${l.slice(0, 300)}\\n`);',
+        '    }',
+        '  } catch {}',
+        '  process.stdout.write("refused");',
+        '  process.exit(0);',
+        '}',
+        'const isPrep = process.argv[2] === "--prepare-check";',
+        'const [outDir, repo, pr, head] = process.argv.slice(isPrep ? 3 : 2);',
+        'mkdirSync(outDir, { recursive: true });',
+        "const rev = JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] }, null, 2) + '\\n';",
+        "const revSha = createHash('sha256').update(rev).digest('hex');",
+        'writeFileSync(`${outDir}/review-threads.json`, rev);',
+        "writeFileSync(`${outDir}/review-threads.sha256`, revSha + '\\n');",
+        'const ctx = JSON.stringify({ repo, pr: Number(pr), headRefOid: head, reviewSha256: revSha, fidelityTriggerPaths: [] }, null, 2) + String.fromCharCode(10);',
+        'const ctxSha = createHash("sha256").update(ctx).digest("hex");',
+        'writeFileSync(`${outDir}/pr.json`, ctx);',
+        "writeFileSync(`${outDir}/pr.sha256`, ctxSha + '\\n');",
+        'if (isPrep) {',
+        '  process.stdout.write(["--context", `${outDir}/pr.json`, "--context-sha256", ctxSha, "--review-threads", `${outDir}/review-threads.json`, "--review-threads-sha256", revSha].join("\\n") + "\\n");',
+        '}',
+      ].join('\n'),
+    );
     const res = spawnSync('bash', ['-c', publishScript()], {
       cwd: work,
       encoding: 'utf8',
       env: {
         ...process.env,
+        VERIFY_PR_REVIEW_STATE: reviewStateStub,
+        VERIFY_HEAD_OID: 'a'.repeat(40),
         PATH: `${dir}:${process.env.PATH}`,
         GH_STUB_OUT: out,
         GH_TOKEN: 'x',
@@ -11033,10 +11170,13 @@ describe('qwen-triage verify publish fidelity', () => {
     );
     const art = join(dir, 'work', 'verify-results', 'prA-verify-1');
     mkdirSync(art, { recursive: true });
-    writeFileSync(join(art, 'report.md'), '## real report\n');
+    writeFileSync(
+      join(art, 'report.md'),
+      '## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n',
+    );
     writeFileSync(
       join(art, 'assertions.json'),
-      '{"pass":10,"fail":0,"total":10}',
+      '{"pass":10,"fail":0,"total":10,"transform":"none"}',
     );
     writeFileSync(
       join(dir, 'work', 'verify-results', 'prepare.log'),
@@ -11129,11 +11269,500 @@ describe('qwen-triage verify publish fidelity', () => {
         script.indexOf('VERIFY_PR_CHECK'),
       );
       // The publish job passes its own --publish-lane signal: only under
-      // it does the checker honor the ci-lane record.
+      // it does the checker honor the ci-lane record. Both publish paths share
+      // run_artifact_check, which also binds the live review snapshot
+      // (--context + --review-threads) when VERIFY_HEAD_OID is pinned (R2-3 / F1).
       expect(script).toContain('--publish-lane "$dir"');
+      expect(script).toContain(
+        'node "$rev_helper" --prepare-check "$pub_ctx_dir" "$GITHUB_REPOSITORY" "$PR_NUMBER" "$VERIFY_HEAD_OID"',
+      );
+      expect(script).toContain(
+        'node "$rev_helper" --classify-refusal "$dir" "$check_log" "$pub_ctx_dir" "${VERIFY_REVIEW_SHA256:-}"',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // R2-3 / F1 behavioral proof: when VERIFY_HEAD_OID is pinned on the publish
+  // lane, publish-verify fetches the PR's review snapshot, binds --context and
+  // --review-threads, refuses merge-ready over an uncovered maintainer [P1],
+  // refuses merge-ready on GraphQL fetch failure (reviewSha256=null), and
+  // passes once reviewCoverage + report.md cover the blocker.
+  it('enforces blocking review coverage on the CI publish lane via live snapshot binding', () => {
+    const HEAD40 = 'a'.repeat(40);
+    const BLOCKER_URL =
+      'https://github.com/QwenLM/qwen-code/pull/7999#issuecomment-7239376491';
+    const makeReviewPages = () =>
+      JSON.stringify([
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                reviews: { totalCount: 0, nodes: [] },
+                comments: {
+                  totalCount: 1,
+                  nodes: [
+                    {
+                      createdAt: '2026-11-29T00:00:00Z',
+                      updatedAt: '2026-11-29T00:00:00Z',
+                      url: BLOCKER_URL,
+                      body: '**[P1]** `export.ts` drops notes.',
+                      author: { login: 'maintainer-a' },
+                      authorAssociation: 'MEMBER',
+                      isMinimized: false,
+                    },
+                  ],
+                },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [],
+                },
+              },
+            },
+          },
+        },
+      ]);
+
+    const defaultMetaBody = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            headRefOid: HEAD40,
+            commits: { totalCount: 1, nodes: [{ commit: { oid: HEAD40 } }] },
+            files: { totalCount: 0, nodes: [] },
+          },
+        },
+      },
+    });
+    const runCase = ({
+      graphqlBody,
+      metaBody = defaultMetaBody,
+      graphqlExit = 0,
+      report,
+      assertions,
+      extraEnv = {},
+    }) => {
+      const dir = fixture();
+      try {
+        const gqlPath = join(dir, 'gql.json');
+        const metaPath = join(dir, 'meta.json');
+        writeFileSync(gqlPath, graphqlBody);
+        if (metaBody !== null) writeFileSync(metaPath, metaBody);
+        writeFileSync(
+          join(dir, 'gh'),
+          [
+            '#!/usr/bin/env bash',
+            'if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then',
+            metaBody !== null
+              ? `  case "$*" in *files\\(first:* ) cat "${metaPath}"; exit ${graphqlExit} ;; esac`
+              : ':',
+            `  cat "${gqlPath}"`,
+            `  exit ${graphqlExit}`,
+            'fi',
+            'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$GH_STUB_OUT";; esac; done',
+            'case "$*" in *user*--jq*) echo qwen-code-ci-bot ;; *comments*GET*) echo "[]" ;; esac',
+            'exit 0',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        const art = join(dir, 'work', 'verify-results', 'prA-verify-1');
+        writeFileSync(join(art, 'report.md'), report);
+        writeFileSync(join(art, 'assertions.json'), assertions);
+        writeFileSync(join(art, 'verdict.txt'), 'merge-ready\n');
+        // Materialize ONLY the workflow's exact publisherSparseCheckout() into
+        // `work` and run both the review-state helper and checker from their
+        // production paths (R2-3 Fix witness: no fallback to process.cwd()).
+        const work = join(dir, 'work');
+        for (const entry of publisherSparseCheckout()) {
+          const rel = entry.replace(/^\//, '');
+          cpSync(rel, join(work, rel), { recursive: true });
+        }
+        return publish(dir, {
+          NAME: 'review-gate',
+          AGENT_VERDICT: 'merge-ready',
+          VERIFY_HEAD_OID: HEAD40,
+          VERIFY_PR_CHECK: '',
+          VERIFY_PR_REVIEW_STATE: '',
+          ...extraEnv,
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    // 1. Uncovered open maintainer [P1] must refuse merge-ready.
+    const uncovered = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(uncovered.err).toMatch(/merge-ready omits open blocking/);
+    expect(uncovered.body).not.toContain('merge-ready (agent verdict)');
+    expect(uncovered.body).toContain('was not trusted');
+
+    // R15-2: the context stamps the round's pinned head, but the metadata fetch
+    // runs at publish time. A head that landed mid-round must not derive
+    // trigger paths from the live diff — even a live-clean file list fails
+    // closed (null) rather than certifying transform:"none" unmeasured.
+    const advancedHead = runCase({
+      graphqlBody: makeReviewPages(),
+      metaBody: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              headRefOid: 'b'.repeat(40),
+              commits: {
+                totalCount: 1,
+                nodes: [{ commit: { oid: 'b'.repeat(40) } }],
+              },
+              files: { totalCount: 0, nodes: [] },
+            },
+          },
+        },
+      }),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(advancedHead.err).toMatch(/fidelityTriggerPaths is missing or null/);
+
+    // 2. GraphQL fetch failure records reviewSha256=null, fires the helper
+    //    warning branch (exit 1), refuses merge-ready, and classifies as
+    //    checker-error rather than blaming the round's own artifacts.
+    const fetchFail = runCase({
+      graphqlBody: '',
+      graphqlExit: 1,
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(`${fetchFail.log}${fetchFail.err}`).toMatch(/reviewSha256=null/);
+    expect(`${fetchFail.log}${fetchFail.err}`).toMatch(
+      /publish-verify review-state helper failed/,
+    );
+    expect(fetchFail.body).not.toContain('merge-ready (agent verdict)');
+    expect(fetchFail.body).toContain('could not run on its artifacts');
+    expect(fetchFail.body).not.toContain('fail the consistency check');
+
+    // 3. U1 (M8b): when fetch fails AND the round has ANOTHER error (even one
+    //    spoofing `reviewSha256=null` in its message text, or a missing
+    //    Transform declaration), the exact-prefix awk guard must classify it
+    //    as `refused` rather than masking the round's own defect as `error`.
+    const mixedFetchFail = runCase({
+      graphqlBody: '',
+      graphqlExit: 1,
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+    });
+    expect(mixedFetchFail.body).not.toContain('merge-ready (agent verdict)');
+    expect(mixedFetchFail.body).toContain('fail the consistency check');
+    expect(mixedFetchFail.body).not.toContain('could not run on its artifacts');
+
+    // 4. U1 (M8a): execute the exact workflow awk classification snippet
+    //    directly under `set -euo pipefail` against >128KB of mixed error lines
+    //    (which triggers SIGPIPE 141 inversion on `! grep | grep -vq`) and
+    //    against a spoofed substring line, asserting both return `refused`.
+    const classifyDir = mkdtempSync(join(tmpdir(), 'qwen-triage-classify-'));
+    try {
+      const hugeMixed = join(classifyDir, 'huge-mixed.log');
+      const spoofed = join(classifyDir, 'spoofed.log');
+      const pureNull = join(classifyDir, 'pure-null.log');
+      const pad = 'x'.repeat(200);
+      writeFileSync(join(classifyDir, 'fetch-failed'), '1\n');
+      writeFileSync(
+        hugeMixed,
+        `  error merge-ready is not allowed when host --context recorded reviewSha256=null\n${`  error unrelated artifact defect ${pad}\n`.repeat(800)}`,
+      );
+      writeFileSync(
+        spoofed,
+        '  error assertions.json fidelityAxesHead="reviewSha256=null" is invalid\n',
+      );
+      writeFileSync(
+        pureNull,
+        '  error merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed)\n',
+      );
+      const evalClassify = (logFile) =>
+        spawnSync(
+          process.execPath,
+          [
+            'scripts/lib/verify-pr-review-state.js',
+            '--classify-refusal',
+            classifyDir,
+            logFile,
+            classifyDir,
+            '',
+          ],
+          { encoding: 'utf8' },
+        );
+      expect(evalClassify(pureNull).stdout).toBe('error');
+      expect(evalClassify(hugeMixed).stdout).toBe('refused');
+      expect(evalClassify(spoofed).stdout).toBe('refused');
+    } finally {
+      rmSync(classifyDir, { recursive: true, force: true });
+    }
+
+    // 5. Covered + cited blocking item passes merge-ready cleanly.
+    const covered = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(covered.body).toContain('merge-ready (agent verdict)');
+    expect(covered.body).not.toContain('was not trusted');
+
+    // 6. R10-5 / Verify F1: when trusted VERIFY_CONTAINER_UID=0 is passed on
+    //    the CI publish lane, merge-ready without root-only metadata disclosure
+    //    must be refused (never silently publishing merge-ready).
+    const rootUidRefused = runCase({
+      graphqlBody: makeReviewPages(),
+      extraEnv: { VERIFY_CONTAINER_UID: '0' },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(rootUidRefused.body).not.toContain('merge-ready (agent verdict)');
+    expect(rootUidRefused.body).toContain('fail the consistency check');
+
+    // 7. R10-6 / Verify F3: when the PR's changed files include an archive/
+    //    repack production path (`scripts/tar-repacker.mjs`), the publish
+    //    helper enriches pr.json BEFORE computing pr.sha256 and refuses
+    //    transform="none".
+    const triggerRefused = runCase({
+      graphqlBody: makeReviewPages(),
+      metaBody: JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              commits: { totalCount: 1, nodes: [{ commit: { oid: HEAD40 } }] },
+              files: {
+                totalCount: 1,
+                nodes: [{ path: 'scripts/tar-repacker.mjs' }],
+              },
+            },
+          },
+        },
+      }),
+      extraEnv: { VERIFY_CONTAINER_UID: '1000' },
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(triggerRefused.body).not.toContain('merge-ready (agent verdict)');
+    expect(triggerRefused.body).toContain('fail the consistency check');
+
+    // 7b. R11-1 & Verify C1: truncated files window (totalCount > nodes.length),
+    //     `files: null` (oversized diff), and data-less GraphQL error responses
+    //     must ALL write `fidelityTriggerPaths: null` and refuse transform="none".
+    for (const [label, badMeta] of [
+      [
+        'truncated-101-files',
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                headRefOid: HEAD40,
+                commits: {
+                  totalCount: 1,
+                  nodes: [{ commit: { oid: HEAD40 } }],
+                },
+                files: {
+                  totalCount: 101,
+                  nodes: Array.from({ length: 100 }, (_, i) => ({
+                    path: `docs/file-${i}.md`,
+                  })),
+                },
+              },
+            },
+          },
+        }),
+      ],
+      [
+        'null-files-oversized',
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                headRefOid: HEAD40,
+                commits: {
+                  totalCount: 1,
+                  nodes: [{ commit: { oid: HEAD40 } }],
+                },
+                files: null,
+              },
+            },
+          },
+        }),
+      ],
+      [
+        'null-file-node-partial',
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                headRefOid: HEAD40,
+                commits: {
+                  totalCount: 1,
+                  nodes: [{ commit: { oid: HEAD40 } }],
+                },
+                files: {
+                  totalCount: 2,
+                  nodes: [{ path: 'docs/a.md' }, null],
+                },
+              },
+            },
+          },
+        }),
+      ],
+      [
+        'data-less-errors',
+        JSON.stringify({ errors: [{ message: 'partial' }] }),
+      ],
+    ]) {
+      const failOpenRes = runCase({
+        graphqlBody: makeReviewPages(),
+        metaBody: badMeta,
+        extraEnv: { VERIFY_CONTAINER_UID: '1000' },
+        report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+        assertions: JSON.stringify({
+          pass: 10,
+          fail: 0,
+          total: 10,
+          transform: 'none',
+          reviewCoverage: [
+            {
+              url: BLOCKER_URL,
+              status: 'not-reproduced',
+              evidence: 'verified on head',
+            },
+          ],
+        }),
+      });
+      expect(failOpenRes.body, label).not.toContain(
+        'merge-ready (agent verdict)',
+      );
+      expect(failOpenRes.body, label).toContain('fail the consistency check');
+    }
+
+    // 7c. R10-5: verify job must record container_uid from the non-root `node`
+    //     user that executes the battery (`runuser -u node -- id -u`), never
+    //     from the root setup step (`id -u`).
+    const wfSource = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+    expect(wfSource).toContain(
+      'echo "container_uid=$(runuser -u node -- id -u)" >> "$GITHUB_OUTPUT"',
+    );
+    expect(wfSource).not.toContain(
+      'echo "container_uid=$(id -u)" >> "$GITHUB_OUTPUT"',
+    );
+    // 7d. R11-3 / C3 + M21: preparePublishCheckArgs forwards a host-staged
+    //     fidelity-probe.json + .sha256 inside $pub_ctx_dir (preserving it
+    //     across runs), writes a Node-crypto SHA-256 fallback pr.json without
+    //     depending on sha256sum/shasum binaries, and a crashing review-state
+    //     helper fails closed as `error` rather than running check without context.
+    const probeCtxTmp = mkdtempSync(join(tmpdir(), 'qwen-triage-prep-'));
+    try {
+      const probeJson = '{"schema":"verify-pr-fidelity-probe/v1"}\n';
+      const probeSha = createHash('sha256').update(probeJson).digest('hex');
+      writeFileSync(join(probeCtxTmp, 'fidelity-probe.json'), probeJson);
+      writeFileSync(
+        join(probeCtxTmp, 'fidelity-probe.sha256'),
+        `${probeSha}\n`,
+      );
+      const prepProbeRes = spawnSync(
+        process.execPath,
+        [
+          'scripts/lib/verify-pr-review-state.js',
+          '--prepare-check',
+          probeCtxTmp,
+          'QwenLM/qwen-code',
+          '18609',
+          HEAD40,
+        ],
+        { encoding: 'utf8', env: { PATH: '' } },
+      );
+      expect(prepProbeRes.status, prepProbeRes.stderr).toBe(0);
+      expect(prepProbeRes.stderr).toMatch(
+        /publish-verify review-state helper failed/,
+      );
+      const prepArgs = prepProbeRes.stdout.trim().split('\n');
+      expect(prepArgs).toContain('--context');
+      expect(prepArgs).toContain('--fidelity-probe');
+      expect(prepArgs).toContain('--fidelity-probe-sha256');
+      expect(prepArgs).toContain(probeSha);
+      expect(existsSync(join(probeCtxTmp, 'fetch-failed'))).toBe(true);
+      const fallbackPr = readFileSync(join(probeCtxTmp, 'pr.json'), 'utf8');
+      expect(readFileSync(join(probeCtxTmp, 'pr.sha256'), 'utf8').trim()).toBe(
+        createHash('sha256').update(fallbackPr).digest('hex'),
+      );
+    } finally {
+      rmSync(probeCtxTmp, { recursive: true, force: true });
+    }
+    const helperCrash = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n**Transform.** none.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        transform: 'none',
+      }),
+      extraEnv: { VERIFY_PR_REVIEW_STATE: '/nonexistent/review-state.js' },
+    });
+    expect(helperCrash.body).not.toContain('merge-ready (agent verdict)');
+    expect(helperCrash.body).toContain('could not run on its artifacts');
   });
 
   // The artifact tree is PR-writable: a boundary.json symlink planted there
@@ -11415,7 +12044,10 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(invalidAssert).toContain(
         'recorded no usable tally, so that claim was not trusted',
       );
-      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+      writeFileSync(
+        assertFile,
+        '{"pass":10,"fail":0,"total":10,"transform":"none"}',
+      );
       const agreed = render(dir, {
         NAME: 'rec-agreed',
         VERIFY_RESULT: 'failure',
@@ -11808,7 +12440,7 @@ describe('qwen-triage verify publish fidelity', () => {
         'report.md',
       );
       const reportWithZh =
-        '<details>\n<summary>中文摘要</summary>\n\n摘要正文\n\n</details>\n\n## real report\n';
+        '<details>\n<summary>中文摘要</summary>\n\n摘要正文\n\n</details>\n\n## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n';
       ARMS.forEach(([env, en, zh, assertions], i) => {
         writeFileSync(
           join(
@@ -11818,7 +12450,7 @@ describe('qwen-triage verify publish fidelity', () => {
             'prA-verify-1',
             'assertions.json',
           ),
-          assertions ?? '{"pass":10,"fail":0,"total":10}',
+          assertions ?? '{"pass":10,"fail":0,"total":10,"transform":"none"}',
         );
         if (env.AGENT_VERDICT) {
           writeFileSync(reportPath, reportWithZh);
@@ -12034,7 +12666,7 @@ describe('qwen-triage verify publish fidelity', () => {
       // body, not even as an untrusted one.
       writeFileSync(
         join(round, 'assertions.json'),
-        '{"pass":10,"fail":0,"total":10}',
+        '{"pass":10,"fail":0,"total":10,"transform":"none"}',
       );
       const unknown = publish(dir, { NAME: 'unk', AGENT_VERDICT: 'shipit' });
       expect(unknown.body).toContain(
@@ -12092,15 +12724,20 @@ describe('qwen-triage verify publish fidelity', () => {
   it('opens every terminal body with its header', () => {
     const dir = fixture();
     try {
-      const weak = [
+      // The shared fixture now pins VERIFY_HEAD_OID so the publish lane has a
+      // host context (R5-12); the pinned head therefore travels as its own
+      // header marker, ahead of the substantive marker.
+      const runMarks = [
         '<!-- qwen-triage:verify -->',
         '<!-- qwen-triage:verify-run=41 -->',
       ];
+      const pinnedHeadMark = `<!-- qwen-triage:verify-head=${'a'.repeat(40)} -->`;
+      const weak = [...runMarks, pinnedHeadMark];
       const strong = [...weak, '<!-- qwen-triage:verify-substantive -->'];
       // Every body a flaky verdict can reach is demoted, and its header says
       // so ahead of the substantive marker.
       const flakyMark = '<!-- qwen-triage:verify-flaky -->';
-      const flakyWeak = [...weak, flakyMark];
+      const flakyWeak = [...runMarks, flakyMark, pinnedHeadMark];
       const flakyStrong = [
         ...flakyWeak,
         '<!-- qwen-triage:verify-substantive -->',
@@ -12214,7 +12851,7 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(withHead.split('\n\n')[0].split('\n')).toEqual([
-        ...weak,
+        ...runMarks,
         headMark,
         substantive,
       ]);
@@ -12226,7 +12863,8 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(flakyWithHead.split('\n\n')[0].split('\n')).toEqual([
-        ...flakyWeak,
+        ...runMarks,
+        flakyMark,
         headMark,
         substantive,
       ]);
@@ -12240,7 +12878,12 @@ describe('qwen-triage verify publish fidelity', () => {
             AGENT_VERDICT: 'merge-ready',
             VERIFY_HEAD_OID: bad,
           });
-          expect(body.split('\n\n')[0].split('\n')).toEqual(strong);
+          // A malformed oid never becomes a marker, so this body carries the
+          // run marks and the substantive marker only.
+          expect(body.split('\n\n')[0].split('\n')).toEqual([
+            ...runMarks,
+            substantive,
+          ]);
         },
       );
       // A run whose artifact holds no report has no findings to keep.
@@ -12393,6 +13036,19 @@ describe('qwen-triage verify publish fidelity', () => {
         const rel = entry.replace(/^\//, '');
         cpSync(rel, join(work, rel), { recursive: true });
       }
+      // R2-3: also prove the review-state helper inside `scripts/lib/` runs
+      // standalone from the exact sparse checkout with zero missing imports.
+      const revHelperImport = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { REVIEW_STATE_QUERY, reviewState } from './scripts/lib/verify-pr-review-state.js'; console.log(typeof REVIEW_STATE_QUERY, typeof reviewState);`,
+        ],
+        { cwd: work, encoding: 'utf8' },
+      );
+      expect(revHelperImport.status, revHelperImport.stderr).toBe(0);
+      expect(revHelperImport.stdout.trim()).toBe('string function');
       const body = render(dir, {
         NAME: 'rel',
         AGENT_VERDICT: 'findings',
@@ -12428,7 +13084,7 @@ describe('qwen-triage verify publish fidelity', () => {
         'report.md',
       );
       const reportWithZh =
-        '<details>\n<summary>中文摘要</summary>\n\n测试摘要\n\n</details>\n\n## real report\n';
+        '<details>\n<summary>中文摘要</summary>\n\n测试摘要\n\n</details>\n\n## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n';
       try {
         writeFileSync(reportPath, reportWithZh);
         const body = render(dir, { NAME: `fold-${_label}`, ...env });
@@ -12483,23 +13139,25 @@ describe('qwen-triage verify publish fidelity', () => {
           // genuine first-summary prose 中文摘要 (absent, fenced, indented,
           // mirror `<summary>中文摘要</summary> <details>`, or second summary
           // inside `<pre><code>`) MUST keep the outer CI Chinese fold above `---`.
+          const methFooter =
+            '\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n';
           for (const [tag, content] of [
-            ['no-zh', '## real report\n'],
+            ['no-zh', `## real report\n${methFooter}`],
             [
               'fenced-zh',
-              '## real report\n\n```html\n<details>\n<summary>中文摘要</summary>\n</details>\n```\n',
+              `## real report\n${methFooter}\n\`\`\`html\n<details>\n<summary>中文摘要</summary>\n</details>\n\`\`\`\n`,
             ],
             [
               'indented-zh',
-              '## real report\n\n    <details>\n    <summary>中文摘要</summary>\n    </details>\n',
+              `## real report\n${methFooter}\n    <details>\n    <summary>中文摘要</summary>\n    </details>\n`,
             ],
             [
               'mirror-zh',
-              '<summary>中文摘要</summary> <details>\n\n## real report\n\n</details>\n',
+              `<summary>中文摘要</summary> <details>\n\n## real report\n\n</details>\n${methFooter}`,
             ],
             [
               'pre-second-summary',
-              '<details>\n<summary>Flakiness gate log</summary>\n\n<pre><code>\nsummary example: <summary>中文摘要</summary>\n</code></pre>\n\n</details>\n\n## real report\n',
+              `<details>\n<summary>Flakiness gate log</summary>\n\n<pre><code>\nsummary example: <summary>中文摘要</summary>\n</code></pre>\n\n</details>\n\n## real report\n${methFooter}`,
             ],
           ]) {
             writeFileSync(reportPath, content);
@@ -12521,7 +13179,7 @@ describe('qwen-triage verify publish fidelity', () => {
           // so a following fold ends balanced with zero stray closers appended.
           writeFileSync(
             reportPath,
-            '<details><summary>中文摘要</summary>结论正常</details>\n\n<details>\n<summary>Extra</summary>\n\nmore\n\n</details>\n\n## real report\n',
+            `<details><summary>中文摘要</summary>结论正常</details>\n\n<details>\n<summary>Extra</summary>\n\nmore\n\n</details>\n\n## real report\n${methFooter}`,
           );
           const oneLineZh = render(dir, {
             NAME: 'fold-pass-oneline-zh',
@@ -12599,7 +13257,10 @@ describe('qwen-triage verify publish fidelity', () => {
             expect(untrustedClose).toBeGreaterThan(untrustedZh);
             expect(untrustedClose).toBeLessThan(untrustedSep);
           } finally {
-            writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+            writeFileSync(
+              assertFile,
+              '{"pass":10,"fail":0,"total":10,"transform":"none"}',
+            );
           }
 
           // R5-1: targeted-gate failures print their Chinese totals only inside
@@ -12610,6 +13271,7 @@ describe('qwen-triage verify publish fidelity', () => {
               pass: 10,
               fail: 0,
               total: 10,
+              transform: 'none',
               gates: [{ suite: 'cli', pass: 800, fail: 3, skipped: 0 }],
             }),
           );
@@ -12629,7 +13291,10 @@ describe('qwen-triage verify publish fidelity', () => {
             expect(gateZhAdvisory).toBeGreaterThan(-1);
             expect(gateZhAdvisory).toBeLessThan(gateRedSep);
           } finally {
-            writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+            writeFileSync(
+              assertFile,
+              '{"pass":10,"fail":0,"total":10,"transform":"none"}',
+            );
           }
 
           // R5-1 + #7364596979 (2): an EMPTY, entity-whitespace-only (`&nbsp;`),
@@ -12639,15 +13304,15 @@ describe('qwen-triage verify publish fidelity', () => {
             for (const [tag, bodyText] of [
               [
                 'hollow',
-                '<details>\n<summary>中文摘要</summary>\n</details>\n\n## real report\n',
+                `<details>\n<summary>中文摘要</summary>\n</details>\n\n## real report\n${methFooter}`,
               ],
               [
                 'nbsp',
-                '<details>\n<summary>中文摘要</summary>\n&nbsp;\n</details>\n\n## real report\n',
+                `<details>\n<summary>中文摘要</summary>\n&nbsp;\n</details>\n\n## real report\n${methFooter}`,
               ],
               [
                 'nested',
-                '<details>\n<summary>Diagnostics</summary>\n\n<details>\n<summary>中文摘要</summary>\n\n真实正文\n\n</details>\n\n</details>\n\n## real report\n',
+                `<details>\n<summary>Diagnostics</summary>\n\n<details>\n<summary>中文摘要</summary>\n\n真实正文\n\n</details>\n\n</details>\n\n## real report\n${methFooter}`,
               ],
             ]) {
               writeFileSync(reportPath, bodyText);
@@ -12758,7 +13423,7 @@ describe('qwen-triage verify publish fidelity', () => {
     try {
       writeFileSync(
         join(dir, 'work', 'verify-results', 'prA-verify-1', 'report.md'),
-        '<details>\n<summary>中文摘要</summary>\n\n摘要\n\n</details>\n\n## real report\n',
+        '<details>\n<summary>中文摘要</summary>\n\n摘要\n\n</details>\n\n## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n',
       );
       const body = render(dir, {
         NAME: 'assert-with-report',
@@ -12827,8 +13492,8 @@ describe('qwen-triage verify publish fidelity', () => {
       'report.md',
     );
     const reportWithZh =
-      '<details>\n<summary>中文摘要</summary>\n\n摘要\n\n</details>\n\n## real report\n';
-    const counts = { pass: 10, fail: 0, total: 10 };
+      '<details>\n<summary>中文摘要</summary>\n\n摘要\n\n</details>\n\n## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n';
+    const counts = { pass: 10, fail: 0, total: 10, transform: 'none' };
     const publishWith = (name, assertions, extra = {}) => {
       writeFileSync(file, JSON.stringify(assertions));
       return render(dir, {
@@ -12887,7 +13552,10 @@ describe('qwen-triage verify publish fidelity', () => {
       );
       // On degraded fallback (trusted verdict, report did not render unfolded),
       // the Chinese advisory sits inside the restored Chinese fold.
-      writeFileSync(reportPath, '## real report\n\n```bash\nunclosed\n');
+      writeFileSync(
+        reportPath,
+        '## real report\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n\n```bash\nunclosed\n',
+      );
       try {
         const degradedGates = publishWith('gates-deg', {
           ...counts,
@@ -13043,6 +13711,8 @@ describe('qwen-triage verify publish fidelity', () => {
   // checkArtifacts — so one table drives both: the totals line renders
   // exactly when the checker accepts a non-empty list. A rule dropped from
   // either side reds the fixture that rule covers, in either direction.
+  // Every row runs the full publisher, including its reviewer-state writer
+  // and artifact checker. Budget for those subprocesses, not a protocol cap.
   it('keeps the publisher jq and the checker one rule set', () => {
     const dir = fixture();
     const file = join(
@@ -13052,7 +13722,7 @@ describe('qwen-triage verify publish fidelity', () => {
       'prA-verify-1',
       'assertions.json',
     );
-    const triple = '"pass":10,"fail":0,"total":10';
+    const triple = '"pass":10,"fail":0,"total":10,"transform":"none"';
     const withGates = (gates) => `{${triple},"gates":${gates}}`;
     // Raw literals, not JSON.stringify: 1e309 would serialize to null and
     // hide the overflow that jq clamps to a finite double.
@@ -13175,7 +13845,7 @@ describe('qwen-triage verify publish fidelity', () => {
         writeFileSync(file, f.text);
         const result = checkArtifacts({
           files: {
-            report: `merge-ready · 10 passed · 0 failed · 10 total · ${'b'.repeat(40)}\n\n# Report\n`,
+            report: `merge-ready · 10 passed · 0 failed · 10 total · ${'b'.repeat(40)}\n\n## Methodology\n\n**Boundary.** CI verify lane.\n**Transform.** none.\n`,
             verdict: 'merge-ready\n',
             assertions: f.text,
             boundary: JSON.stringify({
@@ -13209,7 +13879,7 @@ describe('qwen-triage verify publish fidelity', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   // The publisher reads `gates` only if rounds write it: both places the
   // skill defines the counts have to say where suite results go.
@@ -13336,7 +14006,7 @@ describe('qwen-triage verify publish fidelity', () => {
     try {
       writeFileSync(
         join(dir, 'work', 'verify-results', 'prA-verify-1', 'assertions.json'),
-        '{"pass":10.0,"fail":0.0,"total":10}',
+        '{"pass":10.0,"fail":0.0,"total":10,"transform":"none"}',
       );
       const body = render(dir, {
         NAME: 'float',
@@ -13417,6 +14087,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
           '  *"--json state --jq .state") echo OPEN ;;',
+          '  *"api graphql --paginate --slurp"*) echo "GRAPHQL_REVIEW" >> "$CALLS"; echo \'[{"data":{"repository":{"pullRequest":{"latestOpinionatedReviews":{"nodes":[]},"reviews":{"totalCount":0,"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}]\' ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
@@ -13424,6 +14095,7 @@ describe('qwen-triage verify publish fidelity', () => {
       );
       writeFileSync(join(dir, 'listing.json'), JSON.stringify(comments));
       writeFileSync(join(dir, 'calls'), '');
+      writeFileSync(join(dir, 'gh.out'), '');
       mkdirSync(join(dir, 'verify-context'));
       const script = resolve.slice(start, end).replace(/^ {10}/gm, '');
       const res = spawnSync('bash', ['-c', `set -euo pipefail\n${script}`], {
@@ -13434,6 +14106,7 @@ describe('qwen-triage verify publish fidelity', () => {
           PATH: `${dir}:${process.env.PATH}`,
           LISTING: join(dir, 'listing.json'),
           CALLS: join(dir, 'calls'),
+          GITHUB_OUTPUT: join(dir, 'gh.out'),
           GH_TOKEN: 'x',
           GITHUB_REPOSITORY: 'QwenLM/qwen-code',
           GITHUB_RUN_ID: '1',
@@ -13443,9 +14116,22 @@ describe('qwen-triage verify publish fidelity', () => {
           RUNNER_TEMP: dir,
         },
       });
-      expect(res.status).toBe(0);
+      expect(res.status, res.stderr).toBe(0);
+      expect(readFileSync(join(dir, 'gh.out'), 'utf8')).toMatch(
+        /^review_sha256=[0-9a-f]{64}$/m,
+      );
       const calls = readFileSync(join(dir, 'calls'), 'utf8');
       expect(calls).not.toContain('UNEXPECTED');
+      // R17-5: review snapshot GraphQL fetch must run AFTER posting/updating
+      // the verify-state=running comment so the bot's own status comment is
+      // already in review_sha256 and never causes review-state-advanced.
+      const statusIdx = Math.max(
+        calls.indexOf('POST '),
+        calls.indexOf('PATCH '),
+      );
+      const graphqlIdx = calls.indexOf('GRAPHQL_REVIEW');
+      expect(statusIdx).toBeGreaterThan(-1);
+      expect(graphqlIdx).toBeGreaterThan(statusIdx);
       return calls;
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -19822,6 +20508,276 @@ describe('qwen-triage workflow-command containment', () => {
     // The assembled form still has to produce the real marker, or the guard
     // tests above would be asserting against a string nothing ever emits.
     expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
+
+  it('R7-2 & S-13: review-state-advanced wires host review_sha256 on both success and recovery paths, rejects forged context.json & security/artifact errors, and matches jq+Node SHA-256 byte-for-byte', async () => {
+    const wf = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+    expect(wf).toContain(
+      "review_sha256: '${{ steps.pr.outputs.review_sha256 }}'",
+    );
+    expect(wf).toContain(
+      "VERIFY_REVIEW_SHA256: '${{ needs.verify.outputs.review_sha256 }}'",
+    );
+    expect(wf).toContain(
+      '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮',
+    );
+    // Ensure the Chinese recovery branch no longer leaks the English sentence.
+    const zhStart = wf.indexOf('验证轮次在作业结束前已生成报告');
+    const zhEnd = wf.indexOf('</details>', zhStart);
+    expect(zhStart).toBeGreaterThan(-1);
+    expect(wf.slice(zhStart, zhEnd)).not.toContain(
+      'The PR gained blocking review items',
+    );
+    // Shared run_artifact_check wires --classify-refusal (which delegates to
+    // reviewStateAdvanced) and both recovery + normal paths handle
+    // review-state-advanced directly.
+    const mainStart = wf.indexOf("ARTIFACT_CHECK=''");
+    const mainEnd = wf.indexOf('MISSING_REPORT_NOTE=', mainStart);
+    expect(mainStart).toBeGreaterThan(-1);
+    expect(mainEnd).toBeGreaterThan(mainStart);
+    const mainSlice = wf.slice(mainStart, mainEnd);
+    expect(wf).toContain('--classify-refusal');
+    expect(mainSlice).toContain('run_artifact_check');
+    expect(mainSlice).toContain('review-state-advanced)');
+
+    const { reviewState, reviewStateAdvanced } = await import(
+      '../lib/verify-pr-review-state.js'
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'r7-2-adv-'));
+    try {
+      const startSha = 'a'.repeat(64);
+      const liveSha = 'b'.repeat(64);
+      const livePath = join(dir, 'live.sha256');
+      writeFileSync(livePath, `${liveSha}\n`);
+      // Plant a forged PR-writable context.json inside roundDir carrying a
+      // valid 64-hex reviewSha256: must NEVER be trusted (deferred 16188).
+      writeFileSync(
+        join(dir, 'context.json'),
+        JSON.stringify({ reviewSha256: 'c'.repeat(64) }),
+      );
+      const reviewOnlyLog = join(dir, 'review-only.log');
+      writeFileSync(
+        reviewOnlyLog,
+        'verify-pr check: round\n  error merge-ready omits open blocking issue-comment https://github.com/QwenLM/qwen-code/pull/1#issuecomment-1\n  failed: verdict=merge-ready\n',
+      );
+      const brokenArtifactLog = join(dir, 'broken.log');
+      writeFileSync(
+        brokenArtifactLog,
+        'verify-pr check: round\n  error report.md is missing ## Methodology\n  error merge-ready omits open blocking issue-comment https://github.com/QwenLM/qwen-code/pull/1#issuecomment-1\n  failed: verdict=merge-ready\n',
+      );
+      const plantedThreadsLog = join(dir, 'planted.log');
+      writeFileSync(
+        plantedThreadsLog,
+        'verify-pr check: round\n  error review-threads.json must not reside inside the PR-writable artifact directory: pass the host-held review snapshot via --review-threads\n  failed: verdict=merge-ready\n',
+      );
+      const missingCitationLog = join(dir, 'missing-cite.log');
+      writeFileSync(
+        missingCitationLog,
+        'verify-pr check: round\n  error report.md does not reference verified blocking thread https://github.com/QwenLM/qwen-code/pull/1#discussion_r1 recorded as not-reproduced in assertions.json reviewCoverage\n  failed: verdict=merge-ready\n',
+      );
+
+      // CI lane passes host-recorded SHA via the real 4-arg CLI entry.
+      expect(
+        execFileSync(
+          process.execPath,
+          [
+            'scripts/lib/verify-pr-review-state.js',
+            '--advanced',
+            dir,
+            livePath,
+            reviewOnlyLog,
+            startSha,
+          ],
+          { encoding: 'utf8' },
+        ),
+      ).toBe('yes');
+      // Empty recordedSha must fail closed even with a planted roundDir/context.json.
+      expect(
+        execFileSync(
+          process.execPath,
+          [
+            'scripts/lib/verify-pr-review-state.js',
+            '--advanced',
+            dir,
+            livePath,
+            reviewOnlyLog,
+            '',
+          ],
+          { encoding: 'utf8' },
+        ),
+      ).toBe('no');
+      // Empty checkLogPath must fail closed.
+      expect(
+        reviewStateAdvanced(dir, livePath, {
+          recordedSha: startSha,
+          checkLogPath: '',
+        }),
+      ).toBe(false);
+      // Unchanged SHA -> false.
+      expect(
+        reviewStateAdvanced(dir, livePath, {
+          recordedSha: liveSha,
+          checkLogPath: reviewOnlyLog,
+        }),
+      ).toBe(false);
+      // Non-review artifact errors, security violations, and own-artifact citation
+      // omissions never pass as "review-state-advanced".
+      for (const badLog of [
+        brokenArtifactLog,
+        plantedThreadsLog,
+        missingCitationLog,
+      ]) {
+        expect(
+          reviewStateAdvanced(dir, livePath, {
+            recordedSha: startSha,
+            checkLogPath: badLog,
+          }),
+          badLog,
+        ).toBe(false);
+      }
+
+      // Verify steps.pr canonicalization produces the exact same SHA-256 bytes
+      // as verify-pr-review-state.js even with U+007F DEL and U+FEFF-only body.
+      const snippet = wf
+        .match(/\n( {10}if ! gh api graphql[\s\S]*?\n {10}fi)\n/)?.[1]
+        ?.replace(/^ {10}/gm, '');
+      expect(snippet).toBeTruthy();
+      const pages = [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                reviews: {
+                  totalCount: 5,
+                  nodes: [
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:00:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-1',
+                      body: '\uFEFF  \uFEFF',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:01:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-2',
+                      body: 'DEL byte: \x7f end',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    // R11-2: U+0085 (NEL) is matched by jq Oniguruma `\s` but
+                    // kept by JS String.prototype.trim(); both sides must agree.
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:02:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-3',
+                      body: '\u0085',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    // R11-2 (round 12): single ASCII whitespace review body must
+                    // be dropped identically by BOTH raw jq AND reviewState().
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:03:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-4',
+                      body: ' ',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                    // Verify-14 F7: U+00A0 (NBSP) is dropped identically by the
+                    // full jq + Node steps.pr canonicalization and reviewState().
+                    {
+                      state: 'COMMENTED',
+                      submittedAt: '2026-12-01T00:04:00Z',
+                      url: 'https://github.com/o/r/pull/1#pullrequestreview-5',
+                      body: '\u00a0',
+                      author: { login: 'm' },
+                      authorAssociation: 'MEMBER',
+                      commit: { oid: 'c'.repeat(40) },
+                    },
+                  ],
+                },
+                comments: { totalCount: 0, nodes: [] },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [],
+                },
+              },
+            },
+          },
+        },
+      ];
+      const expectedJson = `${JSON.stringify(reviewState(pages), null, 2)}\n`;
+      const expectedSha = createHash('sha256')
+        .update(expectedJson, 'utf8')
+        .digest('hex');
+      const snapDir = join(dir, 'snap');
+      const binDir = join(snapDir, 'bin');
+      const ctxDir = join(snapDir, 'verify-context');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(ctxDir, { recursive: true });
+      writeFileSync(join(snapDir, 'pages.json'), JSON.stringify(pages));
+      writeFileSync(
+        join(binDir, 'gh'),
+        `#!/usr/bin/env bash\ncat "${join(snapDir, 'pages.json')}"\n`,
+        { mode: 0o755 },
+      );
+      const ghOut = join(snapDir, 'gh.out');
+      writeFileSync(ghOut, '');
+      const runRes = spawnSync('bash', ['-euo', 'pipefail', '-c', snippet], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: snapDir,
+          GITHUB_REPOSITORY: 'o/r',
+          PR_NUMBER: '1',
+          GITHUB_OUTPUT: ghOut,
+        },
+        encoding: 'utf8',
+      });
+      expect(runRes.status, runRes.stderr).toBe(0);
+      expect(readFileSync(ghOut, 'utf8')).toContain(
+        `review_sha256=${expectedSha}`,
+      );
+      expect(readFileSync(join(ctxDir, 'review-threads.json'), 'utf8')).toBe(
+        expectedJson,
+      );
+      // Also verify raw jq alone (before Node canonicalization) drops ASCII
+      // whitespace (" ") while preserving U+0085 (NEL), matching reviewState().
+      const jqProg = snippet.match(/jq '([\s\S]*?)'\s*\\/)?.[1];
+      expect(jqProg).toBeTruthy();
+      const asciiPages = [
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                ...pages[0].data.repository.pullRequest,
+                reviews: {
+                  totalCount: 3,
+                  nodes:
+                    pages[0].data.repository.pullRequest.reviews.nodes.slice(1),
+                },
+              },
+            },
+          },
+        },
+      ];
+      const rawJqRes = spawnSync('jq', [jqProg], {
+        input: JSON.stringify(asciiPages),
+        encoding: 'utf8',
+      });
+      expect(rawJqRes.status, rawJqRes.stderr).toBe(0);
+      expect(JSON.parse(rawJqRes.stdout)).toEqual(reviewState(asciiPages));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
