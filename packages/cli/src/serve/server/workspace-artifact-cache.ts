@@ -202,18 +202,33 @@ export class WorkspaceArtifactCache {
     const batchSignal = closeController?.signal;
 
     try {
-      const eligibleIds = options.canPrefetchSession
-        ? sessionIds.filter(options.canPrefetchSession)
-        : (() => {
-            const liveIds = new Set(
-              this.runtime.bridge
-                .listWorkspaceSessions(this.runtime.workspaceCwd)
-                .map((item) => item.sessionId.toLowerCase()),
-            );
-            return sessionIds.filter(
-              (sessionId) => !liveIds.has(sessionId.toLowerCase()),
-            );
-          })();
+      let eligibleIds: string[];
+      if (options.canPrefetchSession) {
+        const canPrefetch = options.canPrefetchSession;
+        eligibleIds = sessionIds.filter((sessionId) => {
+          try {
+            return canPrefetch(sessionId);
+          } catch {
+            // Defer per-session ownership lookup errors to the authoritative
+            // per-session handler so one failing session never aborts the batch.
+            return false;
+          }
+        });
+      } else {
+        let liveIds: Set<string>;
+        try {
+          liveIds = new Set(
+            this.runtime.bridge
+              .listWorkspaceSessions(this.runtime.workspaceCwd)
+              .map((item) => item.sessionId.toLowerCase()),
+          );
+        } catch {
+          return await fn();
+        }
+        eligibleIds = sessionIds.filter(
+          (sessionId) => !liveIds.has(sessionId.toLowerCase()),
+        );
+      }
       if (eligibleIds.length === 0) return await fn();
 
       const service = createWorkspaceRuntimeSessionService(this.runtime);

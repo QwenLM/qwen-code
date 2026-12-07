@@ -428,6 +428,8 @@ describe('artifact library session metadata', () => {
           const ownedA2 = '550e8400-e29b-41d4-a716-446655440102';
           const foreignB = '550e8400-e29b-41d4-a716-446655440103';
           const liveOtherWs = '550e8400-e29b-41d4-a716-446655440104';
+          const truncatedUnknown = '550e8400-e29b-41d4-a716-446655440105';
+          const throwingOwnerId = '550e8400-e29b-41d4-a716-446655440106';
           const writeTranscript = (sid: string, cwdVal: string) =>
             fs.writeFile(
               path.join(sharedChats, `${sid}.jsonl`),
@@ -447,6 +449,11 @@ describe('artifact library session metadata', () => {
             writeTranscript(ownedA2, wsA),
             writeTranscript(foreignB, wsB),
             writeTranscript(liveOtherWs, wsA),
+            fs.writeFile(
+              path.join(sharedChats, `${truncatedUnknown}.jsonl`),
+              '{"uuid":"trunc","type":"user"',
+            ),
+            writeTranscript(throwingOwnerId, wsA),
           ]);
 
           const runtimeA = {
@@ -484,18 +491,32 @@ describe('artifact library session metadata', () => {
           }) as typeof spawn);
 
           const cacheA = new WorkspaceArtifactCache(runtimeA);
-          const queryIds = [ownedA1, ownedA2, foreignB, liveOtherWs];
+          const queryIds = [
+            ownedA1,
+            ownedA2,
+            foreignB,
+            liveOtherWs,
+            truncatedUnknown,
+            throwingOwnerId,
+          ];
           await cacheA.runBatchRead(
             queryIds,
             () =>
               Promise.all([ownedA1, ownedA2].map((sid) => cacheA.read(sid))),
             {
-              canPrefetchSession: (sid) => sid !== liveOtherWs,
+              canPrefetchSession: (sid) => {
+                if (sid === throwingOwnerId) {
+                  throw new Error('bridge lookup boom');
+                }
+                return sid !== liveOtherWs;
+              },
             },
           );
           expect(sentSessionIds.sort()).toEqual([ownedA1, ownedA2].sort());
           expect(sentSessionIds).not.toContain(foreignB);
           expect(sentSessionIds).not.toContain(liveOtherWs);
+          expect(sentSessionIds).not.toContain(truncatedUnknown);
+          expect(sentSessionIds).not.toContain(throwingOwnerId);
         } finally {
           await fs.rm(collideRoot, { recursive: true, force: true });
         }

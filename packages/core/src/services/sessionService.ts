@@ -1665,6 +1665,7 @@ export class SessionService {
   private async resolveMaintainableSessionSnapshot(
     sessionId: string,
     captureIdentity = true,
+    requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionSnapshot> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return { location: undefined, identities: [] };
@@ -1678,6 +1679,7 @@ export class SessionService {
           sessionId,
           state,
           captureIdentity,
+          requireVerifiedProjectOwnership,
         );
         if (identity) identities.push(identity);
       } catch (error) {
@@ -1718,6 +1720,7 @@ export class SessionService {
     sessionId: string,
     state: SessionArchiveState,
     captureIdentity: boolean,
+    requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionFileIdentity | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     let fileHandle: fs.promises.FileHandle;
@@ -1748,7 +1751,11 @@ export class SessionService {
       const firstRecord = (
         await findFirstMaintainableRecord(fileHandle, filePath)
       )?.record;
-      if (firstRecord) {
+      if (!firstRecord) {
+        if (requireVerifiedProjectOwnership) {
+          throw new SessionStorageEntryError(sessionId, 'unknown_project');
+        }
+      } else {
         if (
           typeof firstRecord.sessionId !== 'string' ||
           typeof firstRecord.cwd !== 'string'
@@ -4146,7 +4153,11 @@ export class SessionService {
   ): Promise<PrefetchedArtifactScanIdentity | undefined> {
     let physical: MaintainableSessionSnapshot;
     try {
-      physical = await this.resolveMaintainableSessionSnapshot(sessionId);
+      physical = await this.resolveMaintainableSessionSnapshot(
+        sessionId,
+        true,
+        true,
+      );
     } catch {
       return undefined;
     }

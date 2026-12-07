@@ -76,13 +76,13 @@ qwen-session-scan scan-artifacts - [--threads N] [--max-line-bytes N] [--max-ret
   - 退出码 `2`、`126`、`127`（如旧版二进制无 `scan-artifacts` 子命令）或永久拉起失败（`ENOENT`、`EACCES`、`ENOEXEC`、`EPERM`）将在进程生命周期内熔断该二进制路径并回退 JS。
   - 瞬时退出码 `1`、30 秒流空闲超时、`AbortSignal` 取消或畸形/截断 NDJSON 协议帧均会立即终止子进程并单次 fail-closed 回退 JS，不永久熔断。
 - **请求作用域批扫预取（`AsyncLocalStorage`）：**
-  - `collectArtifactScanBatchCandidates(sessionIds, resolveCandidate, { signal })` 以固定有界并发（`ARTIFACT_SCAN_CANDIDATE_CONCURRENCY = 8`）收集冷候选，并在 `signal.aborted` 时立即停止派发后续检查；每个候选须先通过 `SessionService.resolveArtifactScanCandidate()`（复用 `resolveMaintainableSessionSnapshot()` 的项目归属与常规文件校验），确保共享 `chats` 目录的其他工作区会话绝不进入预取扫描。
+  - `collectArtifactScanBatchCandidates(sessionIds, resolveCandidate, { signal })` 以固定有界并发（`ARTIFACT_SCAN_CANDIDATE_CONCURRENCY = 8`）收集冷候选，并在 `signal.aborted` 时立即停止派发后续检查；每个候选须先通过 `SessionService.resolveArtifactScanCandidate()`（复用 `resolveMaintainableSessionSnapshot()` 并显式要求首条记录存在且通过项目归属校验），确保共享 `chats` 目录的他区会话以及无有效首记录的截断未知归属文件绝不进入预取扫描。
   - `startArtifactScanBatch(entries, { signal })` 从单一来源读取全局 `maxLineBytes` 与 `maxRetainedEstimateBytes` 上限，复用共享 `toWireTarget()` 映射，以零重复存储的流式 `onResult` 模式启动单次 `scan-artifacts` 进程，每条结果消费后立即从槽位释放并归还字节计数，并对全部 `ok` 结果（含无产物的元数据返回）按完整返回行长度强制执行 TS 侧未消费聚合保留字节上限（`2 * maxRetainedEstimateBytes`，超额条目回落为 `undefined` 交由受 `ARTIFACT_LIBRARY_CONCURRENCY` 限流的惰性 JS 读取）。
   - `SessionService.readArtifactLibraryState()` 仍保持权威性：照常执行 `resolveMaintainableSessionSnapshot()`，按完整 7 元组 `(filePath, expectedSessionId, size, dev, ino, mtimeMs, ctimeMs)` 及 `(maxLineBytes, maxRetainedBytes)` 精确核对预扫结果，再执行 `assertMaintainableSessionUnchanged()` 与 `rebuildSessionArtifactSnapshot()`。当处于活跃批扫上下文且预扫返回 `undefined`（如客户端断开中止、超时或批次协议异常）时，直接回退 `readArtifactLibraryRecordsWithJs()`，不再起新的无取消信号单会话辅助进程。
 
 ### 3. Serve 批量集成（`workspace-artifact-cache.ts` 与 `routes/session.ts`）
 
-- `WorkspaceArtifactCache.runBatchRead(sessionIds, fn, { cancelOnClose, canPrefetchSession })` 在 `sessionIds.length >= 2` 时先按路由级 live owner 与非内部运行时资格（`canPrefetchSession`）筛选，跳过已销毁连接与未变化的已缓存冷条目，以有界并发经 `SessionService.resolveArtifactScanCandidate()` 核验项目归属（断连即停），再经 `startArtifactScanBatch()` 启动单次 Rust 批扫并在 `runWithArtifactScanBatch()` 内执行 `fn()`，完成或提前断连时立即终止清理子进程。
+- `WorkspaceArtifactCache.runBatchRead(sessionIds, fn, { cancelOnClose, canPrefetchSession })` 在 `sessionIds.length >= 2` 时先按路由级 live owner 与非内部运行时资格（`canPrefetchSession`，单会话抛错仅跳过该 ID 预取、交由 `processGroup` 生成单成员错误而不中断整批）筛选，跳过已销毁连接与未变化的已缓存冷条目，以有界并发经 `SessionService.resolveArtifactScanCandidate()` 核验项目归属（断连即停），再经 `startArtifactScanBatch()` 启动单次 Rust 批扫并在 `runWithArtifactScanBatch()` 内执行 `fn()`，完成或提前断连时立即终止清理子进程。
 - `packages/cli/src/serve/routes/session.ts` 将 `GET /workspaces/:workspace/artifact-library` 与 `POST /workspaces/:workspace/artifact-library/query` 的 worker 池包裹在 `cache.runBatchRead(..., { cancelOnClose: res, canPrefetchSession })` 中。
 - 既有的 `WorkspaceArtifactCache.read()`、`readPersistedWorkspaceArtifactLibrary()` 与 `SessionService.readSessionArtifactSnapshot()` 签名、归档协调器共享锁、SSE 准入/背压及缓存失效语义均完整保持不变。
 

@@ -1242,4 +1242,93 @@ describe('artifact library SSE admission (issue #17554)', () => {
       await closeServer(server);
     }
   });
+
+  it('keeps single-session ownership lookup errors scoped to that member during batch POST query with helper enabled', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-batch-err-'));
+    const savedMinFiles = process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+    const savedMinBytes = process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+    const savedDisable = process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+    const savedGlobal = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    try {
+      const firstId = id;
+      const failingId = '660e8400-e29b-41d4-a716-446655440099';
+      const owner = {
+        ...runtime(),
+        workspaceCwd: dir,
+        sessionRuntimeBaseDir: path.join(dir, 'runtime'),
+      };
+      vi.mocked(owner.bridge.getSessionSummary).mockImplementation((sid) => {
+        if (sid === failingId) {
+          throw new Error('bridge lookup exploded');
+        }
+        throw new SessionNotFoundError(sid);
+      });
+      const storage = new Storage(dir, owner.sessionRuntimeBaseDir);
+      const chats = path.join(storage.getProjectDir(), 'chats');
+      await fs.mkdir(chats, { recursive: true });
+      for (const sessionId of [firstId, failingId]) {
+        await fs.writeFile(
+          path.join(chats, `${sessionId}.jsonl`),
+          JSON.stringify({
+            uuid: `u-${sessionId}`,
+            parentUuid: null,
+            sessionId,
+            cwd: dir,
+            timestamp: '2026-10-26T00:00:00Z',
+            version: '0.29.5',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }) + '\n',
+        );
+      }
+
+      const runQuery = async (disableRust: boolean) => {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+        process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+        process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+        if (disableRust) process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
+        else delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        const { app } = setup([owner]);
+        return await request(app)
+          .post(`${collectionRoute}/query`)
+          .send({ sessionIds: [firstId, failingId] });
+      };
+
+      const withRust = await runQuery(false);
+      const withJs = await runQuery(true);
+      expect(withRust.status).toBe(200);
+      expect(withJs.status).toBe(200);
+      expect(
+        withRust.body.sessions.map((s: { sessionId: string }) => s.sessionId),
+      ).toEqual([firstId]);
+      expect(withRust.body.errors).toEqual([
+        expect.objectContaining({
+          sessionId: failingId,
+          code: 'artifact_library_failed',
+        }),
+      ]);
+      const stripGen = (body: {
+        sessions: Array<{ generatedAt?: string }>;
+        errors: unknown[];
+      }) => ({
+        ...body,
+        sessions: body.sessions.map((s) => ({ ...s, generatedAt: '<ts>' })),
+      });
+      expect(stripGen(withRust.body)).toEqual(stripGen(withJs.body));
+    } finally {
+      if (savedMinFiles === undefined)
+        delete process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+      else process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = savedMinFiles;
+      if (savedMinBytes === undefined)
+        delete process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+      else process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = savedMinBytes;
+      if (savedDisable === undefined)
+        delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+      else process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = savedDisable;
+      if (savedGlobal === undefined)
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      else process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = savedGlobal;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

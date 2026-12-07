@@ -1046,6 +1046,8 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
 
     const idA = randomUUID();
     const idB = randomUUID();
+    const idTruncated = randomUUID();
+    const idWhitespace = randomUUID();
     await fs.writeFile(
       path.join(sharedChats, `${idA}.jsonl`),
       JSON.stringify({
@@ -1070,10 +1072,21 @@ describe('session-artifact-scanner wire contract, lifecycle & fail-closed behavi
         type: 'user',
       }) + '\n',
     );
+    // Truncated and whitespace-only files have no verifiable first record and
+    // must be excluded from prefetch so unknown-ownership files are never sent
+    // to the native helper.
+    await fs.writeFile(
+      path.join(sharedChats, `${idTruncated}.jsonl`),
+      '{"uuid":"uT","type":"user"',
+    );
+    await fs.writeFile(
+      path.join(sharedChats, `${idWhitespace}.jsonl`),
+      '   \n\t\n',
+    );
 
     const serviceA = new SessionService(wsA, { runtimeBaseDir: rt });
     const candidates = await collectArtifactScanBatchCandidates(
-      [idA, idB],
+      [idA, idB, idTruncated, idWhitespace],
       (sid) => serviceA.resolveArtifactScanCandidate(sid),
     );
     expect(candidates.map((c) => c.expectedSessionId)).toEqual([idA]);
