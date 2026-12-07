@@ -1240,20 +1240,38 @@ export function createManager(config, dependencies = {}) {
         }
       } catch (error) {
         if (error.code !== 'EEXIST') throw error;
+        // Quarantine the existing lock with rename(), the exclusive step a
+        // read-then-unlink cannot provide: concurrent reclaimers lose the
+        // rename and retry instead of both unlinking and re-linking over one
+        // another, which could hand the lock to two managers at once.
+        const stalePath = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+        try {
+          await rename(lockPath, stalePath);
+        } catch (renameError) {
+          if (renameError.code === 'ENOENT') continue;
+          throw renameError;
+        }
         let existing = '';
         try {
-          existing = (await readFile(lockPath, 'utf8')).trim();
-        } catch (readError) {
-          if (readError.code === 'ENOENT') continue;
-          throw readError;
+          existing = (await readFile(stalePath, 'utf8')).trim();
+        } catch {
+          existing = '';
         }
         // Only a live process can own the lock. Empty or unparseable residue
         // is stale and reclaimable.
         const pid = Number(existing.split(':')[0]);
         if (Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid)) {
+          // A live owner was quarantined: put its lock back and refuse rather
+          // than evicting a concurrent holder.
+          try {
+            await link(stalePath, lockPath);
+          } catch (restoreError) {
+            if (restoreError.code !== 'EEXIST') throw restoreError;
+          }
+          await rm(stalePath, { force: true });
           throw new Error('Could not acquire manager lock');
         }
-        await rm(lockPath, { force: true });
+        await rm(stalePath, { force: true });
       }
     }
     throw new Error('Could not acquire manager lock');

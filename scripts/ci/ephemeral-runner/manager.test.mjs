@@ -3251,6 +3251,69 @@ test('PID lockfile fallback reclaims empty and corrupt residue', async (t) => {
   }
 });
 
+test('concurrent reclaimers of a stale lock leave exactly one holder', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  await writeFile(join(f.config.stateDir, 'manager.lock'), '99999999:stale\n');
+
+  // Hold the winner at its first docker call (the `ps` sweep right after lock
+  // acquisition) so the two concurrent reclaims settle before either runs the
+  // pool lifecycle. The loser rejects at lock acquisition and never reaches
+  // docker, so `docker ps` is reached exactly once.
+  let dockerPsReached = 0;
+  const blockers = [];
+  const makeManager = () =>
+    createManager(f.config, {
+      command: async (program, args, options) => {
+        if (program === 'docker' && args[0] === 'ps') {
+          dockerPsReached += 1;
+          return new Promise((resolveBlocker) => {
+            blockers.push(resolveBlocker);
+          });
+        }
+        return f.command(program, args, options);
+      },
+    });
+
+  const managers = [makeManager(), makeManager()];
+  const starts = managers.map((manager) =>
+    manager.start().then(
+      () => 'acquired',
+      (error) => error.message,
+    ),
+  );
+
+  try {
+    const deadline = Date.now() + 5000;
+    while (dockerPsReached === 0 && Date.now() < deadline) {
+      await new Promise((resolvePoll) => setTimeout(resolvePoll, 5));
+    }
+    assert.equal(
+      dockerPsReached,
+      1,
+      'exactly one manager reaches docker (the other refuses the lock)',
+    );
+  } finally {
+    managers.forEach((manager) => manager.stop());
+    for (const release of blockers) release('');
+  }
+
+  const outcomes = await Promise.all(starts);
+  assert.equal(
+    outcomes.filter((outcome) => outcome === 'acquired').length,
+    1,
+    'exactly one manager acquires the lock',
+  );
+  const refused = outcomes.filter((outcome) => outcome !== 'acquired');
+  assert.equal(refused.length, 1, 'exactly one manager is refused');
+  assert.match(refused[0], /Could not acquire manager lock/);
+});
+
 test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
