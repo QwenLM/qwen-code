@@ -107,7 +107,6 @@ import {
   isUserPromptSubmitContextPartText,
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
-import type { UserPromptSource } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   appendAsyncHookContextPart,
@@ -634,6 +633,11 @@ import {
   DaemonTodoStopGuard,
   type TodoStopGuardContinuation,
 } from './daemon-todo-stop-guard.js';
+import {
+  readDaemonAttachmentReferences,
+  readDaemonInputAnnotations,
+  readPromptSource,
+} from './daemon-prompt-context.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
@@ -670,75 +674,6 @@ const GOAL_HELD_RECOVERY_COMMANDS =
   'Run:\n/goal pause\nThen, when ready:\n/goal resume';
 const DAEMON_RETRY_META_KEY = 'qwen.daemon.retry';
 const DAEMON_CONTINUE_META_KEY = 'qwen.daemon.continueLastTurn';
-const MAX_DAEMON_ATTACHMENT_REFERENCES = 256;
-function readDaemonAttachmentReferences(
-  value: unknown,
-): SessionAttachmentReference[] | undefined {
-  if (
-    !Array.isArray(value) ||
-    value.length === 0 ||
-    value.length > MAX_DAEMON_ATTACHMENT_REFERENCES
-  ) {
-    return undefined;
-  }
-  const references: SessionAttachmentReference[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      return undefined;
-    }
-    const reference = item as Record<string, unknown>;
-    if (
-      (reference['type'] !== 'image' && reference['type'] !== 'resource') ||
-      typeof reference['attachmentId'] !== 'string' ||
-      reference['attachmentId'].length === 0 ||
-      reference['attachmentId'].length > 255 ||
-      typeof reference['mimeType'] !== 'string' ||
-      reference['mimeType'].length === 0 ||
-      reference['mimeType'].length > 128 ||
-      typeof reference['size'] !== 'number' ||
-      !Number.isSafeInteger(reference['size']) ||
-      reference['size'] < 0 ||
-      (reference['type'] === 'image' && reference['size'] === 0)
-    ) {
-      return undefined;
-    }
-    references.push({
-      type: reference['type'],
-      attachmentId: reference['attachmentId'],
-      mimeType: reference['mimeType'],
-      size: reference['size'],
-    });
-  }
-  return references;
-}
-const MAX_DAEMON_INPUT_ANNOTATIONS = 256;
-function readDaemonInputAnnotations(
-  value: unknown,
-): Array<Record<string, unknown>> | undefined {
-  if (
-    !Array.isArray(value) ||
-    value.length === 0 ||
-    value.length > MAX_DAEMON_INPUT_ANNOTATIONS
-  ) {
-    return undefined;
-  }
-  // Elements are persisted verbatim and replayed into every later load;
-  // drop non-object entries so one malformed element cannot poison renders.
-  // An all-invalid array must collapse to `undefined`, not `[]` — a truthy
-  // empty array would still force a `systemPayload` below.
-  const annotations = (value as unknown[]).filter(
-    (item): item is Record<string, unknown> =>
-      !!item && typeof item === 'object' && !Array.isArray(item),
-  );
-  return annotations.length > 0 ? structuredClone(annotations) : undefined;
-}
-function readPromptSource(value: unknown): UserPromptSource | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { sessionId, workspaceCwd } = value as Record<string, unknown>;
-  return typeof sessionId === 'string' && typeof workspaceCwd === 'string'
-    ? { session_id: sessionId, cwd: workspaceCwd }
-    : undefined;
-}
 const TODO_STOP_GUARD_PROMPT_PREFIX = '[Todo Stop Guard] ';
 const TODO_STOP_GUARD_PROMPT_BODY_SUFFIX =
   ' todo item(s) are still pending or in progress. Continue executing the current task now. Do not ask the user whether to continue. If progress requires user input, use the structured question or permission flow. If progress depends on external state, report the blocker explicitly.';
