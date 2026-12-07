@@ -126,22 +126,22 @@ describe('release-vscode-companion install retry', () => {
     .map(([jobName]) => jobName)
     .sort();
 
-  // The derivation above keys on the `corepack pnpm install` literal, so a
-  // second install step under another name (`cd … && corepack pnpm install`)
-  // or a `pnpm install` spelling without the `corepack` prefix slips past it.
-  // Fail closed on the mention instead, as the sibling e2e suite does
-  // (scripts/tests/e2e-workflow.test.js:2652-2681): every executable line
-  // mentioning an install must open with one of the two retried lines pinned
-  // above; full-line `#` comments never execute, so they are excluded. Match
-  // the command rather than the literal `pnpm install`, because the repo also
-  // writes `corepack pnpm -C ../.. install …` (cd-cua-driver.yml) and
-  // `corepack pnpm --filter … install …` (audio-capture-prebuilds.yml), and a
-  // trailing `\` wraps the command across lines.
+  // Fail closed on the `pnpm` token, not on an enumerated install spelling:
+  // the ways shell can write the command cannot be listed against a regex.
+  // Ban `pnpm` outright so `pnpm i`, `corepack pnpm -C ../.. install` and any
+  // other spelling redden unless it is exactly one of the two retried lines
+  // below. The install line is matched exactly, not by prefix — a prefix
+  // exempts any line that opens with it, so a bare install appended after
+  // `then` would ride the exemption unread. Full-line `#` comments never
+  // execute and are dropped on physical lines first, so a comment ending in
+  // `\` cannot fold onto the install it precedes and hide it. `npm install -g`
+  // installs global tools (vsce, ovsx), not the dependency tree whose bare
+  // install sank #19429, so it stays outside this gate.
   const retriedInstallLines = [
     'if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then',
-    'echo "::warning::corepack pnpm install',
+    'echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step also runs prepare\'s build, so check the failure class before counting it toward #11726."',
   ];
-  const installCommand = /\bpnpm\b[^;|&]*\binstall\b/;
+  const installCommand = /\bpnpm\b/;
   const findUnretriedInstalls = (jobs) =>
     Object.entries(jobs).flatMap(([jobName, job]) =>
       (job.steps ?? [])
@@ -149,17 +149,12 @@ describe('release-vscode-companion install retry', () => {
           (step) =>
             typeof step.run === 'string' &&
             step.run
-              // A trailing backslash continues the shell command onto the next
-              // line; fold it so the command match sees one logical line.
-              .replace(/\\\n/g, ' ')
               .split('\n')
               .filter((line) => !line.trimStart().startsWith('#'))
               .some(
                 (line) =>
                   installCommand.test(line) &&
-                  !retriedInstallLines.some((ok) =>
-                    line.trimStart().startsWith(ok),
-                  ),
+                  !retriedInstallLines.includes(line.trimStart()),
               ),
         )
         .map((step) => `${jobName}/${step.name ?? '(unnamed)'}`),
@@ -259,6 +254,18 @@ describe('release-vscode-companion install retry', () => {
             name: 'Install wrapped across lines',
             run: 'corepack pnpm \\\n  install --frozen-lockfile',
           },
+          {
+            name: 'Append a bare install after the retried install line',
+            run: 'if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then cd integration-tests && pnpm install; fi',
+          },
+          {
+            name: 'Spell the install with the pnpm i alias',
+            run: 'corepack pnpm i --frozen-lockfile',
+          },
+          {
+            name: 'Hide an install behind a comment ending in backslash',
+            run: '# the bare install below is retried \\\npnpm install',
+          },
         ],
       },
     };
@@ -270,6 +277,9 @@ describe('release-vscode-companion install retry', () => {
       'synthetic/Install a parent workspace',
       'synthetic/Install one workspace',
       'synthetic/Install wrapped across lines',
+      'synthetic/Append a bare install after the retried install line',
+      'synthetic/Spell the install with the pnpm i alias',
+      'synthetic/Hide an install behind a comment ending in backslash',
     ]);
   });
 
