@@ -6,6 +6,7 @@
 
 import { createContext, useContext } from 'react';
 import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { AutofixPrWatchesReloadOptions } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
 
 export interface AutofixPrStartSessionRequest {
@@ -30,13 +31,21 @@ export interface AutofixPrContextValue {
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   error: string | null;
   loaded: boolean;
-  reload: () => Promise<void>;
+  reload: (options?: AutofixPrWatchesReloadOptions) => Promise<void>;
   /**
    * Whether watch state for `workspaceCwd` has been fetched cleanly so absence
    * from `watchIndex` reliably means "not watched". When omitted, defaults to
    * `loaded && error === null`.
    */
   isWatchStateReady?: (workspaceCwd?: string) => boolean;
+  /**
+   * Return the watch list scoped to `workspaceCwd`'s own workspace, if loaded.
+   * When omitted (single-workspace fixtures), `getAutofixWatchListForWorkspace`
+   * falls back to the sole primary `''` list and fails closed otherwise.
+   */
+  getWatchListForWorkspace?: (
+    workspaceCwd?: string,
+  ) => DaemonAutofixPrWatchList | undefined;
   /** Whether a new `/autofix-pr` session can be started for `workspaceCwd`. */
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
@@ -55,6 +64,24 @@ export function isAutofixWatchStateReady(
   if (!ctx.loaded) return false;
   if (ctx.isWatchStateReady) return ctx.isWatchStateReady(workspaceCwd);
   return ctx.error === null;
+}
+
+/**
+ * Return the watch list belonging to `workspaceCwd`'s own workspace. Multi-
+ * workspace contexts without `getWatchListForWorkspace` fail closed so watch
+ * ownership can never leak across workspaces.
+ */
+export function getAutofixWatchListForWorkspace(
+  ctx: AutofixPrContextValue,
+  workspaceCwd?: string,
+): DaemonAutofixPrWatchList | undefined {
+  if (ctx.getWatchListForWorkspace) {
+    return ctx.getWatchListForWorkspace(workspaceCwd);
+  }
+  if (ctx.lists.size === 1 && ctx.lists.has('')) {
+    return ctx.lists.get('');
+  }
+  return undefined;
 }
 
 export const AutofixPrContext = createContext<AutofixPrContextValue | null>(

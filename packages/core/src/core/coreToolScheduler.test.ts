@@ -11244,6 +11244,7 @@ describe('CoreToolScheduler Plan shell routing', () => {
     persistPermissionRule?: ReturnType<typeof vi.fn>;
     messageBus?: MessageBus;
     disableHooks?: boolean;
+    permissionDeniedHook?: ReturnType<typeof vi.fn>;
     avoidPermissionPrompts?: boolean;
     targetDir?: () => string;
     toolInvocationGuard?: ToolInvocationGuard;
@@ -11286,6 +11287,10 @@ describe('CoreToolScheduler Plan shell routing', () => {
           getInputFormat: () => InputFormat.TEXT,
           getMessageBus: () => options.messageBus,
           getDisableAllHooks: () => options.disableHooks ?? true,
+          getHookSystem: () =>
+            options.permissionDeniedHook
+              ? { firePermissionDeniedEvent: options.permissionDeniedHook }
+              : undefined,
           getShouldAvoidPermissionPrompts: () =>
             options.avoidPermissionPrompts ?? false,
           getOnPersistPermissionRule: () => options.persistPermissionRule,
@@ -11574,6 +11579,71 @@ describe('CoreToolScheduler Plan shell routing', () => {
     expect(execute).not.toHaveBeenCalled();
     expect(completed[0].status).toBe('error');
   });
+
+  it.each([
+    ...(['allow', 'block', 'unavailable'] as const).flatMap((outcome) =>
+      (['mode', 'policy'] as const).map((change) => ({ outcome, change })),
+    ),
+    { outcome: 'block' as const, change: 'unchanged' as const },
+  ])(
+    'applies AUTO $outcome side effects only to a current Plan decision ($change)',
+    async ({ outcome, change }) => {
+      let mode = ApprovalMode.PLAN;
+      let revision = 1;
+      const execute = vi.fn();
+      const setDenialState = vi.fn();
+      const permissionDeniedHook = vi.fn().mockResolvedValue(undefined);
+      const options: PlanShellOptions = {
+        tools: [shellTool({ permission: 'ask', execute })],
+        executionMode: ApprovalMode.AUTO,
+        mode: () => mode,
+        revision: () => revision,
+        disableHooks: false,
+        setDenialState,
+        permissionDeniedHook,
+      };
+      runSideQueryMock.mockReset();
+      runSideQueryMock.mockImplementationOnce(async () => {
+        if (change !== 'unchanged') revision++;
+        if (change === 'mode') mode = ApprovalMode.DEFAULT;
+        else if (change === 'policy')
+          options.executionMode = ApprovalMode.DEFAULT;
+        if (outcome === 'unavailable')
+          throw new Error('classifier unavailable');
+        return { shouldBlock: outcome === 'block' };
+      });
+      if (outcome === 'block') {
+        runSideQueryMock.mockResolvedValueOnce({
+          shouldBlock: true,
+          reason: 'not authorized',
+          thinking: 'The command is not authorized.',
+        });
+      }
+
+      const { completed, onToolCallsUpdate } = await runPlanShell(
+        options,
+        request('plan-auto-stale-side-effects', PYTHON),
+      );
+
+      expect(runSideQueryMock).toHaveBeenCalledTimes(
+        outcome === 'block' ? 2 : 1,
+      );
+      expect(execute).not.toHaveBeenCalled();
+      expect(setDenialState).toHaveBeenCalledTimes(
+        change === 'unchanged' ? 1 : 0,
+      );
+      expect(permissionDeniedHook).toHaveBeenCalledTimes(
+        change === 'unchanged' ? 1 : 0,
+      );
+      expect(reportedCalls(onToolCallsUpdate)).not.toContainEqual(
+        expect.objectContaining({ status: 'awaiting_approval' }),
+      );
+      expect(completed[0].status).toBe('error');
+      expect(JSON.stringify(completed[0])).toContain(
+        change === 'unchanged' ? 'not authorized' : 'no longer valid',
+      );
+    },
+  );
 
   it('runs the host guard with final params and denies before execution', async () => {
     const execute = vi.fn();

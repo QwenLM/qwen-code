@@ -6,10 +6,12 @@
 
 import {
   getRustSessionScanMinFiles,
+  readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
   type RustCatalogEntry,
 } from './session-scanner.js';
+import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
@@ -47,7 +49,6 @@ import {
   prepareTranscriptRecords,
   selectActiveGeneratedUiStateRecordUuids,
 } from '../utils/transcript-records.js';
-import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js';
 import type {
   ChatRecord,
   CustomTitleRecordPayload,
@@ -641,97 +642,6 @@ export interface SessionContentSearchHit {
   sessionId: string;
   /** Short excerpt of the first matching message, ellipsized around the match. */
   snippet: string;
-}
-
-/** Characters of context kept before/after the match in a search snippet. */
-const SEARCH_SNIPPET_CONTEXT = 40;
-
-const HAS_LONE_SURROGATE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-/**
- * Unicode case folding maps Σ/σ/ς to σ, but only whole-string lowercasing
- * applies the context-sensitive word-final Σ → ς mapping — a per-code-point
- * fold produces σ instead, so the two forms disagree on Greek text ending
- * in sigma. Unify ς → σ on both sides before matching; it is
- * length-preserving, so the UTF-16 index mapping below stays valid.
- */
-function normalizeSigma(text: string): string {
-  return text.replace(/ς/g, 'σ');
-}
-
-/**
- * Case-insensitive indexOf returning the match position in the ORIGINAL
- * string's UTF-16 index space. Lowercasing can change string length (e.g.
- * U+0130 folds to two code units), so an index found in the lowercased
- * string cannot be used to slice the original directly. The per-code-point
- * fold keeps supplementary-plane case pairs (Deseret, Adlam, ...) matching.
- * A native whole-string pre-filter keeps the common no-match path off the
- * JS-level fold; the lone-surrogate skip is required because a per-unit /
- * whole-string fold disagree on those inputs.
- */
-function indexOfCaseInsensitive(text: string, lowerQuery: string): number {
-  if (
-    !HAS_LONE_SURROGATE.test(lowerQuery) &&
-    !normalizeSigma(text.toLowerCase()).includes(lowerQuery)
-  ) {
-    return -1;
-  }
-  let folded = '';
-  const indexMap: number[] = [];
-  for (let i = 0; i < text.length; ) {
-    const char = String.fromCodePoint(text.codePointAt(i)!);
-    const foldedChar = normalizeSigma(char.toLowerCase());
-    folded += foldedChar;
-    for (let j = 0; j < foldedChar.length; j++) indexMap.push(i);
-    i += char.length;
-  }
-  const index = folded.indexOf(lowerQuery);
-  return index === -1 ? -1 : (indexMap[index] ?? -1);
-}
-
-/**
- * Builds a single-line excerpt around the first occurrence of `lowerQuery`.
- * `collapsed` must already be whitespace-collapsed; `matchIndex` must come
- * from {@link indexOfCaseInsensitive}. Window boundaries are clamped off
- * surrogate-pair splits so no lone surrogate lands at a snippet edge.
- */
-function buildSearchSnippet(
-  collapsed: string,
-  lowerQuery: string,
-  matchIndex: number,
-): string {
-  let start = Math.max(0, matchIndex - SEARCH_SNIPPET_CONTEXT);
-  let end = Math.min(
-    collapsed.length,
-    matchIndex + lowerQuery.length + SEARCH_SNIPPET_CONTEXT * 2,
-  );
-  if (start > 0) {
-    const code = collapsed.charCodeAt(start);
-    if (code >= 0xdc00 && code <= 0xdfff) start -= 1;
-  }
-  if (end > start && end < collapsed.length) {
-    const code = collapsed.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  }
-  let snippet = collapsed.slice(start, end);
-  if (start > 0) snippet = `...${snippet}`;
-  if (end < collapsed.length) snippet = `${snippet}...`;
-  return snippet;
-}
-function joinTextParts(parts: readonly unknown[]): string {
-  const texts: string[] = [];
-  for (const part of parts) {
-    if (
-      typeof part === 'object' &&
-      part !== null &&
-      'text' in part &&
-      typeof (part as { text: unknown }).text === 'string'
-    ) {
-      texts.push((part as { text: string }).text);
-    }
-  }
-  return texts.join('\n');
 }
 
 /**
@@ -2993,142 +2903,13 @@ export class SessionService {
     query: string,
     options: SessionContentSearchOptions = {},
   ): Promise<SessionContentSearchHit[]> {
-    const { maxFiles = 200, maxResults = 20, signal } = options;
-    // Normalize whitespace the same way snippets collapse it, so matching
-    // and excerpting see the same text (`a  b` matches "a b" and the query
-    // `a  b` matches both). normalizeSigma keeps the query's fold aligned
-    // with the per-code-point text fold (Greek final sigma).
-    const lowerQuery = normalizeSigma(
-      query.trim().replace(/\s+/g, ' ').toLowerCase(),
-    );
-    if (!lowerQuery) return [];
-    signal?.throwIfAborted();
-
-    const chatsDir = this.getChatsDirForState('active');
-    let files: Array<{ name: string; mtime: number }> = [];
-    try {
-      const fileNames = fs.readdirSync(chatsDir);
-      for (const [index, name] of fileNames.entries()) {
-        if (SESSION_FILE_PATTERN.test(name)) {
-          try {
-            files.push({
-              name,
-              mtime: fs.statSync(path.join(chatsDir, name)).mtimeMs,
-            });
-          } catch {
-            // Skip files we can't stat
-          }
-        }
-        // Mirror listSessions: the chats dir can hold thousands of sessions
-        // shared across projects, so yield and honor aborts mid-loop.
-        if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-          signal.throwIfAborted();
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal.throwIfAborted();
-        }
-      }
-    } catch (error) {
-      signal?.throwIfAborted();
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
-    files.sort((a, b) => b.mtime - a.mtime);
-    files = files.slice(0, Math.max(1, maxFiles));
-    signal?.throwIfAborted();
-
-    const hits: SessionContentSearchHit[] = [];
-    for (const [index, file] of files.entries()) {
-      signal?.throwIfAborted();
-      if (hits.length >= maxResults) break;
-      if ((index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        signal?.throwIfAborted();
-      }
-      const hit = await this.searchSessionFileForQuery(
-        path.join(chatsDir, file.name),
-        lowerQuery,
-        signal,
-      );
-      if (hit) hits.push(hit);
-    }
-    return hits;
-  }
-
-  private async searchSessionFileForQuery(
-    filePath: string,
-    lowerQuery: string,
-    signal?: AbortSignal,
-  ): Promise<SessionContentSearchHit | undefined> {
-    let fileStream: fs.ReadStream | undefined;
-    let rl: readline.Interface | undefined;
-    try {
-      fileStream = fs.createReadStream(filePath);
-      rl = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity,
-      });
-      let checkedProject = false;
-      let lineCount = 0;
-      for await (const line of rl) {
-        if ((++lineCount & 1023) === 0) signal?.throwIfAborted();
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        for (const record of jsonl.parseLineTolerant<ChatRecord>(
-          trimmed,
-          filePath,
-        )) {
-          if (!checkedProject) {
-            checkedProject = true;
-            if (
-              !(await this.sessionBelongsToCurrentProject(
-                record.sessionId,
-                record.cwd,
-                signal,
-              ))
-            ) {
-              return undefined;
-            }
-          }
-          const collapsed = this.extractRecordSearchText(record)
-            .replace(/\s+/g, ' ')
-            .trim();
-          const matchIndex = collapsed
-            ? indexOfCaseInsensitive(collapsed, lowerQuery)
-            : -1;
-          if (matchIndex === -1) continue;
-          return {
-            sessionId: record.sessionId,
-            snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
-          };
-        }
-      }
-      return undefined;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      return undefined;
-    } finally {
-      rl?.close();
-      fileStream?.destroy();
-    }
-  }
-
-  /**
-   * Text a session-content search matches against for one record, mirroring
-   * the user-visible display projection: the authoritative prompt display
-   * text when present (an empty string is meaningful), otherwise the text
-   * parts with any trailing hook-submit-context part stripped. Subtype
-   * records (slash commands, telemetry, ...) are skipped like they are for
-   * first-prompt extraction.
-   */
-  private extractRecordSearchText(record: ChatRecord): string {
-    if (record.type !== 'user' && record.type !== 'assistant') return '';
-    if (record.subtype !== undefined) return '';
-    if (record.type === 'user') {
-      const projection = projectUserTranscriptForDisplay(record);
-      if (projection.displayText !== undefined) return projection.displayText;
-      return joinTextParts(projection.parts);
-    }
-    return joinTextParts(record.message?.parts ?? []);
+    return searchSessionContentInDir({
+      chatsDir: this.getChatsDirForState('active'),
+      query,
+      searchOptions: options,
+      belongsToProject: (sessionId, cwd, signal) =>
+        this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+    });
   }
 
   private async countSessionMessagesFromPath(
@@ -3188,41 +2969,22 @@ export class SessionService {
       signal?.throwIfAborted();
       if (headRead.bytesRead !== headLength) return undefined;
 
-      const head = buffer.toString(
-        'utf8',
-        0,
-        Math.min(headLength, LITE_READ_BUF_SIZE),
-      );
-      const headComplete = initial.size <= LITE_READ_BUF_SIZE;
-      const headRecords = headComplete
-        ? head
-        : head.slice(
-            0,
-            Math.max(head.lastIndexOf('\n'), head.lastIndexOf('\r')) + 1,
-          );
-      const records: ChatRecord[] = [];
-      for (const line of headRecords.split(/\r\n|[\r\n]/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-          trimmed,
-          filePath,
-        );
-        if (!parsed.complete || parsed.records.length !== 1) return undefined;
-        if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
-          return undefined;
-        }
-        records.push(parsed.records[0]);
-        if (records.length === MAX_PROMPT_SCAN_LINES) break;
-      }
-      if (
-        !headComplete &&
-        records.length < MAX_PROMPT_SCAN_LINES &&
-        !this.hasSufficientCatalogHead(records)
-      ) {
-        return undefined;
-      }
-      if (records.length === 0) return null;
+      const head = await readCatalogHeadWindow<ChatRecord>({
+        handle,
+        filePath,
+        buffer,
+        initialSize: initial.size,
+        fits,
+        headLength,
+        maxLines: MAX_PROMPT_SCAN_LINES,
+        chunkSize: LITE_READ_BUF_SIZE,
+        isManagedFirstRecord,
+        hasSufficientHead: (recs) => this.hasSufficientCatalogHead(recs),
+        signal,
+      });
+      if (head.status === 'empty') return null;
+      if (head.status === 'fallback') return undefined;
+      const { records, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))
@@ -3285,7 +3047,7 @@ export class SessionService {
       );
       if (title['customTitle'] === undefined && !headComplete) {
         title = extractLastJsonStringFields(
-          head.slice(0, head.lastIndexOf('\n') + 1),
+          headTitleWindow,
           'customTitle',
           titleFields,
           titleLine,
@@ -4125,7 +3887,7 @@ export class SessionService {
     const chatsDir = this.getChatsDirForState(archiveState);
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;

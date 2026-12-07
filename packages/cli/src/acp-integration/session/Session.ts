@@ -18684,30 +18684,28 @@ export class Session implements SessionContext {
           const planPolicyCancellation =
             cancelBeforeExecutionIfAborted(toolName);
           if (planPolicyCancellation) return planPolicyCancellation;
-          if (planShellDecision.classification !== 'not-applicable') {
-            const initialPlanShellError = await validatePlanModeShellContext({
+          const validatePlanShellContext = async () => {
+            const stale = await validatePlanModeShellContext({
               config: this.config,
               decision: planShellDecision,
               requestArgs: args,
               invocationParams: invocation.params as Record<string, unknown>,
               signal: activeToolAbortSignal,
             });
-            const initialPlanValidationCancellation =
-              cancelBeforeExecutionIfAborted(toolName);
-            if (initialPlanValidationCancellation) {
-              return initialPlanValidationCancellation;
+            const cancellation = cancelBeforeExecutionIfAborted(toolName);
+            if (cancellation) return cancellation;
+            if (stale) {
+              return earlyErrorResponse(new Error(stale), toolName, {
+                status: 'error',
+                errorType: ToolErrorType.EXECUTION_DENIED,
+                executionStatus: 'not_started',
+              });
             }
-            if (initialPlanShellError) {
-              return earlyErrorResponse(
-                new Error(initialPlanShellError),
-                toolName,
-                {
-                  status: 'error',
-                  errorType: ToolErrorType.EXECUTION_DENIED,
-                  executionStatus: 'not_started',
-                },
-              );
-            }
+            return undefined;
+          };
+          if (planShellDecision.classification !== 'not-applicable') {
+            const invalid = await validatePlanShellContext();
+            if (invalid) return invalid;
           }
           if (planShellDecision.classification === 'write') {
             return earlyErrorResponse(
@@ -18772,8 +18770,8 @@ export class Session implements SessionContext {
             forcedAsk: boolean,
           ): Promise<
             | {
-                cancelled: NonNullable<
-                  ReturnType<typeof cancelBeforeExecutionIfAborted>
+                response: Awaited<
+                  NonNullable<ReturnType<typeof cancelBeforeExecutionIfAborted>>
                 >;
               }
             | {
@@ -18815,7 +18813,12 @@ export class Session implements SessionContext {
             const autoModeCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (autoModeCancellation)
-              return { cancelled: autoModeCancellation };
+              return { response: await autoModeCancellation };
+
+            if (isPlanShellCall) {
+              const invalid = await validatePlanShellContext();
+              if (invalid) return { response: invalid };
+            }
 
             // Apply decision via shared helper — eliminates ~40 lines of
             // line-for-line duplication with coreToolScheduler.ts and makes
@@ -18843,7 +18846,7 @@ export class Session implements SessionContext {
             const permissionDeniedHookCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (permissionDeniedHookCancellation) {
-              return { cancelled: permissionDeniedHookCancellation };
+              return { response: await permissionDeniedHookCancellation };
             }
             if (outcome.kind === 'blocked') {
               debugLogger.warn(
@@ -18921,23 +18924,11 @@ export class Session implements SessionContext {
               pmCtx,
               pmForcedAsk,
             );
-            if ('cancelled' in classified) return classified.cancelled;
+            if ('response' in classified) return classified.response;
             const { outcome, denialState } = classified;
             if (isPlanShellCall) {
-              const stale = await validatePlanModeShellContext({
-                config: this.config,
-                decision: planShellDecision,
-                requestArgs: args,
-                invocationParams: invocation.params as Record<string, unknown>,
-                signal: activeToolAbortSignal,
-              });
-              if (stale) {
-                return earlyErrorResponse(new Error(stale), toolName, {
-                  status: 'error',
-                  errorType: ToolErrorType.EXECUTION_DENIED,
-                  executionStatus: 'not_started',
-                });
-              }
+              const invalid = await validatePlanShellContext();
+              if (invalid) return invalid;
             }
             switch (outcome.kind) {
               case 'approved': {
@@ -19193,6 +19184,7 @@ export class Session implements SessionContext {
                 if (hookResult.shouldAllow) {
                   let hookSuppliedApproval =
                     pmForcedAsk ||
+                    planShellRequiresConfirmation ||
                     !isAutoEditApproved(approvalMode, confirmationDetails);
                   if (planShellDecision.classification !== 'not-applicable') {
                     const approval = await validatePlanModeShellApproval({
@@ -19401,8 +19393,8 @@ export class Session implements SessionContext {
                           replacementFlow.pmCtx,
                           replacementFlow.pmForcedAsk,
                         );
-                        if ('cancelled' in classified) {
-                          return classified.cancelled;
+                        if ('response' in classified) {
+                          return classified.response;
                         }
                         if (classified.outcome.kind === 'blocked') {
                           return reject(classified.outcome.errorMessage);

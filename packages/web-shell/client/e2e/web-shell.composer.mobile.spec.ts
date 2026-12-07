@@ -2811,6 +2811,27 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   await expect(stopButton).toBeVisible();
   await expect(expandButton).toBeVisible();
 
+  // Hierarchy on the collapsed bar: stop stays neutral-bordered and muted,
+  // expand keeps the foreground glyph as the primary tap target.
+  const fabTones = await page.evaluate(() => {
+    const stop = document.querySelector(
+      '[data-web-shell-collapsed-composer-stop]',
+    )!;
+    const expand = document.querySelector(
+      '[data-web-shell-collapsed-composer-expand]',
+    )!;
+    const s = getComputedStyle(stop);
+    const e = getComputedStyle(expand);
+    return {
+      stopColor: s.color,
+      stopBorder: s.borderTopColor,
+      expandColor: e.color,
+      expandBorder: e.borderTopColor,
+    };
+  });
+  expect(fabTones.stopBorder).toBe(fabTones.expandBorder);
+  expect(fabTones.stopColor).not.toBe(fabTones.expandColor);
+
   // Scroll up with an explicit user-scroll intent event so MessageList leaves
   // follow-bottom mode even during the post-collapse bottomOverlayInset
   // scroll cooldown (notably on WebKit).

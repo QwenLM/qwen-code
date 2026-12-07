@@ -896,6 +896,8 @@ CREATE TABLE ma_extension_package (
     manifest_json LONGTEXT NOT NULL COMMENT 'Validated extension package manifest.',
     source_json LONGTEXT NULL COMMENT 'External source identity, exact business revision and verified source digest, null for direct uploads.',
     standalone_skill_json LONGTEXT NULL COMMENT 'Compiled standalone Skill metadata for the initial Session catalog.',
+    publisher_actor_id VARCHAR(36) NULL COMMENT 'Raw actor identity that published this package revision.',
+    permission_declarations_json LONGTEXT NULL COMMENT 'Compiled extension permission declarations (such as skill allowedTools) for policy evaluation.',
     is_catalog_listed TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Whether an explicit publication lists this revision in the Workspace catalog.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Total published package size in bytes.',
     state VARCHAR(16) NOT NULL COMMENT 'Package publication state: PREPARING or PUBLISHED.',
@@ -1581,7 +1583,9 @@ CREATE TABLE ma_harness_request (
     headers_json MEDIUMTEXT NOT NULL COMMENT 'Allowlisted request headers as a JSON object, never credentials.',
     body MEDIUMBLOB COMMENT 'Request body with credentials removed, or NULL when the exchange has none.',
     state VARCHAR(16) NOT NULL COMMENT 'Request lifecycle state: PENDING, DELIVERED, ANSWERED, or EXPIRED.',
-    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered.',
+    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered; delivering a Session request restarts it as delivered_at plus timeout_millis.',
+    timeout_millis BIGINT UNSIGNED COMMENT 'Caller timeout of a Session request in milliseconds, by which delivery, and the renewal of a caller under a dispatch lease, restart the deadline; NULL for Session-free work, whose deadline stays where it was queued.',
+    is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the request starts a Turn (POST /session/{id}/prompt), which a poll that reports its free Turn slots receives only into a free slot.',
     delivered_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a holder poll received the request, or NULL when none did.',
     reply_status INT UNSIGNED COMMENT 'HTTP status of the holder reply.',
     reply_headers_json MEDIUMTEXT COMMENT 'Headers of the holder reply as a JSON object.',
@@ -1591,12 +1595,14 @@ CREATE TABLE ma_harness_request (
     CONSTRAINT uk_ma_harness_request_business_key UNIQUE (tenant_id, request_id),
     CONSTRAINT ck_ma_harness_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'DELIVERED' THEN 9 WHEN 'ANSWERED' THEN 8 WHEN 'EXPIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(state))),
     CONSTRAINT ck_ma_harness_request_address CHECK ((session_id IS NOT NULL AND holder_boot_id IS NOT NULL) OR (session_id IS NULL AND placement_epoch = 0 AND (holder_boot_id IS NOT NULL OR delivered_at IS NULL))),
+    CONSTRAINT ck_ma_harness_request_turn_start CHECK (is_turn_start >= 0 AND is_turn_start <= 1),
     CONSTRAINT ck_ma_harness_request_progress CHECK ((state = 'PENDING' AND delivered_at IS NULL AND reply_status IS NULL) OR (state = 'DELIVERED' AND delivered_at IS NOT NULL AND reply_status IS NULL) OR (state = 'ANSWERED' AND delivered_at IS NOT NULL AND reply_status >= 100 AND reply_status <= 599) OR (state = 'EXPIRED' AND reply_status IS NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed through the Harness work poll, to the holder of a pull-held Session or to any capable poller for Session-free work; never journaled.';
 
 CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
+CREATE INDEX idx_ma_harness_request_turn_delivery ON ma_harness_request (holder_boot_id, state, is_turn_start);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
 CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);
 

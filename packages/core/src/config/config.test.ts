@@ -13118,6 +13118,36 @@ describe('setApprovalMode with folder trust', () => {
       ).toBe(true);
     });
 
+    it.each([
+      ApprovalMode.DEFAULT,
+      ApprovalMode.AUTO_EDIT,
+      ApprovalMode.AUTO,
+      ApprovalMode.YOLO,
+    ])('preserves an implicit Plan policy when reselecting %s', (policy) => {
+      const config = trustedConfig();
+      config.setApprovalMode(policy);
+      config.setApprovalMode(ApprovalMode.PLAN);
+      expect(config.getPlanExecutionMode()).toBeUndefined();
+      const revision = config.getApprovalModeRevision();
+      const denialState = {
+        consecutiveBlock: 1,
+        consecutiveUnavailable: 1,
+        totalBlock: 2,
+        totalUnavailable: 1,
+      };
+      config.setAutoModeDenialState(denialState);
+      const listener = vi.fn();
+      config.onApprovalModeChange(listener);
+
+      config.setPlanMode(true, policy);
+
+      expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      expect(config.getPlanExecutionMode()).toBe(policy);
+      expect(config.getApprovalModeRevision()).toBe(revision);
+      expect(config.getAutoModeDenialState()).toBe(denialState);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
     it('notifies after a Plan execution mode is selected or changed', () => {
       const config = new Config(baseParams);
       vi.spyOn(config, 'isTrustedFolder').mockReturnValue(true);

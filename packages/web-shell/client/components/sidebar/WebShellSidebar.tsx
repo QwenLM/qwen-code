@@ -175,15 +175,8 @@ import {
   useAutofixPrOptional,
 } from '../autofixPr/AutofixPrContext';
 import {
-  buildAutofixPrRestartCommand,
-  buildAutofixPrStartCommand,
-  findOwnAutofixPrWatch,
-  findWatchForPr,
-  isPrOpenForAutofix,
-  isWatchActivePhase,
   nonEmptyCwd,
-  parseAutofixPrInput,
-  resumeCommand,
+  resolveSessionAutofixPrAction,
   summarizeAutofixPrWatches,
 } from '../../utils/autofixPrWatches';
 import { hasVisibleGoal } from '../GoalStatusStrip';
@@ -6793,10 +6786,13 @@ export function WebShellSidebar({
       ) {
         return [];
       }
-      // An archived session refuses every active-route load, so it can neither
-      // dispatch into itself nor be opened as a watch owner. The read-only
-      // status item pointing at a *different* live owner stays available.
-      const archived = session.isArchived === true;
+      // An archived session or one whose worktree was removed refuses direct
+      // active-route dispatch, so it can neither run autofix in itself nor be
+      // opened as a watch owner. The read-only status item pointing at a
+      // *different* live owner stays available.
+      const sessionUnavailable =
+        session.isArchived === true ||
+        session.worktree?.worktreeRemoved !== undefined;
       const sessionScope = resolveSessionWorkspaceScope(session);
       const sessionTargetCwd =
         nonEmptyCwd(sessionScope.cwd) ?? nonEmptyCwd(session.workspaceCwd);
@@ -6810,122 +6806,88 @@ export function WebShellSidebar({
           : sessionScope.kind === 'restricted' || sessionScope.kind === 'locked'
             ? autofixPrCtx.lists.get(sessionScope.workspace.id)
             : undefined;
-      return [...openableSessionPrs(session.prs ?? [])]
-        .reverse()
-        .filter((pr) => isPrOpenForAutofix(pr.state))
-        .flatMap<{
-          key: string;
-          label: string;
-          kind: 'open' | 'resume' | 'start';
-          run: () => void;
-        }>((pr, index) => {
-          const parsedPrUrl = parseAutofixPrInput(pr.url);
-          if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return [];
-          const canonicalPrUrl = parsedPrUrl.url;
-          const entry = findWatchForPr(autofixPrCtx.watchIndex, canonicalPrUrl);
-          // Ownership must come from THIS session's watch in THIS session's
-          // workspace list, not from the clone the index elected.
-          const ownEntry = findOwnAutofixPrWatch(
-            sessionWatchList,
-            canonicalPrUrl,
-            session.sessionId,
-          );
-          if (entry && isWatchActivePhase(entry.phase)) {
-            if (archived && entry.watch.session === session.sessionId)
-              return [];
-            const statusText =
-              entry.needsHumanCount > 0
-                ? t('autofixPr.action.needsHuman', {
-                    count: entry.needsHumanCount,
-                  })
-                : entry.phase === 'fixing'
-                  ? t('autofixPr.action.fixing')
-                  : entry.phase === 'abandonedFix'
-                    ? t('autofixPr.action.retrying')
-                    : t('autofixPr.action.watching');
-            return [
-              {
-                key: `${index}:open:${pr.url}`,
-                label: t('autofixPr.menu.openWatch', {
-                  number: pr.number,
-                  status: statusText,
-                }),
-                kind: 'open' as const,
-                run: () => {
-                  void autofixPrCtx.openWatch(entry);
-                },
-              },
-            ];
-          }
-          if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
-            return [];
-          }
-          // Everything below dispatches into this session rather than opening a
-          // read-only jump. Actionable items are offered only on the session
-          // that prepared the watch: an in-place prepare refuses any other
-          // checkout, and a worktree prepare puts the worktree under that
-          // session's own directory. A sibling can see the watch through the
-          // status item above, and the PR watches page owns the rest.
-          if (archived) return [];
-          // Somebody else's watch cannot be resumed from this session at all,
-          // whether prepare is in-place or worktree. Do not fall back to the
-          // elected entry: that would reintroduce clone election-order dependence.
-          if (entry && !ownEntry) return [];
-          if (
-            !ownEntry &&
-            !isAutofixWatchStateReady(autofixPrCtx, sessionTargetCwd)
-          ) {
-            return [];
-          }
-          if (!autofixPrCtx.canStartInWorkspace(sessionTargetCwd)) {
-            return [];
-          }
-          if (ownEntry && ownEntry.phase === 'idle') {
-            return [
-              {
-                key: `${index}:resume:${pr.url}`,
-                label: t('autofixPr.menu.resume', { number: pr.number }),
-                kind: 'resume' as const,
-                run: () => {
-                  void autofixPrCtx.startInSession({
-                    prompt: resumeCommand(ownEntry.watch),
-                    sessionId: session.sessionId,
-                    workspaceCwd: sessionTargetCwd,
-                    failureFallback: t('autofixPrWatches.resumeFailed'),
-                  });
-                },
-              },
-            ];
-          }
-          // A fresh start fixes this session's own checkout in place. Restarting
-          // an existing watch keeps its recorded mode: an in-place prepare
-          // refuses to convert a worktree watch, so forcing it would dead-end.
-          const startPrompt = ownEntry
-            ? buildAutofixPrRestartCommand({
-                pr: ownEntry.watch.pr,
-                url: ownEntry.watch.url || canonicalPrUrl,
-                inPlace: ownEntry.watch.inPlace === true,
-                watch: ownEntry.watch.watch,
-              })
-            : buildAutofixPrStartCommand({
-                pr: canonicalPrUrl,
-                inPlaceWatch: true,
-              });
+      const watchStateReady = isAutofixWatchStateReady(
+        autofixPrCtx,
+        sessionTargetCwd,
+      );
+      const canStart = autofixPrCtx.canStartInWorkspace(sessionTargetCwd);
+      const targetSessionId = session.sessionId.trim();
+      return [...openableSessionPrs(session.prs ?? [])].reverse().flatMap<{
+        key: string;
+        label: string;
+        kind: 'open' | 'resume' | 'start';
+        run: () => void;
+      }>((pr, index) => {
+        const decision = resolveSessionAutofixPrAction({
+          prUrl: pr.url,
+          prState: pr.state,
+          sessionId: session.sessionId,
+          sessionWorkspaceCwd: sessionTargetCwd,
+          sessionUnavailable,
+          watchIndex: autofixPrCtx.watchIndex,
+          sessionWatchList,
+          watchStateReady,
+          canStartInWorkspace: canStart,
+        });
+        if (!decision) return [];
+        if (decision.kind === 'open') {
+          const { entry } = decision;
+          const statusText =
+            entry.needsHumanCount > 0
+              ? t('autofixPr.action.needsHuman', {
+                  count: entry.needsHumanCount,
+                })
+              : entry.phase === 'fixing'
+                ? t('autofixPr.action.fixing')
+                : entry.phase === 'abandonedFix'
+                  ? t('autofixPr.action.retrying')
+                  : t('autofixPr.action.watching');
           return [
             {
-              key: `${index}:start:${pr.url}`,
-              label: t('autofixPr.menu.start', { number: pr.number }),
-              kind: 'start' as const,
+              key: `${index}:open:${pr.url}`,
+              label: t('autofixPr.menu.openWatch', {
+                number: pr.number,
+                status: statusText,
+              }),
+              kind: 'open' as const,
+              run: () => {
+                void autofixPrCtx.openWatch(entry);
+              },
+            },
+          ];
+        }
+        if (decision.kind === 'resume') {
+          return [
+            {
+              key: `${index}:resume:${pr.url}`,
+              label: t('autofixPr.menu.resume', { number: pr.number }),
+              kind: 'resume' as const,
               run: () => {
                 void autofixPrCtx.startInSession({
-                  prompt: startPrompt,
-                  sessionId: session.sessionId,
+                  prompt: decision.prompt,
+                  sessionId: targetSessionId,
                   workspaceCwd: sessionTargetCwd,
+                  failureFallback: t('autofixPrWatches.resumeFailed'),
                 });
               },
             },
           ];
-        });
+        }
+        return [
+          {
+            key: `${index}:start:${pr.url}`,
+            label: t('autofixPr.menu.start', { number: pr.number }),
+            kind: 'start' as const,
+            run: () => {
+              void autofixPrCtx.startInSession({
+                prompt: decision.prompt,
+                sessionId: targetSessionId,
+                workspaceCwd: sessionTargetCwd,
+              });
+            },
+          },
+        ];
+      });
     },
     [autofixPrCtx, resolveSessionWorkspaceScope, sessionActionItems, t],
   );
@@ -7017,6 +6979,7 @@ export function WebShellSidebar({
             <SessionDetailsTooltip
               session={{
                 ...session,
+                ...(isArchived ? { isArchived: true } : {}),
                 workspaceCwd:
                   nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
                   session.workspaceCwd,

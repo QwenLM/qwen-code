@@ -1864,13 +1864,16 @@ describe('Session', () => {
     );
 
     it.each([
-      { policy: ApprovalMode.DEFAULT, fail: false },
-      { policy: ApprovalMode.AUTO_EDIT, fail: false },
-      { policy: ApprovalMode.DEFAULT, fail: true },
+      { policy: ApprovalMode.DEFAULT, fail: false, hookApproves: false },
+      { policy: ApprovalMode.AUTO_EDIT, fail: false, hookApproves: false },
+      { policy: ApprovalMode.DEFAULT, fail: true, hookApproves: false },
+      { policy: ApprovalMode.DEFAULT, fail: false, hookApproves: true },
+      { policy: ApprovalMode.AUTO_EDIT, fail: false, hookApproves: true },
     ])(
-      'requires Plan confirmation with $policy and reports plan to hooks (fail=$fail)',
-      async ({ policy, fail }) => {
+      'requires Plan confirmation with $policy and reports plan to hooks (fail=$fail, hookApproves=$hookApproves)',
+      async ({ policy, fail, hookApproves }) => {
         const command = "bash -c 'sed -i s/a/b/ file.txt'";
+        const persistRule = vi.fn().mockResolvedValue(undefined);
         const execute = vi
           .fn()
           .mockResolvedValue({ llmContent: 'ok', returnDisplay: 'ok' });
@@ -1901,11 +1904,27 @@ describe('Session', () => {
         mockConfig.getPlanExecutionMode = vi.fn(() => policy);
         mockConfig.getApprovalModeRevision = vi.fn(() => 1);
         mockConfig.getPermissionManager = vi.fn(() => null);
+        mockConfig.getOnPersistPermissionRule = vi.fn(() => persistRule);
         mockConfig.getDisableAllHooks = vi.fn(() => false);
         mockConfig.getMessageBus = vi.fn().mockReturnValue({});
         const hook = vi
           .spyOn(core, 'firePermissionRequestHook')
-          .mockResolvedValue({ hasDecision: false });
+          .mockResolvedValue(
+            hookApproves
+              ? {
+                  hasDecision: true,
+                  shouldAllow: true,
+                  updatedPermissions: [
+                    {
+                      type: 'addRules',
+                      rules: [{ toolName: 'Bash', ruleContent: command }],
+                      behavior: 'allow',
+                      destination: 'projectSettings',
+                    },
+                  ],
+                }
+              : { hasDecision: false },
+          );
         const post = vi
           .spyOn(core, 'firePostToolUseHook')
           .mockResolvedValue({ shouldStop: false });
@@ -1946,8 +1965,14 @@ describe('Session', () => {
           });
           expect(hook).toHaveBeenCalled();
           expect(hook.mock.calls[0][3]).toBe(ApprovalMode.PLAN);
-          expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+          expect(mockClient.requestPermission).toHaveBeenCalledTimes(
+            hookApproves ? 0 : 1,
+          );
           expect(execute).toHaveBeenCalledOnce();
+          expect(mockConfig.getApprovalMode()).toBe(ApprovalMode.PLAN);
+          expect(persistRule.mock.calls).toEqual(
+            hookApproves ? [['project', 'allow', `Bash(${command})`]] : [],
+          );
           if (fail) {
             expect(failure).toHaveBeenCalled();
             expect(failure.mock.calls[0][6]).toBe(ApprovalMode.PLAN);
@@ -1963,39 +1988,78 @@ describe('Session', () => {
       },
     );
 
-    it('rejects an ACP Auto decision when the Plan revision changes during classification', async () => {
-      const setup = configureAutoModeShellFallback({
-        callId: 'plan-stale-classification',
-        command: "python -c 'print(1)'",
-        denialState: {
-          consecutiveBlock: 0,
-          consecutiveUnavailable: 0,
-          totalBlock: 0,
-          totalUnavailable: 0,
-        },
-      });
-      let revision = 1;
-      mockConfig.getApprovalMode = vi.fn(() => ApprovalMode.PLAN);
-      mockConfig.getPlanExecutionMode = vi.fn(() => ApprovalMode.AUTO);
-      mockConfig.getApprovalModeRevision = vi.fn(() => revision);
-      setup.generateJson.mockImplementationOnce(async () => {
-        revision++;
-        return { shouldBlock: false };
-      });
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: 'investigate' }],
-      });
-      expect(setup.execute).not.toHaveBeenCalled();
-      expect(mockClient.requestPermission).not.toHaveBeenCalled();
-      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          errorType: core.ToolErrorType.EXECUTION_DENIED,
-          executionStatus: 'not_started',
-        }),
-      );
-    });
+    it.each([
+      ...(['allow', 'block', 'unavailable'] as const).flatMap((outcome) =>
+        (['mode', 'policy'] as const).map((change) => ({ outcome, change })),
+      ),
+      { outcome: 'block' as const, change: 'unchanged' as const },
+    ])(
+      'applies ACP Auto $outcome side effects only to a current Plan decision ($change)',
+      async ({ outcome, change }) => {
+        const setup = configureAutoModeShellFallback({
+          callId: 'plan-stale-classification',
+          command: "python -c 'print(1)'",
+          denialState: {
+            consecutiveBlock: 0,
+            consecutiveUnavailable: 0,
+            totalBlock: 0,
+            totalUnavailable: 0,
+          },
+        });
+        let revision = 1;
+        let mode = ApprovalMode.PLAN;
+        let policy = ApprovalMode.AUTO;
+        const permissionDenied = vi.fn().mockResolvedValue(undefined);
+        mockConfig.getApprovalMode = vi.fn(() => mode);
+        mockConfig.getPlanExecutionMode = vi.fn(() => policy);
+        mockConfig.getApprovalModeRevision = vi.fn(() => revision);
+        mockConfig.getModel = vi.fn(() => 'test-model');
+        mockConfig.getDisableAllHooks = vi.fn(() => false);
+        mockConfig.getHookSystem = vi.fn().mockReturnValue({
+          firePermissionDeniedEvent: permissionDenied,
+        });
+        setup.generateJson.mockImplementationOnce(async () => {
+          if (change !== 'unchanged') revision++;
+          if (change === 'mode') mode = ApprovalMode.DEFAULT;
+          else if (change === 'policy') policy = ApprovalMode.DEFAULT;
+          if (outcome === 'unavailable')
+            throw new Error('classifier unavailable');
+          return { shouldBlock: outcome === 'block' };
+        });
+        if (outcome === 'block') {
+          setup.generateJson.mockResolvedValueOnce({
+            shouldBlock: true,
+            reason: 'not authorized',
+            thinking: 'The command is not authorized.',
+          });
+        }
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'investigate' }],
+        });
+        expect(setup.generateJson).toHaveBeenCalledTimes(
+          outcome === 'block' ? 2 : 1,
+        );
+        expect(setup.execute).not.toHaveBeenCalled();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(mockConfig.setAutoModeDenialState).toHaveBeenCalledTimes(
+          change === 'unchanged' ? 1 : 0,
+        );
+        expect(permissionDenied).toHaveBeenCalledTimes(
+          change === 'unchanged' ? 1 : 0,
+        );
+        expect(setup.getDenialState().totalBlock).toBe(
+          change === 'unchanged' ? 1 : 0,
+        );
+        expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            errorType: core.ToolErrorType.EXECUTION_DENIED,
+            executionStatus: 'not_started',
+          }),
+        );
+      },
+    );
 
     it('resets denial counters after approving an ACP Plan Auto classifier fallback', async () => {
       const setup = configureAutoModeShellFallback({

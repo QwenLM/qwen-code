@@ -4560,6 +4560,19 @@ export class CoreToolScheduler {
               continue;
             }
 
+            if (isPlanShellCall) {
+              const stale = await validatePlanModeShellContext({
+                config: this.config,
+                decision: planShellDecision,
+                requestArgs: reqInfo.args,
+                invocationParams: invocation.params as Record<string, unknown>,
+                signal,
+              });
+              if (stale) {
+                rejectPlanShell(stale);
+                continue;
+              }
+            }
             const outcome = applyAutoModeDecision(
               decision,
               this.config,

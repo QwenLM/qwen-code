@@ -10575,17 +10575,18 @@ export class Config {
     }
     const previousMode = this.approvalMode;
     const previousExecutionMode = this.planExecutionMode;
+    const previousPolicy = previousExecutionMode ?? this.getPrePlanMode();
+    const policyChanged =
+      enabled &&
+      previousMode === ApprovalMode.PLAN &&
+      previousPolicy !== executionMode;
     if (enabled) this.planExecutionMode = executionMode;
     try {
       this.setApprovalMode(enabled ? ApprovalMode.PLAN : executionMode);
-      if (
-        enabled &&
-        previousMode === ApprovalMode.PLAN &&
-        previousExecutionMode !== executionMode
-      ) {
+      if (policyChanged) {
         Config.prototype.updateAutoModePermissionRules.call(
           this,
-          previousExecutionMode ?? this.getPrePlanMode(),
+          previousPolicy,
           executionMode,
         );
         this.autoModeDenialState = resetDenialState();
@@ -10595,11 +10596,7 @@ export class Config {
       this.planExecutionMode = previousExecutionMode;
       throw error;
     }
-    if (
-      enabled &&
-      previousMode === ApprovalMode.PLAN &&
-      previousExecutionMode !== executionMode
-    ) {
+    if (policyChanged) {
       this.notifyApprovalModeChangeListeners();
     }
   }

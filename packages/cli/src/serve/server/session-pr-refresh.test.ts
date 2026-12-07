@@ -5,6 +5,8 @@
  */
 
 import { execSync, spawn } from 'node:child_process';
+import { hydrateSessionPrsForStatus } from '../routes/session-pr-bindings.js';
+import { SESSION_PR_ISSUE_LIST_LIMIT } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -121,6 +123,22 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   fetchGitHubPullRequests: vi.fn(),
   fetchGitHubPullRequestIssues: vi.fn(),
 }));
+
+const attributionMocks = vi.hoisted(() => ({
+  fetchAttributionRepoKeys: vi.fn(),
+}));
+
+// The sweep attests retirement with the repo gh itself resolves, which is the
+// PARENT in a fork checkout — never the origin remote.
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchAttributionRepoKeys: attributionMocks.fetchAttributionRepoKeys,
+  }),
+);
 
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn<typeof import('node:fs/promises').readFile>(),
@@ -272,6 +290,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
     );
     process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
     fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/o/r',
+    });
     markSessionCatalogChanged = vi.fn();
     runtime = {
       workspaceId: 'primary',
@@ -377,6 +398,39 @@ describe('refreshWorkspaceSessionPrStates', () => {
         ...overrides,
       };
     }
+
+    it('still retires a marked merged binding: Aone has no closing-issues lookup', async () => {
+      // The marker veto is GitHub-only. On Aone no branch ever fetches an
+      // issue snapshot, so vetoing here would leave the entry inconvergeable
+      // and re-open the per-tick origin resolution this branch prevents.
+      await seedSession(SESSION_A);
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(prPath), { recursive: true });
+      await fsp.writeFile(
+        prPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 26430560,
+              url: AONE_URL,
+              createdAt: '2026-08-20T00:00:00.000Z',
+              state: 'merged',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+
+      await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        aoneBackend: fakeAoneBackend(),
+      });
+
+      expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+    });
 
     it('refreshes a binding state through mr view', async () => {
       await seedSession(SESSION_A);
@@ -1299,6 +1353,829 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
       expect(fetchGitHubPullRequestIssuesMock).not.toHaveBeenCalled();
     }
+  });
+
+  it('skips terminal empty-list convergence for a merged binding carrying the dropped-issues marker, emits a deduped daemonLog warning, and still converges on authoritative NOT_FOUND', async () => {
+    await seedSession(SESSION_A);
+    const prPathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPathA), { recursive: true });
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    // Negative control: a genuinely never-fetched merged binding in another
+    // session still converges to `issues: []` on cli_unavailable (and emits no
+    // dropped-snapshot warning).
+    await seedSession(SESSION_B);
+    const prPathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(prPathB, {
+      number: 45,
+      url: 'https://github.com/o/r/pull/45',
+      state: 'merged',
+    });
+
+    const daemonLog = { warn: vi.fn() };
+    const unavailableReplies = [
+      { kind: 'cli_unavailable' as const },
+      { kind: 'not_a_repo' as const },
+      { kind: 'repo_unresolved' as const },
+      {
+        kind: 'failed' as const,
+        message: 'transient error',
+        gitRoot: runtime.workspaceCwd,
+      },
+    ];
+    for (const reply of unavailableReplies) {
+      fetchGitHubPullRequestIssuesMock.mockClear();
+      fetchGitHubPullRequestIssuesMock.mockResolvedValue(reply);
+      const res = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        daemonLog: daemonLog as never,
+      });
+      // SESSION_B converges on the first iteration; SESSION_A must never gain `issues: []`.
+      expect(res.scanned).toBe(2);
+      expect(res.updated).toBe(reply.kind === 'cli_unavailable' ? 1 : 0);
+      const rawA = JSON.parse(await fsp.readFile(prPathA, 'utf-8')) as {
+        prs: Array<{ issues?: unknown }>;
+      };
+      expect(rawA.prs[0]?.issues).toEqual(overCapIssues);
+      expect((await readSessionPrs(prPathB))?.[0]?.issues).toEqual([]);
+    }
+    // Deduped daemonLog warning fires once across all 4 sweeps for SESSION_A
+    // and never for healthy SESSION_B.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+    );
+
+    // Foreign-repo merged entry with malformed issues is also not stamped `issues: []`,
+    // even when a healthy same-repo lookup runs in the same sweep (`lookupAnswered = true`).
+    await upsertSessionPr(prPathB, {
+      number: 47,
+      url: 'https://github.com/o/r/pull/47',
+      state: 'open',
+    });
+    const foreignPrPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_C,
+      'active',
+    );
+    await seedSession(SESSION_C);
+    await fsp.writeFile(
+      foreignPrPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 46,
+            url: 'https://github.com/other/repo/pull/46',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, [closingIssue(19110)]],
+        [47, []],
+      ]),
+    );
+
+    const healed = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    expect(healed.scanned).toBe(3);
+    expect(healed.updated).toBe(2);
+    // Healthy lookup heals SESSION_A's merged PR #44 with authoritative issues.
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([
+      closingIssue(19110),
+    ]);
+    // Foreign merged PR #46 was NOT permanently stamped `issues: []`.
+    const rawForeign = JSON.parse(
+      await fsp.readFile(foreignPrPath, 'utf-8'),
+    ) as { prs: Array<{ number: number; issues?: unknown }> };
+    expect(rawForeign.prs.find((p) => p.number === 46)?.issues).toEqual([
+      19110,
+    ]);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_C, dropped: '#46 (issues)' },
+    );
+
+    // Authoritative NOT_FOUND (`kind: 'ok'` with PR absent) MUST converge even
+    // a dropped-issues merged entry so deleted/transferred PRs do not burn
+    // GraphQL lookups every sweep forever.
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 48,
+            url: 'https://github.com/o/r/pull/48',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+    const converged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(converged.updated).toBe(1);
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([]);
+
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    const afterConverged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(afterConverged.updated).toBe(0);
+    // Only open PR #47 is re-queried on the next sweep; retired #48 is gone.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+  });
+
+  it('keeps the dropped-issues veto after a sibling entry rewrites the whole sidecar', async () => {
+    // The veto must be durable: `updateSessionPrStates` re-reads the sanitized
+    // list and writes it wholesale, so a refresh for the open sibling erases
+    // the malformed `issues` from disk. Without a persisted marker the merged
+    // entry would then look never-fetched and the next unavailable sweep would
+    // retire it with a terminal `issues: []`.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 50,
+            url: 'https://github.com/o/r/pull/50',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(50, 'closed')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'cli_unavailable',
+    });
+
+    // Sweep 1 rewrites the sidecar for the sibling's state change.
+    const first = await refreshWorkspaceSessionPrStates(runtime);
+    expect(first.scanned).toBe(1);
+    expect(first.updated).toBe(1);
+    const afterWrite = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedAfterWrite = afterWrite.prs.find((p) => p.number === 44);
+    expect(mergedAfterWrite?.issues).toBeUndefined();
+    expect(mergedAfterWrite?.issuesDropped).toBe(true);
+    expect(afterWrite.prs.find((p) => p.number === 50)?.issues).toBeUndefined();
+
+    // Sweep 2 still cannot reach GitHub: the merged entry must stay unknown.
+    const second = await refreshWorkspaceSessionPrStates(runtime);
+    expect(second.scanned).toBe(1);
+    const final = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedFinal = final.prs.find((p) => p.number === 44);
+    expect(mergedFinal?.issues).toBeUndefined();
+    expect(mergedFinal?.issuesDropped).toBe(true);
+
+    // A healthy answer heals it and clears the marker.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[44, [closingIssue(19110)]]]),
+    );
+    await refreshWorkspaceSessionPrStates(runtime);
+    const healed = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedHealed = healed.prs.find((p) => p.number === 44);
+    expect(mergedHealed?.issues).toEqual([closingIssue(19110)]);
+    expect(mergedHealed?.issuesDropped).toBeUndefined();
+  });
+
+  it('never retires a marked foreign merged binding when no list query resolved the workspace repo', async () => {
+    // All-merged workspace: `pendingNumbers` carries no open binding, so the
+    // list query is skipped and `repoKey` stays unknown. `isForeign` then
+    // reads every URL as same-repo, and an authoritative answer about the
+    // workspace's own PRs must not be taken as an answer about this one.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a same-repo marked merged binding in an all-merged workspace via the repo gh resolves', async () => {
+    // No listing runs here either, but the lookup's own repo resolution
+    // attests the binding, so an authoritative NOT_FOUND can retire a
+    // deleted/transferred PR instead of re-querying it every sweep forever.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never retires a foreign marked binding even when the lookup answers about the workspace repo', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    // Queried (no listing means nothing is filtered out), but the answer is
+    // about github.com/o/r, so it cannot retire a github.com/other/repo binding.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('heals a parent-repo binding in a fork+upstream checkout, where gh resolves the upstream', async () => {
+    // origin is the fork; gh resolves the PARENT for PR operations, and that is
+    // where the binding lives. An origin-derived key would read it as foreign.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:me/fork.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    execSync('git remote add upstream git@github.com:org/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/org/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    // The answer carries the PARENT url, matching the binding.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map([
+        [
+          44,
+          {
+            url: 'https://github.com/org/r/pull/44',
+            issues: [closingIssue(19110)],
+          },
+        ],
+      ]),
+    });
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([44]);
+    const healed = (await readSessionPrs(prPath))?.[0];
+    expect(healed?.issues).toEqual([closingIssue(19110)]);
+    expect(healed?.issuesDropped).toBeUndefined();
+  });
+
+  it('retires a parent-repo marked merged binding in a fork+upstream checkout when the answer omits it', async () => {
+    // Retirement is the branch that consults attestation, so it is the one
+    // that distinguishes gh's resolved repo from the origin remote.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:me/fork.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/org/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never stamps a fork-repo binding the lookup did not cover', async () => {
+    // Mirror direction: the listing resolves the parent, so a binding in the
+    // fork itself is filtered out of the query. The checkout's own key must
+    // not attest it just because the checkout lives there.
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 47,
+            url: 'https://github.com/org/r/pull/47',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+            // Already current, so this sweep writes nothing and the fork
+            // entry's on-disk bytes are the ones under test.
+            issues: [],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [
+        { ...pr(47, 'open'), url: 'https://github.com/org/r/pull/47' },
+      ],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown }>;
+    };
+    expect(raw.prs.find((p) => p.number === 44)?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a marked merged fork binding in an origin-only fork checkout', async () => {
+    // The ONLY layout where `resolved` and `parent` differ: with no upstream
+    // remote gh resolves the fork itself, and the PR queries cover that fork
+    // too (measured: `gh pr list` there returns the fork's own, empty, list).
+    // Preferring `parent` attests the upstream repo the query never covered,
+    // and this binding would re-enter the lookup every sweep forever.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/me/fork',
+      parent: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('does not retire a marked merged binding when gh cannot resolve the repo', async () => {
+    // Negative control for the attestation source: no resolution, no proof.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({});
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('labels the archived half in the warning so the two files are distinguishable', async () => {
+    await seedSession(SESSION_A);
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    const payloads = daemonLog.warn.mock.calls.map((c) => c[1]);
+    expect(payloads).toEqual([
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+      {
+        sessionId: SESSION_A,
+        dropped: '#44 (issues)',
+        archiveState: 'archived',
+      },
+    ]);
+  });
+
+  it('reports an archived-only malformed sidecar, and shares one warning with the status surface', async () => {
+    await seedSession(SESSION_A);
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      sessionService
+        .getPrSessionPathForArchiveState(SESSION_A, 'active')
+        .replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // The archived half must be reported at all, and labelled as archived.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      {
+        sessionId: SESSION_A,
+        dropped: '#44 (issues)',
+        archiveState: 'archived',
+      },
+    );
+
+    // A status poll reads the ACTIVE half. Give it the same malformed content
+    // and the same logger: the two surfaces must not each emit a line for the
+    // same file.
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    const afterSweep = daemonLog.warn.mock.calls.length;
+    // The sweep heals the file, so restore the malformed content before the
+    // status read: otherwise it reads a clean sidecar and never warns, which
+    // would make this assertion hold for any identity at all.
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await hydrateSessionPrsForStatus(
+      activePath,
+      SESSION_A,
+      {},
+      daemonLog as never,
+    );
+    expect(daemonLog.warn.mock.calls.length).toBe(afterSweep);
+  });
+
+  it('keeps one warning per sidecar when a session has a clean archived half', async () => {
+    // The sweep reads both halves of a session. Keying the dedupe on the
+    // session alone lets the clean half re-arm the corrupt half every sweep.
+    await seedSession(SESSION_A);
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(activePath), { recursive: true });
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(
+      archivedPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 45,
+            url: 'https://github.com/o/r/pull/45',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const archivedTranscript = archivedPath.replace(/\.pr\.json$/, '.jsonl');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedTranscript,
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open'), pr(45, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, []],
+        [45, []],
+      ]),
+    );
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // Re-corrupt the active half so a second sweep reads it malformed again.
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
   });
 
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {
@@ -4535,6 +5412,51 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     // The untrusted workspace's sidecar must never be read or rewritten.
     expect((await readSessionPrs(untrustedPrPath))?.[0]?.state).toBe('open');
+
+    handle?.dispose();
+  });
+
+  it('hands its daemonLog to the sweep so dropped snapshots are reported', async () => {
+    // Pins the timer→sweep forward itself. The sweep's own suite passes a
+    // logger directly, and the serve-entry assertion inspects a stubbed timer,
+    // so neither covers this hop.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const daemonLog = { warn: vi.fn() };
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      daemonLog: daemonLog as never,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => {
+      expect(daemonLog.warn).toHaveBeenCalledWith(
+        'session PR sidecar dropped malformed derived snapshot',
+        { sessionId: SESSION_A, dropped: '#42 (issues)' },
+      );
+    });
 
     handle?.dispose();
   });

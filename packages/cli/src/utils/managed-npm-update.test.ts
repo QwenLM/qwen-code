@@ -303,6 +303,74 @@ describe('managed npm update', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
+    'restores exec bits on split @qwen-code/native-* package binaries during activation',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+      );
+      writeInstallation(update.stagingDir, '2.0.0');
+      const nativePkg = `@qwen-code/native-${process.platform}-${process.arch}`;
+      const vendorDir = `${process.arch}-${process.platform}`;
+      const binaries = [
+        path.join(
+          update.stagingDir,
+          'node_modules',
+          nativePkg,
+          'vendor',
+          'ripgrep',
+          vendorDir,
+          'rg',
+        ),
+        path.join(
+          update.stagingDir,
+          'node_modules',
+          nativePkg,
+          'vendor',
+          'session-scan',
+          vendorDir,
+          'qwen-session-scan',
+        ),
+        path.join(
+          update.stagingDir,
+          'node_modules',
+          nativePkg,
+          'vendor',
+          'landlock-run',
+          vendorDir,
+          'qwen-landlock-run',
+        ),
+      ];
+      for (const filePath of binaries) {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, '#!/bin/sh\n');
+        fs.chmodSync(filePath, 0o644);
+      }
+
+      await activateManagedNpmUpdate(update, '2.0.0', bootstrap);
+
+      for (const rel of [
+        ['ripgrep', vendorDir, 'rg'],
+        ['session-scan', vendorDir, 'qwen-session-scan'],
+        ['landlock-run', vendorDir, 'qwen-landlock-run'],
+      ]) {
+        expectExecBit(
+          path.join(
+            update.versionDir,
+            'node_modules',
+            nativePkg,
+            'vendor',
+            ...rel,
+          ),
+        );
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'still activates when chmod fails on a vendored binary',
     async () => {
       const root = makeTemporaryDirectory();
