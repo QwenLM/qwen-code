@@ -199,6 +199,17 @@ describe('SessionService catalog transcript reads', () => {
           prompt(),
         ].join('\n'),
     ],
+    [
+      'a managed execution-engine owner',
+      () =>
+        [
+          line('system', {
+            subtype: 'session_execution_engine',
+            systemPayload: { engine: 'managed' },
+          }),
+          prompt(),
+        ].join('\n'),
+    ],
   ])('uses the legacy reader for %s', async (_label, contents) => {
     fs.writeFileSync(transcript, contents());
     const baseline = await service.listSessions();
@@ -485,6 +496,64 @@ describe('SessionService catalog transcript reads', () => {
       sourceId: 'source-id',
     });
     // Combined <=128 KiB buffer satisfies the entire file in one read (no continuation or tail read).
+    expect(readCalls).toEqual([[0, size]]);
+  });
+
+  it('reads an exact 128 KiB transcript in a single combined read on the fast path', async () => {
+    const l0 = prompt('精确 128 KiB 边界');
+    const l2 = line('system', {
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId: 'exact-128k-parent' },
+    });
+    const l3 = source('channel');
+    const snapTemplate = line('system', {
+      subtype: 'attribution_snapshot',
+      systemPayload: { snapshot: '' },
+    });
+    const padLen =
+      128 * 1024 - Buffer.byteLength(`${l0}\n${snapTemplate}\n${l2}\n${l3}`);
+    expect(padLen).toBeGreaterThan(64 * 1024);
+    const l1 = line('system', {
+      subtype: 'attribution_snapshot',
+      systemPayload: { snapshot: 'a'.repeat(padLen) },
+    });
+    fs.writeFileSync(transcript, `${l0}\n${l1}\n${l2}\n${l3}`);
+    const size = fs.statSync(transcript).size;
+    expect(size).toBe(128 * 1024);
+
+    const readCalls: Array<[number | null | undefined, number | undefined]> =
+      [];
+    expect(await expectSingleOpen(readCalls)).toMatchObject({
+      prompt: '精确 128 KiB 边界',
+      parentSessionId: 'exact-128k-parent',
+      sourceType: 'channel',
+      sourceId: 'source-id',
+    });
+    expect(readCalls).toEqual([[0, size]]);
+  });
+
+  it('keeps an exact 64 KiB single-line transcript on the fast path without falling back', async () => {
+    const template = line('user', {
+      padding: '',
+      message: { role: 'user', parts: [{ text: '精确 64 KiB 单行' }] },
+    });
+    const padLen = 64 * 1024 - Buffer.byteLength(template);
+    expect(padLen).toBeGreaterThan(0);
+    fs.writeFileSync(
+      transcript,
+      line('user', {
+        padding: 'p'.repeat(padLen),
+        message: { role: 'user', parts: [{ text: '精确 64 KiB 单行' }] },
+      }),
+    );
+    const size = fs.statSync(transcript).size;
+    expect(size).toBe(64 * 1024);
+
+    const readCalls: Array<[number | null | undefined, number | undefined]> =
+      [];
+    expect(await expectSingleOpen(readCalls)).toMatchObject({
+      prompt: '精确 64 KiB 单行',
+    });
     expect(readCalls).toEqual([[0, size]]);
   });
 
