@@ -41,10 +41,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
-        'Import refuses process-global legacy memory path overrides because native memory readers still consume them, even if a runtime overlay clears them. Project scope uses the selected runtime snapshot; only parent-process runtimes without a snapshot use the process environment.',
+        'Import refuses process-global legacy memory path overrides because native memory readers still consume them, even if a runtime overlay clears them.',
       accesses: {
         'computed:key': 1,
-        'key:QWEN_CODE_MEMORY_PROJECT_SCOPE': 1,
       },
     },
   ],
@@ -52,11 +51,43 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-contract.ts',
     {
       reason:
-        'The Hosted lifecycle v2 profile advertisement and pool instance identity are process-scoped deployment contracts fixed when the daemon contract is created.',
+        'The Hosted lifecycle v2 profile advertisement, pool instance identity and work-poll opt-in are process-scoped deployment contracts fixed when the daemon contract is created.',
       accesses: {
         'computed:HOSTED_LIFECYCLE_V2_PROFILES_ENV': 1,
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-harness-health.ts',
+    {
+      reason:
+        'The listener-less Hosted Harness health file path (QWEN_HOSTED_HARNESS_HEALTH_FILE / QWEN_RUNTIME_DIR) is a process-scoped deployment setting; callers may omit the environment argument.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-harness-profile.ts',
+    {
+      reason:
+        'The Hosted work-poll startup and drain checks read the process-scoped work URL, pool instance identity, resident Session and Turn limits, and drain timeout; pull-mode and drain helpers default their env argument to process.env.',
+      accesses: {
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
+        'computed:name': 1,
+        'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
+        whole: 2,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-harness-work-poll.ts',
+    {
+      reason:
+        'Whether work polling can send the process-level Harness token over remote HTTP is part of the deployment configuration.',
+      accesses: { 'key:QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP': 1 },
     },
   ],
   [
@@ -71,14 +102,32 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/cli/src/serve/hosted-harness-session.ts',
+    'packages/cli/src/serve/hosted-harness-session/session-open.ts',
     {
       reason:
-        'Packaged E2E fault arms set process-scoped test switches on a single Harness generation, never in production. The load-reply-lost arm sets QWEN_E2E_DROP_LOAD_REPLY=<sessionId> on the replacement so the session bridge loses exactly the first load attach reply for that Session; the finished-before-commit arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the generation that must crash so the turn holds after its stream Finished marker is durable but before the assistant output commits. Each is read once and fires once. The idle-suspension acceptance arms set QWEN_E2E_IDLE_SUSPEND_MS to a shorter candidate idle period so a packaged run observes suspension without waiting out the production constant; it is read once per registration and only accepts a value below that constant.',
+        'The packaged load-reply-lost fault arm sets QWEN_E2E_DROP_LOAD_REPLY=<sessionId> on the replacement Harness so the bridge loses exactly the first load attach reply for that Session. Test-only, read once per registration and fires once.',
+      accesses: {
+        'key:QWEN_E2E_DROP_LOAD_REPLY': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-harness-session/session-suspension.ts',
+    {
+      reason:
+        'Packaged idle-suspension acceptance sets QWEN_E2E_IDLE_SUSPEND_MS to observe suspension without waiting out the production idle period. Read once per registration and only accepts a value below the production constant.',
+      accesses: {
+        'key:QWEN_E2E_IDLE_SUSPEND_MS': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-harness-session/turn.ts',
+    {
+      reason:
+        'The packaged finished-before-commit fault arm sets QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT=<sessionId> on the Harness generation that must crash, so the turn holds after its stream Finished marker is durable but before the assistant output commits. Test-only, read once and fires once.',
       accesses: {
         'key:QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT': 1,
-        'key:QWEN_E2E_DROP_LOAD_REPLY': 1,
-        'key:QWEN_E2E_IDLE_SUSPEND_MS': 1,
       },
     },
   ],
@@ -442,7 +491,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         "launcher's previous value once, stamps '1' for the Hosted Harness profile under a refcount so co-resident " +
         'embedded daemons restore the ambient value only at last close (delete when unset), and releases the same ' +
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
-        'for other profiles applies to the per-daemon base env copy, not process.env.',
+        'for other profiles applies to the per-daemon base env copy, not process.env. ' +
+        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -456,6 +506,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:NODE_EXTRA_CA_CERTS': 1,
         'key:NODE_TLS_REJECT_UNAUTHORIZED': 1,
         'key:QWEN_CODE_IDE_WORKSPACE_PATH': 1,
+        'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
@@ -514,6 +565,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:OPENAI_API_KEY': 2,
         'key:OPENAI_BASE_URL': 2,
         'key:OPENAI_MODEL': 2,
+        'key:OPENAI_WIRE_API': 2,
         'key:PATH': 2,
         'key:PYTHONPATH': 2,
         'key:QWEN_CODE_INTEGRATION_TEST': 1,
@@ -523,6 +575,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_CODE_WARNINGS_FILE': 2,
         'key:QWEN_CODE_SCRUB_ELECTRON_RUN_AS_NODE': 1,
         'key:QWEN_CODE_TEST_VAR': 2,
+        'key:QWEN_MODEL': 2,
         'key:QWEN_SANDBOX_PROXY_COMMAND': 2,
         'key:SANDBOX_ENV': 2,
         'key:SANDBOX_FLAGS': 2,
@@ -586,8 +639,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'The collaboration opt-in is read once at daemon startup and is process-scoped ' +
         'by design: it governs work no session owns (the dispatch timer and Host ' +
         'transport routes), so it cannot be a per-session setting. ' +
-        'The Hosted pool instance setting is captured once when the server installs its process-scoped private routes.',
+        'The Hosted pool instance and work-poll settings are captured once when the server installs its process-scoped private routes.',
       accesses: {
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
         whole: 1,
         'key:QWEN_CODE_ENABLE_AGENT_COLLABORATION': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,

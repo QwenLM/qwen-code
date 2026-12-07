@@ -71,6 +71,23 @@ const APPIMAGE_HOST_LIBRARIES = new Set([
   'libz.so.1',
 ]);
 
+// The rest of the wayland family. Upstream does not exclude these, but they
+// share libwayland-client's versioning: a library built against the host's
+// newer client rejects these older copies. #18486 verified that dropping all
+// four renders, so the host supplies the siblings too.
+const HOST_PROVIDED_SONAMES = new Set([
+  'libwayland-cursor.so.0',
+  'libwayland-egl.so.1',
+  'libwayland-server.so.0',
+]);
+
+// Both closure rules below read this union: a copy in the image shadows the
+// host library, and a dependency nothing supplies may come from the host.
+const HOST_BASELINE_SONAMES = new Set([
+  ...APPIMAGE_HOST_LIBRARIES,
+  ...HOST_PROVIDED_SONAMES,
+]);
+
 export function findLinuxInstallers(
   bundleRoot,
   required = ['appImage', 'deb'],
@@ -177,6 +194,23 @@ export function verifyAppImageClosure(extractedRoot) {
   if (elfFiles.length === 0) {
     throw new Error('AppImage contains no ELF files');
   }
+  // A bundled copy of a host-baseline library is as fatal as a missing one:
+  // the bundle dir leads LD_LIBRARY_PATH, so it shadows the host's newer copy.
+  // An old libwayland-client lacks wl_fixes_interface, which breaks dlopening
+  // the host's libEGL_mesa.so.0 and leaves the window gray (mesa#11316).
+  const shadowed = files
+    .filter((file) => HOST_BASELINE_SONAMES.has(path.basename(file)))
+    .map((file) => path.relative(extractedRoot, file))
+    .sort();
+  if (shadowed.length > 0) {
+    // Include the packaging remedy here because the extraction tree is deleted.
+    throw new Error(
+      `AppImage must not bundle host-baseline libraries: ${shadowed.join(', ')}. ` +
+        'Stop linuxdeploy from copying them at packaging time, e.g. ' +
+        '`linuxdeploy --exclude-library=<soname>` or an equivalent in the ' +
+        'AppImage build step.',
+    );
+  }
   const missing = new Set();
   for (const elf of elfFiles) {
     const result = spawnSync('readelf', ['-d', elf], {
@@ -191,7 +225,7 @@ export function verifyAppImageClosure(extractedRoot) {
     for (const [, soname] of result.stdout.matchAll(
       /\(NEEDED\).*\[([^\]]+)\]/g,
     )) {
-      if (!bundled.has(soname) && !APPIMAGE_HOST_LIBRARIES.has(soname)) {
+      if (!bundled.has(soname) && !HOST_BASELINE_SONAMES.has(soname)) {
         missing.add(soname);
       }
     }
@@ -267,17 +301,43 @@ export function verifyRpmDependencies(
   if (architecturals.length === 0 || architecturals.includes('noarch')) {
     throw new Error('The Desktop rpm must declare a native architecture');
   }
-  const requires = run('rpm', ['-qp', '--requires', installer])
+  // `rpm -qp --requires` renders a literal requirement name and a parsed
+  // versioned dependency identically (`glibc >= 2.43`), so the dependency
+  // fields have to be read apart to tell the broken form from the real one.
+  // Tauri hands every `bundle.linux.rpm.depends` string to rpm's
+  // `Dependency::any`, which stores it verbatim as REQUIRENAME and leaves
+  // REQUIREFLAGS and REQUIREVERSION empty; such a name provides nothing, so
+  // the glibc floor has to be written as a symbol version instead.
+  const dependencies = run('rpm', [
+    '-qp',
+    '--qf',
+    '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]',
+    installer,
+  ])
     .split('\n')
     .map((entry) => entry.trim())
-    .filter(Boolean);
-  if (
-    !requires.some((entry) =>
-      /^libwebkit2gtk-4\.1\.so\.0(?:\([^)]*\))*$/.test(entry),
-    )
-  ) {
+    .filter(Boolean)
+    .map((entry) => entry.split('\t')[0])
+    .filter((name) => !name.startsWith('rpmlib('));
+  // A name carrying a comparison operator is never provided, an unqualified
+  // soname is the verbatim `depends` form rpm's normal `()(64bit)`
+  // qualification never applies to, and a bare `GLIBC_` symbol version is only
+  // provided inside a `libc.so.6(...)` name; all three are the broken metadata
+  // rejected here.
+  const unprovidable = dependencies.filter(
+    (name) =>
+      /[\s<>=]/.test(name) ||
+      /^GLIBC_/.test(name) ||
+      /\.so(?:\.\d+)*$/.test(name),
+  );
+  if (unprovidable.length > 0) {
     throw new Error(
-      'The Desktop rpm must require libwebkit2gtk-4.1.so.0 from the distribution',
+      `The Desktop rpm requires names no package provides: ${unprovidable.join(', ')}`,
+    );
+  }
+  if (!dependencies.includes('libwebkit2gtk-4.1.so.0()(64bit)')) {
+    throw new Error(
+      'The Desktop rpm must require libwebkit2gtk-4.1.so.0()(64bit) from the distribution',
     );
   }
   const files = run('rpm', ['-qpl', installer])
@@ -287,12 +347,11 @@ export function verifyRpmDependencies(
   if (files.some((file) => /(^|\/)libwebkit2gtk-4\.1\.so(?:\.|$)/.test(file))) {
     throw new Error('The Desktop rpm must not carry its own WebKitGTK library');
   }
-  const glibcVersions = requires.flatMap((entry) => {
-    const direct = entry.match(/^glibc\s*>=\s*(\d+\.\d+(?:\.\d+)?)/)?.[1];
+  const glibcVersions = dependencies.flatMap((entry) => {
     const symbol = entry.match(
-      /^GLIBC_(\d+\.\d+(?:\.\d+)?)(?:\([^)]*\))*$/,
+      /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
     )?.[1];
-    return [direct, symbol].filter(Boolean);
+    return symbol ? [symbol] : [];
   });
   const requiredFloor = glibcVersions.sort(compareVersions).at(-1);
   if (!requiredFloor) {

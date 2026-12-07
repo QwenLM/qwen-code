@@ -159,7 +159,7 @@ ANSI output streams asynchronously.
 ### Linting & Formatting
 
 ```bash
-npm run lint       # ESLint check
+npm run lint       # Oxlint + ESLint checks
 npm run lint:fix   # Auto-fix lint issues
 npm run format     # Prettier formatting
 npm run typecheck  # TypeScript type checking
@@ -303,6 +303,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   must include linked English and Chinese versions with matching structure,
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
+- **Defer new named third-party provider listings to a maintainer.** Treat
+  setup guides, endpoint examples, and signup links that recommend a provider
+  in official docs as endorsement decisions under the
+  [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
+  A maintainer must confirm eligibility and vetting before approval, including
+  for docs-only PRs. Generic protocol documentation can follow normal review.
 
 ## GitHub Operations
 
@@ -324,6 +330,13 @@ or manual REST calls.
   (tmux) mode, MCP server testing, and API traffic inspection. The
   `test-engineer` agent invokes this skill internally — you typically don't
   need to use it directly.
+- **Disposable background services** (throwaway servers, proxies, workers):
+  never leave one running across turns; cap its output (bounded `ulimit -f`,
+  the service's own log file rather than a shell redirect); confirm the
+  process is gone before deleting its state. A background wrapper's
+  "terminated by signal 9" kills only the wrapper — re-check the real child.
+  For disposable MySQL, see
+  [managed-agent-server](packages/managed-agent-server/AGENTS.md).
 
 ## Submitting PRs
 

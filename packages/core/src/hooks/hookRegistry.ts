@@ -6,27 +6,63 @@
 
 import type { HookDefinition, HookConfig } from './types.js';
 import {
+  getHookKey,
   HookEventName,
   HooksConfigSource,
+  HookType,
   HOOKS_CONFIG_FIELDS,
+  isCommandHookArgs,
+  isNonBlankHookCommand,
+  onFailureNoEffectReason,
+  withOnFailure,
 } from './types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
 
 const debugLogger = createDebugLogger('HOOK_REGISTRY');
 
 /**
+ * A command hook whose `args` is set but is not a list of strings. It is
+ * skipped rather than run through the shell, which would split and expand
+ * what its author wrote to be passed verbatim.
+ */
+export function hasInvalidCommandHookArgs(
+  config: Record<string, unknown>,
+): boolean {
+  const args = config['args'];
+  return (
+    config['type'] === 'command' &&
+    args !== undefined &&
+    !isCommandHookArgs(args)
+  );
+}
+
+/**
  * The identity the registry uses to spot a duplicate hook within one source,
- * event, matcher and `sequential` setting: the hook's name when it has one,
+ * event, matcher and `sequential` setting: the invocation for exec-form
+ * commands (including the name when set), otherwise the hook's name,
  * otherwise its full command, URL, function id or prompt. Exported so a
  * listing read straight from settings collapses the same entries the registry
  * would.
  */
-export function hookRegistryIdentity(config: HookConfig): string {
+export function hookRegistryIdentity(
+  config: HookConfig,
+  eventName?: HookEventName,
+): string {
+  if (config.type === HookType.Command) {
+    if (isCommandHookArgs(config.args)) return getHookKey(config, eventName);
+    const key = config.name || config.command || 'unknown-command';
+    return eventName === undefined
+      ? key
+      : withOnFailure(config, key, eventName);
+  }
+  if (config.type === HookType.Http) {
+    const key = config.name || config.url || 'unknown-url';
+    return eventName === undefined
+      ? key
+      : withOnFailure(config, key, eventName);
+  }
   if (config.name) return config.name;
-  if (config.type === 'command')
-    return (config as { command?: string }).command || 'unknown-command';
-  if (config.type === 'http')
-    return (config as { url?: string }).url || 'unknown-url';
   if (config.type === 'function')
     return (config as { id?: string }).id || 'unknown-function';
   if (config.type === 'prompt')
@@ -194,11 +230,9 @@ export class HookRegistry {
   ): () => void {
     const before = this.entries.length;
     try {
-      this.processHooksConfiguration(
-        hooks,
-        HooksConfigSource.Session,
+      this.processHooksConfiguration(hooks, HooksConfigSource.Session, {
         agentScope,
-      );
+      });
       for (const entry of this.entries.slice(before)) {
         entry.owner = Object.freeze({ ...registration.owner });
         entry.isSourceTrusted = registration.isSourceTrusted;
@@ -254,24 +288,17 @@ export class HookRegistry {
   }
 
   /**
-   * Get a stable unique identity for duplicate detection.
-   * Uses full values (not truncated) to ensure accurate duplicate detection.
-   */
-  private getHookIdentity(
-    entry: HookRegistryEntry | { config: HookConfig },
-  ): string {
-    return hookRegistryIdentity(entry.config);
-  }
-
-  /**
    * Get hook name for display purposes (may be truncated for readability).
    */
   private getHookName(
     entry: HookRegistryEntry | { config: HookConfig },
   ): string {
-    const identity = this.getHookIdentity(entry);
-    // Truncate prompt identities for display
     const config = entry.config;
+    if (config.type === HookType.Command) {
+      return config.name || config.command || 'unknown-command';
+    }
+    const identity = hookRegistryIdentity(config);
+    // Truncate prompt identities for display
     if (!config.name && config.type === 'prompt') {
       return identity.length > 30 ? identity.slice(0, 30) + '...' : identity;
     }
@@ -317,11 +344,12 @@ export class HookRegistry {
 
     // Extension hooks are always loaded
     const extensions = this.config.getExtensions() || [];
-    for (const extension of extensions) {
+    for (const [index, extension] of extensions.entries()) {
       if (extension.isActive && extension.hooks) {
         this.processHooksConfiguration(
           extension.hooks,
           HooksConfigSource.Extensions,
+          { sourceLabel: `extension config #${index + 1}` },
         );
       }
     }
@@ -333,7 +361,10 @@ export class HookRegistry {
   private processHooksConfiguration(
     hooksConfig: { [K in HookEventName]?: HookDefinition[] },
     source: HooksConfigSource,
-    agentScope?: string,
+    {
+      agentScope,
+      sourceLabel = `${source} config`,
+    }: { agentScope?: string; sourceLabel?: string } = {},
   ): void {
     for (const [eventName, definitions] of Object.entries(hooksConfig)) {
       if (HOOKS_CONFIG_FIELDS.includes(eventName)) {
@@ -341,27 +372,29 @@ export class HookRegistry {
       }
 
       if (!this.isValidEventName(eventName)) {
-        this.feedbackEmitter?.emitFeedback(
-          'warning',
-          `Invalid hook event name: "${eventName}" from ${source} config. Skipping.`,
+        // Match Unicode code points so the limit cannot split a surrogate pair.
+        const displayEvent = stripAnsiAndControl(eventName).replace(
+          /^(.{60}).+/su,
+          '$1...',
+        );
+        this.warn(
+          `Hook event "${displayEvent}" from ${sourceLabel} is not supported and was skipped.`,
         );
         continue;
       }
 
-      const typedEventName = eventName;
-
+      const location = `for ${eventName} from ${sourceLabel}`;
       if (!Array.isArray(definitions)) {
-        debugLogger.warn(
-          `Hook definitions for event "${eventName}" from source "${source}" is not an array. Skipping.`,
-        );
+        this.warn(`Hooks ${location} must be a list and were skipped.`);
         continue;
       }
 
-      for (const definition of definitions) {
+      for (const [index, definition] of definitions.entries()) {
         this.processHookDefinition(
           definition,
-          typedEventName,
+          eventName,
           source,
+          `entry #${index + 1} ${location}`,
           agentScope,
         );
       }
@@ -375,6 +408,7 @@ export class HookRegistry {
     definition: HookDefinition,
     eventName: HookEventName,
     source: HooksConfigSource,
+    location: string,
     agentScope?: string,
   ): void {
     if (
@@ -382,63 +416,55 @@ export class HookRegistry {
       typeof definition !== 'object' ||
       !Array.isArray(definition.hooks)
     ) {
-      debugLogger.warn(
-        `Discarding invalid hook definition for ${eventName} from ${source}:`,
-        definition,
-      );
+      this.warn(`Hook ${location} has no "hooks" list and was skipped.`);
       return;
     }
 
-    for (const hookConfig of definition.hooks) {
-      if (
-        hookConfig &&
-        typeof hookConfig === 'object' &&
-        this.validateHookConfig(hookConfig, eventName, source)
-      ) {
-        const hookIdentity = this.getHookIdentity({ config: hookConfig });
-        const hookName = this.getHookName({ config: hookConfig });
-
-        // Check for duplicate hooks. `agentScope` participates in the key so
-        // a per-agent hook does not get swallowed when an identical
-        // session/user/project hook already exists, and so two concurrent
-        // subagents declaring the same hook each keep their own copy.
-        const isDuplicate = this.entries.some(
-          (existing) =>
-            existing.eventName === eventName &&
-            existing.source === source &&
-            existing.agentScope === agentScope &&
-            this.getHookIdentity(existing) === hookIdentity &&
-            existing.matcher === definition.matcher &&
-            existing.sequential === definition.sequential,
-        );
-        if (isDuplicate) {
-          debugLogger.debug(
-            `Skipping duplicate hook "${hookName}" for ${eventName} from ${source}`,
-          );
-          continue;
-        }
-
-        // Add source to hook config (only for command and http hooks)
-        if (hookConfig.type !== 'function') {
-          (hookConfig as { source?: HooksConfigSource }).source = source;
-        }
-
-        this.entries.push({
-          config: hookConfig,
-          source,
-          eventName,
-          matcher: definition.matcher,
-          sequential: definition.sequential,
-          enabled: true,
-          ...(agentScope !== undefined ? { agentScope } : {}),
-        });
-      } else {
-        // Invalid hooks are logged and discarded here, they won't reach HookRunner
-        debugLogger.warn(
-          `Discarding invalid hook configuration for ${eventName} from ${source}:`,
-          hookConfig,
-        );
+    for (const [index, hookConfig] of definition.hooks.entries()) {
+      const where = `Hook #${index + 1} in ${location}`;
+      if (!hookConfig || typeof hookConfig !== 'object') {
+        this.warn(`${where} must be an object and was skipped.`);
+        continue;
       }
+      if (!this.validateHookConfig(hookConfig, eventName, where)) continue;
+
+      const hookIdentity = hookRegistryIdentity(hookConfig, eventName);
+      const hookName = this.getHookName({ config: hookConfig });
+
+      // Check for duplicate hooks. `agentScope` participates in the key so
+      // a per-agent hook does not get swallowed when an identical
+      // session/user/project hook already exists, and so two concurrent
+      // subagents declaring the same hook each keep their own copy.
+      const isDuplicate = this.entries.some(
+        (existing) =>
+          existing.eventName === eventName &&
+          existing.source === source &&
+          existing.agentScope === agentScope &&
+          hookRegistryIdentity(existing.config, eventName) === hookIdentity &&
+          existing.matcher === definition.matcher &&
+          existing.sequential === definition.sequential,
+      );
+      if (isDuplicate) {
+        debugLogger.debug(
+          `Skipping duplicate hook "${hookName}" for ${eventName} from ${source}`,
+        );
+        continue;
+      }
+
+      // Add source to hook config (only for command and http hooks)
+      if (hookConfig.type !== 'function') {
+        (hookConfig as { source?: HooksConfigSource }).source = source;
+      }
+
+      this.entries.push({
+        config: hookConfig,
+        source,
+        eventName,
+        matcher: definition.matcher,
+        sequential: definition.sequential,
+        enabled: true,
+        ...(agentScope !== undefined ? { agentScope } : {}),
+      });
     }
   }
 
@@ -448,47 +474,96 @@ export class HookRegistry {
   private validateHookConfig(
     config: HookConfig,
     eventName: HookEventName,
-    source: HooksConfigSource,
+    where: string,
   ): boolean {
+    const raw = config as unknown as Record<string, unknown>;
     if (
       !config.type ||
       !['command', 'http', 'function', 'prompt'].includes(config.type)
     ) {
-      debugLogger.warn(
-        `Invalid hook ${eventName} from ${source} type: ${config.type}`,
+      this.warn(
+        `${where} has a missing or unsupported "type" and was skipped.`,
       );
       return false;
     }
 
-    if (config.type === 'command' && !config.command) {
-      debugLogger.warn(
-        `Command hook ${eventName} from ${source} missing command field`,
-      );
-      return false;
-    }
-
-    if (config.type === 'http' && !config.url) {
-      debugLogger.warn(
-        `HTTP hook ${eventName} from ${source} missing url field`,
-      );
+    const requiredField = { command: 'command', http: 'url', prompt: 'prompt' }[
+      config.type as 'command' | 'http' | 'prompt'
+    ];
+    if (requiredField && !raw[requiredField]) {
+      this.warn(`${where} has no "${requiredField}" and was skipped.`);
       return false;
     }
 
     if (config.type === 'function' && typeof config.callback !== 'function') {
-      debugLogger.warn(
-        `Function hook ${eventName} from ${source} missing or invalid callback`,
-      );
+      this.warn(`${where} has no valid "callback" and was skipped.`);
       return false;
     }
 
-    if (config.type === 'prompt' && !config.prompt) {
-      debugLogger.warn(
-        `Prompt hook ${eventName} from ${source} missing prompt field`,
+    if (hasInvalidCommandHookArgs(raw)) {
+      this.warn(
+        `${where} has an "args" that is not a list of strings and was skipped.`,
       );
       return false;
+    }
+    if (config.type === HookType.Command && config.args !== undefined) {
+      if (!isNonBlankHookCommand(config.command)) {
+        this.warn(
+          `${where} has a non-string or blank "command" for exec form and was skipped.`,
+        );
+        return false;
+      }
+      if (/\s/.test(config.command) && !/[\\/]/.test(config.command)) {
+        this.warn(
+          `${where} sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".`,
+        );
+      }
+    }
+
+    const onFailure = raw['onFailure'];
+    if (
+      onFailure !== undefined &&
+      onFailure !== 'continue' &&
+      onFailure !== 'block'
+    ) {
+      this.warn(
+        `${where} has an "onFailure" that is not "continue" or "block"; ignored.`,
+      );
+    }
+    const noEffectOn =
+      onFailure === 'block'
+        ? onFailureNoEffectReason(config, eventName)
+        : undefined;
+    if (noEffectOn) {
+      this.warn(
+        `${where} sets "onFailure", which has no effect on ${noEffectOn}; ignored.`,
+      );
+    }
+
+    const ignored = Object.entries({
+      asyncRewake: false,
+      if: '',
+      once: false,
+    })
+      .filter(
+        ([field, noOp]) =>
+          raw[field] !== undefined &&
+          raw[field] !== noOp &&
+          !(field === 'once' && config.type === 'http'),
+      )
+      .map(([field]) => `"${field}"`);
+    if (ignored.length > 0) {
+      this.warn(
+        `${where} sets ${ignored.join(', ')}, which Qwen Code does not support yet; ignored.`,
+      );
     }
 
     return true;
+  }
+
+  private warn(message: string): void {
+    debugLogger.warn(message);
+    this.feedbackEmitter?.emitFeedback('warning', message);
   }
 
   /**

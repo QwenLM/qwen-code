@@ -261,6 +261,12 @@ export interface BridgeOptions {
   /** Captured owner runtime for saved webpage bytes and references. */
   artifactSnapshotRuntimeBaseDir?: string;
   /**
+   * Optional lazy resolver for the workspace's configured `worktree.root`
+   * setting, forwarded to `SessionArtifactStore` so custom dot-prefixed
+   * worktree roots do not trip the skipped-directory gate.
+   */
+  resolveWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /**
    * Runtime-owned directory for persistent session attachment bytes. Daemon
    * callers provide a workspace-scoped directory under the Qwen runtime temp
    * root. Direct embedded callers may omit it for process-local storage.
@@ -774,6 +780,8 @@ export interface CreateSubSessionInfo {
    */
   workspace?: string;
   workspaceGeneration?: string;
+  /** A linked daemon to run it on; `workspace` names a workspace there. */
+  daemon?: string;
   /** Revalidate YOLO because the calling tool skipped one-time approval. */
   requiresYolo?: true;
   /** Revalidate AUTO because the authorization was automatic, not human. */
@@ -822,7 +830,8 @@ export type CreateSubSessionHandler = (
 export type ResolveSubSessionWorkspaceHandler = (
   callerSessionId: string,
   workspace: string,
-) => SubSessionWorkspaceBinding;
+  daemon?: string,
+) => Promise<SubSessionWorkspaceBinding>;
 
 export interface CurrentSessionScheduledTaskCreateInfo {
   callerSessionId: string;
@@ -914,28 +923,48 @@ export const CHANNEL_DELIVERY_ERROR_CODES: ReadonlySet<string> = new Set([
   'channel_delivery_failed',
 ]);
 
-export interface ChannelDeliveryInfo {
+export interface ChannelDeliveryTarget {
+  channelName: string;
+  type: 'user' | 'chat';
+  id: string;
+}
+
+export type ChannelDeliveryInfo = {
   sessionId: string;
   deliveryId: string;
-  source: 'prompt' | 'scheduled';
-  target: {
-    channelName: string;
-    type: 'user' | 'chat';
-    id: string;
-  };
   text: string;
   promptId?: string;
   taskId?: string;
   firedAt?: number;
-}
+} & (
+  | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
+  | {
+      source: 'scheduled';
+      targets: ChannelDeliveryTarget[];
+      taskId: string;
+      firedAt: number;
+    }
+);
 
-export type ChannelDeliveryHostResult =
+export type ChannelDeliverySingleHostResult =
   | { status: 'delivered' }
   | { status: 'skipped' }
   | {
       status: 'failed';
       code: ChannelDeliveryErrorCode;
       error: string;
+    };
+
+export type ChannelDeliveryHostResult =
+  | ChannelDeliverySingleHostResult
+  | {
+      status: 'batch';
+      results: Array<
+        ChannelDeliverySingleHostResult & {
+          deliveryId: string;
+          channelName: string;
+        }
+      >;
     };
 
 export type ChannelDeliveryHandler = (

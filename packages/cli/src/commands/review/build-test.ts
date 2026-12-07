@@ -38,42 +38,61 @@
 //     never file "the build timed out" as a Critical against a PR.
 
 import type { CommandModule } from 'yargs';
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { devNull } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
+  CONTAINER_PNPM_STORE,
   boxedRunLeftContainer,
+  bwrapCommand,
+  closeGuestSessionSync,
   containerCommand,
   containerCommandEnv,
   containerName,
   containerPathFor,
+  describeExecutionBoundary,
+  executeViaGuestBridgeSync,
+  guestCommandEnv,
   handOffRefused,
-  killContainer,
-  sandboxPolicy,
   mountRootFor,
+  reapContainer,
+  reapVmWorker,
   refuseUnsandboxedPhase,
   reviewSandboxImage,
   runtimeIsRootless,
   runtimeClientEnv,
+  sandboxPolicy,
   sandboxVerdict,
+  trustInputFromPlan,
   type CommandKind,
-  type SandboxPolicy,
   type ContainerRuntime,
+  type ReviewExecutionBoundary,
+  type ReviewTeardownStatus,
+  type ReviewTrustInput,
+  type SandboxPolicy,
 } from './lib/sandboxed-exec.js';
 import {
   DEFAULT_COMMAND_TIMEOUT_S,
   DEFAULT_WHOLE_CALL_BUDGET_S,
 } from './lib/build-budget.js';
 import { failingFilesOf } from './lib/failing-files.js';
-import { npmToolchainAdapter, TEST_COMMAND_RE } from './lib/npm-toolchain.js';
+import {
+  lockfileInstaller,
+  npmToolchainAdapter,
+  TEST_COMMAND_RE,
+} from './lib/npm-toolchain.js';
 import {
   selectToolchainAdapter,
   type ReviewToolchainAdapter,
@@ -154,6 +173,8 @@ export interface CommandResult {
    * a full deadline in the next call.
    */
   clamped?: boolean;
+  /** Verified container teardown status when a boxed run was interrupted or timed out. */
+  teardownStatus?: ReviewTeardownStatus;
 }
 
 export interface BuildTestReport {
@@ -284,6 +305,8 @@ export interface BuildTestReport {
     /** The plan file's mtimeMs, rounded — the per-round discriminator. */
     plan?: number;
   };
+  /** Structured execution boundary metadata (trust class, backend, escalations, teardown). */
+  executionBoundary?: ReviewExecutionBoundary;
 }
 
 /** Output kept per command: the head and tail, which is where a failure names itself. */
@@ -614,28 +637,42 @@ wait "$c"`;
  * NOT handled here: refusing is the caller's decision, because only the caller
  * knows what evidence it is about to mark unavailable.
  */
+type BoxedSpawnSpec =
+  | {
+      kind: 'container';
+      file: string;
+      args: string[];
+      env: NodeJS.ProcessEnv;
+      name: string;
+      runtime: ContainerRuntime;
+    }
+  | {
+      kind: 'bwrap';
+      file: string;
+      args: string[];
+      env: NodeJS.ProcessEnv;
+    };
+
 function containerised(
   command: string,
   cwd: string,
   kind: CommandKind,
   heapMb: number | undefined,
-): {
-  file: string;
-  args: string[];
-  name: string;
-  runtime: ContainerRuntime;
-} | null {
-  const verdict = sandboxVerdict();
-  if (verdict.kind !== 'container') return null;
+  trustContext?: ReviewTrustInput,
+  corepackDir?: string,
+  pnpmStageDir?: string,
+): BoxedSpawnSpec | null {
+  const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
+  if (verdict.kind !== 'container' && verdict.kind !== 'bwrap') return null;
   const tmpDir = mountRootFor(cwd);
   if (tmpDir === null) return null;
   // The CANONICAL spelling, matching the mount: the bind mount is created from
   // the root's realpath, so a lexical `--workdir` names a directory the
-  // container does not have and every command fails before it starts.
+  // sandbox does not have and every command fails before it starts.
   const workdir = containerPathFor(cwd);
   if (workdir === null) return null;
-  const name = containerName();
-  // npm is asked in the container's environment: its own entries, and of the
+  const activePnpmStageDir = kind !== 'test' ? pnpmStageDir : undefined;
+  // npm is asked in the sandbox's environment: its own entries, and of the
   // host's only what npm needs to start.
   const containerQueryEnv = (): NodeJS.ProcessEnv => ({
     ...Object.fromEntries(
@@ -644,35 +681,73 @@ function containerised(
       ),
     ),
     ...Object.fromEntries(
-      containerCommandEnv({ tmpDir, kind, heapMb }).map((entry) => {
+      containerCommandEnv({
+        tmpDir,
+        kind,
+        heapMb,
+        ...(corepackDir ? { corepackDir } : {}),
+        ...(activePnpmStageDir ? { pnpmStageDir: activePnpmStageDir } : {}),
+      }).map((entry) => {
         const eq = entry.indexOf('=');
         return [entry.slice(0, eq), entry.slice(eq + 1)];
       }),
     ),
   });
+  const heapOpts =
+    heapMb === undefined
+      ? {}
+      : {
+          heapMb,
+          npmNodeOptions: npmNodeOptions(cwd, {
+            env: containerQueryEnv(),
+            pwd: workdir,
+            isolated: true,
+          }),
+        };
+  if (verdict.kind === 'bwrap') {
+    return {
+      kind: 'bwrap',
+      ...bwrapCommand(command, {
+        cwd: workdir,
+        tmpDir,
+        kind,
+        bwrapPath: verdict.bwrapPath,
+        ...(corepackDir ? { corepackDir } : {}),
+        ...(activePnpmStageDir ? { pnpmStageDir: activePnpmStageDir } : {}),
+        ...heapOpts,
+      }),
+    };
+  }
+  const name = containerName();
   return {
+    kind: 'container',
     ...containerCommand(command, {
       cwd: workdir,
       tmpDir,
       kind,
-      ...(heapMb === undefined
-        ? {}
-        : {
-            heapMb,
-            npmNodeOptions: npmNodeOptions(cwd, {
-              env: containerQueryEnv(),
-              pwd: workdir,
-              isolated: true,
-            }),
-          }),
+      ...(corepackDir ? { corepackDir } : {}),
+      ...(activePnpmStageDir ? { pnpmStageDir: activePnpmStageDir } : {}),
+      ...heapOpts,
       name,
       runtime: verdict.runtime,
       rootless: runtimeIsRootless(verdict.runtime),
       image: reviewSandboxImage(),
     }),
+    env: runtimeClientEnv(),
     name,
     runtime: verdict.runtime,
   };
+}
+
+export interface MicrovmBuildSession {
+  sessionId: string;
+  socketPath: string;
+  initialized: boolean;
+  installed: boolean;
+  /** Whether the session-bound close frame was acknowledged intact. */
+  closeStatus?: 'clean' | 'partial' | 'failed';
+  /** Why cleanup could not be verified (e.g. guest peer protocol skew). */
+  closeReason?: string;
 }
 
 export function run(
@@ -680,6 +755,10 @@ export function run(
   cwd: string,
   timeoutMs: number,
   kind: CommandKind = 'test',
+  trustContext?: ReviewTrustInput,
+  vmSession?: MicrovmBuildSession,
+  corepackDir?: string,
+  pnpmStageDir?: string,
 ): CommandResult {
   const started = Date.now();
   // spawnSync validates `timeout` as an unsigned integer: the adapters'
@@ -696,7 +775,94 @@ export function run(
   // because `npm ci` runs `prepare`, which is the whole-project build on many
   // repos.
   const heapMb = kind === 'test' ? undefined : declaredBuildHeapMb(cwd);
-  const boxed = containerised(command, cwd, kind, heapMb);
+  const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
+  if (verdict.kind === 'microvm') {
+    const guestEnv = guestCommandEnv(kind, heapMb);
+    const useReuse = Boolean(vmSession?.initialized);
+    const bridgeResult = executeViaGuestBridgeSync(verdict.socketPath, {
+      command,
+      kind,
+      timeoutMs: deadlineMs,
+      env: guestEnv,
+      ...(useReuse ? {} : { workspaceDir: cwd }),
+      ...(vmSession
+        ? {
+            workspaceSessionId: vmSession.sessionId,
+            workspaceMode: useReuse ? 'reuse' : 'replace',
+          }
+        : {}),
+    });
+    let markerFault = false;
+    if (vmSession && !bridgeResult.timedOut && !bridgeResult.protocolError) {
+      vmSession.initialized = true;
+      if (kind === 'install') {
+        // Verify the installer's real completeness marker inside the guest
+        // session (never on the host worktree, which is not mounted RW).
+        const marker =
+          lockfileInstaller(cwd) === 'pnpm'
+            ? '.modules.yaml'
+            : '.package-lock.json';
+        const markerCheck = executeViaGuestBridgeSync(verdict.socketPath, {
+          command: `test -f node_modules/${marker}`,
+          kind: 'test',
+          timeoutMs: Math.min(5_000, deadlineMs),
+          env: guestCommandEnv('test'),
+          workspaceSessionId: vmSession.sessionId,
+          workspaceMode: 'reuse',
+        });
+        markerFault =
+          markerCheck.timedOut || Boolean(markerCheck.protocolError);
+        vmSession.installed =
+          markerCheck.ok &&
+          !markerCheck.timedOut &&
+          !markerCheck.protocolError &&
+          markerCheck.exitCode === 0;
+      }
+    }
+    let teardownStatus: ReviewTeardownStatus | undefined;
+    if (bridgeResult.timedOut || bridgeResult.protocolError || markerFault) {
+      teardownStatus = verdict.workerPidFile
+        ? reapVmWorker({
+            pidFile: verdict.workerPidFile,
+            expectedExeTokens: [verdict.backend],
+          }).status
+        : 'partial';
+    }
+    const raw =
+      `${bridgeResult.stdout}${bridgeResult.stderr}` +
+      (bridgeResult.protocolError
+        ? `${bridgeResult.stdout || bridgeResult.stderr ? '\n' : ''}[microvm-bridge ${verdict.backend}] ${bridgeResult.protocolError}\n`
+        : '');
+    const failingFiles = failingFilesOf(raw, cwd);
+    const heapExhausted = bridgeResult.exitCode !== 0 && heapBannerIn(raw);
+    const spawnError = bridgeResult.timedOut
+      ? undefined
+      : bridgeResult.protocolError
+        ? 'EPROTO'
+        : undefined;
+    return {
+      command,
+      exitCode: bridgeResult.protocolError ? null : bridgeResult.exitCode,
+      seconds: Math.round((Date.now() - started) / 1000),
+      timedOut: bridgeResult.timedOut,
+      output: trimOutput(raw),
+      deadlineMs,
+      ...(failingFiles.length > 0 ? { failingFiles } : {}),
+      ...(heapExhausted ? { heapExhausted } : {}),
+      ...(bridgeResult.signal ? { signal: bridgeResult.signal } : {}),
+      ...(spawnError ? { spawnError } : {}),
+      ...(teardownStatus !== undefined ? { teardownStatus } : {}),
+    };
+  }
+  const boxed = containerised(
+    command,
+    cwd,
+    kind,
+    heapMb,
+    trustContext,
+    corepackDir,
+    pnpmStageDir,
+  );
   const r = boxed
     ? spawnSync(boxed.file, boxed.args, {
         cwd,
@@ -714,12 +880,10 @@ export function run(
         // the deadline had to be enforced all along.
         killSignal: 'SIGKILL',
         stdio: ['ignore', 'pipe', 'pipe'],
-        // NOT `buildRunEnv()`: the container gets an allowlist instead (see
-        // `containerEnv`; a build's declared heap rides in the argv, see
-        // `containerCommand`), and this env is the RUNTIME CLIENT's — the caller's
-        // PATH and nothing from the review, minus the daemon-selecting
-        // variables a repository could have shipped in its own `.env`.
-        env: runtimeClientEnv(),
+        // For containers this is the RUNTIME CLIENT's env (the container gets
+        // an allowlist via `--env`). For `bwrap`, `boxed.env` IS the allowlist
+        // directly (compatible with bwrap 0.4.x which lacks `--clearenv`).
+        env: boxed.env,
       })
     : spawnSync(
         // `shell: true` on Windows, where there is no process tree to walk
@@ -740,11 +904,18 @@ export function run(
           env: directRunEnv(cwd, heapMb),
         },
       );
+  let teardownStatus: ReviewTeardownStatus | undefined;
   if (boxed && boxedRunLeftContainer(r.status)) {
-    // The deadline killed the CLIENT; the container outlives it — see the
-    // `--name` comment in `containerCommand`. Reach the daemon instead, then
-    // report the timeout exactly as before.
-    killContainer(boxed.runtime, boxed.name);
+    if (boxed.kind === 'container') {
+      // The deadline killed the CLIENT; the container outlives it — see the
+      // `--name` comment in `containerCommand`. Reach the daemon and verify the
+      // container stopped, then record the teardown result.
+      teardownStatus = reapContainer(boxed.runtime, boxed.name).status;
+    } else if (r.signal !== null) {
+      // `bwrap` runs with `--unshare-pid --die-with-parent`, so SIGKILLing it
+      // causes the kernel to reap every descendant in its PID namespace.
+      teardownStatus = 'clean';
+    }
   }
   // `spawnSync` sets `error.code === 'ETIMEDOUT'` when the deadline fired — that is
   // the authoritative signal. The `SIGTERM`/null-status pair is only a fallback: it
@@ -774,6 +945,7 @@ export function run(
     ...(heapExhausted ? { heapExhausted } : {}),
     ...(signal ? { signal } : {}),
     ...(spawnError ? { spawnError } : {}),
+    ...(teardownStatus !== undefined ? { teardownStatus } : {}),
   };
 }
 
@@ -1110,7 +1282,14 @@ function refusedReport(why: string): BuildTestReport {
  * one at a time in a function with several. There is exactly one place a
  * report can reach a caller, so the conversion belongs there.
  */
-function runBuildTestUnguarded(args: BuildTestArgs): BuildTestReport {
+function runBuildTestUnguarded(
+  args: BuildTestArgs,
+  trustContext: ReviewTrustInput | undefined = trustInputFromPlan(args.plan),
+  vmSession?: MicrovmBuildSession,
+  corepackDir?: string,
+  pnpmStageDir?: string,
+  pnpmStageUnavailableReason?: string,
+): BuildTestReport {
   // yargs `type: 'number'` coerces `--timeout abc` to NaN rather than
   // rejecting it; NaN defeats every budget-floor comparison and reaches
   // spawnSync as an invalid deadline — ERR_OUT_OF_RANGE with no report.
@@ -1127,6 +1306,10 @@ function runBuildTestUnguarded(args: BuildTestArgs): BuildTestReport {
   }
   const root = resolve(args.worktree);
   const changedFiles = changedFilesFrom(args.plan);
+  // `trustContext` is passed in from `runBuildTest`, which read it BEFORE this
+  // function executes anything. The plan lives under the container-visible
+  // temp mount, so re-reading it after the build would let a reviewed command
+  // rewrite its own trust report.
   const runIdentity: {
     sha?: string;
     root: string;
@@ -1225,6 +1408,15 @@ function runBuildTestUnguarded(args: BuildTestArgs): BuildTestReport {
       );
     }
   }
+  const initialVerdict = sandboxVerdict(
+    undefined,
+    undefined,
+    undefined,
+    trustContext,
+  );
+  const isolateInstallScriptsOffline =
+    (initialVerdict.kind === 'container' || initialVerdict.kind === 'bwrap') &&
+    mountRootFor(root) !== null;
   const runArgs = {
     root,
     changedFiles,
@@ -1234,16 +1426,46 @@ function runBuildTestUnguarded(args: BuildTestArgs): BuildTestReport {
     buildOnly: args.buildOnly,
     budget: args.budget,
     previous,
-    exec: args.exec ?? run,
+    ...(isolateInstallScriptsOffline
+      ? { isolateInstallScriptsOffline: true }
+      : {}),
+    ...(isolateInstallScriptsOffline && pnpmStageDir
+      ? { pnpmStoreDir: CONTAINER_PNPM_STORE }
+      : {}),
+    ...(isolateInstallScriptsOffline &&
+    !pnpmStageDir &&
+    pnpmStageUnavailableReason
+      ? { pnpmStageUnavailableReason }
+      : {}),
+    ...(vmSession ? { installComplete: () => vmSession.installed } : {}),
+    exec:
+      args.exec ??
+      ((cmd: string, cwd: string, timeoutMs: number, kind?: CommandKind) =>
+        run(
+          cmd,
+          cwd,
+          timeoutMs,
+          kind,
+          trustContext,
+          vmSession,
+          corepackDir,
+          pnpmStageDir,
+        )),
   };
   // BEFORE anything is executed or handed off. Under `review.sandbox: required`
-  // with no container runtime answering, this phase must produce no build/test
-  // evidence rather than produce it by running the reviewed repository's code
-  // unsandboxed. It sits here and not at the spawn because one route never
-  // reaches a spawn at all: a repo this adapter cannot scope is handed to the
-  // AGENT's own shell (`unsupportedReport`), which would otherwise run the
-  // install and the suite with nothing consulted.
-  const refusal = refuseUnsandboxedPhase(root);
+  // or `tiered` with no eligible runtime answering, this phase must produce no
+  // build/test evidence rather than produce it by running the reviewed
+  // repository's code unsandboxed. It sits here and not at the spawn because
+  // one route never reaches a spawn at all: a repo this adapter cannot scope is
+  // handed to the AGENT's own shell (`unsupportedReport`), which would
+  // otherwise run the install and the suite with nothing consulted.
+  const refusal = refuseUnsandboxedPhase(
+    root,
+    initialVerdict,
+    undefined,
+    undefined,
+    trustContext,
+  );
   if (refusal && args.resume) {
     // THROW on a continuation, never return. The handler writes whatever this
     // returns to `--out`, which on a resume is the very report the call was
@@ -1332,7 +1554,18 @@ function runBuildTestUnguarded(args: BuildTestArgs): BuildTestReport {
         'and give each command a deadline it can actually meet.',
     };
   }
-  return { ...adapter.run(runArgs), run: runIdentity };
+  try {
+    return { ...adapter.run(runArgs), run: runIdentity };
+  } finally {
+    if (vmSession?.initialized) {
+      const closed = closeGuestSessionSync(
+        vmSession.socketPath,
+        vmSession.sessionId,
+      );
+      vmSession.closeStatus = closed.ok ? 'clean' : 'partial';
+      vmSession.closeReason = closed.reason;
+    }
+  }
 }
 
 export const buildTestCommand: CommandModule = {
@@ -1459,13 +1692,38 @@ export function resumeWouldDestroyReport(
   return resume && handOffRefused(report.toolchain, policy);
 }
 
+function aggregateTeardownStatus(
+  report: BuildTestReport,
+  closeStatus?: 'clean' | 'partial' | 'failed',
+): ReviewTeardownStatus {
+  const cmds = [
+    ...(report.install ? [report.install] : []),
+    ...report.build,
+    ...report.test,
+  ];
+  const statuses = [
+    ...cmds
+      .map((c) => c.teardownStatus)
+      .filter((s): s is ReviewTeardownStatus => s !== undefined),
+    ...(closeStatus !== undefined ? [closeStatus] : []),
+  ];
+  if (statuses.includes('failed')) return 'failed';
+  if (statuses.includes('partial')) return 'partial';
+  if (statuses.includes('clean')) return 'clean';
+  return 'not-applicable';
+}
+
 export function applyHandOffPolicy(
   report: BuildTestReport,
   policy: SandboxPolicy = sandboxPolicy(),
 ): BuildTestReport {
+  const trigger =
+    policy === 'required' || policy === 'tiered'
+      ? `review.sandbox is "${policy}"`
+      : 'QWEN_REVIEW_FORCE_HARDWARE=1';
   return handOffRefused(report.toolchain, policy)
     ? refusedReport(
-        `review.sandbox is "required" and no toolchain adapter could scope ` +
+        `${trigger} and no toolchain adapter could scope ` +
           `this repository, so the only remaining route was to hand its ` +
           `install, build and test commands to an agent shell this policy ` +
           `cannot contain`,
@@ -1474,7 +1732,75 @@ export function applyHandOffPolicy(
 }
 
 export function runBuildTest(args: BuildTestArgs): BuildTestReport {
-  const report = runBuildTestUnguarded(args);
+  const trustContext = trustInputFromPlan(args.plan);
+  const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
+  const mountable = mountRootFor(resolve(args.worktree)) !== null;
+  const vmSession: MicrovmBuildSession | undefined =
+    !args.exec && verdict.kind === 'microvm'
+      ? {
+          sessionId: `bt-${randomBytes(6).toString('hex')}`,
+          socketPath: verdict.socketPath,
+          initialized: false,
+          installed: false,
+        }
+      : undefined;
+  // Host-owned per-run corepack cache OUTSIDE `tmpDir`: mounted RW only during
+  // Phase 1 (`--ignore-scripts`, zero PR code executing) and RO during Phase 2
+  // / build / test, then removed in `finally` so reviewed code can never poison
+  // a subsequent online `corepack pnpm install`. If `TMPDIR` is missing or
+  // unwritable, fall back to `undefined` (in-sandbox ephemeral COREPACK_HOME)
+  // rather than aborting before any command or report is produced (R2-4).
+  let corepackDir: string | undefined;
+  let pnpmStageDir: string | undefined;
+  let pnpmStageUnavailableReason: string | undefined;
+  if (
+    !args.exec &&
+    (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+    mountable
+  ) {
+    try {
+      corepackDir = realpathSync(
+        mkdtempSync(join(tmpdir(), 'qwen-review-corepack-')),
+      );
+    } catch {
+      corepackDir = undefined;
+    }
+    if (lockfileInstaller(resolve(args.worktree)) === 'pnpm') {
+      try {
+        const stage = realpathSync(
+          mkdtempSync(join(tmpdir(), 'qwen-review-pnpm-')),
+        );
+        mkdirSync(join(stage, 'store'), { recursive: true });
+        mkdirSync(join(stage, 'cache'), { recursive: true });
+        pnpmStageDir = stage;
+      } catch (err) {
+        pnpmStageDir = undefined;
+        const detail =
+          err instanceof Error && err.message ? err.message : String(err);
+        pnpmStageUnavailableReason = `could not create per-run pnpm staging directory under TMPDIR (${tmpdir()}): ${detail}`;
+      }
+    }
+  }
+  let report: BuildTestReport;
+  try {
+    report = runBuildTestUnguarded(
+      args,
+      trustContext,
+      vmSession,
+      corepackDir,
+      pnpmStageDir,
+      pnpmStageUnavailableReason,
+    );
+  } finally {
+    for (const dir of [corepackDir, pnpmStageDir]) {
+      if (!dir) continue;
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of per-run host temp dir.
+      }
+    }
+  }
   // The THIRD continuation exit, and the one the invariant had not reached.
   // "A continuation must never answer with a FRESH report" is enforced by a
   // throw at the refusal gate and at `!adapter`; this conversion was added
@@ -1491,11 +1817,43 @@ export function runBuildTest(args: BuildTestArgs): BuildTestReport {
   if (resumeWouldDestroyReport(report, args.resume === true)) {
     throw new Error(
       `refusing to continue this run: this repository's toolchain cannot be ` +
-        `scoped, and review.sandbox is now "required", so continuing would ` +
+        `scoped, and review.sandbox is now "${sandboxPolicy()}", so continuing would ` +
         `replace the report at ${args.out} with a refusal that records no run ` +
         `identity — killing the resume chain. Re-run without --resume under ` +
         `the new policy.`,
     );
   }
-  return applyHandOffPolicy(report);
+  const finalReport = applyHandOffPolicy(report);
+  const teardownStatus = aggregateTeardownStatus(
+    finalReport,
+    vmSession?.closeStatus,
+  );
+  const effectiveBackend =
+    finalReport.toolchain === 'refused'
+      ? 'refused'
+      : verdict.kind === 'microvm'
+        ? verdict.backend
+        : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+            mountable
+          ? verdict.kind
+          : 'direct';
+  const boundaryNote =
+    teardownStatus === 'failed'
+      ? verdict.kind === 'microvm'
+        ? `microVM (${verdict.backend}) teardown verification failed — worker may still be running`
+        : 'container teardown verification failed — a timed-out container may still be running'
+      : teardownStatus === 'partial' && verdict.kind === 'microvm'
+        ? `microVM (${verdict.backend}) teardown or guest session cleanup could not be fully verified${vmSession?.closeReason ? `: ${vmSession.closeReason}` : ''}`
+        : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+            !mountable
+          ? `tree is not under a review temp dir, so commands ran directly rather than in ${verdict.kind === 'bwrap' ? 'bwrap' : 'a container'}`
+          : undefined;
+  const executionBoundary = describeExecutionBoundary({
+    verdict,
+    backend: effectiveBackend,
+    trustContext,
+    teardownStatus,
+    ...(boundaryNote !== undefined ? { note: boundaryNote } : {}),
+  });
+  return { ...finalReport, executionBoundary };
 }

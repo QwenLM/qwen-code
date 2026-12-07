@@ -94,7 +94,7 @@ class RecoverySettlementStoreTest {
             assertThat(store.markTurnFailureRecovery(TENANT, sessionId, turnId, OWNER,
                     "a later transient read failed")).isTrue();
             assertThat(store.parkTurnForRuntimeRecovery(TENANT, sessionId, turnId, OWNER,
-                    turn().errorMessage(), clock.millis() + 60_000)).isTrue();
+                    turn().errorMessage(), 60_000)).isTrue();
         });
         TurnRecord parked = turn();
         assertThat(parked.dispatchOwner()).isNull();
@@ -111,7 +111,8 @@ class RecoverySettlementStoreTest {
         assertThat(repeated.retryCount()).isEqualTo(12);
         assertThat(repeated.consecutiveFailures()).isEqualTo(9);
         assertThat(repeated.budgetExemptFailures()).isEqualTo(2);
-        assertThat(repeated.retryAfter()).isEqualTo(clock.millis());
+        assertThat(first.retryAfter()).isLessThanOrEqualTo(store.databaseNow());
+        assertThat(repeated.retryAfter()).isEqualTo(first.retryAfter());
         assertThat(repeated.version()).isEqualTo(first.version());
     }
 

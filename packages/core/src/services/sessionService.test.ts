@@ -62,6 +62,10 @@ import {
   deleteSessionGoalSidecar,
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
+import {
+  moveSessionPromptTimeSidecar,
+  removeSessionPromptTimeSidecar,
+} from './session-prompt-time-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
 import {
   content,
@@ -70,6 +74,7 @@ import {
   modelText,
   userText,
 } from '../test-utils/model-fixtures.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 vi.mock('./usageHistoryService.js', () => ({
   prepareUsageBeforeTranscriptDeletion: vi.fn().mockResolvedValue({
@@ -82,6 +87,21 @@ vi.mock('node:path');
 vi.mock('../utils/paths.js');
 vi.mock('../utils/runtimeStatus.js');
 vi.mock('../utils/jsonl-utils.js');
+// The storage-boundary fence is exercised against disk in
+// session-archive-write-fence.test.ts, not this mocked filesystem.
+vi.mock('./session-archive-write-fence.js', () => ({
+  acquireSessionArchiveWriteLock: vi.fn(async () => ({
+    assertHeld: vi.fn(),
+    release: vi.fn(async () => {}),
+  })),
+  advanceSessionArchiveGeneration: vi.fn(),
+  assertSessionArchiveReadIdentity: vi.fn(),
+  readSessionArchiveReadIdentity: vi.fn(() => ({
+    generation: undefined,
+    dev: 0,
+    ino: 0,
+  })),
+}));
 // The archive-transition move runs real filesystem locks this mocked-fs suite
 // cannot host; its semantics (rename, split-pair merge, lock coverage) are
 // pinned in session-pr-service.test.ts.
@@ -96,6 +116,19 @@ vi.mock('./session-goal-sidecar.js', async (importOriginal) => ({
   moveSessionGoalSidecar: vi.fn(() => Promise.resolve()),
   deleteSessionGoalSidecar: vi.fn(() => Promise.resolve()),
 }));
+vi.mock('./session-prompt-time-sidecar.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./session-prompt-time-sidecar.js')>();
+  return {
+    ...actual,
+    removeSessionPromptTimeSidecar: vi.fn((filePath: string) =>
+      actual.removeSessionPromptTimeSidecar(filePath),
+    ),
+    moveSessionPromptTimeSidecar: vi.fn((from: string, to: string) =>
+      actual.moveSessionPromptTimeSidecar(from, to),
+    ),
+  };
+});
 
 type Line = Record<string, unknown>;
 
@@ -269,6 +302,7 @@ describe('SessionService', () => {
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
   let existsSyncSpy: MockInstance<typeof fs.existsSync>;
+  let lstatSyncSpy: MockInstance<typeof fs.lstatSync>;
   let mkdirSyncSpy: MockInstance<typeof fs.mkdirSync>;
   let renameSyncSpy: MockInstance<typeof fs.renameSync>;
   let rmSyncSpy: MockInstance<typeof fs.rmSync>;
@@ -294,6 +328,8 @@ describe('SessionService', () => {
     vi.mocked(commitUsageBeforeTranscriptDeletion)
       .mockReset()
       .mockReturnValue(true);
+    vi.mocked(removeSessionPromptTimeSidecar).mockClear();
+    vi.mocked(moveSessionPromptTimeSidecar).mockClear();
 
     readdirSyncSpy = vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
     statSyncSpy = vi.spyOn(fs, 'statSync').mockImplementation(
@@ -315,6 +351,7 @@ describe('SessionService', () => {
       .spyOn(fs, 'unlinkSync')
       .mockImplementation(() => undefined);
     existsSyncSpy = vi.spyOn(fs, 'existsSync');
+    lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
     mkdirSyncSpy = vi.spyOn(fs, 'mkdirSync');
     renameSyncSpy = vi
       .spyOn(fs, 'renameSync')
@@ -523,10 +560,15 @@ describe('SessionService', () => {
     });
     return { service, warnings };
   };
-  const existsFor = (...suffixes: string[]) =>
-    existsSyncSpy.mockImplementation((filePath: fs.PathLike) =>
-      suffixes.some((suffix) => filePath.toString().endsWith(suffix)),
-    );
+  const existsFor = (...suffixes: string[]) => {
+    const matches = (filePath: fs.PathLike) =>
+      suffixes.some((suffix) => filePath.toString().endsWith(suffix));
+    existsSyncSpy.mockImplementation(matches);
+    lstatSyncSpy.mockImplementation(((filePath: fs.PathLike) =>
+      matches(filePath)
+        ? ({ isFile: () => true } as fs.Stats)
+        : undefined) as typeof fs.lstatSync);
+  };
   const inChats = (ext = '.jsonl') =>
     expect.stringContaining(`/chats/${sessionIdA}${ext}`);
   const inArchive = (ext = '.jsonl') =>
@@ -1241,6 +1283,39 @@ describe('SessionService', () => {
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('treats active and archived transcript read errors as missing unless strict reads are requested', async () => {
+      stubStat();
+      const actualJsonl = await vi.importActual<
+        typeof import('../utils/jsonl-utils.js')
+      >('../utils/jsonl-utils.js');
+      vi.mocked(jsonl.read).mockImplementation(actualJsonl.read);
+      const error = Object.assign(errno('read failed', 'EIO'), {
+        syscall: 'read',
+      });
+      vi.spyOn(fs, 'createReadStream').mockImplementation(
+        () =>
+          new Readable({
+            read() {
+              this.destroy(error);
+            },
+          }) as fs.ReadStream,
+      );
+
+      await expect(
+        sessionService.loadSession(sessionIdB),
+      ).resolves.toBeUndefined();
+      await expect(loadArchivedB()).resolves.toBeUndefined();
+      await expect(
+        sessionService.loadSession(sessionIdB, { throwOnNonEnoentError: true }),
+      ).rejects.toBe(error);
+      await expect(
+        sessionService.loadArchivedSession(sessionIdB, {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          throwOnNonEnoentError: true,
+        }),
+      ).rejects.toBe(error);
+    });
+
     it('accepts an archived session exactly at the requested size limit', async () => {
       stubStat({ size: SESSION_TRANSCRIPT_MAX_INDEX_BYTES });
       vi.mocked(jsonl.read).mockResolvedValue([recordB1, recordB2]);
@@ -1632,9 +1707,9 @@ describe('SessionService', () => {
       ).resolves.toBe(true);
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
-      // One fence check per cleanup step: main's goal + artifact-summary
-      // sidecars (10) plus this PR's branch sidecar removal (1) → 11.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(11);
+      // One fence check per cleanup step: main's goal + artifact-summary +
+      // branch sidecars (11) plus prompt-time sidecar removal (1) → 12.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(12);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -1763,14 +1838,44 @@ describe('SessionService', () => {
         'should remove prompt ledger sidecars in both archive states',
         '.ledger.jsonl',
       ],
+      [
+        'should remove prompt-time sidecars in both archive states',
+        '.prompt-time.json',
+      ],
     ])('%s', async (_title, ext) => {
       onlyIn('archived');
       existsFor(`${sessionIdA}${ext}`);
 
       expect(await removeA()).toBe(true);
       expect(unlinkSyncSpy).toHaveBeenCalledWith(inArchive());
-      expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats(ext));
-      expect(unlinkSyncSpy).toHaveBeenCalledWith(inArchive(ext));
+      if (ext === '.prompt-time.json') {
+        expect(removeSessionPromptTimeSidecar).toHaveBeenCalledWith(
+          inChats(ext),
+        );
+        expect(removeSessionPromptTimeSidecar).toHaveBeenCalledWith(
+          inArchive(ext),
+        );
+      } else {
+        expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats(ext));
+        expect(unlinkSyncSpy).toHaveBeenCalledWith(inArchive(ext));
+      }
+    });
+
+    it('warns and finishes sibling cleanup when unlinking a worktree sidecar throws', async () => {
+      onlyIn('active');
+      existsFor(`${sessionIdA}.worktree.json`, `${sessionIdA}.pr.json`);
+      const { service, warnings } = withWarnings();
+      unlinkSyncSpy.mockImplementation((filePath: fs.PathLike) => {
+        if (filePath.toString().endsWith('.worktree.json')) {
+          throw errno('EISDIR: illegal operation on a directory', 'EISDIR');
+        }
+      });
+
+      expect(await service.removeSession(sessionIdA)).toBe(true);
+      expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats());
+      expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats('.pr.json'));
+      expect(warnings.join('\n')).toContain('worktree sidecar not removed');
+      expect(warnings.join('\n')).toContain('EISDIR');
     });
 
     it('should remove both JSONL files when active and archived copies conflict', async () => {
@@ -2171,6 +2276,18 @@ describe('SessionService', () => {
       // The goal sidecar move added one fence check to the conflict path (5);
       // this PR's separate branch-sidecar reconcile try adds one more → 6.
       expect(assertCleanupOwned).toHaveBeenCalledTimes(6);
+      // Conflict reconcile also drops the discarded lineage's prompt-time sidecar.
+      const droppedPromptTime =
+        kind === 'archive'
+          ? inChats('.prompt-time.json')
+          : inArchive('.prompt-time.json');
+      expect(removeSessionPromptTimeSidecar).toHaveBeenCalledWith(
+        droppedPromptTime,
+      );
+      expect(moveSessionPromptTimeSidecar).not.toHaveBeenCalledWith(
+        droppedPromptTime,
+        expect.anything(),
+      );
     },
     warnsOnWorktreeSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind, '.worktree.json');
@@ -4030,6 +4147,7 @@ describe('SessionService', () => {
     it('remaps persisted telemetry prompt ids into the fork', async () => {
       seedSession([
         sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
+          rootAgentPromptId: `${oldId}########2`,
           uiEvent: {
             'event.name': 'api_response',
             prompt_id: `${oldId}#Explore#0`,
@@ -4045,6 +4163,35 @@ describe('SessionService', () => {
       expect(telemetry.systemPayload.uiEvent.prompt_id).toBe(
         `${newId}#Explore#0`,
       );
+      expect(telemetry.systemPayload.rootAgentPromptId).toBe(
+        `${newId}########2`,
+      );
+    });
+
+    it('remaps a late tool timing correction into the fork', async () => {
+      seedSession([
+        sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
+          uiEvent: {
+            'event.name': 'api_response',
+            prompt_id: 'prompt_hook',
+            tool_api_overlap_adjustment: {
+              promptId: `${oldId}########2`,
+              callId: 'shell-call',
+            },
+          },
+        }),
+      ]);
+      const result = await fork();
+      const telemetry = readJsonl(result.filePath).find(
+        (record) => record.subtype === 'ui_telemetry',
+      );
+      expect(telemetry.systemPayload.uiEvent).toMatchObject({
+        prompt_id: 'prompt_hook',
+        tool_api_overlap_adjustment: {
+          promptId: `${newId}########2`,
+          callId: 'shell-call',
+        },
+      });
     });
 
     it.each(['request_lifecycle', 'hook_lifecycle'])(
@@ -5708,5 +5855,115 @@ describe('SessionService', () => {
     it('readParentSessionId returns undefined for a nonexistent session', async () => {
       expect(await service.readParentSessionId(sessionId)).toBeUndefined();
     });
+  });
+
+  describe('removeSession dangling worktree sidecars', () => {
+    let service: SessionService;
+    let cwd: string;
+    let realTmpDir: string;
+    let realPath: typeof import('node:path');
+    const disk = useRealDisk(
+      'remove-dangling-worktree-',
+      (d) => ({ service, cwd, realTmpDir, realPath } = d),
+    );
+    const [sessionId] = realDiskIds;
+
+    it('unlinks dangling active and archived worktree sidecar symlinks when deleting a session', async () => {
+      disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);
+      const activeSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const archivedSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'archived',
+      );
+      fs.mkdirSync(realPath.dirname(archivedSidecar), { recursive: true });
+      const missingTarget = realPath.join(realTmpDir, 'missing-target');
+      fs.symlinkSync(missingTarget, activeSidecar);
+      fs.symlinkSync(missingTarget, archivedSidecar);
+
+      expect(await service.removeSession(sessionId)).toBe(true);
+      expect(
+        fs.lstatSync(activeSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+      expect(
+        fs.lstatSync(archivedSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+    });
+
+    it('keeps cleaning sibling sidecars when the archived sidecar parent raises ENOTDIR', async () => {
+      disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);
+      const activeSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const activePrSidecar = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const archivedDir = realPath.dirname(
+        service.getWorktreeSessionPathForArchiveState(sessionId, 'archived'),
+      );
+      fs.symlinkSync(
+        realPath.join(realTmpDir, 'missing-target'),
+        activeSidecar,
+      );
+      fs.writeFileSync(activePrSidecar, '{"prs":[]}\n');
+      // Place a regular file at `chats/archive` so lstat on archived sidecars
+      // raises ENOTDIR rather than ENOENT.
+      fs.writeFileSync(archivedDir, 'not-a-directory');
+
+      expect(await service.removeSession(sessionId)).toBe(true);
+      expect(
+        fs.lstatSync(activeSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+      expect(
+        fs.lstatSync(activePrSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+    });
+
+    it.skipIf(!arePermissionBitsEnforced())(
+      'warns and finishes sibling cleanup when unlinking a dangling archived sidecar hits EACCES',
+      async () => {
+        disk.write(sessionId, [
+          msgLine(sessionId, 'u1', null, 'user', 0, 'hi'),
+        ]);
+        const { service: warnedService, warnings } = withWarnings(cwd);
+        const activePrSidecar = warnedService.getPrSessionPathForArchiveState(
+          sessionId,
+          'active',
+        );
+        const archivedSidecar =
+          warnedService.getWorktreeSessionPathForArchiveState(
+            sessionId,
+            'archived',
+          );
+        const archivedDir = realPath.dirname(archivedSidecar);
+        fs.mkdirSync(archivedDir, { recursive: true });
+        fs.symlinkSync(
+          realPath.join(realTmpDir, 'missing-target'),
+          archivedSidecar,
+        );
+        fs.writeFileSync(activePrSidecar, '{"prs":[]}\n');
+        // Searchable (lstat succeeds and sees the dangling symlink) but
+        // non-writable (unlinkSync raises EACCES).
+        fs.chmodSync(archivedDir, 0o555);
+
+        try {
+          expect(await warnedService.removeSession(sessionId)).toBe(true);
+          expect(
+            fs.lstatSync(archivedSidecar, { throwIfNoEntry: false }),
+          ).toBeDefined();
+          expect(
+            fs.lstatSync(activePrSidecar, { throwIfNoEntry: false }),
+          ).toBeUndefined();
+          expect(warnings.join('\n')).toContain('worktree sidecar not removed');
+          expect(warnings.join('\n')).toContain('EACCES');
+        } finally {
+          fs.chmodSync(archivedDir, 0o700);
+        }
+      },
+    );
   });
 });

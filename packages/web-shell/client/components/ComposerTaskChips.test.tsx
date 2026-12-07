@@ -5,8 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
-import type { ComposerChipTask } from '../utils/composerTasks';
+import {
+  getRemoteRunChipTasks,
+  type ComposerChipTask,
+} from '../utils/composerTasks';
 import { I18nProvider } from '../i18n';
 import {
   ComposerTaskChips,
@@ -159,6 +163,7 @@ describe('ComposerTaskChips', () => {
     act(() => chips()[0]!.click());
     expect(onSelectTask).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'session', sessionId: 'kid-1' }),
+      true,
     );
   });
 
@@ -173,6 +178,7 @@ describe('ComposerTaskChips', () => {
     act(() => chips()[0]!.click());
     expect(onSelectTask).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'kid-1' }),
+      true,
     );
   });
 
@@ -183,6 +189,132 @@ describe('ComposerTaskChips', () => {
     ]);
     expect(sent('kid-1').waitingForInput).toBeUndefined();
     expect(chips()[0]!.hasAttribute('data-waiting')).toBe(true);
+  });
+
+  it.each([true, false])(
+    'opens one waiting target for a send and a first-turn follow-up (send waiting: %s)',
+    (sendWaiting) => {
+      const target = sent('kid-1');
+      const { onSelectTask } = render([
+        { ...target, waitingForInput: sendWaiting },
+        {
+          ...target,
+          id: 'kid-1:follow-up',
+          byPerson: false,
+          waitingForInput: true,
+        },
+      ]);
+
+      expect(chips()[0]!.textContent).toBe('1 session needs your answer');
+      act(() => chips()[0]!.click());
+      expect(onSelectTask).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'kid-1', waitingForInput: true }),
+        true,
+      );
+      expect(
+        container.querySelector('[data-testid="composer-task-list"]'),
+      ).toBeNull();
+    },
+  );
+
+  it('counts the same session ID in different workspaces separately', () => {
+    const target = { ...sent('kid-1'), waitingForInput: true };
+    render([target, { ...target, workspaceCwd: '/work/c' }]);
+    expect(chips()[0]!.textContent).toBe('2 sessions need your answer');
+  });
+
+  it('keeps the selected remote row focused as local sends finish and remote approval arrives', () => {
+    const remote: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'current-chat',
+      runId: 'shared-id',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'running',
+      activityAt: 100,
+    };
+    const queued: SessionAgentRunFrame = {
+      ...remote,
+      runId: 'queued-run',
+      author: { agentId: 'writer', name: 'Writer' },
+      status: 'queued',
+    };
+    const local = { ...sent('shared-id'), waitingForInput: true };
+    const onSelectTask = vi.fn(() => {
+      expect(document.activeElement).toBe(chips()[0]);
+    });
+    const props = {
+      includeAgents: false,
+      onSelectTask,
+      isTaskOpen: () => false,
+      onExplainTask: vi.fn(),
+    };
+    const update = (localRunning: boolean, ...runs: SessionAgentRunFrame[]) =>
+      render(
+        [...(localRunning ? [local] : []), ...getRemoteRunChipTasks(runs)],
+        props,
+      );
+    const choices = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="composer-task-open"]',
+        ),
+      );
+
+    update(true, remote, queued);
+    const chip = chips()[0];
+    expect(chip.textContent).toBe('1 session needs your answer');
+    act(() => chip.click());
+    expect(choices().map((row) => row.textContent)).toEqual([
+      'look at shared-idNeeds your answer',
+      'ReviewerRunning',
+      'WriterQueued',
+    ]);
+    expect(document.activeElement).toBe(choices()[0]);
+    const remoteRow = choices()[1];
+    act(() => remoteRow.focus());
+    const waiting = { ...remote, status: 'awaiting_approval' } as const;
+    update(true, waiting, queued);
+    expect(chip.textContent).toBe('2 sessions need your answer');
+    update(false, waiting, queued);
+    expect(document.activeElement).toBe(remoteRow);
+    expect(remoteRow.textContent).toBe('ReviewerAwaiting approval');
+    expect(chip.textContent).toBe('1 session needs your answer');
+    expect(chip.hasAttribute('data-waiting')).toBe(true);
+    expect(
+      container.querySelector('[data-testid="composer-task-explain"]'),
+    ).toBeNull();
+
+    act(() => {
+      remoteRow.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(choices()).toHaveLength(0);
+    expect(document.activeElement).toBe(chip);
+    act(() => chip.click());
+    expect(document.activeElement).toBe(choices()[0]);
+
+    act(() => choices()[0].click());
+    expect(onSelectTask).toHaveBeenCalledWith({
+      kind: 'remote-run',
+      id: 'shared-id',
+      label: 'Reviewer',
+      status: 'awaiting_approval',
+    });
+    expect(choices()).toHaveLength(0);
+    update(false, { ...remote, status: 'completed', recorded: false }, queued);
+    expect(chip.textContent).toBe('1 other session');
+    expect(chip.title).toBe('Writer · Queued');
+    expect(chip.hasAttribute('aria-expanded')).toBe(false);
+    expect(chip.hasAttribute('data-waiting')).toBe(false);
+    act(() => chip.click());
+    expect(onSelectTask).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'remote-run', id: 'queued-run' }),
+      true,
+    );
+    update(false, { ...queued, status: 'cancelled' });
+    expect(chips()).toHaveLength(0);
   });
 
   it('keeps a pausing or paused workflow as unfinished work', () => {
@@ -199,7 +331,7 @@ describe('ComposerTaskChips', () => {
 
     act(() => chips()[0].click());
 
-    expect(onSelectTask).toHaveBeenCalledWith(task);
+    expect(onSelectTask).toHaveBeenCalledWith(task, true);
     expect(
       container.querySelector('[data-testid="composer-task-list"]'),
     ).toBeNull();
@@ -263,6 +395,18 @@ describe('ComposerTaskChips', () => {
     expect(list.querySelector('svg')).toBeNull();
   });
 
+  it('names the linked daemon a session runs on', () => {
+    render([sent('kid-1'), { ...sent('kid-2'), daemonLink: 'devbox' }]);
+    act(() => chips()[0]!.click());
+    const rows = Array.from(
+      container.querySelectorAll('[data-testid="composer-task-list"] button'),
+    );
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('look at kid-1'),
+      expect.stringContaining('devbox · look at kid-2'),
+    ]);
+  });
+
   it('closes the list on a click outside the chips', () => {
     render([workflow('wf-1'), workflow('wf-2')]);
     act(() => chips()[0].click());
@@ -321,6 +465,33 @@ describe('ComposerTaskChips', () => {
       ).toBeNull();
     },
   );
+
+  it('preserves row focus when pressing a task button or its explanation', () => {
+    render([workflow('wf-1'), workflow('wf-2')], {
+      onExplainTask: vi.fn(),
+    });
+    act(() => chips()[0].click());
+    const firstRow = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    expect(document.activeElement).toBe(firstRow);
+    const secondRow = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )[1]!;
+    const secondExplain = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="composer-task-explain"]',
+    )[1]!;
+
+    for (const button of [secondRow, secondExplain]) {
+      const event = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => button.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(firstRow);
+    }
+  });
 
   it('focuses the first choice on opening without stealing focus on refresh', () => {
     render([workflow('wf-1'), workflow('wf-2')]);
@@ -507,7 +678,7 @@ describe('ComposerTaskChips', () => {
 
       act(() => chips()[0].click());
 
-      expect(onSelectTask).toHaveBeenCalledExactlyOnceWith(task);
+      expect(onSelectTask).toHaveBeenCalledExactlyOnceWith(task, true);
       expect(onExplainTask).not.toHaveBeenCalled();
     });
 
@@ -750,5 +921,313 @@ describe('ComposerTaskChips', () => {
       });
       expect(document.activeElement).toBe(chips()[0]);
     });
+
+    it('mirrors the "?" arrow keys in Arabic', () => {
+      const onExplainTask = vi.fn();
+      act(() => {
+        root.render(
+          <I18nProvider language="ar">
+            <ComposerTaskChips
+              tasks={[workflow('wf-1'), shell('shell-1')]}
+              includeAgents
+              onSelectTask={vi.fn()}
+              onExplainTask={onExplainTask}
+            />
+          </I18nProvider>,
+        );
+      });
+      const explains = explainButtons();
+
+      // In RTL the "?" sits at the physical left of its chip, so ArrowLeft
+      // is the forward reading-order key and advances to the next chip.
+      act(() => explains[0].focus());
+      act(() => {
+        explains[0].dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+        );
+      });
+      expect(document.activeElement).toBe(chips()[1]);
+
+      // ArrowRight is the backward key: it returns to the owning chip.
+      act(() => explains[1].focus());
+      act(() => {
+        explains[1].dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+      });
+      expect(document.activeElement).toBe(chips()[1]);
+    });
+  });
+
+  it('renders a scheduled-task chip when activeScheduledCount > 0 and opens on click', () => {
+    const onOpenScheduledTasks = vi.fn();
+    render([], { activeScheduledCount: 2, onOpenScheduledTasks });
+
+    const scheduledChip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-scheduled-chip"]',
+    );
+    expect(scheduledChip).not.toBeNull();
+    expect(scheduledChip?.textContent).toContain('2 scheduled tasks');
+    act(() => scheduledChip?.click());
+    expect(onOpenScheduledTasks).toHaveBeenCalledOnce();
+  });
+
+  it('hides the scheduled chip rather than showing a permanently disabled one', () => {
+    render([], { activeScheduledCount: 1 });
+    expect(container.textContent).toBe('');
+  });
+
+  it('focuses and navigates the only scheduled chip imperatively and with arrow keys', () => {
+    const ref = createRef<ComposerTaskChipsHandle>();
+    const onOpenScheduledTasks = vi.fn();
+    render(
+      [],
+      {
+        activeScheduledCount: 1,
+        onOpenScheduledTasks,
+      },
+      ref,
+    );
+
+    act(() => {
+      expect(ref.current?.focus()).toBe(true);
+    });
+    const scheduled = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-scheduled-chip"]',
+    );
+    expect(document.activeElement).toBe(scheduled);
+
+    act(() => {
+      scheduled?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.activeElement).toBe(scheduled);
+  });
+
+  it('collapses an expanded multi-task chip when clicked again, even if blur fires with null relatedTarget', () => {
+    render([shell('shell-1'), shell('shell-2')]);
+    const chip = chips()[0];
+
+    act(() => chip.click());
+    expect(chip.getAttribute('aria-expanded')).toBe('true');
+    const firstRow = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-list"] button',
+    );
+    expect(firstRow).not.toBeNull();
+    expect(document.activeElement).toBe(firstRow);
+
+    // Simulate macOS/Safari/Firefox button click where pressing the chip
+    // fires pointerdown, then blurs the focused row with relatedTarget: null
+    // before click runs.
+    act(() => {
+      chip.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      const mousedown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      chip.dispatchEvent(mousedown);
+      expect(mousedown.defaultPrevented).toBe(true);
+      firstRow!.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+      );
+      chip.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      chip.click();
+    });
+
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+    expect(chip.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(chip);
+  });
+
+  it('keeps the expanded list open when pressing a non-focusable part of the list', () => {
+    render([workflow('wf-1'), workflow('wf-2')]);
+    const chip = chips()[0];
+
+    act(() => chip.click());
+    const list = container.querySelector('[data-testid="composer-task-list"]')!;
+    const firstRow = list.querySelector<HTMLButtonElement>('button')!;
+    const title = list.firstElementChild as HTMLElement;
+
+    act(() => {
+      title.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      const mousedown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      title.dispatchEvent(mousedown);
+      expect(mousedown.defaultPrevented).toBe(true);
+      firstRow.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+      );
+      title.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    });
+    expect(list.isConnected).toBe(true);
+
+    // Outside click still closes after the inside pointer interaction ends.
+    act(() => {
+      outsideInput.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+  });
+
+  it('keeps an inside pointer gesture protected when running tasks refresh between down and click', () => {
+    render([workflow('wf-1'), workflow('wf-2', 'paused')]);
+    const chip = chips()[0];
+
+    act(() => chip.click());
+    const firstRow = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    expect(document.activeElement).toBe(firstRow);
+
+    act(() => {
+      chip.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      const mousedown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      chip.dispatchEvent(mousedown);
+      expect(mousedown.defaultPrevented).toBe(true);
+    });
+    // A periodic tasks snapshot replaces all task objects and the open group
+    // identity while the pointer is down (the real poll cadence is 3000ms).
+    render([workflow('wf-1'), workflow('wf-2', 'paused')]);
+
+    act(() => {
+      firstRow.dispatchEvent(
+        new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).not.toBeNull();
+    act(() => {
+      chip.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      chip.click();
+    });
+
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+    expect(chip.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes when keyboard focus leaves while an inside pointer is held', () => {
+    render([workflow('wf-1'), workflow('wf-2', 'paused')]);
+    const chip = chips()[0];
+
+    act(() => chip.click());
+    const firstRow = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    act(() => {
+      firstRow.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    act(() => {
+      outsideInput.focus();
+    });
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+
+    act(() => {
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    });
+    expect(document.activeElement).toBe(outsideInput);
+  });
+
+  it('closes on window blur even while an inside pointer is held', () => {
+    render([workflow('wf-1'), workflow('wf-2', 'paused')]);
+    const chip = chips()[0];
+
+    act(() => chip.click());
+    const firstRow = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    act(() => {
+      firstRow.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      window.dispatchEvent(new Event('blur'));
+    });
+
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+  });
+
+  it('keeps the gesture open through a null blur, then closes it on release if focus is outside', () => {
+    render([workflow('wf-1'), workflow('wf-2', 'paused')]);
+    const chip = chips()[0];
+    act(() => chip.click());
+    const firstRow = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    expect(document.activeElement).toBe(firstRow);
+
+    act(() => {
+      firstRow.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      firstRow.blur();
+    });
+    expect(document.activeElement).toBe(document.body);
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).not.toBeNull();
+
+    act(() => {
+      document.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    });
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+  });
+
+  it('marks direct chip activation as toggle but forwards list-row selection without toggle', () => {
+    const first = shell('shell-first');
+    const second = shell('shell-second');
+    const onSelectTask = vi.fn();
+    render([first, second], { onSelectTask });
+    act(() => chips()[0].click());
+    const row = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    )!;
+    act(() => row.click());
+    expect(onSelectTask.mock.calls).toEqual([[first]]);
+
+    const single = shell('shell-single');
+    onSelectTask.mockClear();
+    render([single], { onSelectTask });
+    act(() => chips()[0].click());
+    expect(onSelectTask.mock.calls).toEqual([[single, true]]);
+  });
+
+  it('reflects single-task open state in aria-expanded and forwards repeat clicks', () => {
+    const task = shell('shell-1');
+    let open = false;
+    const onSelectTask = vi.fn(() => {
+      open = !open;
+    });
+    const isTaskOpen = (candidate: ComposerChipTask) =>
+      open && candidate.kind === 'shell' && candidate.id === task.id;
+
+    render([task], { onSelectTask, isTaskOpen });
+    expect(chips()[0].getAttribute('aria-expanded')).toBe('false');
+
+    act(() => chips()[0].click());
+    render([task], { onSelectTask, isTaskOpen });
+    expect(onSelectTask).toHaveBeenCalledTimes(1);
+    expect(chips()[0].getAttribute('aria-expanded')).toBe('true');
+
+    act(() => chips()[0].click());
+    render([task], { onSelectTask, isTaskOpen });
+    expect(onSelectTask).toHaveBeenCalledTimes(2);
+    expect(chips()[0].getAttribute('aria-expanded')).toBe('false');
   });
 });

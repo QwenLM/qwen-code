@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonAutofixPrWatch } from '../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonAutofixPrWatchList,
+} from '../daemon/workspace/types';
 
 /** What the prompt of a watch's scheduled task names (`qwen autofix-pr
  * schedule` writes `Run /autofix-pr tick <owner>/<repo>#<n> [--task <id>]…`). */
@@ -89,6 +92,569 @@ export function watchPhase(watch: DaemonAutofixPrWatch): AutofixPrWatchPhase {
 }
 
 /** What stops a watch in the session that owns it, as a user types it. */
-export function stopCommand(watch: DaemonAutofixPrWatch): string {
+export function stopCommand(watch: Pick<DaemonAutofixPrWatch, 'pr'>): string {
   return `/autofix-pr stop ${watch.pr}`;
+}
+
+/** What resumes an existing watch in the current session, as a user types it. */
+export function resumeCommand(watch: Pick<DaemonAutofixPrWatch, 'pr'>): string {
+  return `/autofix-pr resume ${watch.pr}`;
+}
+
+/** Allowed `--every` intervals accepted by `qwen autofix-pr schedule` (minutes). */
+export const AUTOFIX_PR_WATCH_INTERVALS = [1, 2, 5, 10, 15, 30, 60] as const;
+
+export const DEFAULT_AUTOFIX_PR_WATCH_EVERY = 2;
+
+export function isValidAutofixPrWatchInterval(minutes: number): boolean {
+  return (
+    Number.isInteger(minutes) &&
+    (AUTOFIX_PR_WATCH_INTERVALS as readonly number[]).includes(minutes)
+  );
+}
+
+export type AutofixPrStartMode = 'watch' | 'once';
+
+export interface AutofixPrStartOptions {
+  pr: string | number;
+  mode?: AutofixPrStartMode;
+  /** Restart an existing in-place watch as a scheduled watch (`--in-place --watch`). */
+  inPlaceWatch?: boolean;
+  /** Polling interval in minutes (watch mode only; must be in `AUTOFIX_PR_WATCH_INTERVALS`). */
+  every?: number;
+  /** Suppress public PR comments (`--no-reply`). */
+  noReply?: boolean;
+  /** Keep fixed review threads open (`--no-resolve`). */
+  noResolve?: boolean;
+  /** Optional guidance appended to the command. */
+  instructions?: string;
+}
+
+/** Build the `/autofix-pr …` slash command for starting or re-starting a PR fix. */
+export function buildAutofixPrStartCommand(
+  options: AutofixPrStartOptions,
+): string {
+  const target = String(options.pr).trim();
+  const parts = ['/autofix-pr', target];
+  if (options.inPlaceWatch) {
+    parts.push('--in-place', '--watch');
+    if (
+      options.every !== undefined &&
+      isValidAutofixPrWatchInterval(options.every)
+    ) {
+      parts.push('--every', String(options.every));
+    }
+  } else {
+    const mode = options.mode ?? 'watch';
+    if (mode === 'once') {
+      parts.push('--once');
+    } else if (
+      options.every !== undefined &&
+      isValidAutofixPrWatchInterval(options.every)
+    ) {
+      parts.push('--every', String(options.every));
+    }
+  }
+  if (options.noReply) {
+    parts.push('--no-reply');
+  }
+  if (options.noResolve) {
+    parts.push('--no-resolve');
+  }
+  const instructions = options.instructions?.replace(/\s+/g, ' ').trim();
+  if (instructions) {
+    parts.push(instructions);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Build the restart command for an existing `ended` or `unscheduled` watch,
+ * preserving `--in-place --watch` for in-place watches plus any recorded
+ * interval (`--every`), reply/resolve opt-outs (`--no-reply`, `--no-resolve`),
+ * and instructions — falling back to `lastWatch` preserved across `cleanup`.
+ */
+export function buildAutofixPrRestartCommand(
+  watch: Pick<
+    DaemonAutofixPrWatch,
+    'url' | 'pr' | 'inPlace' | 'watch' | 'lastWatch'
+  >,
+): string {
+  const config = watch.watch ?? watch.lastWatch;
+  return buildAutofixPrStartCommand({
+    pr: watch.url || watch.pr,
+    ...(watch.inPlace ? { inPlaceWatch: true } : {}),
+    ...(config && config.every !== DEFAULT_AUTOFIX_PR_WATCH_EVERY
+      ? { every: config.every }
+      : {}),
+    ...(config && config.reply === false ? { noReply: true } : {}),
+    ...(config && config.resolve === false ? { noResolve: true } : {}),
+    ...(config?.instructions ? { instructions: config.instructions } : {}),
+  });
+}
+
+/** Normalize an optional workspace cwd, treating empty/whitespace strings as absent. */
+export function nonEmptyCwd(cwd?: string): string | undefined {
+  const trimmed = cwd?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+const PR_URL_PATH_RE = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?=[/.]|$)/i;
+const BARE_PR_NUMBER_RE = /^#?([1-9]\d*)$/;
+
+/**
+ * Canonical `host/owner/repo#number` key for a GitHub-style pull request URL.
+ * Returns null for non-http(s) URLs or paths that do not name a PR.
+ */
+export function normalizePrUrlKey(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const match = PR_URL_PATH_RE.exec(parsed.pathname);
+  if (!match) return null;
+  const pr = Number(match[3]);
+  if (!Number.isSafeInteger(pr)) return null;
+  return `${parsed.host.toLowerCase()}/${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}#${pr}`;
+}
+
+export type ParsedAutofixPrInput =
+  | { kind: 'url'; url: string; number: number }
+  | { kind: 'number'; number: number };
+
+/** Parse a user-typed PR URL or bare `#N` / `N` PR reference. */
+export function parseAutofixPrInput(raw: string): ParsedAutofixPrInput | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const bare = BARE_PR_NUMBER_RE.exec(trimmed);
+  if (bare) {
+    const number = Number(bare[1]);
+    return Number.isSafeInteger(number) ? { kind: 'number', number } : null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const match = PR_URL_PATH_RE.exec(parsed.pathname);
+  if (!match) return null;
+  const number = Number(match[3]);
+  if (!Number.isSafeInteger(number)) return null;
+  return {
+    kind: 'url',
+    url: `${parsed.origin}/${match[1]}/${match[2]}/pull/${number}`,
+    number,
+  };
+}
+
+/** Canonical key of a daemon watch entry. */
+export function watchPrUrlKey(
+  watch: Pick<DaemonAutofixPrWatch, 'url' | 'host' | 'repo' | 'pr'>,
+): string | null {
+  const fromUrl = watch.url ? normalizePrUrlKey(watch.url) : null;
+  if (fromUrl) return fromUrl;
+  if (!watch.host || !watch.repo || !Number.isSafeInteger(watch.pr)) {
+    return null;
+  }
+  return `${watch.host.toLowerCase()}/${watch.repo.toLowerCase()}#${watch.pr}`;
+}
+
+/** Whether a watch is currently actively running/scheduled. */
+export function isWatchActivePhase(phase: AutofixPrWatchPhase): boolean {
+  return phase === 'watching' || phase === 'fixing' || phase === 'abandonedFix';
+}
+
+/** Whether a PR state allows launching or resuming `/autofix-pr`. */
+export function isPrOpenForAutofix(state?: string): boolean {
+  return state !== 'merged' && state !== 'closed';
+}
+
+export interface IndexedAutofixPrWatch {
+  watch: DaemonAutofixPrWatch;
+  phase: AutofixPrWatchPhase;
+  workspaceKey: string;
+  workspaceCwd?: string;
+  /** Clone main worktree reported by the daemon for the winning watch list. */
+  listRoot?: string;
+  /** Pending `needsHuman` items summed across distinct clones watching this PR. */
+  needsHumanCount: number;
+  /** Distinct clones currently in an active phase for this PR. */
+  activeCloneCount: number;
+}
+
+const PHASE_PRIORITY: Record<AutofixPrWatchPhase, number> = {
+  // PR-level terminal states outrank every per-clone live state so a merged or
+  // closed PR observed by one clone is never reported as live by a lagging one.
+  merged: 9,
+  closed: 8,
+  fixing: 7,
+  watching: 6,
+  abandonedFix: 5,
+  idle: 4,
+  unscheduled: 3,
+  ended: 2,
+};
+
+function isTerminalWatchPhase(phase: AutofixPrWatchPhase): boolean {
+  return phase === 'merged' || phase === 'closed';
+}
+
+function watchPendingNeedsHumanCount(watch: DaemonAutofixPrWatch): number {
+  return watch.ended === null && watch.stopped === null
+    ? watch.needsHuman.length
+    : 0;
+}
+
+/**
+ * Index all watches across operable workspaces by canonical PR URL key so
+ * every PR surface can look up live watch state in O(1). Linked checkouts
+ * sharing the same clone `root` are deduplicated, while independent clones of
+ * the same repository retain the higher-priority phase winner and accumulate
+ * `needsHumanCount` and `activeCloneCount` across distinct clones (zeroed
+ * whenever any clone observes the PR as merged or closed).
+ */
+export function indexAutofixPrWatches(
+  lists: ReadonlyMap<string, DaemonAutofixPrWatchList>,
+  workspaceCwdByKey?: ReadonlyMap<string, string>,
+): ReadonlyMap<string, IndexedAutofixPrWatch> {
+  const index = new Map<string, IndexedAutofixPrWatch>();
+  const seenClones = new Set<string>();
+  for (const [workspaceKey, list] of lists.entries()) {
+    const workspaceCwd = nonEmptyCwd(workspaceCwdByKey?.get(workspaceKey));
+    const listRoot = nonEmptyCwd(list.root);
+    const cloneRoot = listRoot ?? workspaceKey;
+    for (const watch of list.watches) {
+      const key = watchPrUrlKey(watch);
+      if (!key) continue;
+      const cloneIdentity = `${cloneRoot}\n${key}`;
+      const isNewClone = !seenClones.has(cloneIdentity);
+      seenClones.add(cloneIdentity);
+      const phase = watchPhase(watch);
+      const cloneNeedsHuman = isNewClone
+        ? watchPendingNeedsHumanCount(watch)
+        : 0;
+      const cloneActive = isNewClone && isWatchActivePhase(phase) ? 1 : 0;
+      const existing = index.get(key);
+      if (!existing) {
+        const terminal = isTerminalWatchPhase(phase);
+        index.set(key, {
+          watch,
+          phase,
+          workspaceKey,
+          ...(workspaceCwd ? { workspaceCwd } : {}),
+          ...(listRoot ? { listRoot } : {}),
+          needsHumanCount: terminal ? 0 : cloneNeedsHuman,
+          activeCloneCount: terminal ? 0 : cloneActive,
+        });
+      } else {
+        const winningPhase =
+          PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]
+            ? phase
+            : existing.phase;
+        const terminal = isTerminalWatchPhase(winningPhase);
+        const totalNeedsHuman = terminal
+          ? 0
+          : existing.needsHumanCount + cloneNeedsHuman;
+        const totalActiveClones = terminal
+          ? 0
+          : existing.activeCloneCount + cloneActive;
+        if (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]) {
+          index.set(key, {
+            watch,
+            phase,
+            workspaceKey,
+            ...(workspaceCwd ? { workspaceCwd } : {}),
+            ...(listRoot ? { listRoot } : {}),
+            needsHumanCount: totalNeedsHuman,
+            activeCloneCount: totalActiveClones,
+          });
+        } else {
+          index.set(key, {
+            ...existing,
+            needsHumanCount: totalNeedsHuman,
+            activeCloneCount: totalActiveClones,
+          });
+        }
+      }
+    }
+  }
+  return index;
+}
+
+export function findWatchForPr(
+  index: ReadonlyMap<string, IndexedAutofixPrWatch>,
+  prUrl: string,
+): IndexedAutofixPrWatch | undefined {
+  const key = normalizePrUrlKey(prUrl);
+  return key ? index.get(key) : undefined;
+}
+
+export interface OwnAutofixPrWatch {
+  watch: DaemonAutofixPrWatch;
+  phase: AutofixPrWatchPhase;
+}
+
+/**
+ * The watch a particular session prepared in its own workspace's watch list,
+ * found by canonical PR key. Reading the session's own list rather than the
+ * single representative elected by the index avoids both clone election-order
+ * dependence and offering a watch belonging to another workspace after a
+ * session was moved there.
+ */
+export function findOwnAutofixPrWatch(
+  list: DaemonAutofixPrWatchList | undefined,
+  prUrl: string,
+  sessionId: string,
+): OwnAutofixPrWatch | undefined {
+  if (!list?.available) return undefined;
+  const key = normalizePrUrlKey(prUrl);
+  if (!key || !sessionId) return undefined;
+  let best: OwnAutofixPrWatch | undefined;
+  for (const watch of list.watches) {
+    if (watchPrUrlKey(watch) !== key || watch.session !== sessionId) continue;
+    const phase = watchPhase(watch);
+    if (!best || PHASE_PRIORITY[phase] > PHASE_PRIORITY[best.phase]) {
+      best = { watch, phase };
+    }
+  }
+  return best;
+}
+
+export type SessionAutofixPrActionDecision =
+  | { kind: 'open'; entry: IndexedAutofixPrWatch }
+  | { kind: 'resume'; watch: DaemonAutofixPrWatch; prompt: string }
+  | { kind: 'start'; prompt: string };
+
+export interface ResolveSessionAutofixPrActionInput {
+  prUrl: string;
+  prState?: string;
+  sessionId: string;
+  /** Workspace cwd of the target session, used with `sessionId` to form the
+   * composite session identity when checking whether an unavailable row owns an
+   * active watch. */
+  sessionWorkspaceCwd?: string;
+  /** True when active-route load of this session would fail (archived or worktree removed). */
+  sessionUnavailable?: boolean;
+  watchIndex: ReadonlyMap<string, IndexedAutofixPrWatch>;
+  sessionWatchList: DaemonAutofixPrWatchList | undefined;
+  watchStateReady: boolean;
+  canStartInWorkspace: boolean;
+}
+
+function isSameWatchOwnerSession(
+  entry: IndexedAutofixPrWatch,
+  ownEntry: OwnAutofixPrWatch | undefined,
+  normalizedSessionId: string,
+  sessionWorkspaceCwd: string | undefined,
+  sessionWatchList: DaemonAutofixPrWatchList | undefined,
+): boolean {
+  if (entry.watch.session !== normalizedSessionId) return false;
+  const entryRoot = nonEmptyCwd(entry.listRoot);
+  const sessionRoot = nonEmptyCwd(sessionWatchList?.root);
+  if (entryRoot && sessionRoot) {
+    return entryRoot === sessionRoot;
+  }
+  const entryCwd = nonEmptyCwd(entry.workspaceCwd);
+  const targetCwd = nonEmptyCwd(sessionWorkspaceCwd);
+  if (entryCwd && targetCwd) {
+    return entryCwd === targetCwd;
+  }
+  if (sessionWatchList !== undefined) {
+    return ownEntry !== undefined && isWatchActivePhase(ownEntry.phase);
+  }
+  return true;
+}
+
+/**
+ * Shared decision for session-owned `/autofix-pr` surfaces (session hover
+ * details, chat header details, action sheet details, and session overflow
+ * menu). Actionable items dispatch into the target session in place for fresh
+ * starts and keep the recorded mode when restarting an existing watch; active
+ * watches open the owning session (even from an unavailable row, unless that
+ * row itself is the owner).
+ */
+export function resolveSessionAutofixPrAction({
+  prUrl,
+  prState,
+  sessionId,
+  sessionWorkspaceCwd,
+  sessionUnavailable = false,
+  watchIndex,
+  sessionWatchList,
+  watchStateReady,
+  canStartInWorkspace,
+}: ResolveSessionAutofixPrActionInput): SessionAutofixPrActionDecision | null {
+  if (!isPrOpenForAutofix(prState)) return null;
+  const parsedPrUrl = parseAutofixPrInput(prUrl);
+  if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return null;
+  // Fail closed when sessionId is absent so callers never fall back to an
+  // unbound run against whichever chat happens to be active.
+  const normalizedSessionId = sessionId.trim();
+  if (!normalizedSessionId) return null;
+  const canonicalPrUrl = parsedPrUrl.url;
+  const entry = findWatchForPr(watchIndex, canonicalPrUrl);
+  // Ownership must come from THIS session's watch in THIS session's workspace
+  // list, not from the clone the index elected.
+  const ownEntry = findOwnAutofixPrWatch(
+    sessionWatchList,
+    canonicalPrUrl,
+    normalizedSessionId,
+  );
+  if (entry && isWatchActivePhase(entry.phase)) {
+    if (
+      sessionUnavailable &&
+      isSameWatchOwnerSession(
+        entry,
+        ownEntry,
+        normalizedSessionId,
+        sessionWorkspaceCwd,
+        sessionWatchList,
+      )
+    ) {
+      return null;
+    }
+    return { kind: 'open', entry };
+  }
+  if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
+    return null;
+  }
+  if (sessionUnavailable) return null;
+  // Somebody else's watch cannot be resumed or restarted from this session.
+  // Do not fall back to the index-elected entry.
+  if (entry && !ownEntry) return null;
+  // Fresh in-place starts require a git repository (`available: true`) in this
+  // session's workspace so we do not dispatch a command `prepare` immediately
+  // rejects on `git rev-parse --show-toplevel`.
+  if (!ownEntry && (!watchStateReady || !sessionWatchList?.available)) {
+    return null;
+  }
+  if (!canStartInWorkspace) return null;
+  if (ownEntry && ownEntry.phase === 'idle') {
+    return {
+      kind: 'resume',
+      watch: ownEntry.watch,
+      prompt: resumeCommand(ownEntry.watch),
+    };
+  }
+  // A fresh start fixes this session's own checkout in place. Restarting an
+  // existing watch keeps its recorded mode and saved options (including
+  // `lastWatch` preserved across `cleanup`): an in-place prepare refuses to
+  // convert a worktree watch, so forcing it would dead-end.
+  const prompt = ownEntry
+    ? buildAutofixPrRestartCommand({
+        pr: ownEntry.watch.pr,
+        url: ownEntry.watch.url || canonicalPrUrl,
+        inPlace: ownEntry.watch.inPlace === true,
+        watch: ownEntry.watch.watch,
+        lastWatch: ownEntry.watch.lastWatch,
+      })
+    : buildAutofixPrStartCommand({
+        pr: canonicalPrUrl,
+        inPlaceWatch: true,
+      });
+  return { kind: 'start', prompt };
+}
+
+export type AutofixPrActiveStatus =
+  | 'needsHuman'
+  | 'fixing'
+  | 'retrying'
+  | 'watching';
+
+export interface AutofixPrActiveStatusInfo {
+  status: AutofixPrActiveStatus;
+  needsHumanCount: number;
+}
+
+const ACTIVE_STATUS_PRIORITY: Record<AutofixPrActiveStatus, number> = {
+  needsHuman: 4,
+  fixing: 3,
+  retrying: 2,
+  watching: 1,
+};
+
+/**
+ * Highest-signal status badge for a watch that is either waiting for human
+ * input (while not ended/stopped) or actively running.
+ */
+export function getWatchActiveStatus(
+  watch: DaemonAutofixPrWatch,
+  phase: AutofixPrWatchPhase = watchPhase(watch),
+  needsHumanCountOverride?: number,
+): AutofixPrActiveStatusInfo | null {
+  const pendingNeedsHuman =
+    needsHumanCountOverride ?? watchPendingNeedsHumanCount(watch);
+  if (pendingNeedsHuman > 0) {
+    return { status: 'needsHuman', needsHumanCount: pendingNeedsHuman };
+  }
+  if (phase === 'fixing') return { status: 'fixing', needsHumanCount: 0 };
+  if (phase === 'abandonedFix') {
+    return { status: 'retrying', needsHumanCount: 0 };
+  }
+  if (phase === 'watching') return { status: 'watching', needsHumanCount: 0 };
+  return null;
+}
+
+/**
+ * Aggregate the highest-priority watch indicator across a session's open PRs.
+ */
+export function summarizeSessionPrWatchStatus(
+  index: ReadonlyMap<string, IndexedAutofixPrWatch>,
+  prs: ReadonlyArray<{ url: string; state?: string }>,
+): AutofixPrActiveStatusInfo | null {
+  let best: AutofixPrActiveStatusInfo | null = null;
+  let totalNeedsHuman = 0;
+  const seenPrKeys = new Set<string>();
+  for (const pr of prs) {
+    if (!isPrOpenForAutofix(pr.state)) continue;
+    const prKey = normalizePrUrlKey(pr.url);
+    if (!prKey || seenPrKeys.has(prKey)) continue;
+    seenPrKeys.add(prKey);
+    const entry = index.get(prKey);
+    if (!entry) continue;
+    const info = getWatchActiveStatus(
+      entry.watch,
+      entry.phase,
+      entry.needsHumanCount,
+    );
+    if (!info) continue;
+    if (info.status === 'needsHuman') {
+      totalNeedsHuman += info.needsHumanCount;
+    }
+    if (
+      !best ||
+      ACTIVE_STATUS_PRIORITY[info.status] > ACTIVE_STATUS_PRIORITY[best.status]
+    ) {
+      best = info;
+    }
+  }
+  if (best?.status === 'needsHuman') {
+    return { status: 'needsHuman', needsHumanCount: totalNeedsHuman };
+  }
+  return best;
+}
+
+export interface AutofixPrWatchesSummary {
+  /** Distinct clone watches in an active phase (`watching`, `fixing`, or `abandonedFix`). */
+  activeCount: number;
+  /** Total pending `needsHuman` items across non-ended, non-stopped watches. */
+  needsHumanCount: number;
+}
+
+/** Aggregate active watch and `needsHuman` counts for sidebar navigation badges. */
+export function summarizeAutofixPrWatches(
+  index: ReadonlyMap<string, IndexedAutofixPrWatch>,
+): AutofixPrWatchesSummary {
+  let activeCount = 0;
+  let needsHumanCount = 0;
+  for (const entry of index.values()) {
+    activeCount += entry.activeCloneCount;
+    needsHumanCount += entry.needsHumanCount;
+  }
+  return { activeCount, needsHumanCount };
 }

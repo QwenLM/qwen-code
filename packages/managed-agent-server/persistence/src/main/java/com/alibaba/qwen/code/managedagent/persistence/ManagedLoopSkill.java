@@ -36,30 +36,39 @@ import java.util.Map;
  */
 final class ManagedLoopSkill {
     static final String NAME = "loop";
+
+    /**
+     * Which workspace profile receives which sidecar, declared once as data.
+     * A profile absent here has no /loop creator and receives no skill. The
+     * Java routing test enumerates every {@link WorkspaceToolProfiles} constant
+     * against an independent expected map, and the TypeScript parity test reads
+     * this declaration and checks that it is read outside its declaration, so
+     * neither the behaviour nor the cross-language pair can drift alone. See
+     * docs/design/2026-11-30-managed-loop-routing-declaration.md.
+     */
+    private static final Map<String, String> PROFILE_KEYS = Map.of(
+            WorkspaceToolProfiles.SHELL_V4, "union",
+            WorkspaceToolProfiles.FILES_V4, "cron",
+            WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2, "cron",
+            WorkspaceToolProfiles.SHELL_V3, "wakeup");
+
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static volatile Map<String, Map<String, Object>> sidecarCache;
 
     private ManagedLoopSkill() {
+    }
+
+    private static final class Sidecars {
+        private static final Map<String, Map<String, Object>> ALL = Map.of(
+                "union", readSidecar("managed-loop-skill-union.json"),
+                "cron", readSidecar("managed-loop-skill-cron.json"),
+                "wakeup", readSidecar("managed-loop-skill-wakeup.json"),
+                "bundled", readSidecar("managed-loop-skill-bundled-body.json"));
     }
 
     /** The parsed sidecars are immutable classpath constants pinned by the
      * parity test; read them once, not per admission. */
     private static Map<String, Map<String, Object>> sidecars() {
-        Map<String, Map<String, Object>> cache = sidecarCache;
-        if (cache == null) {
-            synchronized (ManagedLoopSkill.class) {
-                cache = sidecarCache;
-                if (cache == null) {
-                    cache = Map.of(
-                            "union", readSidecar("managed-loop-skill-union.json"),
-                            "cron", readSidecar("managed-loop-skill-cron.json"),
-                            "wakeup", readSidecar("managed-loop-skill-wakeup.json"),
-                            "bundled", readSidecar("managed-loop-skill-bundled-body.json"));
-                    sidecarCache = cache;
-                }
-            }
-        }
-        return cache;
+        return Sidecars.ALL;
     }
 
     /**
@@ -67,15 +76,13 @@ final class ManagedLoopSkill {
      * creator (cron_create or loop_wakeup) and so must not receive the skill.
      */
     static Map<String, Object> forProfile(String profile) {
-        String key;
-        if (WorkspaceToolProfiles.SHELL_V4.equals(profile)) {
-            key = "union";
-        } else if (WorkspaceToolProfiles.FILES_V4.equals(profile)
-                || WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2.equals(profile)) {
-            key = "cron";
-        } else if (WorkspaceToolProfiles.SHELL_V3.equals(profile)) {
-            key = "wakeup";
-        } else {
+        // Map.of rejects a null key, and a session with no tool profile is a
+        // real caller: the former equals-chain answered null for it.
+        if (profile == null) {
+            return null;
+        }
+        String key = PROFILE_KEYS.get(profile);
+        if (key == null) {
             return null;
         }
         Map<String, Object> sidecar = sidecars().get(key);
@@ -108,8 +115,12 @@ final class ManagedLoopSkill {
      * catalog, returning the validated catalog when the variant was injected, or
      * null when it was not (so the caller validates {@code merged} itself). The
      * returned catalog is the single validated/serialized pass — the admission
-     * reuses it instead of re-validating. {@code merged} already holds the pinned
-     * definition's skills; the caller skills are appended after them. The variant
+     * reuses it instead of re-validating. {@code merged} starts as the pinned
+     * definition's skills and {@code callerSkills} are appended after them;
+     * {@code definitionCount} says how many leading entries the definition owns.
+     * A lane whose creation pin already carries the caller catalog passes that
+     * catalog as the caller slice (count 0), so its bundled import is still the
+     * server's to replace or drop. The variant
      * replaces only the Web Shell's bundled {@code loop} import, carrying over
      * that entry's model_invocable / user_invocable flags; a user-authored or
      * definition-authored {@code loop} is preserved and suppresses the variant
@@ -124,9 +135,8 @@ final class ManagedLoopSkill {
      * admission class does not grow.
      */
     static List<Map<String, Object>> mergeInto(List<Map<String, Object>> merged,
-            List<Map<String, Object>> callerSkills, String profile,
+            List<Map<String, Object>> callerSkills, int definitionCount, String profile,
             boolean sessionSkillsSupported, List<StandaloneSkill> packageSkills) {
-        int definitionCount = merged.size();
         merged.addAll(callerSkills);
         if (!sessionSkillsSupported) {
             return null;
