@@ -5,12 +5,22 @@
  */
 
 import {
+  CATALOG_HEAD_WINDOW_BUF_SIZE,
   getRustSessionScanMinFiles,
+  readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
   type RustCatalogEntry,
 } from './session-scanner.js';
 import { searchSessionContentInDir } from './session-search-scanner.js';
+import {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
+  getArtifactLibraryRetainedRecordsHookForTest,
+  scanArtifactLibraryRecordsDualTrack,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
+  type PrefetchedArtifactScanIdentity,
+} from './session-artifact-scanner.js';
 import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
@@ -81,7 +91,7 @@ import {
   LITE_READ_BUF_SIZE,
   extractLastJsonStringFields,
   isManagedExecutionTranscriptSync,
-  isManagedOwnerRecord,
+  isManagedFirstRecord,
   isManagedSessionTranscriptSync,
   managedSessionResourceRoot,
   readManagedSessionTitleInfoSync,
@@ -116,6 +126,10 @@ import {
   readSessionArchiveReadIdentity,
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
+import {
+  readSessionRestoreTranscript,
+  type SessionLoadOptions,
+} from './session-restore-transcript.js';
 import {
   moveSessionPrSidecar,
   readSessionPrsDetailed,
@@ -155,7 +169,6 @@ import {
   retainArtifactSnapshot,
 } from '../tools/artifact/artifact-snapshots.js';
 import {
-  getSessionTranscriptMaxLineBytes,
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptReader,
   SessionTranscriptTooLargeError,
@@ -199,14 +212,6 @@ export {
 } from './session-resume-token-counts.js';
 
 const debugLogger = createDebugLogger('SESSION');
-
-function isManagedFirstRecord(record: ChatRecord): boolean {
-  // New Managed logs write the execution-engine marker before the header.
-  return (
-    record.subtype === 'managed_session_header_v1' ||
-    isManagedOwnerRecord(record)
-  );
-}
 
 export class BranchPointInvalidError extends Error {
   constructor(readonly recordId: string) {
@@ -1657,6 +1662,7 @@ export class SessionService {
   private async resolveMaintainableSessionSnapshot(
     sessionId: string,
     captureIdentity = true,
+    requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionSnapshot> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return { location: undefined, identities: [] };
@@ -1670,6 +1676,7 @@ export class SessionService {
           sessionId,
           state,
           captureIdentity,
+          requireVerifiedProjectOwnership,
         );
         if (identity) identities.push(identity);
       } catch (error) {
@@ -1710,6 +1717,7 @@ export class SessionService {
     sessionId: string,
     state: SessionArchiveState,
     captureIdentity: boolean,
+    requireVerifiedProjectOwnership = false,
   ): Promise<MaintainableSessionFileIdentity | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     let fileHandle: fs.promises.FileHandle;
@@ -1740,7 +1748,11 @@ export class SessionService {
       const firstRecord = (
         await findFirstMaintainableRecord(fileHandle, filePath)
       )?.record;
-      if (firstRecord) {
+      if (!firstRecord) {
+        if (requireVerifiedProjectOwnership) {
+          throw new SessionStorageEntryError(sessionId, 'unknown_project');
+        }
+      } else {
         if (
           typeof firstRecord.sessionId !== 'string' ||
           typeof firstRecord.cwd !== 'string'
@@ -2962,47 +2974,18 @@ export class SessionService {
       const initial = await handle.stat();
       if (!initial.isFile() || initial.size === 0) return null;
 
-      const fits = initial.size <= LITE_READ_BUF_SIZE * 2;
-      const headLength = fits ? initial.size : LITE_READ_BUF_SIZE;
-      const headRead = await handle.read(buffer, 0, headLength, 0);
-      signal?.throwIfAborted();
-      if (headRead.bytesRead !== headLength) return undefined;
-
-      const head = buffer.toString(
-        'utf8',
-        0,
-        Math.min(headLength, LITE_READ_BUF_SIZE),
+      const head = await readCatalogHeadWindow(
+        handle,
+        filePath,
+        buffer,
+        initial.size,
+        MAX_PROMPT_SCAN_LINES,
+        (recs) => this.hasSufficientCatalogHead(recs),
+        signal,
       );
-      const headComplete = initial.size <= LITE_READ_BUF_SIZE;
-      const headRecords = headComplete
-        ? head
-        : head.slice(
-            0,
-            Math.max(head.lastIndexOf('\n'), head.lastIndexOf('\r')) + 1,
-          );
-      const records: ChatRecord[] = [];
-      for (const line of headRecords.split(/\r\n|[\r\n]/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-          trimmed,
-          filePath,
-        );
-        if (!parsed.complete || parsed.records.length !== 1) return undefined;
-        if (records.length === 0 && isManagedFirstRecord(parsed.records[0])) {
-          return undefined;
-        }
-        records.push(parsed.records[0]);
-        if (records.length === MAX_PROMPT_SCAN_LINES) break;
-      }
-      if (
-        !headComplete &&
-        records.length < MAX_PROMPT_SCAN_LINES &&
-        !this.hasSufficientCatalogHead(records)
-      ) {
-        return undefined;
-      }
-      if (records.length === 0) return null;
+      if (head.status === 'empty') return null;
+      if (head.status === 'fallback') return undefined;
+      const { records, fits, headLength, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))
@@ -3065,7 +3048,7 @@ export class SessionService {
       );
       if (title['customTitle'] === undefined && !headComplete) {
         title = extractLastJsonStringFields(
-          head.slice(0, head.lastIndexOf('\n') + 1),
+          headTitleWindow,
           'customTitle',
           titleFields,
           titleLine,
@@ -3261,7 +3244,7 @@ export class SessionService {
     // that's ~1.3MB churn per /resume open. The helper reuses this
     // same scratch buffer for its bounded tail and head-window reads.
     const catalogBuffer = forCatalog
-      ? Buffer.alloc(LITE_READ_BUF_SIZE * 2)
+      ? Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE)
       : undefined;
     const tailBuffer =
       catalogBuffer?.subarray(0, LITE_READ_BUF_SIZE) ??
@@ -3905,7 +3888,7 @@ export class SessionService {
     const chatsDir = this.getChatsDirForState(archiveState);
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
@@ -3985,23 +3968,6 @@ export class SessionService {
   }
 
   /**
-   * Reads all records from a session file.
-   */
-  private async readAllRecords(
-    filePath: string,
-    onIncompleteRead?: () => void,
-  ): Promise<ChatRecord[]> {
-    try {
-      return await jsonl.read<ChatRecord>(filePath, { onIncompleteRead });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debugLogger.error('Error reading session file:', error);
-      }
-      return [];
-    }
-  }
-
-  /**
    * Reconstructs a linear conversation from tree-structured records.
    *
    * Delegates validation, parentUuid walking, and fragment aggregation to the
@@ -4037,8 +4003,9 @@ export class SessionService {
    */
   async loadSession(
     sessionId: string,
+    options: SessionLoadOptions = {},
   ): Promise<ResumedSessionData | undefined> {
-    return this.loadSessionFromState(sessionId, 'active');
+    return this.loadSessionFromState(sessionId, 'active', options);
   }
 
   private async readArtifactLibraryState(sessionId: string, forMove = false) {
@@ -4059,160 +4026,49 @@ export class SessionService {
       );
     }
     if (identity.size === 0) return undefined;
-    const handle = await fs.promises.open(
-      identity.filePath,
-      fs.constants.O_RDONLY |
-        (process.platform === 'win32' ? 0 : (fs.constants.O_NOFOLLOW ?? 0)),
-    );
-    const records: ChatRecord[] = [];
-    let firstRecordMeta: { cwd: string; version: string } | undefined;
-    let complete = true;
-    const maxRetainedEstimateBytes =
-      artifactLibraryMaxRetainedEstimateBytesForTest ??
-      ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES;
-    const maxLineBytes = getSessionTranscriptMaxLineBytes();
-    let estimatedRetainedBytes = 0;
-    const processLine = (rawLine: Buffer): void => {
-      const trimmedBuf =
-        rawLine.length > 0 && rawLine[rawLine.length - 1] === 0x0d
-          ? rawLine.subarray(0, rawLine.length - 1)
-          : rawLine;
-      const decoded = trimmedBuf.toString('utf8');
-      const line = forMove ? decoded.trim() : decoded;
-      if (!line.trim()) return;
-      const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
-        line,
-        identity.filePath,
-      );
-      complete &&= parsed.complete;
-      for (const record of parsed.records) {
-        firstRecordMeta ??= {
-          cwd: record.cwd,
-          version: record.version,
-        };
-        if (isSessionArtifactRecord(record)) {
-          estimatedRetainedBytes += 256 + line.length * 2;
-          if (estimatedRetainedBytes > maxRetainedEstimateBytes) {
-            throw new SessionTranscriptTooLargeError(
-              sessionId,
-              identity.size,
-              maxRetainedEstimateBytes,
-              {
-                dimension: 'artifact_library',
-                measuredBytes: estimatedRetainedBytes,
-              },
-            );
-          }
-          records.push(record);
-        } else {
-          // Keep only chain-identity fields for non-artifact records so
-          // large transcripts do not retain message/tool-result bodies
-          // in memory while verifying history continuity.
-          estimatedRetainedBytes +=
-            256 +
-            ((record.uuid?.length ?? 0) +
-              (record.parentUuid?.length ?? 0) +
-              (record.sessionId?.length ?? 0) +
-              (record.timestamp?.length ?? 0) +
-              (record.type?.length ?? 0) +
-              (record.subtype?.length ?? 0)) *
-              2;
-          if (estimatedRetainedBytes > maxRetainedEstimateBytes) {
-            throw new SessionTranscriptTooLargeError(
-              sessionId,
-              identity.size,
-              maxRetainedEstimateBytes,
-              {
-                dimension: 'artifact_library',
-                measuredBytes: estimatedRetainedBytes,
-              },
-            );
-          }
-          records.push({
-            uuid: record.uuid,
-            parentUuid: record.parentUuid,
-            sessionId: record.sessionId,
-            timestamp: record.timestamp,
-            type: record.type,
-            ...(record.subtype !== undefined
-              ? { subtype: record.subtype }
-              : {}),
-            cwd: firstRecordMeta.cwd,
-            version: firstRecordMeta.version,
-          });
-        }
-      }
-    };
-    try {
-      const stats = await handle.stat();
-      if (
-        stats.dev !== identity.dev ||
-        stats.ino !== identity.ino ||
-        stats.size !== identity.size
-      ) {
-        throw new SessionTranscriptChangedError();
-      }
-      const input = handle.createReadStream({
-        start: 0,
-        end: identity.size - 1,
-        autoClose: false,
-      });
-      try {
-        let pending: Buffer[] = [];
-        let pendingLength = 0;
-        for await (const chunk of input) {
-          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          let lineStart = 0;
-          while (lineStart < buffer.length) {
-            const lineEnd = buffer.indexOf(0x0a, lineStart);
-            if (lineEnd === -1) break;
-            const currentLine = buffer.subarray(lineStart, lineEnd);
-            const totalLineLength = pendingLength + currentLine.length;
-            if (totalLineLength > maxLineBytes) {
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                identity.size,
-                maxLineBytes,
-                { dimension: 'line', measuredBytes: totalLineLength },
-              );
-            }
-            const rawLine =
-              pendingLength > 0
-                ? Buffer.concat([...pending, currentLine], totalLineLength)
-                : currentLine;
-            processLine(rawLine);
-            pending = [];
-            pendingLength = 0;
-            lineStart = lineEnd + 1;
-          }
-          if (lineStart < buffer.length) {
-            const tail = buffer.subarray(lineStart);
-            const nextPendingLength = pendingLength + tail.length;
-            if (nextPendingLength > maxLineBytes) {
-              throw new SessionTranscriptTooLargeError(
-                sessionId,
-                identity.size,
-                maxLineBytes,
-                { dimension: 'line', measuredBytes: nextPendingLength },
-              );
-            }
-            pending.push(tail);
-            pendingLength = nextPendingLength;
-          }
-        }
-        if (pendingLength > 0) {
-          const rawLine =
-            pending.length === 1
-              ? pending[0]!
-              : Buffer.concat(pending, pendingLength);
-          processLine(rawLine);
-        }
-      } finally {
-        input.destroy();
-      }
-    } finally {
-      await handle.close();
+
+    const scanned = await scanArtifactLibraryRecordsDualTrack({
+      sessionId,
+      identity: {
+        filePath: identity.filePath,
+        expectedSessionId: sessionId,
+        size: identity.size,
+        dev: identity.dev,
+        ino: identity.ino,
+        mtimeMs: identity.mtimeMs,
+        ctimeMs: identity.ctimeMs,
+      },
+      forMove,
+      verifyUnchanged: () =>
+        this.assertMaintainableSessionUnchanged(sessionId, physical),
+    });
+
+    if (scanned.kind === 'changed') {
+      throw new SessionTranscriptChangedError();
     }
+    if (scanned.kind === 'empty') {
+      this.assertMaintainableSessionUnchanged(sessionId, physical);
+      return undefined;
+    }
+    if (scanned.kind === 'rust_ok') {
+      this.assertMaintainableSessionUnchanged(sessionId, physical);
+      const journalWarnings: string[] = [];
+      const snapshot = rebuildSessionArtifactSnapshot(
+        scanned.artifactRecords,
+        sessionId,
+        journalWarnings,
+      );
+      return {
+        physical,
+        identity,
+        firstRecordMeta: scanned.firstRecordMeta,
+        snapshot,
+        journalWarnings,
+        artifactParentUuid: scanned.artifactParentUuid,
+      };
+    }
+
+    const { records, complete } = scanned;
     const stableSessionId = forMove ? sessionId.toLowerCase() : sessionId;
     if (
       (!complete && !forMove) ||
@@ -4231,7 +4087,7 @@ export class SessionService {
       );
     }
     this.assertMaintainableSessionUnchanged(sessionId, physical);
-    artifactLibraryRetainedRecordsHookForTest?.(records);
+    getArtifactLibraryRetainedRecordsHookForTest()?.(records);
     const { messages, gaps } = this.reconstructHistory(records, {
       detectGaps: true,
     });
@@ -4252,11 +4108,52 @@ export class SessionService {
     return {
       physical,
       identity,
-      records,
+      firstRecordMeta: scanned.firstRecordMeta ?? {
+        cwd: records[0]!.cwd,
+        version: records[0]!.version,
+      },
       snapshot,
       journalWarnings,
       // Parenting to side records would hide this removal on conversation replay.
       artifactParentUuid: messages.at(-1)?.uuid ?? null,
+    };
+  }
+
+  async resolveArtifactScanCandidate(
+    sessionId: string,
+  ): Promise<PrefetchedArtifactScanIdentity | undefined> {
+    let physical: MaintainableSessionSnapshot;
+    try {
+      physical = await this.resolveMaintainableSessionSnapshot(
+        sessionId,
+        true,
+        true,
+      );
+    } catch {
+      return undefined;
+    }
+    if (
+      !physical.location ||
+      physical.location === 'conflict' ||
+      physical.identities.length !== 1
+    ) {
+      return undefined;
+    }
+    const identity = physical.identities[0]!;
+    if (
+      identity.size <= 0 ||
+      identity.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES
+    ) {
+      return undefined;
+    }
+    return {
+      filePath: identity.filePath,
+      expectedSessionId: sessionId,
+      size: identity.size,
+      dev: identity.dev,
+      ino: identity.ino,
+      mtimeMs: identity.mtimeMs,
+      ctimeMs: identity.ctimeMs,
     };
   }
 
@@ -4328,7 +4225,6 @@ export class SessionService {
     );
     if (artifacts.length === 0) return [];
     const recordedAt = new Date().toISOString();
-    const first = state.records[0];
     const record: ChatRecord = {
       uuid: randomUUID(),
       parentUuid: state.artifactParentUuid,
@@ -4336,8 +4232,8 @@ export class SessionService {
       timestamp: recordedAt,
       type: 'system',
       subtype: 'session_artifact_event',
-      cwd: first.cwd,
-      version: first.version,
+      cwd: state.firstRecordMeta.cwd,
+      version: state.firstRecordMeta.version,
       systemPayload: {
         v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
         sessionId,
@@ -4689,7 +4585,7 @@ export class SessionService {
    */
   async loadArchivedSession(
     sessionId: string,
-    options: { maxBytes: number },
+    options: SessionLoadOptions & { maxBytes: number },
   ): Promise<ResumedSessionData | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
@@ -4714,23 +4610,26 @@ export class SessionService {
       }
       return undefined;
     }
-    return this.loadSessionFromState(sessionId, 'archived', stats);
+    return this.loadSessionFromState(sessionId, 'archived', options, stats);
   }
 
   private async loadSessionFromState(
     sessionId: string,
     state: SessionArchiveState,
+    { throwOnNonEnoentError }: SessionLoadOptions,
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
     const archiveReadIdentity =
-      state === 'active' ? readSessionArchiveReadIdentity(filePath) : undefined;
+      state === 'active'
+        ? readSessionArchiveReadIdentity(filePath, throwOnNonEnoentError)
+        : undefined;
     if (state === 'active' && !archiveReadIdentity) return undefined;
 
-    let sourceReadComplete = true;
-    const records = await this.readAllRecords(filePath, () => {
-      sourceReadComplete = false;
-    });
+    const { records, sourceReadComplete } = await readSessionRestoreTranscript(
+      filePath,
+      { throwOnNonEnoentError },
+    );
     if (records.length === 0) {
       return;
     }
@@ -4745,7 +4644,11 @@ export class SessionService {
       return;
     }
     if (archiveReadIdentity) {
-      assertSessionArchiveReadIdentity(filePath, archiveReadIdentity);
+      assertSessionArchiveReadIdentity(
+        filePath,
+        archiveReadIdentity,
+        throwOnNonEnoentError,
+      );
     }
 
     // Reconstruct linear history
@@ -7312,24 +7215,11 @@ export function normalizeDerivedBranchTitle(
   return normalized || undefined;
 }
 
-export const ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES = 128 * 1024 * 1024;
-
-let artifactLibraryRetainedRecordsHookForTest:
-  | ((records: readonly ChatRecord[]) => void)
-  | undefined;
-let artifactLibraryMaxRetainedEstimateBytesForTest: number | undefined;
-
-export function setArtifactLibraryRetainedRecordsHookForTest(
-  hook: ((records: readonly ChatRecord[]) => void) | undefined,
-): void {
-  artifactLibraryRetainedRecordsHookForTest = hook;
-}
-
-export function setArtifactLibraryMaxRetainedEstimateBytesForTest(
-  maxBytes: number | undefined,
-): void {
-  artifactLibraryMaxRetainedEstimateBytesForTest = maxBytes;
-}
+export {
+  ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
+  setArtifactLibraryMaxRetainedEstimateBytesForTest,
+  setArtifactLibraryRetainedRecordsHookForTest,
+};
 
 async function copyTranscriptWithCwd(
   sourcePath: string,

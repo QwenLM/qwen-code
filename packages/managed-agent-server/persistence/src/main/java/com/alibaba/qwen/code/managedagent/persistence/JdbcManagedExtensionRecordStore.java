@@ -18,7 +18,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
-import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -376,70 +375,24 @@ public class JdbcManagedExtensionRecordStore
      * must hold only those events and then its commit marker, as the authority writes it.
      */
     ApplyResult apply(String tenantId, String workspaceId, String sessionId,
-            long firstSequence, int eventCount, byte[] recordBytes,
+            long firstSequence, int eventCount, byte[] recordBytes, List<JsonNode> records,
             Function<String, StoredResource> resources, long committedAt) {
-        return apply(
-                tenantId,
-                workspaceId,
-                sessionId,
-                firstSequence,
-                eventCount,
-                recordBytes,
-                resources,
-                committedAt,
-                null);
-    }
-
-    ApplyResult applyNative(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt) {
-        return apply(
-                tenantId,
-                workspaceId,
-                sessionId,
-                firstSequence,
-                eventCount,
-                recordBytes,
-                resources,
-                committedAt,
-                ManagedCheckpointHistory.records(recordBytes));
-    }
-
-    private ApplyResult apply(
-            String tenantId,
-            String workspaceId,
-            String sessionId,
-            long firstSequence,
-            int eventCount,
-            byte[] recordBytes,
-            Function<String, StoredResource> resources,
-            long committedAt,
-            List<JsonNode> nativeRecords) {
         String[] lines = new String(recordBytes, StandardCharsets.UTF_8)
                 .split("\n");
         List<JsonNode> receipts = new ArrayList<>();
-        List<JsonNode> records = new ArrayList<>();
         int applied = 0;
         JsonNode lastActivation = null;
         boolean shaped = true;
         boolean managed = false;
         String lastSubtype = null;
         for (int index = 0; index < lines.length; index++) {
-            JsonNode record =
-                    nativeRecords == null ? ManagedExtensionRecordStore.parse(lines[index]) : nativeRecords.get(index);
+            JsonNode record = records.get(index);
             if (record == null) {
                 throw new ManagedAgentException(400,
                         ManagedSessionStoreModels.ERROR_INVALID_REQUEST,
                         "Record line " + (index + 1) + " is not a JSON object"
                                 + " the Session authority can read.");
             }
-            records.add(record);
             String subtype = record.path("subtype").textValue();
             lastSubtype = subtype;
             if (!EVENT_SUBTYPE.equals(subtype)) {
@@ -1240,7 +1193,8 @@ public class JdbcManagedExtensionRecordStore
         if (domain.equals("hook_execution")) {
             StoredResource plan = resources.apply(record.get("planRef").get("resourceId").textValue());
             if (plan.kind().equals("managed-hook-plan")) {
-                JsonNode messagesRef = readBody(plan).get("messagesRef");
+                JsonNode planBody = readBody(plan);
+                JsonNode messagesRef = planBody.get("messagesRef");
                 if (messagesRef != null && !messagesRef.isNull()) {
                     try {
                         ManagedExtensionRecords.durableRef(messagesRef, "plan.messagesRef");
@@ -1262,6 +1216,32 @@ public class JdbcManagedExtensionRecordStore
                     } catch (InvalidRecordException error) {
                         throw rejected(error.getMessage());
                     }
+                }
+                JsonNode planInputRef = planBody.get("inputRef");
+                if (planInputRef != null && !planInputRef.isNull()) {
+                    require(planBody.get("input") == null || planBody.get("input").isNull(),
+                            "The Hook plan cannot carry both input and inputRef.");
+                    try {
+                        ManagedExtensionRecords.durableRef(planInputRef, "plan.inputRef");
+                        StoredResource planInput = resources.apply(planInputRef.get("resourceId").textValue());
+                        requireReference(planInput, planInputRef);
+                        require(List.of("managed-hook-input", "managed-hook-input-chunks").contains(planInput.kind()),
+                                "The Hook plan must reference an input snapshot or chunk"
+                                        + " manifest.");
+                        if (planInput.kind().equals("managed-hook-input-chunks")) {
+                            requireHookInputChunks(planInput, resources);
+                        }
+                    } catch (InvalidRecordException error) {
+                        throw rejected(error.getMessage());
+                    }
+                }
+            }
+            StoredResource input = resources.apply(record.get("inputRef").get("resourceId").textValue());
+            if (input.kind().equals("managed-hook-input-chunks")) {
+                try {
+                    requireHookInputChunks(input, resources);
+                } catch (InvalidRecordException error) {
+                    throw rejected(error.getMessage());
                 }
             }
         }
@@ -2092,6 +2072,19 @@ public class JdbcManagedExtensionRecordStore
                 .stream().findFirst()
                 .map(resource -> readBody(resources.apply(resource)))
                 .orElse(null);
+    }
+
+    private static void requireHookInputChunks(StoredResource input,
+            Function<String, StoredResource> resources) {
+        JsonNode parts = readBody(input).get("parts");
+        require(parts != null && parts.isArray() && !parts.isEmpty(),
+                "The Hook input manifest must contain parts.");
+        for (JsonNode part : parts) {
+            ManagedExtensionRecords.durableRef(part, "input.parts");
+            require("managed-hook-input-part".equals(part.get("kind").textValue()),
+                    "The Hook input manifest must reference input parts.");
+            requireReference(resources.apply(part.get("resourceId").textValue()), part);
+        }
     }
 
     static void requireReference(StoredResource resource, JsonNode ref) {

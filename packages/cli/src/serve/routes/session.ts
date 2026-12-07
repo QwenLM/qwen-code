@@ -17,7 +17,6 @@ import {
   withDaemonSpan,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
-import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import { encodeSessionTranscriptCursor } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { SessionTranscriptCursorState } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
@@ -320,6 +319,7 @@ import {
 } from '../workspace-runtime-storage.js';
 import {
   DEFAULT_RESTART_RECOVERY_WINDOW_MS,
+  hasIntactRecoverySourceTail,
   MAX_RESTART_RECOVERY_ITEMS,
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
@@ -1264,6 +1264,8 @@ export function registerSessionRoutes(
       const reader = new SessionTranscriptReader(
         runtime.workspaceCwd,
         readerCodec,
+        undefined,
+        { allowPersistedIndexCache: runtime.trusted },
       );
       const getLivePromptState = (): {
         live: boolean;
@@ -8482,6 +8484,8 @@ export function registerSessionRoutes(
               const reader = new SessionTranscriptReader(
                 runtime.workspaceCwd,
                 codec,
+                undefined,
+                { allowPersistedIndexCache: runtime.trusted },
               );
               const hasActivePrompt = () => {
                 try {
@@ -8655,6 +8659,8 @@ export function registerSessionRoutes(
                   const page = await new SessionTranscriptReader(
                     runtime.workspaceCwd,
                     getTranscriptCursorCodec(runtime),
+                    undefined,
+                    { allowPersistedIndexCache: runtime.trusted },
                   ).readTurnHooksPage(sessionId, promptId, {
                     ...(snapshot !== undefined ? { snapshot } : {}),
                     ...(start !== undefined ? { start } : {}),
@@ -8779,6 +8785,9 @@ export function registerSessionRoutes(
               try {
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
+                  undefined,
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
@@ -8894,6 +8903,8 @@ export function registerSessionRoutes(
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
                   getTranscriptCursorCodec(runtime),
+                  undefined,
+                  { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
@@ -9089,18 +9100,21 @@ export function registerSessionRoutes(
             ) => SubSessionLauncher | undefined;
           }
         ).subSessionLauncherFor?.(runtime);
+        // A client that cannot tell a session on a linked daemon from one
+        // here would open the wrong session, so those rows are opt-in.
+        const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
         res.status(200).json({
           ...status,
-          subSessions: (launcher?.listOutgoing(sessionId) ?? []).map(
-            (task) => ({
+          subSessions: (launcher?.listOutgoing(sessionId) ?? [])
+            .filter((task) => includeRemote || task.daemonLink === undefined)
+            .map((task) => ({
               kind: 'session',
               ...task,
               runtimeMs: Math.max(
                 0,
                 (task.endTime ?? status.now) - task.startTime,
               ),
-            }),
-          ),
+            })),
         });
       },
     ),
@@ -9715,21 +9729,33 @@ export function registerSessionRoutes(
                   throw error;
                 }
               };
-              const workers = await Promise.allSettled(
-                Array.from(
-                  {
-                    length: Math.min(
-                      ARTIFACT_LIBRARY_CONCURRENCY,
-                      groups.length,
+              await cache.runBatchRead(
+                groups.map(([sessionId]) => sessionId),
+                async () => {
+                  const workers = await Promise.allSettled(
+                    Array.from(
+                      {
+                        length: Math.min(
+                          ARTIFACT_LIBRARY_CONCURRENCY,
+                          groups.length,
+                        ),
+                      },
+                      worker,
                     ),
-                  },
-                  worker,
-                ),
+                  );
+                  const rejected = workers.find(
+                    (result) => result.status === 'rejected',
+                  );
+                  if (rejected?.status === 'rejected') throw rejected.reason;
+                },
+                {
+                  cancelOnClose: res,
+                  canPrefetchSession: (sessionId) =>
+                    !isInternalWorkspaceRuntime(runtime) &&
+                    workspaceRegistry.resolveLiveSessionOwner(sessionId)
+                      .kind === 'not_found',
+                },
               );
-              const rejected = workers.find(
-                (result) => result.status === 'rejected',
-              );
-              if (rejected?.status === 'rejected') throw rejected.reason;
               if (res.destroyed || stream?.closed) return;
               assertOpen?.();
               if (stream) {
@@ -12767,66 +12793,11 @@ export function registerSessionRoutes(
     })
     .strict();
 
-  const hasIntactRecoverySourceTail = (filePath: string): boolean => {
-    let fd: number | undefined;
-    try {
-      fd = fs.openSync(filePath, 'r');
-      const size = fs.fstatSync(fd).size;
-      const readStart = Math.max(0, size - 64 * 1024);
-      const buffer = Buffer.alloc(Math.min(size, 64 * 1024));
-      const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, readStart);
-      const lines = buffer.toString('utf8', 0, bytesRead).split('\n');
-      let continuation = false;
-      if (readStart > 0) {
-        const peek = Buffer.alloc(1);
-        fs.readSync(fd, peek, 0, 1, readStart - 1);
-        if (peek[0] !== 0x0a) {
-          lines.shift();
-          continuation = true;
-        }
-      }
-      let sawRecord = false;
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed === '') continue;
-        if (!parseLineTolerantWithIntegrity(trimmed, filePath).complete) {
-          return false;
-        }
-        sawRecord = true;
-      }
-      if (continuation && !sawRecord) {
-        // Find the clipped record's boundary using at most one earlier window.
-        const prefixLength = Math.min(readStart, 64 * 1024);
-        const prefixStart = readStart - prefixLength;
-        const prefixBuffer = Buffer.alloc(prefixLength);
-        fs.readSync(fd, prefixBuffer, 0, prefixLength, prefixStart);
-        const boundary = prefixBuffer.lastIndexOf(0x0a);
-        if (boundary < 0 && prefixStart > 0) return false;
-        return parseLineTolerantWithIntegrity(
-          Buffer.concat([prefixBuffer, buffer.subarray(0, bytesRead)])
-            .toString('utf8', boundary + 1)
-            .trim(),
-          filePath,
-        ).complete;
-      }
-      return true;
-    } catch {
-      return false;
-    } finally {
-      if (fd !== undefined) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // Closing a read-only descriptor must not replace the source verdict.
-        }
-      }
-    }
-  };
-
   const inspectRestartRecoverySession = async (
     runtime: WorkspaceRuntime,
     sessionService: ReturnType<typeof createWorkspaceRuntimeSessionService>,
     sessionId: string,
+    signal?: AbortSignal,
   ): Promise<{
     loaded: boolean;
     sourceTypes: string[];
@@ -12846,7 +12817,10 @@ export function registerSessionRoutes(
         if (item.sourceType !== undefined) {
           sourceTypes.push(item.sourceType);
         }
-        sourceUnknown ||= !hasIntactRecoverySourceTail(item.filePath);
+        sourceUnknown ||= !(await hasIntactRecoverySourceTail(
+          item.filePath,
+          signal,
+        ));
       }
     }
     try {
@@ -12929,11 +12903,13 @@ export function registerSessionRoutes(
         const sessionIds = (
           await sessionService.listAllProjectSessionIds('active')
         ).filter((sessionId) => SESSION_FILE_ID_PATTERN.test(sessionId));
-        const result = scanRestartRecoveries({
+        if (controller.signal.aborted) return;
+        const result = await scanRestartRecoveries({
           sessionService,
           sessionIds,
           sinceMs,
           limit: Number.POSITIVE_INFINITY,
+          signal: controller.signal,
           isSessionLiveActive: (sessionId) => {
             try {
               const summary = runtime.bridge.getSessionSummary(sessionId);
@@ -12945,6 +12921,7 @@ export function registerSessionRoutes(
             }
           },
         });
+        if (controller.signal.aborted) return;
         const visibleItems = [];
         for (
           let index = 0;
@@ -12960,6 +12937,7 @@ export function registerSessionRoutes(
                 runtime,
                 sessionService,
                 item.sessionId,
+                controller.signal,
               )),
             })),
           );
@@ -12984,6 +12962,7 @@ export function registerSessionRoutes(
           truncated,
         };
       } catch (error) {
+        if (controller.signal.aborted) return;
         if (isGenerationClosedError(error) || !isCurrent()) {
           return unavailable();
         }
@@ -13018,10 +12997,9 @@ export function registerSessionRoutes(
     try {
       for (const workspace of parsed.data.workspaces) {
         if (controller.signal.aborted) return;
-        workspaces.push(await readMember(workspace));
-        // The member read is synchronous disk work; yield so a client
-        // disconnect is observed between members.
-        await new Promise((resolve) => setImmediate(resolve));
+        const member = await readMember(workspace);
+        if (controller.signal.aborted) return;
+        workspaces.push(member);
       }
       if (controller.signal.aborted) return;
       addDaemonRequestAttribute(
@@ -13129,7 +13107,7 @@ export function registerSessionRoutes(
             };
           }
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
-          const state = readRestartRecoveryState(
+          const state = await readRestartRecoveryState(
             sessionService.getPromptLedgerPath(requested.sessionId),
           );
           if (state.kind !== 'interrupted') {
