@@ -331,6 +331,11 @@ dedicated `manager.lock.flock`, so a still-running pre-upgrade manager holds a
 lock the new manager cannot see. Stop the old manager and let its drain finish
 before starting the new version.
 
+If startup reports that `manager.lock.reclaim` already exists, another
+manager is reclaiming a stale lock or was interrupted while doing so. Stop
+all managers using that state directory before removing the empty
+`manager.lock.reclaim` directory, then start one manager.
+
 ## Install and operate
 
 Install `manager.mjs` in `/opt/qwen-ephemeral-runner/`, install the supplied
