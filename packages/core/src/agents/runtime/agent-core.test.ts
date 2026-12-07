@@ -2603,15 +2603,31 @@ describe('AgentCore.prepareTools', () => {
       ToolNames.EXIT_PLAN_MODE,
     ]);
   });
-  it.each([ToolNames.ENTER_PLAN_MODE, ToolNames.EXIT_PLAN_MODE])(
-    'returns a dedicated message when filtered %s is called directly',
-    async (toolName) => {
+  it.each(
+    LOOPS.flatMap((loop) =>
+      [ToolNames.ENTER_PLAN_MODE, ToolNames.EXIT_PLAN_MODE].map((toolName) => ({
+        ...loop,
+        toolName,
+      })),
+    ),
+  )(
+    'returns a dedicated message when filtered $toolName is called directly ($name loop)',
+    async ({ toolName, ...loop }) => {
       boundaryObserveMock.mockClear();
-      const { core } = buildAgentForTools(undefined, []);
+      const checkToolSteps = trackToolSteps(loop.shared, loop.kernel);
+      const { core } = buildAgentForTools(
+        undefined,
+        [],
+        5,
+        Number.POSITIVE_INFINITY,
+        loop,
+      );
 
       const result = await runWithAgentContext('test-subagent', () =>
         core.runInAgentFrames(() =>
-          core.processFunctionCalls(
+          runToolStep(
+            core,
+            loop.shared,
             [
               {
                 name: toolName,
@@ -2621,11 +2637,11 @@ describe('AgentCore.prepareTools', () => {
             ],
             new AbortController(),
             'prompt-filtered-plan-tool',
-            1,
             [{ name: ToolNames.READ_FILE } as FunctionDeclaration],
           ),
         ),
       );
+      checkToolSteps();
 
       const response = result.messages[0]?.parts?.[0]?.functionResponse
         ?.response as { error?: string } | undefined;

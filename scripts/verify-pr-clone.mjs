@@ -700,10 +700,20 @@ export function withCacheLock(
   }
 }
 
+function extractStagingOwnerPid(entry, sortedPrefixes) {
+  for (const prefix of sortedPrefixes) {
+    if (!entry.startsWith(prefix)) continue;
+    const match = /^([1-9]\d*)-/.exec(entry.slice(prefix.length));
+    return match ? Number(match[1]) : null;
+  }
+  return null;
+}
+
 export function reapStaleStagingDirs(
   parentDir,
   prefixes,
   maxAgeMs = STALE_LOCK_AGE_MS,
+  { isPidAlive = defaultIsPidAlive } = {},
 ) {
   let entries;
   try {
@@ -711,15 +721,20 @@ export function reapStaleStagingDirs(
   } catch {
     return 0;
   }
+  // Match longest prefix first so `.verify-pr-clone-old-<pid>-` is not shadowed
+  // by `.verify-pr-clone-`.
+  const sortedPrefixes = [...prefixes].sort((a, b) => b.length - a.length);
   const now = Date.now();
   let removed = 0;
   for (const entry of entries) {
-    if (!prefixes.some((prefix) => entry.startsWith(prefix))) continue;
+    if (!sortedPrefixes.some((prefix) => entry.startsWith(prefix))) continue;
     const fullPath = join(parentDir, entry);
     try {
       const st = lstatSync(fullPath);
       if (st.isSymbolicLink() || !st.isDirectory()) continue;
       if (now - st.mtimeMs <= maxAgeMs) continue;
+      const ownerPid = extractStagingOwnerPid(entry, sortedPrefixes);
+      if (ownerPid !== null && isPidAlive(ownerPid)) continue;
       rmSync(fullPath, { recursive: true, force: true });
       removed += 1;
     } catch {
@@ -1117,23 +1132,45 @@ export function fetchPrCommits(
   // For default shallow fetches on stale PRs (> DEFAULT_DEPTH commits from
   // base), deepen automatically so downstream merge-base / trial-merge steps
   // never fail with "refusing to merge unrelated histories".
+  let deepenedBy = 0;
   if (
     ensureMergeBase &&
     head !== base &&
     isRepoShallow(repoDir) &&
     !hasMergeBase(repoDir, base, head, run)
   ) {
-    runSingleFetch(
+    const deepenRes = runSingleFetch(
       repoDir,
       [`--deepen=${MERGE_BASE_DEEPEN_STEP}`],
       activeSpecs,
       run,
     );
+    if (deepenRes.status === 0) {
+      deepenedBy += MERGE_BASE_DEEPEN_STEP;
+    }
+    let unshallowRes = null;
     if (isRepoShallow(repoDir) && !hasMergeBase(repoDir, base, head, run)) {
-      runSingleFetch(repoDir, ['--unshallow'], activeSpecs, run);
+      unshallowRes = runSingleFetch(repoDir, ['--unshallow'], activeSpecs, run);
     }
     clearStaleBaseRef();
+    if (
+      !hasMergeBase(repoDir, base, head, run) &&
+      (isRepoShallow(repoDir) ||
+        (unshallowRes !== null && unshallowRes.status !== 0))
+    ) {
+      const detail =
+        unshallowRes && unshallowRes.status !== 0
+          ? summarizeError(unshallowRes)
+          : deepenRes.status !== 0
+            ? summarizeError(deepenRes)
+            : 'merge-base remains unreachable in shallow history';
+      throw new Error(
+        `failed to deepen PR #${pr} history for merge-base (${base.slice(0, 10)}..${head.slice(0, 10)}): ${detail}`,
+      );
+    }
   }
+
+  return { deepenedBy };
 }
 
 export function maybeCompactCache(cacheDir, run = defaultRun) {
@@ -1404,6 +1441,12 @@ export function swapIntoDestination(
       `.verify-pr-clone-old-${process.pid}-${randomBytes(6).toString('hex')}`,
     );
     rename(dest, backup);
+    try {
+      const now = new Date();
+      utimesSync(backup, now, now);
+    } catch {
+      // Best-effort mtime refresh so backup does not inherit a stale mtime.
+    }
   }
   try {
     rename(tmpDest, dest);
@@ -1513,9 +1556,19 @@ export function clonePr(options, deps = {}) {
 
   installSignalHandlers();
 
+  const touchDir = (dirPath) => {
+    if (!dirPath) return;
+    try {
+      const now = new Date();
+      utimesSync(dirPath, now, now);
+    } catch {
+      // Best-effort mtime heartbeat.
+    }
+  };
+
   try {
     mkdirSync(destParent, { recursive: true });
-    tmpDest = mkdtempSync(join(destParent, '.verify-pr-clone-'));
+    tmpDest = mkdtempSync(join(destParent, `.verify-pr-clone-${process.pid}-`));
     initFreshStandaloneDir(tmpDest, options.remoteUrl, run);
 
     if (options.noCache) {
@@ -1532,6 +1585,7 @@ export function clonePr(options, deps = {}) {
         },
         run,
       );
+      touchDir(tmpDest);
       // Drop transient fetch refs so the materialized clone carries only HEAD.
       for (const ref of ['refs/verify/head', 'refs/verify/base']) {
         run('git', [
@@ -1556,7 +1610,7 @@ export function clonePr(options, deps = {}) {
             const cacheParent = dirname(cacheDir);
             mkdirSync(cacheParent, { recursive: true });
             const tmpCache = mkdtempSync(
-              join(cacheParent, '.verify-pr-cache-init-'),
+              join(cacheParent, `.verify-pr-cache-init-${process.pid}-`),
             );
             activeTmpCache = tmpCache;
             try {
@@ -1612,7 +1666,7 @@ export function clonePr(options, deps = {}) {
               options.depth === 0
                 ? 0
                 : Math.max(options.depth, recordedDepth ?? 0);
-            fetchPrCommits(
+            const fetchMeta = fetchPrCommits(
               cacheDir,
               {
                 remoteUrl: options.remoteUrl,
@@ -1625,8 +1679,13 @@ export function clonePr(options, deps = {}) {
               },
               run,
             );
-            writeRecordedCacheDepth(cacheDir, effectiveDepth);
+            const achievedDepth =
+              effectiveDepth === 0
+                ? 0
+                : effectiveDepth + (fetchMeta?.deepenedBy ?? 0);
+            writeRecordedCacheDepth(cacheDir, achievedDepth);
             touchLock();
+            touchDir(tmpDest);
             maybeCompactCache(cacheDir, run);
             touchLock();
             source = 'cache-fetch';
@@ -1643,6 +1702,7 @@ export function clonePr(options, deps = {}) {
             run,
           );
           touchLock();
+          touchDir(tmpDest);
         },
         deps.lockOptions,
       );
@@ -1650,6 +1710,7 @@ export function clonePr(options, deps = {}) {
       // Finalize indexing and shallow filtering outside the cache lock so
       // concurrent rounds do not wait on CPU-bound index-pack / checkout.
       finalizeStreamedPack(tmpDest, streamedPack, run);
+      touchDir(tmpDest);
     }
 
     checkoutAndVerify(tmpDest, coords.head, coords.base, run);

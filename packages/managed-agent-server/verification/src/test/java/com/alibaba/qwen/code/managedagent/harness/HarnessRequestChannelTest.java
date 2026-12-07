@@ -379,6 +379,25 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void anExchangeDeliveredToADeadHolderEndsAtItsReplyDeadlineHoweverLateTheCallerSeesTheDelivery() throws Exception {
+        liveWriter();
+        var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                .timeout(Duration.ofSeconds(3)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+        long started = System.nanoTime();
+        var pending = channel.whileLeased(() -> true,
+                () -> channel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+        awaitItems(1);
+        Thread.sleep(200);
+        // The dead holder's poll is still open here and takes the item; the caller next reads it after 1.5 s.
+        assertThat(requests.deliver("boot-a", 32, 16L << 20, null)).hasSize(1);
+
+        assertThatThrownBy(() -> pending.get(10, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(HttpTimeoutException.class);
+        assertThat(System.nanoTime() - started).isBetween(TimeUnit.MILLISECONDS.toNanos(3_100),
+                TimeUnit.MILLISECONDS.toNanos(4_000));
+    }
+
+    @Test
     void anEventPushStillEndsAtItsDispatchDeadlineAfterADelivery() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events/push"))
                 .timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
