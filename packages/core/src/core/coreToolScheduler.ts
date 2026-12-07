@@ -79,6 +79,14 @@ import {
   appendToolHookContextToParts,
   boundToolHookContext,
 } from './tool-hook-context.js';
+import {
+  TOOL_DISCARDED_FOR_USER_MESSAGE,
+  TOOL_INTERRUPTED_FOR_USER_MESSAGE,
+  USER_MESSAGE_INTERRUPT_ABORT_REASON,
+  cancelledAfterCompletionMessage,
+  cancelledBeforeCompletionMessage,
+  interruptedForUserMessage,
+} from './tool-cancellation-messages.js';
 import { HookEventName, NotificationType } from '../hooks/types.js';
 import type { PostToolBatchToolCall } from '../hooks/types.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
@@ -519,43 +527,11 @@ const TOOL_SPAN_STATUS_TOOL_CANCELLED = 'Tool execution cancelled by user';
 
 const TOOL_SPAN_STATUS_TOOL_TIMEOUT = 'Tool execution timed out';
 
-// The cancellation notice handed to the model depends on whether the tool's
-// work actually finished. Claiming a tool "already completed" when it was
-// interrupted mid-flight makes the model skip work that never happened; the
-// converse makes it redo work whose side effects already landed. Both sites
-// that can cancel after `execute()` was entered must pick the right one.
-//
-// Both messages include an explicit stop directive so the model does not
-// misattribute the cancellation as a transient fault and retry (#10170).
-const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
-  'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
-const TOOL_CANCELLED_AFTER_COMPLETION_MESSAGE =
-  'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.';
-/**
- * The abort reason of a turn the user ended to send a message. A tool it
- * interrupts is told to read that message, not to stop for good.
- */
-export const USER_MESSAGE_INTERRUPT_ABORT_REASON = 'qwen:mid-turn-send-now';
-export const TOOL_INTERRUPTED_FOR_USER_MESSAGE =
-  'The user interrupted this tool call to send you a message, which follows. Read it before deciding whether to run the tool again.';
-export const TOOL_DISCARDED_FOR_USER_MESSAGE =
-  'The tool had already completed, but its output was discarded when the user interrupted to send you a message, which follows. Read it before deciding whether to run the tool again.';
-
-function interruptedForUserMessage(signal: AbortSignal): boolean {
-  return signal.reason === USER_MESSAGE_INTERRUPT_ABORT_REASON;
-}
-
-function cancelledBeforeCompletionMessage(signal: AbortSignal): string {
-  return interruptedForUserMessage(signal)
-    ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
-    : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
-}
-
-function cancelledAfterCompletionMessage(signal: AbortSignal): string {
-  return interruptedForUserMessage(signal)
-    ? TOOL_DISCARDED_FOR_USER_MESSAGE
-    : TOOL_CANCELLED_AFTER_COMPLETION_MESSAGE;
-}
+export {
+  TOOL_DISCARDED_FOR_USER_MESSAGE,
+  TOOL_INTERRUPTED_FOR_USER_MESSAGE,
+  USER_MESSAGE_INTERRUPT_ABORT_REASON,
+};
 
 type PostToolHookResult<T> = T & { waitInterrupted?: true };
 
@@ -2005,6 +1981,7 @@ export class CoreToolScheduler {
   private onAllToolCallsComplete?: AllToolCallsCompleteHandler;
   private readonly invocationReleases = new Map<string, Promise<void>>();
   private onToolCallsUpdate?: ToolCallsUpdateHandler;
+  private recordToolExecution?: (callId: string) => Promise<void>;
   private getPreferredEditor: () => EditorType | undefined;
   private config: Config;
   private onEditorClose: () => void;
@@ -2094,6 +2071,7 @@ export class CoreToolScheduler {
     runtimeView?: RuntimeContentGeneratorView;
     owner?: HookExecutionOwner;
     sessionId: string;
+    recordToolExecution?: (callId: string) => Promise<void>;
     resolve: () => void;
     reject: (reason?: Error) => void;
   }> = [];
@@ -3357,6 +3335,9 @@ export class CoreToolScheduler {
   ): Promise<void> {
     const owner = captureHookExecutionOwner(this.config);
     const sessionId = this.config.getSessionId();
+    const recordToolExecution = this.config
+      .getChatRecordingService?.()
+      ?.captureToolExecutionRecorder?.();
     if (this.isRunning() || this.isScheduling) {
       if (signal.aborted) {
         return Promise.reject(new Error('Tool call cancelled while in queue.'));
@@ -3381,6 +3362,7 @@ export class CoreToolScheduler {
           runtimeView,
           owner,
           sessionId,
+          recordToolExecution,
           resolve: () => {
             signal.removeEventListener('abort', abortHandler);
             resolve();
@@ -3398,6 +3380,7 @@ export class CoreToolScheduler {
       runtimeView,
       owner,
       sessionId,
+      recordToolExecution,
     );
   }
 
@@ -3434,9 +3417,11 @@ export class CoreToolScheduler {
     runtimeView: RuntimeContentGeneratorView | undefined,
     owner: HookExecutionOwner | undefined,
     sessionId: string,
+    recordToolExecution: ((callId: string) => Promise<void>) | undefined,
   ): Promise<void> {
     this.activeRequest = request;
     this.activeSessionId = sessionId;
+    this.recordToolExecution = recordToolExecution;
     const items = Array.isArray(request) ? request : [request];
     for (const item of items) this.hookOwners.set(item.callId, owner);
     return runWithHookExecutionOwner(owner, () =>
@@ -3467,6 +3452,7 @@ export class CoreToolScheduler {
       next.runtimeView,
       next.owner,
       next.sessionId,
+      next.recordToolExecution,
     )
       .then(next.resolve)
       .catch(next.reject);
@@ -6615,6 +6601,7 @@ export class CoreToolScheduler {
   ): Promise<void> {
     const { callId, name: toolName } = scheduledCall.request;
     const batch = this.activeRequest;
+    const recordToolExecution = this.recordToolExecution;
     const canonicalName = canonicalToolName(toolName);
     const invocation = scheduledCall.invocation;
     const toolInput = scheduledCall.request.args as Record<string, unknown>;
@@ -7289,6 +7276,14 @@ export class CoreToolScheduler {
         : undefined;
       executionStatus = aborted ? 'cancelled' : failed ? 'error' : 'success';
       executionSettled = true;
+      if (
+        executionStatus === 'success' &&
+        !toolResult.interruptedBeforeCompletion &&
+        !scheduledCall.request.isClientInitiated &&
+        scheduledCall.request.source !== 'code_mode'
+      ) {
+        await recordToolExecution?.(callId);
+      }
       try {
         this.schedulerOptions.onToolExecutionSettled?.(
           callId,

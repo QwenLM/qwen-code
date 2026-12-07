@@ -7,6 +7,11 @@
 import type { Content, FunctionCall } from '@google/genai';
 import { ToolNames } from '../tools/tool-names.js';
 import type { AskUserQuestionParams } from '../tools/askUserQuestion.js';
+import { readToolExecutionReceipt } from '../utils/transcript-records.js';
+import {
+  getApiHistoryExecutedToolCalls,
+  markApiHistoryToolExecuted,
+} from '../utils/api-history-metadata.js';
 
 export interface RestorableAskUserQuestion {
   readonly functionCalls: FunctionCall[];
@@ -83,10 +88,12 @@ export function findRestorableAskUserQuestion(
 ): RestorableAskUserQuestion | undefined {
   if (last?.role !== 'model') return undefined;
 
+  const executedToolCalls = getApiHistoryExecutedToolCalls(last);
   const functionCalls: FunctionCall[] = [];
   for (const part of last.parts ?? []) {
     const fc = part.functionCall;
     if (!fc?.id) continue;
+    if (executedToolCalls?.has(fc.id)) return undefined;
     if (fc.name !== ToolNames.ASK_USER_QUESTION) return undefined;
     if (!parseAskUserQuestionParams(fc.args)) return undefined;
     functionCalls.push(fc);
@@ -112,12 +119,38 @@ export function restorableAskUserQuestionCallIds(
  * records. Used when chat is not initialized yet (cold bulk load replay).
  */
 export function lastHistoryContentFromRecords(
-  records: ReadonlyArray<{ type?: string; message?: Content }>,
+  records: ReadonlyArray<{
+    type?: string;
+    uuid?: string;
+    sessionId?: string;
+    subtype?: string;
+    provenance?: unknown;
+    systemPayload?: unknown;
+    message?: Content;
+  }>,
 ): Content | undefined {
+  const receipts = [];
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i];
-    if (record?.type === 'system' || !record?.message) continue;
-    return record.message;
+    if (record?.type === 'system') {
+      const receipt = readToolExecutionReceipt(record);
+      if (receipt) receipts.push({ ...receipt, sessionId: record.sessionId });
+      continue;
+    }
+    if (!record?.message) continue;
+    if (record.type !== 'assistant' || receipts.length === 0) {
+      return record.message;
+    }
+    const message = { ...record.message };
+    for (const receipt of receipts) {
+      if (
+        receipt.sessionId === record.sessionId &&
+        receipt.assistantUuid === record.uuid
+      ) {
+        markApiHistoryToolExecuted(message, receipt.callId);
+      }
+    }
+    return message;
   }
   return undefined;
 }

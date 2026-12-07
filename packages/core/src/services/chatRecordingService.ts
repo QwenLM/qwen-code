@@ -61,7 +61,8 @@ import {
   toolResultBoundaryArtifact,
   toolResultPartDiagnosticValues,
 } from '../tools/tool-result-boundary-diagnostics.js';
-import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplayCompaction.js';
+import { sanitizeToolCallResultForRecording } from './chat-recording-diff-sanitizer.js';
+export { sanitizeToolCallResultForRecording };
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
@@ -93,7 +94,7 @@ import type {
   ToolCallResponseInfo,
 } from '../core/turn.js';
 import type { Status } from '../core/coreToolScheduler.js';
-import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
+import type { AgentResultDisplay } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type {
   FileHistorySnapshot,
@@ -179,9 +180,6 @@ const debugLogger = createDebugLogger('CHAT_RECORDING');
  */
 const AUTO_TITLE_ATTEMPT_CAP = 3;
 const MAX_TITLE_USER_DISPLAY_TEXTS = 20;
-const SESSION_FILE_DIFF_AGGREGATE_CHAR_LIMIT = 100_000;
-const SESSION_FILE_DIFF_CHAR_LIMIT = 50_000;
-const SESSION_FILE_CONTENT_CHAR_LIMIT = 16_000;
 
 /**
  * Re-append tail-readable metadata to EOF once this many bytes of other JSONL
@@ -189,138 +187,6 @@ const SESSION_FILE_CONTENT_CHAR_LIMIT = 16_000;
  * tail window leaves room for the anchor record itself.
  */
 const METADATA_REANCHOR_BYTES = 32 * 1024;
-
-function isFileDiffDisplay(resultDisplay: unknown): resultDisplay is FileDiff {
-  if (
-    typeof resultDisplay !== 'object' ||
-    resultDisplay === null ||
-    !('fileDiff' in resultDisplay) ||
-    !('fileName' in resultDisplay) ||
-    !('originalContent' in resultDisplay) ||
-    !('newContent' in resultDisplay)
-  ) {
-    return false;
-  }
-
-  const display = resultDisplay as Record<string, unknown>;
-  const originalContent = display['originalContent'];
-  return (
-    typeof display['fileDiff'] === 'string' &&
-    typeof display['fileName'] === 'string' &&
-    typeof display['newContent'] === 'string' &&
-    (originalContent === null || typeof originalContent === 'string')
-  );
-}
-
-function stringLength(value: string | null | undefined): number {
-  return typeof value === 'string' ? value.length : 0;
-}
-
-function truncateMiddleForSession(value: string, limit: number): string {
-  if (value.length <= limit) {
-    return value;
-  }
-
-  const marker = `\n[... truncated for saved session preview; original length: ${value.length} characters ...]\n`;
-  const contentBudget = Math.max(0, limit - marker.length);
-  const headLength = Math.ceil(contentBudget * 0.6);
-  const tailLength = contentBudget - headLength;
-
-  return (
-    value.slice(0, headLength) +
-    marker +
-    (tailLength > 0 ? value.slice(value.length - tailLength) : '')
-  );
-}
-
-function buildSyntheticDiffPreview(display: FileDiff): string {
-  const originalLength = stringLength(display.originalContent);
-  return [
-    `--- ${display.fileName}`,
-    `+++ ${display.fileName}`,
-    '@@ -1 +1 @@',
-    `-Full diff omitted from saved session history; original fileDiff length: ${display.fileDiff.length} characters.`,
-    `+Saved session preview only; originalContent length: ${originalLength} characters, newContent length: ${display.newContent.length} characters.`,
-  ].join('\n');
-}
-
-function sanitizeFileDiffForRecording(display: FileDiff): FileDiff {
-  const fileDiffLength = display.fileDiff.length;
-  const originalContentLength = stringLength(display.originalContent);
-  const newContentLength = display.newContent.length;
-  const aggregateLength =
-    fileDiffLength + originalContentLength + newContentLength;
-
-  const fileDiffTruncated = fileDiffLength > SESSION_FILE_DIFF_CHAR_LIMIT;
-  const originalContentTruncated =
-    originalContentLength > SESSION_FILE_CONTENT_CHAR_LIMIT;
-  const newContentTruncated =
-    newContentLength > SESSION_FILE_CONTENT_CHAR_LIMIT;
-
-  if (
-    aggregateLength <= SESSION_FILE_DIFF_AGGREGATE_CHAR_LIMIT &&
-    !fileDiffTruncated &&
-    !originalContentTruncated &&
-    !newContentTruncated
-  ) {
-    return display;
-  }
-
-  return {
-    ...display,
-    fileDiff: fileDiffTruncated
-      ? buildSyntheticDiffPreview(display)
-      : display.fileDiff,
-    originalContent:
-      display.originalContent !== null && originalContentTruncated
-        ? truncateMiddleForSession(
-            display.originalContent,
-            SESSION_FILE_CONTENT_CHAR_LIMIT,
-          )
-        : display.originalContent,
-    newContent: newContentTruncated
-      ? truncateMiddleForSession(
-          display.newContent,
-          SESSION_FILE_CONTENT_CHAR_LIMIT,
-        )
-      : display.newContent,
-    truncatedForSession: true,
-    fileDiffLength,
-    originalContentLength,
-    newContentLength,
-    fileDiffTruncated,
-    originalContentTruncated,
-    newContentTruncated,
-  };
-}
-
-export function sanitizeToolCallResultForRecording<
-  T extends Partial<ToolCallResponseInfo>,
->(toolCallResult: T): T {
-  const resultDisplay = toolCallResult.resultDisplay;
-  if (isFileDiffDisplay(resultDisplay)) {
-    const sanitizedResultDisplay = sanitizeFileDiffForRecording(resultDisplay);
-    if (sanitizedResultDisplay === resultDisplay) {
-      return toolCallResult;
-    }
-
-    return {
-      ...toolCallResult,
-      resultDisplay: sanitizedResultDisplay,
-    } as T;
-  }
-
-  const sanitizedResultDisplay =
-    compactToolResultDisplayForRecording(resultDisplay);
-  if (sanitizedResultDisplay === resultDisplay) {
-    return toolCallResult;
-  }
-
-  return {
-    ...toolCallResult,
-    resultDisplay: sanitizedResultDisplay,
-  } as T;
-}
 
 /**
  * Users who don't want the fast model silently generating titles can opt
@@ -523,6 +389,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'realtime_message'
     | 'turn_result'
     | 'turn_attempt'
+    | 'tool_execution_receipt'
     | 'managed_session_header_v1'
     | 'managed_session_event_v1'
     | 'managed_session_commit_v1'
@@ -650,6 +517,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | GoalStateRecordPayloadV2
     | GoalTurnEndRecordPayload
     | TurnResultRecordPayload
+    | ToolExecutionReceiptPayload
     | AgentMessageRecordPayload
     | AgentMentionRecordPayload;
 
@@ -710,6 +578,11 @@ export interface NotificationRecordPayload {
     droppedLines?: number;
     fromSession?: { sessionId: string; workspaceCwd: string };
   };
+}
+
+export interface ToolExecutionReceiptPayload {
+  assistantUuid: string;
+  callId: string;
 }
 
 export interface UserPromptRecordPayload {
@@ -1477,6 +1350,11 @@ export class ChatRecordingService {
   private cachedGitBranch:
     | { cwd: string; branch: string | undefined }
     | undefined;
+  private assistantToolBatch?: {
+    uuid: string;
+    sessionId: string;
+    callIds: Set<string>;
+  };
 
   /**
    * Approximate bytes of JSONL content accepted after the last
@@ -2674,6 +2552,7 @@ export class ChatRecordingService {
     );
     this.resetExternalRecordIndex();
     this.activeBranchBaseUuid = state.lastCompletedUuid;
+    this.assistantToolBatch = undefined;
     this.turnParentUuids = [...state.turnParentUuids];
     this.turnPromptIds = state.turnPromptIds
       ? [...state.turnPromptIds]
@@ -2978,12 +2857,17 @@ export class ChatRecordingService {
    * A failed write permanently degrades this recorder; already-queued
    * descendants are skipped and later fire-and-forget calls become no-ops.
    */
+  private canAcceptRecordWrites(): boolean {
+    return (
+      !this.writeFailure && this.acceptingWrites && this.state === 'active'
+    );
+  }
+
   private appendRecord(
     record: ChatRecord,
     options?: StrictRecordAppendOptions,
   ): void {
-    if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
-      return;
+    if (!this.canAcceptRecordWrites()) return;
     if (this.refusesManagedRecord(record)) {
       debugLogger.warn(
         `Managed session ${record.sessionId} dropped a ${record.type} record${
@@ -4322,6 +4206,17 @@ export class ChatRecordingService {
       if (data.message !== undefined) {
         record.message = createModelContent(data.message);
       }
+      const callIds = new Set(
+        record.message?.parts?.flatMap((part) =>
+          part.functionCall?.id ? [part.functionCall.id] : [],
+        ),
+      );
+      this.assistantToolBatch =
+        callIds.size > 0 &&
+        this.canAcceptRecordWrites() &&
+        !this.refusesManagedRecord(record)
+          ? { uuid: record.uuid, sessionId: record.sessionId, callIds }
+          : undefined;
 
       if (data.tokens) {
         record.usageMetadata = data.tokens;
@@ -4339,6 +4234,47 @@ export class ChatRecordingService {
     } catch (error) {
       debugLogger.error('Error saving assistant turn:', error);
     }
+  }
+
+  captureToolExecutionRecorder():
+    | ((callId: string) => Promise<void>)
+    | undefined {
+    const batch = this.assistantToolBatch;
+    if (
+      !batch ||
+      !this.canAcceptRecordWrites() ||
+      this.managedSink ||
+      getCurrentAgentId()
+    ) {
+      return undefined;
+    }
+    const branchGeneration = this.branchGeneration;
+    return async (callId) => {
+      if (
+        !this.canAcceptRecordWrites() ||
+        this.managedSink ||
+        this.assistantToolBatch !== batch ||
+        this.getSessionId() !== batch.sessionId ||
+        this.branchGeneration !== branchGeneration ||
+        !batch.callIds.delete(callId)
+      ) {
+        return;
+      }
+      try {
+        // A receipt confirms execution only. The final result is still
+        // subject to tool hooks and the whole batch's output budget.
+        await this.appendRecordStrict(
+          {
+            ...this.createBaseRecord('system'),
+            subtype: 'tool_execution_receipt',
+            systemPayload: { assistantUuid: batch.uuid, callId },
+          },
+          { expectedBranchGeneration: branchGeneration },
+        );
+      } catch (error) {
+        debugLogger.warn('Error recording completed tool execution:', error);
+      }
+    };
   }
 
   async recordRealtimeConversation(
@@ -5828,6 +5764,7 @@ export class ChatRecordingService {
 
   private advanceBranch(): void {
     this.branchGeneration += 1;
+    this.assistantToolBatch = undefined;
     const previous = this.branchCancellation;
     this.branchCancellation = undefined;
     previous?.abort();

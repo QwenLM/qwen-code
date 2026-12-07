@@ -15388,6 +15388,19 @@ describe('LlmChat', async () => {
   });
 
   describe('isSynthesizedRepairPart', () => {
+    it('recognizes the legacy placeholder saved by older sessions', () => {
+      const legacy = fnResponse(
+        'read_file',
+        {
+          error:
+            'Tool execution result was not recorded — likely interrupted by network ' +
+            'failure, abort, or process exit. Treat as failure and retry if needed.',
+        },
+        'call-1',
+      );
+      expect(isSynthesizedRepairPart(legacy)).toBe(true);
+    });
+
     it('matches only the exact single-key sentinel shape', () => {
       const sentinel = (extra: Record<string, unknown> = {}) =>
         fnResponse(

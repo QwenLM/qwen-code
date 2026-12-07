@@ -4031,6 +4031,135 @@ describe('ChatRecordingService', () => {
     });
   });
 
+  describe('captureToolExecutionRecorder', () => {
+    const toolCallParts = (...ids: string[]): Part[] =>
+      ids.map((id) => ({
+        functionCall: { id, name: 'run_shell', args: {} },
+      }));
+
+    const writtenRecords = () =>
+      vi
+        .mocked(jsonl.writeLine)
+        .mock.calls.map((call) => call[1] as ChatRecord);
+
+    it('writes tool_execution_receipt once per matching callId and ignores unknown or duplicate calls', async () => {
+      svc.recordUserMessage([{ text: 'run commands' }]);
+      svc.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('call-1', 'call-2'),
+      });
+      await svc.flush();
+
+      const assistant = writtenRecords().find((r) => r.type === 'assistant')!;
+      const recordReceipt = svc.captureToolExecutionRecorder();
+      expect(recordReceipt).toBeTypeOf('function');
+
+      await recordReceipt!('call-1');
+      await recordReceipt!('call-1');
+      await recordReceipt!('unknown-call');
+
+      const receipts = writtenRecords().filter(
+        (r) => r.subtype === 'tool_execution_receipt',
+      );
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]?.systemPayload).toEqual({
+        assistantUuid: assistant.uuid,
+        callId: 'call-1',
+      });
+    });
+
+    it('does not arm or emit receipts when inactive, closed, write-failed, managed, or inside a subagent', async () => {
+      const inactive = new ChatRecordingService(mockConfig);
+      inactive.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('inactive-call'),
+      });
+      expect(inactive.captureToolExecutionRecorder()).toBeUndefined();
+
+      inactive.activate(mockLease, undefined, undefined, {
+        lastCompletedUuid: null,
+        turnParentUuids: [],
+        deletedTelemetryPromptIds: [],
+        deletedTelemetryAgentLaunchIds: [],
+      });
+      expect(inactive.captureToolExecutionRecorder()).toBeUndefined();
+
+      svc.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('call-active'),
+      });
+      await svc.flush();
+
+      await runWithAgentContext('subagent-1', async () => {
+        expect(svc.captureToolExecutionRecorder()).toBeUndefined();
+      });
+
+      const capturedBeforeClose = svc.captureToolExecutionRecorder();
+      expect(capturedBeforeClose).toBeTypeOf('function');
+
+      await svc.close();
+      vi.mocked(jsonl.writeLine).mockClear();
+      await capturedBeforeClose!('call-active');
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
+
+      const managed = new ChatRecordingService(mockConfig, undefined, true);
+      managed.bindManagedSink({
+        logSize: () => 0,
+        canCarry: () => true,
+      } as unknown as Parameters<ChatRecordingService['bindManagedSink']>[0]);
+      managed.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('managed-call'),
+      });
+      expect(managed.captureToolExecutionRecorder()).toBeUndefined();
+
+      const degraded = activateRecording(new ChatRecordingService(mockConfig));
+      vi.mocked(jsonl.writeLine).mockRejectedValueOnce(new Error('disk full'));
+      degraded.recordUserMessage([{ text: 'degrade' }]);
+      await expect(degraded.flush()).rejects.toThrow('disk full');
+      degraded.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('degraded-call'),
+      });
+      expect(degraded.captureToolExecutionRecorder()).toBeUndefined();
+    });
+
+    it('drops stale callbacks after branch generation or session identity changes', async () => {
+      svc.recordUserMessage([{ text: 'first' }]);
+      svc.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('call-branch'),
+      });
+      await svc.flush();
+
+      const staleBranchCallback = svc.captureToolExecutionRecorder();
+      expect(staleBranchCallback).toBeTypeOf('function');
+
+      // Re-activating via restoreSessionState advances branchGeneration.
+      (
+        svc as unknown as {
+          advanceBranch: () => void;
+        }
+      ).advanceBranch();
+      vi.mocked(jsonl.writeLine).mockClear();
+      await staleBranchCallback!('call-branch');
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
+
+      const legacy = new ChatRecordingService(mockConfig, undefined, false);
+      legacy.recordAssistantTurn({
+        model: 'gemini-pro',
+        message: toolCallParts('call-session'),
+      });
+      await legacy.flush();
+      const staleSessionCallback = legacy.captureToolExecutionRecorder();
+      expect(staleSessionCallback).toBeTypeOf('function');
+      vi.mocked(mockConfig.getSessionId).mockReturnValue('different-session');
+      vi.mocked(jsonl.writeLine).mockClear();
+      await staleSessionCallback!('call-session');
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
+    });
+  });
+
   // Session management tests (listSessions, loadSession, deleteSession, etc.)
   // live in sessionService.test.ts; resume integration tests should go
   // through a SessionService mock.

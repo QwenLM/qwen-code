@@ -22,8 +22,10 @@ import type {
 // Use the Node-free transcriptRecords subpath so the browser replay bundle
 // does not pull in the full core package barrel.
 import {
+  COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT,
   isInternalCodeModeToolResult,
   projectUserTranscriptForDisplay,
+  readToolExecutionReceipt,
   stripGeneratedAttachmentTokens,
   type TranscriptProjectionDiagnostic,
   type TranscriptRecordInput,
@@ -61,8 +63,8 @@ import type {
 } from '@qwen-code/qwen-code-core';
 
 export const MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE =
-  'Tool result missing from saved history; the previous run likely ended ' +
-  'before this tool completed.';
+  'Tool result missing from saved history. Its outcome is unknown. ' +
+  'Check whether the operation took effect before retrying.';
 const MAX_RESULT_PREVIEW_TEXT_LENGTH = 100_000;
 
 export interface TranscriptReplayEmission {
@@ -85,6 +87,7 @@ export interface PendingTranscriptToolCall {
   readonly resolvedToolName?: string;
   readonly sourceRecordId: string;
   readonly sourceTimestamp?: string;
+  readonly executionConfirmed?: true;
   /**
    * The transcript's own id when dedup renamed `callId` (`<id>:2`). Skip
    * sets derived from chat history hold RAW ids, so finalize must match
@@ -1329,11 +1332,13 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       )
         continue;
       this.pendingToolCalls.delete(pending.callId);
-      this.report(
-        'missing_tool_result',
-        'A transcript tool call has no persisted result.',
-        pending.sourceRecordId,
-      );
+      if (!pending.executionConfirmed) {
+        this.report(
+          'missing_tool_result',
+          'A transcript tool call has no persisted result.',
+          pending.sourceRecordId,
+        );
+      }
       yield {
         sourceRecordId: pending.sourceRecordId,
         ...(pending.sourceTimestamp
@@ -1343,8 +1348,10 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         update: createTranscriptToolCallResultUpdate({
           toolName: pending.toolName,
           callId: pending.callId,
-          success: false,
-          errorMessage: MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE,
+          success: pending.executionConfirmed === true,
+          ...(pending.executionConfirmed
+            ? { message: [{ text: COMPLETED_TOOL_EXECUTION_WITHOUT_OUTPUT }] }
+            : { errorMessage: MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE }),
           timestamp: pending.sourceTimestamp,
           sourceRecordIds: [pending.sourceRecordId],
         }),
@@ -1777,6 +1784,22 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     emit: (update: SessionUpdate) => TranscriptReplayEmission,
     meta: UpdateMetaOptions,
   ): Iterable<TranscriptReplayEmission> {
+    if (record.subtype === 'tool_execution_receipt') {
+      const receipt = readToolExecutionReceipt(record);
+      if (!receipt) return;
+      for (const pending of this.pendingToolCalls.values()) {
+        if (
+          pending.sourceRecordId === receipt.assistantUuid &&
+          (pending.rawCallId ?? pending.callId) === receipt.callId
+        ) {
+          this.pendingToolCalls.set(pending.callId, {
+            ...pending,
+            executionConfirmed: true,
+          });
+        }
+      }
+      return;
+    }
     if (record.subtype === 'ui_telemetry') {
       // Emitted in place, at the telemetry record's own position, rather than
       // attached to the assistant record it describes. A backward page may
@@ -2440,6 +2463,9 @@ function parseInitialState(
             ? { resolvedToolName: pending['resolvedToolName'] }
             : {}),
           sourceRecordId: pending['sourceRecordId'],
+          ...(pending['executionConfirmed'] === true
+            ? { executionConfirmed: true as const }
+            : {}),
           ...(typeof pending['sourceTimestamp'] === 'string'
             ? { sourceTimestamp: pending['sourceTimestamp'] }
             : {}),
