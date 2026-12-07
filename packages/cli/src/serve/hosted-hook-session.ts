@@ -2462,11 +2462,14 @@ export class HostedHookSession {
       Buffer.from(JSON.stringify(value)),
     );
   }
-  private async publishHookInput(
+  private async publishChunked(
     bytes: Buffer,
+    inlineKind: string,
+    partKind: string,
+    chunksKind: string,
   ): Promise<ManagedSessionDurableRef> {
     if (bytes.length <= HOOK_RESOURCE_LIMIT_BYTES)
-      return this.session.resources.publish(MANAGED_HOOK_INPUT_KIND, bytes);
+      return this.session.resources.publish(inlineKind, bytes);
     const parts: ManagedSessionDurableRef[] = [];
     for (
       let offset = 0;
@@ -2475,11 +2478,19 @@ export class HostedHookSession {
     )
       parts.push(
         await this.session.resources.publish(
-          MANAGED_HOOK_INPUT_PART_KIND,
+          partKind,
           bytes.subarray(offset, offset + HOOK_RESOURCE_LIMIT_BYTES),
         ),
       );
-    return this.publish(MANAGED_HOOK_INPUT_CHUNKS_KIND, { parts });
+    return this.publish(chunksKind, { parts });
+  }
+  private publishHookInput(bytes: Buffer): Promise<ManagedSessionDurableRef> {
+    return this.publishChunked(
+      bytes,
+      MANAGED_HOOK_INPUT_KIND,
+      MANAGED_HOOK_INPUT_PART_KIND,
+      MANAGED_HOOK_INPUT_CHUNKS_KIND,
+    );
   }
   private async messagesByteLength(
     ref: ManagedSessionDurableRef | undefined,
@@ -2491,24 +2502,13 @@ export class HostedHookSession {
     );
     return parts.reduce((total, part) => total + part.byteLength, 0);
   }
-  private async publishMessages(
-    bytes: Buffer,
-  ): Promise<ManagedSessionDurableRef> {
-    if (bytes.length <= HOOK_RESOURCE_LIMIT_BYTES)
-      return this.session.resources.publish('managed-hook-messages', bytes);
-    const parts: ManagedSessionDurableRef[] = [];
-    for (
-      let offset = 0;
-      offset < bytes.length;
-      offset += HOOK_RESOURCE_LIMIT_BYTES
-    )
-      parts.push(
-        await this.session.resources.publish(
-          'managed-hook-message-part',
-          bytes.subarray(offset, offset + HOOK_RESOURCE_LIMIT_BYTES),
-        ),
-      );
-    return this.publish('managed-hook-message-chunks', { parts });
+  private publishMessages(bytes: Buffer): Promise<ManagedSessionDurableRef> {
+    return this.publishChunked(
+      bytes,
+      'managed-hook-messages',
+      'managed-hook-message-part',
+      'managed-hook-message-chunks',
+    );
   }
   private async readMessages(ref: ManagedSessionDurableRef): Promise<unknown> {
     if (ref.kind !== 'managed-hook-message-chunks') return this.read(ref);

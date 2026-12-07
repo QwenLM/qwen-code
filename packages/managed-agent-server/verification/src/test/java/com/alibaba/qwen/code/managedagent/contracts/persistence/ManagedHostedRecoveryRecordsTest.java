@@ -493,9 +493,14 @@ class ManagedHostedRecoveryRecordsTest {
 
     @Test
     void closesOverChunkedHookInputPartsThroughHookPlan() {
-        var part = stored("input-part", "managed-hook-input-part", json.createObjectNode().put("chunk", "data"));
+        byte[] inputBytes = ("{\"tool_name\":\"skill\",\"tool_response\":{\"output\":\""
+                + "中文Skill正文".repeat(6_000) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        var part1 = storedBytes("input-part-1", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 0, 60 * 1024));
+        var part2 = storedBytes("input-part-2", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 60 * 1024, inputBytes.length));
         ObjectNode manifestBody = json.createObjectNode();
-        manifestBody.putArray("parts").add(reference(part));
+        manifestBody.putArray("parts").add(reference(part1)).add(reference(part2));
         var manifest = stored("input-chunks", "managed-hook-input-chunks", manifestBody);
         ObjectNode planBody = json.createObjectNode();
         planBody.set("inputRef", reference(manifest));
@@ -503,10 +508,11 @@ class ManagedHostedRecoveryRecordsTest {
         var resources = new java.util.HashMap<String, ManagedSessionStoreModels.StoredResource>();
         resources.put("plan", plan);
         resources.put("input-chunks", manifest);
-        resources.put("input-part", part);
+        resources.put("input-part-1", part1);
+        resources.put("input-part-2", part2);
         assertThatCode(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
                 "tenant", "workspace", "session", resources::get)).doesNotThrowAnyException();
-        resources.remove("input-part");
+        resources.remove("input-part-2");
         assertThatThrownBy(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
                 "tenant", "workspace", "session", resources::get)).isInstanceOf(RuntimeException.class);
     }
@@ -539,7 +545,10 @@ class ManagedHostedRecoveryRecordsTest {
     }
 
     private ManagedSessionStoreModels.StoredResource stored(String id, String kind, ObjectNode body) {
-        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        return storedBytes(id, kind, body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ManagedSessionStoreModels.StoredResource storedBytes(String id, String kind, byte[] bytes) {
         return new ManagedSessionStoreModels.StoredResource(id, kind, 1, bytes.length, ToolPublicationContract.sha256(bytes), bytes);
     }
 

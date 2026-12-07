@@ -4314,6 +4314,90 @@ it.each([false, true])(
 );
 
 it.each([false, true])(
+  'reserves chunked Function-Hook message bytes across sequential input growth (lost marker: %s)',
+  async (loseMarker) => {
+    enforceHostedResourceLimit();
+    catalog = {
+      ...catalog,
+      hooks: [
+        {
+          ...catalog.hooks[0],
+          hookId: 'first',
+          eventName: HookEventName.UserPromptSubmit,
+          sequential: true,
+        },
+        {
+          ...catalog.hooks[0],
+          hookId: 'second-fn',
+          eventName: HookEventName.UserPromptSubmit,
+          sequential: true,
+          config: { type: HookType.Function },
+        },
+      ],
+    };
+    hooks.setMessagesProvider(() => [{ text: 'm'.repeat(120 * 1024) }]);
+    execute = async () => ({
+      success: true,
+      outcome: 'success',
+      duration: 0,
+      output: {
+        hookSpecificOutput: { additionalContext: 'x'.repeat(30 * 1024) },
+      },
+    });
+    // Base input + 120 KiB chunked messages fits under 8 MiB - 256 KiB, but
+    // adding 30 KiB from the first hook crosses the combined budget only when
+    // the full chunked message byte length is reserved (not the manifest ref).
+    const basePrompt = 'p'.repeat(8 * 1024 * 1024 - 400 * 1024);
+    const lost = loseMarker ? loseFinalMarkerWrite() : undefined;
+    const firing = hooks.fire(
+      HookEventName.UserPromptSubmit,
+      'sequential-fn-budget',
+      { prompt: basePrompt },
+      signal(),
+    );
+    if (lost) {
+      await expect(firing).rejects.toThrow('lost final marker write');
+      lost.mockRestore();
+    } else {
+      await expect(firing).resolves.toMatchObject({
+        continue: false,
+        decision: 'block',
+      });
+    }
+    const marker = parseHookExecution(
+      session.authority.extensionRecord(
+        'hook_execution',
+        hostedHookOccurrenceId(
+          HookEventName.UserPromptSubmit,
+          'sequential-fn-budget',
+        ),
+      )!.record,
+    );
+    const savedPlan = JSON.parse(
+      (await session.resources.read(marker.planRef)).toString('utf8'),
+    ) as { messagesRef?: { kind: string } };
+    expect(savedPlan.messagesRef?.kind).toBe('managed-hook-message-chunks');
+    const restored = new HostedHookSession(options, session, pin);
+    expect((await restored.status('sequential-fn-budget')).run.state).toBe(
+      'settled',
+    );
+    expect(
+      await restored.fire(
+        HookEventName.UserPromptSubmit,
+        'sequential-fn-budget',
+        { prompt: basePrompt },
+        signal(),
+      ),
+    ).toMatchObject({ continue: false, decision: 'block' });
+    expect(
+      requests
+        .filter((request) => request.kind === 'hook-execute')
+        .map((request) => request.hookId),
+    ).toEqual(['first']);
+  },
+);
+
+it.each([false, true])(
   'bounds a Harness prompt receipt using the original fail policy (closed: %s)',
   async (failClosed) => {
     enforceHostedResourceLimit();
