@@ -8,7 +8,7 @@ import type {
   Config,
   AvailableModel as CoreAvailableModel,
 } from '@qwen-code/qwen-code-core';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { QWEN_OAUTH_MODELS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { t } from '../../i18n/index.js';
 

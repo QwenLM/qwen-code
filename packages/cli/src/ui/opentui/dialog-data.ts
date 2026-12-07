@@ -37,7 +37,7 @@ import {
 } from '../../config/advisor-model.js';
 import process from 'node:process';
 import { EventEmitter } from 'node:events';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import {
   ExtensionUpdateState,

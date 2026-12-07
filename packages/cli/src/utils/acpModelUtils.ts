@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { AvailableModel, Config } from '@qwen-code/qwen-code-core';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { z } from 'zod';
 import { sortModelEntriesForDisplay } from './model-display-order.js';
 

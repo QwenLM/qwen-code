@@ -31,7 +31,7 @@ import type {
   InProcessBackend,
 } from '@qwen-code/qwen-code-core';
 import { ArenaSessionStatus } from '@qwen-code/qwen-code-core/agents/arena/types.js';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { DISPLAY_MODE } from '@qwen-code/qwen-code-core/agents/backends/types.js';
 import {
   isSettledStatus,

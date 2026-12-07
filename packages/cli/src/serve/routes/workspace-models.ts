@@ -27,7 +27,7 @@ import {
   listImageModelConfigurations,
 } from '../model-configuration.js';
 import type { Application, Request, Response } from 'express';
-import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { tryResolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import {
