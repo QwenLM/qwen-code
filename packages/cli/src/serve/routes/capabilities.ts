@@ -171,6 +171,10 @@ export function registerCapabilitiesRoutes(
         primary: entry.primary,
         trusted:
           entry.state === 'active' && entry.current?.runtime.trusted === true,
+        ...(entry.state === 'active' &&
+        entry.current?.runtime.generationGuard?.id
+          ? { workspaceGeneration: entry.current.runtime.generationGuard.id }
+          : {}),
         ...(features.includes('agent_collaboration_v1')
           ? {
               agentCollaborationEnabled:

@@ -153,6 +153,10 @@ import {
 } from './agent-transcript.js';
 import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
 import {
+  refuseStaleWorkspaceGeneration,
+  type ParsedSessionRestoreFields,
+} from './restore-request-fields.js';
+import {
   WorktreeResetActiveError,
   WorktreeResetInvalidStateError,
   WorktreeResetUnsupportedError,
@@ -909,15 +913,6 @@ function parseRequestedSessionSource(
     return null;
   }
   return source;
-}
-
-interface ParsedSessionRestoreFields {
-  approvalMode: ApprovalMode | undefined;
-  historyPageSize: number | undefined;
-  liveReplayMode: 'full' | 'summary' | undefined;
-  compactedReplayMode: 'full' | 'summary' | undefined;
-  restoreSource: { sourceType?: string; sourceId?: string };
-  clientId: string | undefined;
 }
 
 function parseSessionRestoreFields(
@@ -2264,7 +2259,7 @@ export function registerSessionRoutes(
       );
       return undefined;
     }
-
+    if (refuseStaleWorkspaceGeneration(body, runtime, res)) return undefined;
     return { runtime, workspaceCwd: runtime.workspaceCwd };
   };
 

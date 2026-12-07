@@ -251,6 +251,12 @@ export interface DaemonSessionProviderProps {
   sessionAdapter?: import('./session-adapter.js').WebShellSessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
+  /**
+   * Generation the session's workspace must still have. Every load and
+   * reconnect sends it; the daemon refuses once the workspace was
+   * registered again.
+   */
+  workspaceGeneration?: string;
   /** Stable client identity to reuse for session-scoped daemon requests. */
   clientId?: string;
   /**
