@@ -15,7 +15,7 @@ import { useDaemonTargetOptional } from '../config/daemon-target';
 import { readRemoteConnections } from '../config/remote-connections';
 
 /**
- * The saved connection that serves a workspace binding, asked fresh: a
+ * The connection that serves a workspace binding, asked fresh: a
  * session id alone never decides, and a cached list may predate a
  * re-registration.
  */
@@ -68,15 +68,20 @@ export function useOpenRemoteSession(
     (task: DaemonSessionSubSessionTaskStatus) => {
       const { daemonLink, workspaceId, workspaceGeneration } = task;
       if (!daemonLink) return;
+      const pageOrigin = window.location.origin;
+      const origins = readRemoteConnections();
+      if (daemonTarget && daemonTarget.activeOrigin !== pageOrigin) {
+        origins.push(pageOrigin);
+      }
       // Only origins this page may connect to.
-      const origins = readRemoteConnections().filter(
+      const reachableOrigins = origins.filter(
         (origin) => daemonTarget?.coversOrigin(origin) === true,
       );
       void (
         workspaceId && workspaceGeneration
           ? findRemoteSessionTarget(
               { workspaceId, workspaceGeneration },
-              origins,
+              reachableOrigins,
             )
           : Promise.resolve(undefined)
       ).then((remote) =>
