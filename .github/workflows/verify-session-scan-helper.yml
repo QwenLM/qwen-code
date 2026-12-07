@@ -18,6 +18,9 @@ on:
       - 'packages/core/src/services/usage-scanner.test.ts'
       - 'packages/core/src/services/tokenUsageService.ts'
       - 'packages/core/src/services/usageHistoryService.ts'
+      - 'packages/core/src/services/pr-command-scanner.ts'
+      - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
   push:
     branches:
       - 'main'
@@ -37,6 +40,9 @@ on:
       - 'packages/core/src/services/usage-scanner.test.ts'
       - 'packages/core/src/services/tokenUsageService.ts'
       - 'packages/core/src/services/usageHistoryService.ts'
+      - 'packages/core/src/services/pr-command-scanner.ts'
+      - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
   workflow_dispatch:
 
 permissions:
@@ -503,6 +509,30 @@ jobs:
 
               const fifoLed = runHelper(rebuilt, ["aggregate-token-ledger", path.join(chats, `${id7}.jsonl`), "--since", "2026-12-01"], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(JSON.parse(fifoLed.trim()).status, "fallback", "aggregate-token-ledger must return fallback on FIFO without blocking");
+
+              // scan-pr-commands parity: system/user extraction, falsy/truthy functionResponse, duplicate-key fallback, symlink/FIFO skip
+              const prCmdFile = path.join(tmp, "pr-cmd.jsonl");
+              fs.writeFileSync(prCmdFile, [
+                JSON.stringify({ type: "system", subtype: "slash_command", systemPayload: { phase: "invocation", rawCommand: "/review 19321" } }),
+                JSON.stringify({ type: "user", message: { parts: [{ text: "/verify-pr #42", functionResponse: null }, { text: "/review 999" }] } }),
+                JSON.stringify({ type: "user", message: { parts: [{ text: "/review 888", functionResponse: { id: "1" } }] } }),
+                JSON.stringify({ type: "assistant", message: { parts: [{ text: "/review 777" }] } }),
+              ].join("\n") + "\n");
+              const prDupFile = path.join(tmp, "pr-dup.jsonl");
+              fs.writeFileSync(prDupFile, "{\"type\":\"assistant\",\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/review 1\"}]}}\n");
+              const prStdin = `${prCmdFile}\n${prDupFile}\n${path.join(chats, `${id6}.jsonl`)}\n${path.join(chats, `${id7}.jsonl`)}\n`;
+              const prCommitted = runHelper(committed, ["scan-pr-commands", "--files-stdin", "--threads", "1"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
+              const prRebuilt = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "1"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
+              assert.equal(prCommitted, prRebuilt, "committed and rebuilt scan-pr-commands outputs differ");
+              const prEvs = prCommitted.trim().split("\n").map((l) => JSON.parse(l));
+              assert.equal(prEvs[0]?.type, "header");
+              assert.equal(prEvs[prEvs.length - 1]?.type, "done");
+              const prByIdx = new Map(prEvs.filter((e) => e.type === "file").map((e) => [e.idx, e]));
+              assert.equal(prByIdx.get(0)?.status, "ok");
+              assert.deepEqual(prByIdx.get(0)?.prompts, ["/review 19321", "/verify-pr #42"]);
+              assert.equal(prByIdx.get(1)?.status, "fallback", "duplicate key must escalate to fallback");
+              assert.equal(prByIdx.get(2)?.status, "skip", "symlink transcript must be skipped");
+              assert.equal(prByIdx.get(3)?.status, "skip", "FIFO transcript must be skipped without blocking");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }
