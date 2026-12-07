@@ -2298,7 +2298,15 @@ export function applyTurnCollapse(
     );
 
     const rawAnswerIdx = findFinalAnswerIndex(items, start, end);
-    const answerIdx = resolveDeliverableAnswerIdx(items, start, rawAnswerIdx);
+    // The ack rule can rescue a sub-floor report: the unskipped walk lands
+    // past the candidate exactly when the ack skip moved it, and the
+    // deliverable back-scan must not run — it would demote the rescued
+    // report to any earlier long row.
+    const answerIdx =
+      rawAnswerIdx >= 0 &&
+      findFinalAnswerIndex(items, start, end, true, false) > rawAnswerIdx
+        ? rawAnswerIdx
+        : resolveDeliverableAnswerIdx(items, start, rawAnswerIdx);
     let answerStartIdx = answerIdx;
     // A passive completion can split one streamed answer into several
     // rows. The segments are found by walking back from the raw (last)
