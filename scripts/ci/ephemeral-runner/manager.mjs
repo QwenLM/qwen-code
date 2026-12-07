@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs';
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -70,6 +71,45 @@ export function command(
   });
 }
 
+function parseSshDockerHost(value) {
+  if (typeof value !== 'string' || !value || /\s/.test(value)) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'ssh:' ||
+    url.password ||
+    url.pathname ||
+    url.search ||
+    url.hash ||
+    !url.hostname
+  )
+    return null;
+  const hostname = url.hostname;
+  const isIpv6 = hostname.startsWith('[') && hostname.endsWith(']');
+  if (
+    !isIpv6 &&
+    (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(hostname) || hostname.startsWith('-'))
+  )
+    return null;
+  const username = url.username;
+  if (username && !/^[a-zA-Z0-9._][a-zA-Z0-9._-]*$/.test(username)) return null;
+  if (url.port) {
+    const portNumber = Number(url.port);
+    if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535)
+      return null;
+  }
+  const bareHost = isIpv6 ? hostname.slice(1, -1) : hostname;
+  return {
+    uri: value,
+    target: username ? `${username}@${bareHost}` : bareHost,
+    port: url.port || undefined,
+  };
+}
+
 function validate(c) {
   if (
     !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
@@ -92,10 +132,12 @@ function validate(c) {
     !isAbsolute(c.stateDir) ||
     typeof c.logDir !== 'string' ||
     !isAbsolute(c.logDir) ||
+    (c.dockerSocket !== undefined && c.dockerHost !== undefined) ||
     (c.dockerSocket !== undefined &&
       (typeof c.dockerSocket !== 'string' ||
         !isAbsolute(c.dockerSocket) ||
         c.dockerSocket.includes('\n'))) ||
+    (c.dockerHost !== undefined && !parseSshDockerHost(c.dockerHost)) ||
     !Number.isFinite(c.cpus) ||
     !(c.cpus > 0) ||
     !/^[1-9]\d*[mMgG]$/.test(c.memory || '') ||
@@ -162,14 +204,30 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const remoteSsh = config.dockerHost
+    ? parseSshDockerHost(config.dockerHost)
+    : null;
   const run = (program, args, options = {}) => {
+    if (program === 'ssh') {
+      const source = options.env || process.env;
+      const env = {};
+      for (const key of ['PATH', 'HOME', 'SSH_AUTH_SOCK', 'XDG_RUNTIME_DIR']) {
+        if (source[key] !== undefined) env[key] = source[key];
+      }
+      return execute(program, args, { ...options, env });
+    }
     if (program !== 'docker') return execute(program, args, options);
     const source = options.env || process.env;
     const env = {};
-    for (const key of ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR']) {
+    const allowlist = remoteSsh
+      ? ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR', 'SSH_AUTH_SOCK']
+      : ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'];
+    for (const key of allowlist) {
       if (source[key] !== undefined) env[key] = source[key];
     }
-    env.DOCKER_HOST = `unix://${config.dockerSocket || '/var/run/docker.sock'}`;
+    env.DOCKER_HOST = remoteSsh
+      ? remoteSsh.uri
+      : `unix://${config.dockerSocket || '/var/run/docker.sock'}`;
     if (args[0] === 'create' && options.env?.RUNNER_JIT_CONFIG)
       env.RUNNER_JIT_CONFIG = options.env.RUNNER_JIT_CONFIG;
     if (args[0] === 'create' && config.proxy) {
@@ -180,7 +238,31 @@ export function createManager(config, dependencies = {}) {
     return execute(program, args, { ...options, env });
   };
   const wait = dependencies.sleep || sleep;
-  const diskStats = dependencies.statfs || statfs;
+  const remoteDiskStats = async (remotePath) => {
+    const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
+    const output = await run('ssh', [
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'ConnectTimeout=10',
+      ...(remoteSsh.port ? ['-p', remoteSsh.port] : []),
+      '--',
+      remoteSsh.target,
+      `df -Pk -- ${escaped}`,
+    ]);
+    const lines = output
+      .trim()
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const dataLine = lines[lines.length - 1] || '';
+    const match = dataLine.match(/\s(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s/);
+    if (!match) throw new Error('Invalid remote disk capacity output');
+    return { bavail: Number(match[3]), bsize: 1024 };
+  };
+  const diskStats =
+    dependencies.statfs || (remoteSsh ? remoteDiskStats : statfs);
+  const remotePollMs = 5000;
   let stopping = false;
   let stopAt = Infinity;
   const stateDir = resolve(config.stateDir);
@@ -914,6 +996,43 @@ export function createManager(config, dependencies = {}) {
           }
         };
         const controller = new AbortController();
+        // Over remote SSH Docker, holding one long-lived `docker wait` per slot
+        // exhausts sshd MaxSessions/MaxStartups and breaks on transient drops.
+        // Poll container state on a 5 s cadence instead; local unix sockets
+        // keep the zero-cost blocking `docker wait`.
+        const inspectContainerExit = async () => {
+          try {
+            const status = parseJson(
+              await run('docker', [
+                'inspect',
+                '--format',
+                '{{json .State}}',
+                id,
+              ]),
+            );
+            if (status.Status === 'exited' || status.Status === 'dead') {
+              return {
+                exited: true,
+                code: Number.isInteger(status.ExitCode)
+                  ? status.ExitCode
+                  : null,
+              };
+            }
+            return { exited: false };
+          } catch (error) {
+            if (/No such container/i.test(error?.stderr || '')) {
+              return { exited: true, code: null };
+            }
+            try {
+              if (!(await listContainers(slot)).includes(id)) {
+                return { exited: true, code: null };
+              }
+            } catch {
+              // Docker being unavailable is not proof of container exit.
+            }
+            return { unconfirmed: true };
+          }
+        };
         const watch = () =>
           run('docker', ['wait', id], {
             timeout: 0,
@@ -927,55 +1046,57 @@ export function createManager(config, dependencies = {}) {
             },
             () => ({}),
           );
-        let watching = watch();
+        let watching = remoteSsh ? null : watch();
+        let nextStateCheck = 0;
         try {
           while (Date.now() < stopAt) {
-            const result = await Promise.race([
-              watching,
-              wait(1000).then(() => null),
-            ]);
-            if (result) {
-              if (result.code !== undefined) {
-                exitCode = result.code;
-                stoppedByExit = true;
-                break;
-              }
-              // A failed wait client is not proof that the container exited.
-              try {
-                const status = parseJson(
-                  await run('docker', [
-                    'inspect',
-                    '--format',
-                    '{{json .State}}',
-                    id,
-                  ]),
-                );
-                if (status.Status === 'exited' || status.Status === 'dead') {
-                  exitCode = Number.isInteger(status.ExitCode)
-                    ? status.ExitCode
-                    : null;
+            if (remoteSsh) {
+              if (Date.now() >= nextStateCheck) {
+                nextStateCheck = Date.now() + remotePollMs;
+                const inspected = await inspectContainerExit();
+                if (inspected.exited) {
+                  exitCode = inspected.code;
                   stoppedByExit = true;
                   break;
                 }
-              } catch {
-                try {
-                  if (!(await listContainers(slot)).includes(id)) {
-                    exitCode = null;
-                    stoppedByExit = true;
-                    break;
+                if (inspected.unconfirmed) {
+                  if (!waitWarningLogged) {
+                    log(
+                      `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
+                    );
+                    waitWarningLogged = true;
                   }
-                } catch {
-                  // Docker being unavailable is not proof of container exit.
+                } else {
+                  waitWarningLogged = false;
                 }
               }
-              if (!waitWarningLogged) {
-                log(
-                  `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
-                );
-                waitWarningLogged = true;
+            } else {
+              const result = await Promise.race([
+                watching,
+                wait(1000).then(() => null),
+              ]);
+              if (result) {
+                if (result.code !== undefined) {
+                  exitCode = result.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                // A failed wait client is not proof that the container exited.
+                const inspected = await inspectContainerExit();
+                if (inspected.exited) {
+                  exitCode = inspected.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                if (!waitWarningLogged) {
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
+                  );
+                  waitWarningLogged = true;
+                }
+                await wait(1000);
+                watching = watch();
               }
-              await wait(1000);
-              watching = watch();
             }
             if (Date.now() >= nextHealthCheck) {
               nextHealthCheck = Date.now() + 300000;
@@ -1035,6 +1156,9 @@ export function createManager(config, dependencies = {}) {
                   nextDrainCheck = Date.now() + backoffDelay(1, true);
               }
             }
+            if (remoteSsh && Date.now() < stopAt) {
+              await wait(1000);
+            }
           }
         } finally {
           controller.abort();
@@ -1061,22 +1185,76 @@ export function createManager(config, dependencies = {}) {
     return { earlyExit };
   }
 
+  function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid < 1) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
+    }
+  }
+
+  async function acquirePidLock() {
+    const token = `${process.pid}:${randomUUID()}\n`;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const handle = await open(lockPath, 'wx', 0o600);
+        try {
+          await handle.writeFile(token, 'utf8');
+        } finally {
+          await handle.close();
+        }
+        return {
+          release: async () => {
+            try {
+              const current = await readFile(lockPath, 'utf8');
+              if (current === token) await rm(lockPath, { force: true });
+            } catch {
+              // Lock file already gone.
+            }
+          },
+        };
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        let existing = '';
+        try {
+          existing = (await readFile(lockPath, 'utf8')).trim();
+        } catch (readError) {
+          if (readError.code === 'ENOENT') continue;
+          throw readError;
+        }
+        const pid = Number(existing.split(':')[0]);
+        if (!Number.isInteger(pid) || pid < 1 || isProcessAlive(pid)) {
+          throw new Error('Could not acquire manager lock');
+        }
+        await rm(lockPath, { force: true });
+      }
+    }
+    throw new Error('Could not acquire manager lock');
+  }
+
   async function acquireLock() {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await mkdir(logDir, { recursive: true, mode: 0o700 });
     const child = spawn('flock', ['-n', lockPath, 'cat'], {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
-    await new Promise((resolveLock, reject) => {
-      child.once('error', reject);
-      child.once('exit', () =>
-        reject(new Error('Could not acquire manager lock')),
-      );
-      child.stdout.once('data', resolveLock);
-      child.stdin.on('error', () => {});
-      child.stdin.write('locked\n');
-    });
-    return child;
+    try {
+      await new Promise((resolveLock, reject) => {
+        child.once('error', reject);
+        child.once('exit', () =>
+          reject(new Error('Could not acquire manager lock')),
+        );
+        child.stdout.once('data', resolveLock);
+        child.stdin.on('error', () => {});
+        child.stdin.write('locked\n');
+      });
+      return { release: () => child.stdin.end() };
+    } catch (error) {
+      if (error.code === 'ENOENT') return acquirePidLock();
+      throw error;
+    }
   }
 
   async function start() {
@@ -1175,7 +1353,7 @@ export function createManager(config, dependencies = {}) {
         }),
       );
     } finally {
-      lock.stdin.end();
+      await lock.release();
     }
   }
   function stop() {

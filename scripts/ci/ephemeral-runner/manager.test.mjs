@@ -2982,3 +2982,205 @@ test('a container the daemon already dropped is treated as removed, not a failur
     'slot replenished in the same cycle',
   );
 });
+
+test('validates remote ssh dockerHost and rejects unsafe or conflicting settings', async (t) => {
+  const f = await fixture(t);
+  assert.doesNotThrow(() =>
+    createManager({ ...f.config, dockerHost: 'ssh://runner-ctl@hz15' }),
+  );
+  assert.doesNotThrow(() =>
+    createManager({
+      ...f.config,
+      dockerHost: 'ssh://runner-ctl@10.0.0.5:2222',
+    }),
+  );
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        dockerHost: 'ssh://runner-ctl@hz15',
+        dockerSocket: '/var/run/docker.sock',
+      }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () => createManager({ ...f.config, dockerHost: 'tcp://hz15:2375' }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        dockerHost: 'ssh://runner-ctl:secret@hz15',
+      }),
+    /Invalid manager configuration/,
+  );
+  assert.throws(
+    () =>
+      createManager({ ...f.config, dockerHost: 'ssh://runner-ctl@hz15/path' }),
+    /Invalid manager configuration/,
+  );
+});
+
+test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_TOKEN', async (t) => {
+  const f = await fixture(t);
+  const prevAuthSock = process.env.SSH_AUTH_SOCK;
+  const prevGhToken = process.env.GH_TOKEN;
+  process.env.SSH_AUTH_SOCK = '/tmp/test-ssh-agent.sock';
+  process.env.GH_TOKEN = 'ghp_sentinel_remote_token';
+  t.after(() => {
+    if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = prevAuthSock;
+    if (prevGhToken === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = prevGhToken;
+  });
+
+  const clock = { now: 1_000_000 };
+  t.mock.method(Date, 'now', () => clock.now);
+  let inspectCount = 0;
+  const command = async (program, args, options) => {
+    f.calls.push({ program, args, options });
+    if (program === 'ssh') {
+      return [
+        'Filesystem     1024-blocks     Used Available Capacity Mounted on',
+        '/dev/vda1        206292988 51234560  20971520      71% /',
+      ].join('\n');
+    }
+    if (
+      program === 'docker' &&
+      args[0] === 'inspect' &&
+      args.includes('{{json .State}}')
+    ) {
+      inspectCount += 1;
+      return JSON.stringify(
+        inspectCount < 2
+          ? { Status: 'running', ExitCode: 0 }
+          : { Status: 'exited', ExitCode: 0 },
+      );
+    }
+    // Remove the duplicate push inside f.command by calling it directly only for non-overridden commands.
+    f.calls.pop();
+    return f.command(program, args, options);
+  };
+
+  const manager = createManager(
+    {
+      ...f.config,
+      dockerHost: 'ssh://runner-ctl@hz15:2222',
+      minDiskBytes: 10 * 1024 ** 3,
+    },
+    {
+      command,
+      sleep: async (ms) => {
+        clock.now += ms;
+      },
+    },
+  );
+  const result = await manager.cycle(1);
+  assert.equal(result.earlyExit, false);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'wait')
+      .length,
+    0,
+    'remote ssh mode must not hold long-lived docker wait sessions',
+  );
+  assert.ok(
+    inspectCount >= 2,
+    'remote ssh mode polls docker inspect until exit',
+  );
+
+  const sshCall = f.calls.find((c) => c.program === 'ssh');
+  assert.ok(sshCall, 'remote disk capacity must be checked via ssh');
+  assert.ok(sshCall.args.includes('-p') && sshCall.args.includes('2222'));
+  assert.ok(sshCall.args.includes('runner-ctl@hz15'));
+  assert.equal(sshCall.options.env.SSH_AUTH_SOCK, '/tmp/test-ssh-agent.sock');
+  assert.equal(sshCall.options.env.GH_TOKEN, undefined);
+
+  const createCall = f.calls.find(
+    (c) => c.program === 'docker' && c.args[0] === 'create',
+  );
+  assert.equal(
+    createCall.options.env.DOCKER_HOST,
+    'ssh://runner-ctl@hz15:2222',
+  );
+  assert.equal(
+    createCall.options.env.SSH_AUTH_SOCK,
+    '/tmp/test-ssh-agent.sock',
+  );
+  assert.equal(createCall.options.env.GH_TOKEN, undefined);
+  assert.equal(
+    f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'rm').length,
+    1,
+  );
+  assert.equal(
+    f.calls.filter((c) => c.program === 'gh' && c.args.includes('DELETE'))
+      .length,
+    1,
+  );
+});
+
+test('remote ssh mode rejects cycle when remote disk capacity is below minDiskBytes', async (t) => {
+  const f = await fixture(t);
+  const command = async (program, args, options) => {
+    if (program === 'ssh') {
+      return [
+        'Filesystem 1024-blocks Used Available Capacity Mounted on',
+        '/dev/vda1      1000000 999000      1000      99% /',
+      ].join('\n');
+    }
+    return f.command(program, args, options);
+  };
+  const manager = createManager(
+    {
+      ...f.config,
+      dockerHost: 'ssh://runner-ctl@hz15',
+      minDiskBytes: 2 * 1024 * 1024,
+    },
+    { command },
+  );
+  await assert.rejects(manager.cycle(1), /Insufficient disk capacity/);
+  assert.equal(f.calls.filter((c) => c.program === 'gh').length, 0);
+});
+
+test('falls back to PID lockfile when flock is absent and recovers stale locks', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // Seed a stale lock with an unreachable PID; start() should reclaim it.
+  await writeFile(join(f.config.stateDir, 'manager.lock'), '99999999:stale\n');
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    const baseCommand = f.command;
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const first = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = first.start();
+  await waitStarted;
+
+  const second = createManager(f.config, { command: f.command });
+  await assert.rejects(second.start(), /Could not acquire manager lock/);
+
+  first.stop();
+  releaseWait();
+  await running;
+
+  const remaining = await readdir(f.config.stateDir);
+  assert.ok(
+    !remaining.includes('manager.lock'),
+    'PID lockfile is removed on clean shutdown',
+  );
+});

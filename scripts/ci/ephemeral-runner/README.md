@@ -187,6 +187,34 @@ pools on hz4 and hz5 run twenty slots each as of 2026-11-15 (hz4 maintained
 thirty when this was written). Keep capacity conservative until real CI execution and resource use are stable. Restrict configuration and
 credential directories to the manager account.
 
+### Remote control over SSH (control plane / execution host separation)
+
+To keep `GH_TOKEN`, state files, and logs off the untrusted execution host, run
+`manager.mjs` on a separate trusted control machine (Linux or macOS) and set
+`dockerHost` instead of `dockerSocket`:
+
+```json
+{
+  "dockerHost": "ssh://runner-ctl@hz15"
+}
+```
+
+`dockerHost` accepts `ssh://[user@]host[:port]` only (mutually exclusive with
+`dockerSocket`, no embedded password). In remote mode the manager:
+
+- passes `DOCKER_HOST` and `SSH_AUTH_SOCK` to `docker` while still stripping
+  `GH_TOKEN` / `GITHUB_TOKEN` from both `docker` and `ssh` child environments;
+- checks the remote Docker root disk over `ssh` (`df -Pk`) instead of reading
+  the local filesystem;
+- polls `docker inspect` every 5 seconds instead of holding one long-lived
+  `docker wait` SSH session per slot;
+- falls back to a PID lockfile when `flock` is unavailable (such as on macOS).
+
+Configure SSH connection multiplexing (`ControlMaster auto`, `ControlPersist 60s`)
+in the control machine's `~/.ssh/config` for the execution host, and restrict
+network rules so the execution host cannot initiate connections back to the
+control machine.
+
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
 optionally add a `proxy` object to the config:
 
