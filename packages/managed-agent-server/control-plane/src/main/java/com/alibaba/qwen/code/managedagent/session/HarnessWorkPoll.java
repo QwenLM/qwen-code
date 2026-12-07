@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -162,7 +163,11 @@ public class HarnessWorkPoll {
     private record ProcessKey(String instanceId, String bootId) {
     }
 
-    private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
+    private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply,
+            AtomicBoolean refresh) {
+        Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
+            this(key, poll, deadline, reply, new AtomicBoolean());
+        }
     }
 
     public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
@@ -224,6 +229,26 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+        // A poller suppresses preparationSlots to 0 while any earlier request is unanswered;
+        // once a reply lands, release that parked poll through check() so the next poll can
+        // advertise freed preparation slots immediately instead of waiting out the 20s long poll.
+        Waiter waiting = waiters.get(new ProcessKey(reply.instanceId(), reply.bootId()));
+        if (links != null && waiting != null && waiting.poll().preparationSlots() == 0
+                && waiting.poll().features().contains(PackagePreparationLinks.FEATURE)
+                && waiting.refresh().compareAndSet(false, true)) {
+            execute(() -> check(waiting));
+        }
+    }
+
+    private void execute(Runnable task) {
+        if (poller.isShutdown()) {
+            return;
+        }
+        try {
+            poller.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down via @PreDestroy; any open waiter times out or exits with the process.
+        }
     }
 
     /**
@@ -363,7 +388,8 @@ public class HarnessWorkPoll {
                 delivered = List.of();
                 items = List.of();
             }
-            if (offers.answer() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
+            if (offers.answer() || !items.isEmpty() || waiter.refresh().get()
+                    || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
                 if (!waiter.reply().complete(new Reply(offers.claims(), items)) && !delivered.isEmpty()) {
                     undeliver(waiter.poll(), delivered);
@@ -377,7 +403,7 @@ public class HarnessWorkPoll {
                 // What woke the skipped check may have come after this one read the store.
                 Waiter current = waiters.get(waiter.key());
                 if (current != null) {
-                    poller.execute(() -> check(current));
+                    execute(() -> check(current));
                 }
             }
         }

@@ -301,6 +301,53 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void replyingToARequestRefreshesAParkedZeroPreparationSlotPoller() throws Exception {
+        var objects = mock(ToolPublicationObjectStore.class);
+        work.usePackagePreparationLinks(objects);
+        var parked = work.poll("test-token", preparationPoll(0, 20_000));
+        when(requests.reply(eq("t"), eq("prep-1"), eq("boot-b"), any())).thenReturn(true);
+
+        work.reply("test-token", "prep-1", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+
+        assertThat(parked.get(3, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+    }
+
+    @Test
+    void replyingLeavesNonZeroSlotNonPreparationOtherProcessAndDisabledLinksPollersParked() throws Exception {
+        when(requests.reply(eq("t"), anyString(), anyString(), any())).thenReturn(true);
+
+        // Package preparation links disabled: zero-slot preparation poller stays parked.
+        var disabledLinks = work.poll("test-token", preparationPoll(0, 20_000));
+        work.reply("test-token", "prep-0", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        Thread.sleep(250);
+        assertThat(disabledLinks).isNotDone();
+
+        work.usePackagePreparationLinks(mock(ToolPublicationObjectStore.class));
+
+        // Non-zero preparation slots already advertise capacity: stays parked.
+        var nonZeroSlots = work.poll("test-token", preparationPoll(2, 20_000));
+        work.reply("test-token", "prep-1", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        Thread.sleep(250);
+        assertThat(nonZeroSlots).isNotDone();
+
+        // Poller without package-preparation feature: stays parked.
+        var withoutFeature = work.poll("test-token", poll(0, 20_000));
+        work.reply("test-token", "prep-2", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        Thread.sleep(250);
+        assertThat(withoutFeature).isNotDone();
+
+        // Reply from a different process does not wake another process's parked zero-slot waiter.
+        var zeroSlot = work.poll("test-token", preparationPoll(0, 20_000));
+        work.reply("test-token", "prep-3", new HarnessWorkPoll.RequestReply("t", "pod-c", "boot-c", 201, null, null));
+        Thread.sleep(250);
+        assertThat(zeroSlot).isNotDone();
+
+        // Same process reply wakes the parked zero-slot waiter promptly.
+        work.reply("test-token", "prep-4", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
+        assertThat(zeroSlot.get(3, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+    }
+
+    @Test
     void requestsDeliveredForAPollThatEndedFirstReturnToTheQueue() throws Exception {
         var request = new Request("t", "held", "request-1", 7, 99, new Exchange("GET", "/x", Map.of(), null));
         var entered = new CountDownLatch(1);
