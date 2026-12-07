@@ -212,6 +212,33 @@ describe('mcp reconnect command', () => {
       );
     });
 
+    it.each([false, true])(
+      'does not resolve extension secrets in an undecided workspace (all=%s)',
+      async (all) => {
+        mockedLoadSettings.mockReturnValue({
+          merged: {
+            mcpServers: {
+              'test-server': { command: '/path/to/server' },
+            },
+          },
+        });
+        mockedIsWorkspaceTrusted.mockReturnValue({
+          isTrusted: undefined,
+          source: undefined,
+        });
+
+        const handler = reconnectCommand.handler as (
+          argv: Record<string, unknown>,
+        ) => Promise<void>;
+        await handler({ 'server-name': all ? undefined : 'test-server', all });
+
+        expect(MockedExtensionManager).toHaveBeenCalled();
+        for (const [options] of MockedExtensionManager.mock.calls) {
+          expect(options).toMatchObject({ isWorkspaceTrusted: false });
+        }
+      },
+    );
+
     it('reconnects project servers from assembled MCP config', async () => {
       const settingsServers = {
         user: { command: '/path/to/user' },

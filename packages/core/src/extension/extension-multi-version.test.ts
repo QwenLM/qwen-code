@@ -513,6 +513,25 @@ describe('single-store multi-version extensions', () => {
     expect(fsSync.existsSync(v2.path)).toBe(true);
   });
 
+  it('does not report an uninstall commit for a parked version', async () => {
+    const { sourcesDir, wsA, wsB, makeManager } = await setupHarness();
+    const source = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const a = await makeManager(wsA);
+    const slot = await installWorkspaceVersion(a, wsA, {
+      type: 'local',
+      source,
+    });
+    await a.uninstallExtension('foo', false);
+    const b = await makeManager(wsB);
+    const onCommitted = vi.fn();
+
+    await expect(
+      b.uninstallExtension('foo', false, wsB, onCommitted),
+    ).rejects.toThrow('not installed in this workspace');
+    expect(onCommitted).not.toHaveBeenCalled();
+    expect(fsSync.existsSync(slot.path)).toBe(true);
+  });
+
   it('reuses identical versioned artifacts idempotently across workspaces without duplicating directories', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, wsC, makeManager } =
       await setupHarness();

@@ -4150,6 +4150,11 @@ export class ExtensionManager {
             uninstall: { identity, workspacePath: workspaceDir },
           })
         : undefined;
+    if (pruned?.removedWorkspaceRefs === 0) {
+      throw new Error(
+        `Extension "${identity.name}" is not installed in this workspace. Use extensions prune to reclaim unused versions.`,
+      );
+    }
     const uninstallSnapshot =
       pruned?.snapshot ??
       (await this.extensionStore.commitArtifact({

@@ -1597,23 +1597,17 @@ export class ExtensionStore {
             artifactGeneration: targetSnapshot.generation + 1,
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',
-            workspaceOverrides:
-              initial.scope === 'workspace'
-                ? {
-                    [canonicalizeWorkspacePath(initial.workspacePath)]:
-                      'enabled',
-                  }
-                : {},
+            workspaceOverrides: {},
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
-          if (input.versionSlot && initial.scope === 'workspace') {
+          if (initial.scope === 'workspace') {
             this.setWorkspacePolicyActivation(
               targetSnapshot,
               targetSnapshot.extensions[input.identity.id]!,
               canonicalizeWorkspacePath(initial.workspacePath),
               'enabled',
             );
-          } else if (initial.scope === 'user') {
+          } else {
             assertPrimaryActivation(
               targetSnapshot.extensions[input.identity.id]!,
             );

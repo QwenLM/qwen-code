@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
+  clearWorkspaceExtensionSettings,
   getEnvContents,
   maybePromptForSettings,
   promptForSetting,
@@ -127,6 +128,31 @@ describe('extensionSettings', () => {
   });
   const userContents = (config: ExtensionConfig) =>
     getScopedEnvContents(config, ID, ExtensionSettingScope.USER);
+
+  it('removes stored workspace secrets even if an earlier setting was never saved', async () => {
+    const config = extConfig([
+      setting(1, { sensitive: true }),
+      setting(2, { sensitive: true }),
+    ]);
+    const stored = new Set(['VAR2']);
+    vi.mocked(KeychainTokenStorage).mockImplementationOnce(
+      () =>
+        ({
+          isAvailable: vi.fn().mockResolvedValue(true),
+          listSecrets: vi.fn(async () => [...stored]),
+          deleteSecret: vi.fn(async (key: string) => {
+            if (!stored.delete(key)) {
+              throw new Error(`No secret found for key: ${key}`);
+            }
+          }),
+        }) as unknown as KeychainTokenStorage,
+    );
+
+    await clearWorkspaceExtensionSettings(config, ID, {
+      workspaceDir: tempWorkspaceDir,
+    });
+    expect(stored.size).toBe(0);
+  });
 
   it('retains answered workspace settings when another install prompt is skipped', async () => {
     const config = extConfig([setting(1), setting(2)]);

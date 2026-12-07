@@ -674,7 +674,10 @@ export async function clearWorkspaceExtensionSettings(
   if (!(await keychain.isAvailable())) {
     return;
   }
-  for (const setting of sensitiveSettings) {
-    await keychain.deleteSecret(setting.envVar);
+  const storedKeys = new Set(await keychain.listSecrets());
+  for (const { envVar } of sensitiveSettings) {
+    if (storedKeys.has(envVar)) {
+      await keychain.deleteSecret(envVar);
+    }
   }
 }

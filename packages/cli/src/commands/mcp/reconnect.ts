@@ -29,7 +29,8 @@ async function getMcpServersFromConfig(
   const extManager =
     extensionManager ??
     new ExtensionManager({
-      isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+      isWorkspaceTrusted:
+        isWorkspaceTrusted(settings.merged).isTrusted === true,
       telemetrySettings: settings.merged.telemetry,
       locale: getCurrentLanguage(),
     });
@@ -302,7 +303,7 @@ async function reconnectMcpServer(serverName: string): Promise<void> {
 async function reconnectAllMcpServers(): Promise<void> {
   const settings = loadSettings();
   const extensionManager = new ExtensionManager({
-    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted === true,
     telemetrySettings: settings.merged.telemetry,
     locale: getCurrentLanguage(),
   });

@@ -1379,6 +1379,35 @@ describe('ExtensionStore', () => {
     ).toBe('disabled');
   });
 
+  it('selects a workspace-installed primary without changing another workspace pin', async () => {
+    const versioned = {
+      id: 'b'.repeat(64),
+      name: 'demo',
+      versionSlot: '2.0.0',
+    };
+    const plain = { id: 'a'.repeat(64), name: 'demo' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+    const otherWorkspace = workspacePath('b');
+    await store.ensureInitialized([versioned]);
+    await store.setWorkspaceActivation(versioned, workspace, 'enabled');
+    await store.setWorkspaceActivation(versioned, otherWorkspace, 'enabled');
+
+    const snapshot = await install(store, plain, {
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+
+    expect(store.getWorkspaceExtensionId(snapshot, plain.name, workspace)).toBe(
+      plain.id,
+    );
+    expect(
+      store.getActivation(snapshot, plain.id, plain.name, workspace).effective,
+    ).toBe('enabled');
+    expect(
+      store.getWorkspaceExtensionId(snapshot, plain.name, otherWorkspace),
+    ).toBe(versioned.id);
+  });
+
   it('persists version slots outside the legacy extension map without losing workspace selection', async () => {
     const primary = { id: 'a'.repeat(64), name: 'demo' };
     const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
