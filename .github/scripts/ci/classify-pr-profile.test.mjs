@@ -159,6 +159,23 @@ test('platform mode: a truncated listing runs the lanes, not skips them', () => 
   });
 });
 
+// The web_shell_smoke mode added for the browser smoke lane gate. It answers
+// a third question, and its conservative answer on a truncated listing must
+// stay `true` so a >3,000-file PR never silently skips the smoke shards.
+test('web_shell_smoke mode: an ordinary docs change skips the smoke lane', () => {
+  assert.deepEqual(run('docs-only', { mode: 'web_shell_smoke' }), {
+    code: 0,
+    stdout: 'false',
+  });
+});
+
+test('web_shell_smoke mode: a truncated listing runs the smoke lane, not skips it', () => {
+  assert.deepEqual(run('truncated', { mode: 'web_shell_smoke' }), {
+    code: 0,
+    stdout: 'true',
+  });
+});
+
 test('an unknown mode fails loudly instead of falling back to a classifier', () => {
   // A typo'd mode must not silently classify with the wrong question.
   assert.equal(run('docs-only', { mode: 'platfrom' }).code, 3);
