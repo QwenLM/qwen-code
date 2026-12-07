@@ -44,9 +44,9 @@
 - `this.extractFirstPromptFromRecords(records) !== ''`（已拿到首条非空用户提问），且
 - `this.extractCreationMetadataFromRecords(records).sourceType !== undefined`（已拿到非空 `session_source.sourceType`）。
 
-理由：`records[0]` 已提供 `sessionId`/`cwd`/`timestamp`/`gitBranch`；仓库内置子会话创建流程会在首条用户提问之前写入 `parent_session`（注：若非标准记录在首条提问与 `session_source` 之后的 `> 64 KiB` 快照后面才延迟写入 `parent_session`，则超出此快路径前提）；`extractCreationMetadataFromRecords` 只取第一条 `parent_session` 与第一条 `session_source`；`extractFirstPromptFromRecords` 只取首条非空用户提问；`custom_title` 本就会从尾部（再头部）扫描；且 `forCatalog: true` 不计算 `goalObjective`。上述条件满足后，继续读到第 10 行不会改变任何目录输出字段。
+理由：`records[0]` 已提供 `sessionId`/`cwd`/`timestamp`/`gitBranch`；仓库内置子会话创建流程会在首条用户提问之前写入 `parent_session`（注：当首条用户提问与非空 `session_source` 均已出现在首 `64 KiB` 窗口内时，快路径会在 `64 KiB` 处提前结束，因此仅在窗口内已有 `session_source` 后又于 `> 64 KiB` 快照之后延迟写入 `parent_session` 的非标准记录仍超出 `64 KiB` 提前完成前提；而当首 `64 KiB` 尚未同时解析出 `prompt` 与非空 `session_source` 时，有界续读会一直扫描到满 `MAX_PROMPT_SCAN_LINES` 行或 EOF，直至 `MAX_CATALOG_HEAD_BYTES` 上限，从而保留快照之后出现的 `parent_session` 与 `session_source`）；`extractCreationMetadataFromRecords` 只取第一条 `parent_session` 与第一条 `session_source`；`extractFirstPromptFromRecords` 只取首条非空用户提问；`custom_title` 本就会从尾部（再首 `64 KiB` 头部窗口）扫描；且 `forCatalog: true` 不计算 `goalObjective`。
 
-若第 0 行超过 `64 KiB`、前 `64 KiB` 内未出现用户提问、不完整头部缺少非空 `sourceType`，或存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
+当首 `64 KiB` 窗口已解析出至少 1 条合法记录（`records.length > 0`）、完整行不足 `MAX_PROMPT_SCAN_LINES`（`10`）行且尚未同时拿到非空提问与非空 `sourceType` 时（例如缺少 `session_source`、前 10 行含大型 `attribution_snapshot` 或 `memory_catalog_snapshot` 的普通会话），`readCatalogHeadWindow` 会在已打开的文件句柄上继续前向扫描，直至凑满 `MAX_PROMPT_SCAN_LINES` 行、到达 EOF 或触及 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）上限（文件 `<= 128 KiB` 时直接复用已在内存中的合并缓冲区，零额外磁盘读；更大文件按 `64 KiB` 分块并以原始换行字节切分）。若第 0 行超过 `64 KiB`、到达 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）仍未满 `MAX_PROMPT_SCAN_LINES` 行且未到 EOF，或任意扫描行存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
 
 ### 2. 纯标准库 Rust 助手（`packages/core/vendor/session-scan/`）
 
@@ -69,9 +69,9 @@
    - 每个文件的处理契约：
      - 拒绝符号链接与非常规文件（`lstat` + Unix `O_NOFOLLOW | O_NONBLOCK` + `fstat` `is_file()` + `dev/ino` 一致性校验）→ 返回 `status: "skip"`，确保 TS 不会通过旧路径重新打开符号链接。
      - 空文件 → `status: "skip"`。
-     - 读取头部 `64 KiB`（文件 `<= 128 KiB` 时整文件一次读完），严格校验最多 `10` 条单对象完整 JSON 行：
-       - 任何解析失败、尾随非空白字符（`}{` 粘连行）、缺少 `sessionId`/`cwd`，或首条为 managed 记录（`subtype == "managed_session_header_v1"` 或 `type == "system" && subtype == "session_execution_engine" && systemPayload.engine == "managed"`）→ 返回 `status: "fallback"`。
-       - 头部不完整（`size > 64 KiB` 且完整行 `< 10`）且未同时拿到非空提问与非空 `sourceType` → 返回 `status: "fallback"`。
+     - 读取头部 `64 KiB`（文件 `<= 128 KiB` 时整文件一次读完），严格校验最多 `MAX_PROMPT_SCAN_LINES`（`10`）条单对象完整 JSON 行：
+       - 任何解析失败、尾随非空白字符（`}{` 粘连行）、缺少 `sessionId`/`cwd`、第 0 行超过 `64 KiB`，或首条为 managed 记录（`subtype == "managed_session_header_v1"` 或 `type == "system" && subtype == "session_execution_engine" && systemPayload.engine == "managed"`）→ 返回 `status: "fallback"`。
+       - 头部不完整（`size > 64 KiB` 且首 `64 KiB` 完整行为 `1..9` 条）且未同时拿到非空提问与非空 `sourceType` → 在已打开 fd 上继续前向续读，直至满 `MAX_PROMPT_SCAN_LINES`（`10`）行、到达 EOF 或触及 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）上限（`head_title` 仍严格限定在首 `64 KiB` 窗口内以对齐 `readSessionTitleInfoFromFileSync`）；若到达 `MAX_CATALOG_HEAD_BYTES` 仍未满 `MAX_PROMPT_SCAN_LINES` 行且未到 EOF，或续读行未通过严格校验，则返回 `status: "fallback"`。
      - 当 `size > 128 KiB` 时读取尾部 `64 KiB + 1` 字节，保留前导 1 字节以区分首段是否为半行。
      - 对已打开 fd 执行二次 `fstat`（比对 `size`、纳秒级 `mtime` 及 Unix 纳秒级 `ctime`）；若读期间发生变化 → 返回 `status: "fallback"`。
      - 提取 `sessionId`、`cwd`、`startTime`、`gitBranch`、`parentSessionId`、`sourceType`、`sourceId`、`promptText`（严格对齐 `displayText` 与 `message.parts[].text` 优先级）、`customTitle`、`titleSource`，以及当 `promptText` 或 `customTitle` 缺失且 `.title.json` 存在时经 `open_regular_nofollow` 安全读取 sidecar（拒绝 FIFO 与软链）。缺失 `timestamp`、非字符串 `gitBranch` 或尾扫 `custom_title` 孤立 UTF-16 代理对均回退 `"fallback"`；0 字节 transcript 在 JS 返回 `null`、Rust 返回 `"skip"`，双轨 `catalogReadFallbacks` 均为 `0`。
