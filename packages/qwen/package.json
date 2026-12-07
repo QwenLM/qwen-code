@@ -1,0 +1,39 @@
+{
+  "name": "@qwen-code/qwen-code-next",
+  "version": "0.29.5",
+  "description": "Qwen Code CLI on the Harness kernel",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QwenLM/qwen-code.git",
+    "directory": "packages/qwen"
+  },
+  "private": true,
+  "type": "module",
+  "bin": {
+    "qwen": "dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/build_package.js",
+    "start": "node dist/main.js",
+    "test": "vitest run",
+    "test:ci": "vitest run",
+    "test:e2e": "vitest run --config e2e/vitest.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p e2e"
+  },
+  "dependencies": {
+    "@commander-js/extra-typings": "^14.0.0",
+    "@qwen-code/cli": "file:../harness/cli",
+    "@qwen-code/core": "file:../harness/core",
+    "@qwen-code/resource": "file:../harness/resource",
+    "dotenv": "^17.1.0",
+    "react": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "typescript": "^5.3.3",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,83 @@
+spring:
+  application:
+    name: 'qwen-managed-agent-example'
+  lifecycle:
+    timeout-per-shutdown-phase: '30s'
+
+server:
+  address: '${QWEN_MANAGED_AGENT_SERVER_ADDRESS:127.0.0.1}'
+  port: '${SERVER_PORT:8080}'
+  shutdown: 'graceful'
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: 'health,info'
+
+example:
+  extensions-enabled: '${EXAMPLE_EXTENSIONS_ENABLED:false}'
+  tool-profile: '${EXAMPLE_TOOL_PROFILE:hosted-workspace-shell/1}'
+  mcp-enabled: '${EXAMPLE_MCP_ENABLED:true}'
+  approval-mode: '${EXAMPLE_APPROVAL_MODE:default}'
+
+qwen:
+  managed-agent:
+    enabled: true
+    definition-input:
+      mode: 'PRE_REGISTERED'
+    definition-tool-profiles: '${QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:hosted-workspace-shell/1}'
+    extensions:
+      enabled: '${QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED:false}'
+      self-service-enabled: '${QWEN_MANAGED_AGENT_EXTENSIONS_SELF_SERVICE_ENABLED:false}'
+      artifact-directory: '${QWEN_MANAGED_AGENT_EXTENSION_ARTIFACT_DIRECTORY:}'
+      allowed-actors: '${QWEN_MANAGED_AGENT_EXTENSION_ALLOWED_ACTORS:}'
+    datasource:
+      url: '${QWEN_MANAGED_AGENT_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/qwen_managed_example?useSSL=false&allowPublicKeyRetrieval=true}'
+      username: '${QWEN_MANAGED_AGENT_DATASOURCE_USERNAME:qwen}'
+      password: '${QWEN_MANAGED_AGENT_DATASOURCE_PASSWORD:qwen}'
+    trusted-actor-header: '${QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER:X-Example-Actor-Id}'
+    internal-server:
+      port: '${QWEN_MANAGED_AGENT_INTERNAL_SERVER_PORT:4181}'
+    auth:
+      mode: '${QWEN_MANAGED_AGENT_AUTH_MODE:auto}'
+      allow-insecure-bind: '${QWEN_MANAGED_AGENT_AUTH_ALLOW_INSECURE_BIND:false}'
+    harness:
+      enabled: true
+      workspace-files-enabled: true
+      workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:true}'
+      external-workspace-shell-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED:false}'
+      workspace-child-agents-enabled: false
+      token: '${QWEN_MANAGED_AGENT_HARNESS_TOKEN:example-harness-token}'
+      capability-digest: '${QWEN_MANAGED_AGENT_CAPABILITY_DIGEST:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}'
+      approval-mode: '${QWEN_MANAGED_AGENT_APPROVAL_MODE:default}'
+    session-store:
+      enabled: true
+      base-url: '${QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL:}'
+      binding-key: '${QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:example-binding-key-0123456789abcdef0123456789abcdef}'
+      workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID:example-workspace}'
+    managed-extensions:
+      enabled: '${QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED:false}'
+      mode: '${QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE:linux-cgroup}'
+      cache-directory: '${QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY:}'
+      cgroup-root: '${QWEN_MANAGED_AGENT_EXTENSION_CGROUP_ROOT:}'
+    automation:
+      enabled: false
+    runtime-broker:
+      enabled: true
+      token: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN:example-broker-token}'
+      provisioner: 'local-process'
+      isolation-class: 'session'
+      workspace-cwd: '${QWEN_MANAGED_AGENT_WORKSPACE_CWD:./var/legacy}'
+      state-directory: '${QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY:./var/runtime}'
+      durable-local-process: true
+      trusted-local-reboot-recovery: false
+      verified-workspace-recovery-enabled: true
+      credential-key-id: 'example'
+      credential-key: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+      node-executable: '${QWEN_MANAGED_AGENT_NODE_EXECUTABLE:}'
+      worker-entry: '${QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY:}'
+      workspace-mounts:
+        - tenant-id: '${EXAMPLE_TENANT_ID:example}'
+          storage-id: '${EXAMPLE_STORAGE_ID:example-workspace}'
+          root: '${EXAMPLE_WORKSPACE_ROOT:./var/workspace}'

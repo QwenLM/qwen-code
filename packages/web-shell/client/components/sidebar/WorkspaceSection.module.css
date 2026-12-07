@@ -1,0 +1,239 @@
+.section {
+  display: flex;
+  flex-direction: column;
+}
+
+.headerRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.header {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-block: 5px;
+  padding-inline: 8px 4px;
+  border: none;
+  background: transparent;
+  color: var(--sidebar-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.headerRow:hover,
+.headerRow:focus-within {
+  background: var(--sidebar-accent);
+}
+
+.headerDisabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.headerDisabled .header {
+  cursor: not-allowed;
+}
+
+.headerContent {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chevron {
+  display: inline-flex;
+  align-items: center;
+}
+
+.folderIcon {
+  display: block;
+}
+
+.folderIconWrap {
+  position: relative;
+  display: inline-flex;
+  width: 16px;
+  height: 15px;
+  align-items: center;
+}
+
+.folderRemoteBadge {
+  position: absolute;
+  inset-inline-end: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--sidebar-background);
+  color: var(--agent-blue-500);
+  stroke-width: 2;
+}
+
+.chevronOpen {
+  color: var(--sidebar-foreground);
+}
+
+.name {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  font-size: 10px;
+  color: var(--muted-foreground);
+  background: var(--sidebar-accent);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.selectionToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 28px;
+  margin-inline-end: 4px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .selectionToggle {
+    min-height: 36px;
+    min-width: 44px;
+  }
+}
+
+.selectionToggle:hover:not(:disabled) {
+  color: var(--sidebar-foreground);
+  background: var(--sidebar-accent);
+}
+
+.selectionToggle:focus-visible {
+  outline: 2px solid var(--ring, var(--accent-color));
+  outline-offset: -2px;
+}
+
+.selectionToggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Trusted sessions use the sidebar's shared row with its own left indent;
+   read-only rows apply the same indent below. */
+.sessions {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 12px;
+}
+
+.empty {
+  padding-block: 4px;
+  padding-inline: 26px 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.error {
+  padding-block: 4px;
+  padding-inline: 26px 8px;
+  color: var(--error-color);
+  font-size: 13px;
+}
+
+.sessionItemReadOnly {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 26px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
+.sessionName {
+  position: relative;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sessionName[data-web-shell-title-overflow] {
+  mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent);
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 10px),
+    transparent
+  );
+}
+
+:global([dir='rtl']) .sessionName[data-web-shell-title-overflow] {
+  mask-image: linear-gradient(to left, #000 calc(100% - 10px), transparent);
+  -webkit-mask-image: linear-gradient(
+    to left,
+    #000 calc(100% - 10px),
+    transparent
+  );
+}
+
+.sessionNameInner {
+  display: inline-block;
+  min-width: max-content;
+}
+
+.sessionItemReadOnly:hover .sessionNameInner {
+  animation: sessionTitleScroll var(--session-title-scroll-duration, 0s) 1s
+    linear forwards;
+}
+
+@keyframes sessionTitleScroll {
+  to {
+    transform: translateX(calc(var(--session-title-scroll-distance, 0px) * -1));
+  }
+}
+
+@keyframes sessionTitleScrollRtl {
+  to {
+    transform: translateX(var(--session-title-scroll-distance, 0px));
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :global([dir='rtl']) .sessionItemReadOnly:hover .sessionNameInner {
+    animation-name: sessionTitleScrollRtl;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sessionItemReadOnly:hover .sessionNameInner {
+    animation: none;
+  }
+}

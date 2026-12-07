@@ -1,0 +1,245 @@
+package com.alibaba.qwen.code.managedagent.extensions;
+
+import com.alibaba.qwen.code.managedagent.api.ManagedExtensionPackageController;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ExtensionArchiveDeliveryTest {
+    private final ManagedExtensionPackages.Pin pin = new ManagedExtensionPackages.Pin("ext_source", 1, "a".repeat(64), null);
+    private final ManagedExtensionPackages.Package descriptor = new ManagedExtensionPackages.Package(pin,
+            new ManagedExtensionPackages.Manifest(1, 1, "source", "1", new ManagedExtensionPackages.Target("linux", "any"), List.of("skills")), 3);
+    private final WorkspacePhysicalTransport transport = mock(WorkspacePhysicalTransport.class);
+    private final AtomicReference<WorkspacePhysicalTransport.ExtensionPreparation> preparation = new AtomicReference<>();
+    private final RuntimeBindingRepository bindings = mock(RuntimeBindingRepository.class);
+    private final RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
+    private final ExtensionPackages packages = mock(ExtensionPackages.class);
+    private final SessionQueryStore sessions = mock(SessionQueryStore.class);
+    private final WorkspaceExecutionStore authority = mock(WorkspaceExecutionStore.class);
+    private final SessionRecord session = mock(SessionRecord.class);
+
+    private void configurePreparation(String isolation) {
+        doAnswer(call -> {
+            preparation.set(call.getArgument(0));
+            return null;
+        }).when(transport).configureExtensionPreparation(any());
+        when(binding.getBindingId()).thenReturn("binding");
+        when(binding.getState()).thenReturn(RuntimeBindingRecord.State.READY);
+        boolean shared = "workspace".equals(isolation);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+        when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, shared ? null : "session",
+                shared ? RuntimeProviderKinds.EXTERNAL_WORKSPACE : RuntimeProviderKinds.LOCAL_PROCESS, "workspace"));
+        when(binding.getLease()).thenReturn(new RuntimeLease("runtime", URI.create("http://localhost:1"), "token", "lease", 1));
+        when(bindings.findById("binding")).thenReturn(binding);
+        when(session.tenantId()).thenReturn("tenant");
+        when(session.sessionId()).thenReturn("session");
+        var context = mock(ContextBinding.class);
+        when(context.getWorkspaceId()).thenReturn("workspace");
+        when(context.getWorkspaceGeneration()).thenReturn(1L);
+        when(session.workspace()).thenReturn(context);
+        when(session.toolProfile()).thenReturn("hosted-workspace-shell/1");
+        when(sessions.requireSession("tenant", "session")).thenReturn(session);
+        var workspaces = new WorkspaceRuntimeResolver(sessions, authority, new ManagedAgentProperties());
+        var coordinator = new ManagedRuntimeCoordinator(null, sessions, workspaces, null, null, null, bindings, transport);
+        coordinator.configureExtensions(packages);
+    }
+
+    private CompletableFuture<Map<String, Object>> prepare() {
+        return preparation.get().prepare(binding, "session", Map.of("extensions", List.of(Map.of(
+                "extensionId", pin.extensionId(), "packageRevision", pin.packageRevision(), "packageDigest", pin.packageDigest()))))
+                .toCompletableFuture();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"workspace,true,true,true", "workspace,false,true,false", "workspace,true,false,false", "session,true,true,false"})
+    void workerPrepareUsesTheSavedPackageAdmissionAndSharedRegistration(String isolation, boolean admitted,
+            boolean registered, boolean expected) {
+        configurePreparation(isolation);
+        when(session.publicChildAgentsVersion()).thenReturn(1);
+        when(session.agentDefinitionDigest()).thenReturn("b".repeat(64));
+        when(sessions.hasExternalPackageChildAdmission("tenant", "session")).thenReturn(admitted);
+        when(authority.isExternalPackageWorkspace(session.workspace())).thenReturn(registered);
+        var result = preparation.get().prepare(binding, "session", Map.of("extensions", List.of(),
+                "externalPackageChildren", true, "externalPackageChildMcpServers", List.of("forged"))).toCompletableFuture();
+        if (admitted && !expected) {
+            assertThat(result).isCompletedExceptionally();
+            return;
+        }
+        var prepared = result.join();
+        assertThat(prepared).doesNotContainKey("externalPackageChildMcpServers");
+        if (expected) {
+            assertThat(prepared).containsEntry("externalPackageChildren", true);
+        } else {
+            assertThat(prepared).doesNotContainKey("externalPackageChildren");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void childPrepareReplacesForgedServerNamesWithThePinnedGrant(boolean granted) throws Exception {
+        configurePreparation("workspace");
+        when(session.publicChildAgentsVersion()).thenReturn(1);
+        when(session.agentDefinitionDigest()).thenReturn("b".repeat(64));
+        when(sessions.hasExternalPackageChildAdmission("tenant", "session")).thenReturn(true);
+        when(authority.isExternalPackageWorkspace(session.workspace())).thenReturn(true);
+        var selected = List.of(Map.<String, Object>of("extensionId", pin.extensionId(), "packageRevision", pin.packageRevision(),
+                "packageDigest", pin.packageDigest()));
+        List<String> saved = granted ? List.of("docs") : List.of();
+        when(sessions.externalPackageChildMcpServers(session, binding, selected)).thenReturn(java.util.Optional.of(saved));
+        when(packages.supportsSignedDownload()).thenReturn(true);
+        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(true));
+        var download = new ExtensionArchives.SignedDownload(URI.create("https://storage.example/archive"), 3);
+        when(packages.resolveExternalPin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.SignedPackage(descriptor, download, Map.of()));
+        when(transport.fetchExtensionPackage(binding, pin.packageDigest(), download)).thenReturn(CompletableFuture.completedFuture(Map.of()));
+        var prepared = preparation.get().prepare(binding, "session", Map.of("extensions", selected,
+                "externalPackageChildMcpServers", List.of("forged"))).toCompletableFuture().join();
+        assertThat(prepared).containsEntry("externalPackageChildMcpServers", saved);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"session,success", "session,failure", "session,consumer-cancelled", "workspace,success"})
+    void asynchronousUploadRetainsTheFileUntilActualDeliverySettles(String isolation, String outcome) throws Exception {
+        configurePreparation(isolation);
+        Path file = Files.createTempFile("extension-delivery-test-", ".archive");
+        Files.write(file, new byte[] {1, 2, 3});
+        var lease = new ExtensionArchives.Archive(file, () -> {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        when(packages.resolvePin("tenant", "workspace", pin)).thenReturn(new ExtensionPackages.ResolvedPackage(descriptor, lease, Map.of()));
+        when(packages.supportsSignedDownload()).thenReturn(true);
+        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(false));
+        var upload = new CompletableFuture<Map<String, Object>>();
+        when(transport.installExtensionPackage(eq(binding), eq(pin.packageDigest()), eq(file))).thenReturn(upload);
+        try {
+            var delivered = prepare();
+            verify(transport, "workspace".equals(isolation) ? org.mockito.Mockito.times(1) : never()).supportsExtensionFetch(binding);
+            verify(packages, never()).resolveExternalPin(any(), any(), any());
+            assertThat(Files.exists(file)).isTrue();
+            assertThat(delivered.isDone()).isFalse();
+            if ("consumer-cancelled".equals(outcome)) {
+                delivered.cancel(false);
+                assertThat(Files.exists(file)).isTrue();
+                assertThat(upload.isDone()).isFalse();
+            }
+            if ("failure".equals(outcome)) {
+                upload.completeExceptionally(new IOException("upload failed"));
+                assertThat(delivered.isCompletedExceptionally()).isTrue();
+            } else {
+                upload.complete(Map.of());
+            }
+            assertThat(Files.exists(file)).isFalse();
+        } finally {
+            upload.completeExceptionally(new IOException("test cleanup"));
+            lease.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"success", "worker-failure", "stale-before-fetch", "stale-after-fetch"})
+    void externalFetchRequiresCurrentBindingAndNeverFallsBackToUpload(String outcome) throws Exception {
+        configurePreparation("workspace");
+        when(packages.supportsSignedDownload()).thenReturn(true);
+        when(transport.supportsExtensionFetch(binding)).thenReturn(CompletableFuture.completedFuture(true));
+        var signed = new ExtensionArchives.SignedDownload(URI.create("https://storage.example/archive?signature=test"), 3);
+        var resolved = new ExtensionPackages.SignedPackage(descriptor, signed, Map.of("setting", "value"));
+        when(packages.resolveExternalPin("tenant", "workspace", pin)).thenReturn(resolved);
+        var fetch = new CompletableFuture<Map<String, Object>>();
+        when(transport.fetchExtensionPackage(binding, pin.packageDigest(), signed)).thenReturn(fetch);
+        if ("stale-before-fetch".equals(outcome)) {
+            when(bindings.findById("binding")).thenReturn(null);
+        }
+        var prepared = prepare();
+        if ("stale-before-fetch".equals(outcome)) {
+            verify(transport, never()).fetchExtensionPackage(any(), any(), any());
+        } else {
+            assertThat(prepared.isDone()).isFalse();
+            if ("stale-after-fetch".equals(outcome)) {
+                when(bindings.findById("binding")).thenReturn(null);
+            }
+            if ("worker-failure".equals(outcome)) {
+                fetch.completeExceptionally(new IOException("Worker fetch outcome unknown"));
+            } else {
+                fetch.complete(Map.of("protocolVersion", 1, "packageDigest", pin.packageDigest()));
+            }
+            verify(transport).fetchExtensionPackage(binding, pin.packageDigest(), signed);
+        }
+        if ("success".equals(outcome)) {
+            assertThat(prepared.join()).containsEntry("settings", Map.of(pin.extensionId(), resolved.settings()));
+            assertThat(prepared.join().toString()).doesNotContain("signature");
+        } else {
+            assertThat(prepared.isCompletedExceptionally()).isTrue();
+        }
+        verify(transport, never()).installExtensionPackage(any(), any(), any());
+    }
+
+    @Test
+    void disconnectedHttpStreamClosesItsLazilyAcquiredArchive() throws Exception {
+        var service = mock(ManagedExtensionPackageService.class);
+        when(service.get("tenant", "actor", "workspace", pin.extensionId(), 1, pin.packageDigest())).thenReturn(descriptor);
+        var controller = new ManagedExtensionPackageController(service);
+        var response = controller.archive(new TenantContext("tenant", "actor"), "workspace", pin.extensionId(), 1, pin.packageDigest());
+        verify(service, never()).archive(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyLong(), any());
+        Path file = Files.createTempFile("extension-http-test-", ".archive");
+        Files.write(file, new byte[] {1, 2, 3});
+        var lease = new ExtensionArchives.Archive(file, () -> {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        });
+        when(service.archive("tenant", "actor", "workspace", pin.extensionId(), 1, pin.packageDigest())).thenReturn(lease);
+        try {
+            assertThatThrownBy(() -> response.getBody().writeTo(new java.io.OutputStream() {
+                @Override public void write(int value) throws IOException { throw new IOException("client disconnected"); }
+            })).isInstanceOf(IOException.class);
+            assertThat(Files.exists(file)).isFalse();
+        } finally {
+            lease.close();
+        }
+    }
+}
