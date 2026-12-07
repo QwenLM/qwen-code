@@ -205,7 +205,10 @@ import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   stableSessionArtifactId,
 } from './session-artifact-persistence.js';
-import { setPersistedTranscriptIndexReleaseReadHookForTest } from './session-transcript-index-cache.js';
+import {
+  setPersistedTranscriptIndexLookupEntryHookForTest,
+  setPersistedTranscriptIndexReleaseReadHookForTest,
+} from './session-transcript-index-cache.js';
 import {
   clearSessionTranscriptIndexCacheEntriesForTest,
   encodeSessionTranscriptCursor,
@@ -6795,17 +6798,24 @@ describe('SessionTranscriptReader', () => {
       { allowPersistedIndexCache: false },
     );
     const builds = countBuilds(filePath);
+    let lookupCalls = 0;
+    setPersistedTranscriptIndexLookupEntryHookForTest(() => {
+      lookupCalls += 1;
+    });
 
     await untrustedReader.readTurnIndexPage(sessionId);
     expect(builds.count).toBe(1);
+    expect(lookupCalls).toBe(0);
     await expect(fs.stat(cacheDir)).rejects.toThrow();
 
-    // Write a valid persisted cache via trusted reader, then verify untrusted
-    // reader ignores it on a cold memory cache.
+    // Write a valid persisted cache via trusted reader (positive control:
+    // trusted cold read DOES enter persisted cache lookup), then verify
+    // untrusted reader never enters lookup on a cold memory cache.
     clearSessionTranscriptIndexCacheEntriesForTest();
     const trustedReader = newReader();
     await trustedReader.readTurnIndexPage(sessionId);
     expect(builds.count).toBe(2);
+    expect(lookupCalls).toBe(1);
     const cacheFile = getSessionTranscriptPersistedIndexCachePathForTest(
       runtimeDir,
       filePath,
@@ -6813,22 +6823,41 @@ describe('SessionTranscriptReader', () => {
     expect((await fs.stat(cacheFile)).isFile()).toBe(true);
 
     clearSessionTranscriptIndexCacheEntriesForTest();
+    lookupCalls = 0;
     await untrustedReader.readTurnIndexPage(sessionId);
     expect(builds.count).toBe(3);
+    expect(lookupCalls).toBe(0);
+
+    // SessionService with allowPersistedIndexCache: false also bypasses
+    // persisted lookup and never writes when restoring.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    lookupCalls = 0;
+    const untrustedService = new SessionService(workspaceDir, {
+      runtimeBaseDir: runtimeDir,
+      allowPersistedIndexCache: false,
+    });
+    const untrustedProjection = await untrustedService.readRestoreProjection(
+      sessionId,
+      NONE,
+    );
+    expect(untrustedProjection).toBeDefined();
+    expect(builds.count).toBe(4);
+    expect(lookupCalls).toBe(0);
 
     // Corrupt the cache file -> trusted reader silently falls back to buildIndex
     // and heals the cache file on completion.
+    setPersistedTranscriptIndexLookupEntryHookForTest(undefined);
     await fs.writeFile(cacheFile, '{corrupted', 'utf8');
     clearSessionTranscriptIndexCacheEntriesForTest();
     mockAddDaemonRequestAttribute.mockClear();
     await trustedReader.readRestoreProjection(sessionId, NONE);
-    expect(builds.count).toBe(4);
+    expect(builds.count).toBe(5);
     expectRestoreAttribute('index_cache_state', 'miss');
 
     clearSessionTranscriptIndexCacheEntriesForTest();
     mockAddDaemonRequestAttribute.mockClear();
     await trustedReader.readRestoreProjection(sessionId, NONE);
-    expect(builds.count).toBe(4);
+    expect(builds.count).toBe(5);
     expectRestoreAttribute('index_cache_state', 'disk_hit');
   });
 

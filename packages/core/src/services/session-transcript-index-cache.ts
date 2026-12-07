@@ -210,7 +210,9 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 let minSnapshotBytesForTest: number | undefined;
 let disabledForTest: boolean | undefined;
 let limitsForTest: PersistedIndexCacheLimits | undefined;
-let bodyDecodeHookForTest: ((filePath: string) => void) | undefined;
+let bodyDecodeHookForTest:
+  | ((filePath: string) => void | Promise<void>)
+  | undefined;
 let beforePublishLockHookForTest:
   | ((filePath: string, snapshotSize: number) => void | Promise<void>)
   | undefined;
@@ -228,6 +230,10 @@ let headerReadHookForTest:
   | undefined;
 let inspectLockReadHookForTest:
   | ((lockPath: string) => void | Promise<void>)
+  | undefined;
+let lookupEntryHookForTest: ((filePath: string) => void) | undefined;
+let evictUnlinkHookForTest:
+  | ((entryPath: string) => void | Promise<void>)
   | undefined;
 
 interface PendingRetryConfigForTest {
@@ -270,6 +276,8 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   releaseLockReadHookForTest = undefined;
   headerReadHookForTest = undefined;
   inspectLockReadHookForTest = undefined;
+  lookupEntryHookForTest = undefined;
+  evictUnlinkHookForTest = undefined;
   pendingRetryConfigForTest = undefined;
   for (const entry of pendingReleaseLocks.values()) {
     if (entry.retryTimer !== null) {
@@ -314,7 +322,7 @@ export function setPersistedTranscriptIndexCacheLimitsForTest(
 }
 
 export function setPersistedTranscriptIndexBodyDecodeHookForTest(
-  hook: ((filePath: string) => void) | undefined,
+  hook: ((filePath: string) => void | Promise<void>) | undefined,
 ): void {
   bodyDecodeHookForTest = hook;
 }
@@ -357,6 +365,18 @@ export function setPersistedTranscriptIndexInspectLockReadHookForTest(
   hook: ((lockPath: string) => void | Promise<void>) | undefined,
 ): void {
   inspectLockReadHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexLookupEntryHookForTest(
+  hook: ((filePath: string) => void) | undefined,
+): void {
+  lookupEntryHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexEvictUnlinkHookForTest(
+  hook: ((entryPath: string) => void | Promise<void>) | undefined,
+): void {
+  evictUnlinkHookForTest = hook;
 }
 
 export function isPersistedTranscriptIndexCacheDisabled(): boolean {
@@ -1488,6 +1508,7 @@ export async function lookupPersistedTranscriptIndex(params: {
   heapBudget?: PersistedIndexHeapBudget;
   signal?: AbortSignal;
 }): Promise<PersistedIndexLookupResult> {
+  lookupEntryHookForTest?.(params.filePath);
   params.signal?.throwIfAborted();
   if (isPersistedTranscriptIndexCacheDisabled()) return { kind: 'miss' };
   if (!(await isCacheAncestrySafeForRead(params.runtimeBaseDir))) {
@@ -1585,7 +1606,7 @@ export async function lookupPersistedTranscriptIndex(params: {
       }
     }
 
-    bodyDecodeHookForTest?.(params.filePath);
+    await bodyDecodeHookForTest?.(params.filePath);
     const hydrated = parsePersistedTranscriptIndexBody(
       bodyBuf.toString('utf8'),
       header,
@@ -2397,15 +2418,25 @@ async function prunePersistedIndexCacheDir(
       if (remainingCount <= maxFiles && totalBytes <= maxTotalBytes) break;
       if (entry.name === keepFilename) continue;
       try {
-        await fsp.unlink(path.join(cacheDir, entry.name));
+        const entryPath = path.join(cacheDir, entry.name);
+        await evictUnlinkHookForTest?.(entryPath);
+        await fsp.unlink(entryPath);
         remainingCount -= 1;
         totalBytes -= entry.size;
-      } catch {
-        // Best-effort eviction.
+      } catch (error) {
+        debugLogger.debug(
+          `persisted index cache eviction skipped path=${path.join(cacheDir, entry.name)}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
       }
     }
-  } catch {
-    // Best-effort pruning; never fail a read/write.
+  } catch (error) {
+    debugLogger.debug(
+      `persisted index cache prune skipped dir=${cacheDir}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
 }
 
