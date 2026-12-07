@@ -74,7 +74,8 @@ class HarnessCoordinatorPullHeldTest {
         InOrder order = inOrder(store, harness);
         order.verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(),
                 eq("epoch-1"), eq("harness:boot-1"), eq(Duration.ofSeconds(60)));
-        order.verify(harness).pushEvents("tenant", "session", "turn", "prompt", "epoch-1", 4);
+        order.verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"),
+                eq("epoch-1"), eq(4L), anyLong());
         verify(store, never()).releaseTurnLease(anyString(), anyString(), anyString(), anyString());
         verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
@@ -85,7 +86,8 @@ class HarnessCoordinatorPullHeldTest {
         when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), any(Duration.class))).thenReturn(true);
         doThrow(new IllegalStateException("unreachable")).when(harness)
-                .pushEvents("tenant", "session", "turn", "prompt", "epoch-1", 4);
+                .pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
+                        eq(4L), anyLong());
 
         dispatch();
 
@@ -102,7 +104,7 @@ class HarnessCoordinatorPullHeldTest {
         verify(store).recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"), anyString(), eq("epoch-1"),
                 eq("harness:boot-1"), any(Duration.class));
         verify(harness, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
-                anyLong());
+                anyString(), anyLong(), anyLong());
         verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
@@ -118,7 +120,8 @@ class HarnessCoordinatorPullHeldTest {
 
         dispatch();
 
-        verify(harness).pushEvents("tenant", "session", "turn", "prompt", "epoch-1", 7);
+        verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
+                eq(7L), anyLong());
         verify(harness, never()).observeStream(anyString(), anyString(), any(), anyLong(), anyString());
         verify(store, never()).markTurnRecoveryBlocked(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyString());

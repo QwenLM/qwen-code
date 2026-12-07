@@ -14,7 +14,9 @@ import {
   statSync,
   type Stats,
 } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 
 /**
  * Per-session append-only ledger of prompt terminal outcomes.
@@ -176,6 +178,47 @@ export interface ReadPromptLedgerOptions {
   tailBytes?: number;
 }
 
+/** Options for {@link readPromptLedgerRecordsAsync}. */
+export interface ReadPromptLedgerAsyncOptions extends ReadPromptLedgerOptions {
+  /** Optional signal to cancel an in-progress async read. */
+  signal?: AbortSignal;
+}
+
+function createNonRegularLedgerError(
+  filePath: string,
+  isDirectory: boolean,
+): NodeJS.ErrnoException {
+  const error = new Error(
+    isDirectory
+      ? `Prompt ledger path is a directory: ${filePath}`
+      : `Prompt ledger path is not a regular file: ${filePath}`,
+  ) as NodeJS.ErrnoException;
+  error.code = isDirectory ? 'EISDIR' : 'EINVAL';
+  error.path = filePath;
+  return error;
+}
+
+function parsePromptLedgerContents(
+  contents: string,
+  dropFirstLine: boolean,
+): PromptLedgerRecord[] {
+  const records: PromptLedgerRecord[] = [];
+  const lines = contents.split('\n');
+  for (let i = dropFirstLine ? 1 : 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === undefined || line.length === 0) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const record = coercePromptLedgerRecord(parsed);
+    if (record !== undefined) records.push(record);
+  }
+  return records;
+}
+
 /**
  * Read all records in file order. A torn tail (crash mid-append) or any
  * malformed line is dropped rather than fatal: the ledger is advisory
@@ -225,21 +268,66 @@ export function readPromptLedgerRecords(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const records: PromptLedgerRecord[] = [];
-  const lines = contents.split('\n');
-  for (let i = dropFirstLine ? 1 : 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line === undefined || line.length === 0) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
+  return parsePromptLedgerContents(contents, dropFirstLine);
+}
+
+/**
+ * Async variant of {@link readPromptLedgerRecords} for daemon request paths.
+ * Refuses symlinks and non-regular files (such as FIFOs or directories)
+ * without blocking the Node.js event loop.
+ */
+export async function readPromptLedgerRecordsAsync(
+  filePath: string,
+  options?: ReadPromptLedgerAsyncOptions,
+): Promise<PromptLedgerRecord[]> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
+  let handle: FileHandle | undefined;
+  let contents: string;
+  let dropFirstLine = false;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw createNonRegularLedgerError(filePath, stat.isDirectory());
     }
-    const record = coercePromptLedgerRecord(parsed);
-    if (record !== undefined) records.push(record);
+    signal?.throwIfAborted();
+    if (stat.size === 0) return [];
+
+    const tailBytes = options?.tailBytes;
+    if (tailBytes === undefined || stat.size <= tailBytes) {
+      contents = await handle.readFile(
+        signal ? { encoding: 'utf8', signal } : 'utf8',
+      );
+    } else {
+      const start = stat.size - tailBytes;
+      const buffer = Buffer.alloc(tailBytes);
+      let totalRead = 0;
+      while (totalRead < tailBytes) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await handle.read(
+          buffer,
+          totalRead,
+          tailBytes - totalRead,
+          start + totalRead,
+        );
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      signal?.throwIfAborted();
+      contents = buffer.subarray(0, totalRead).toString('utf8');
+      dropFirstLine = true;
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {
+      // Closing a read-only descriptor must not replace the read result/error.
+    });
   }
-  return records;
+  return parsePromptLedgerContents(contents, dropFirstLine);
 }
 
 /**

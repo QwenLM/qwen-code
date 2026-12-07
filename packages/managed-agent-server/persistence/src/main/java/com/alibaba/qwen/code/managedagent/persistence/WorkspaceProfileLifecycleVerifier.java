@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -100,10 +101,10 @@ public class WorkspaceProfileLifecycleVerifier {
         if (WorkspaceToolProfiles.FILES.equals(profile)) {
             return;
         }
-        if (!WorkspaceToolProfiles.isPublicShell(profile)) {
+        if (!WorkspaceToolProfiles.hasForegroundShell(profile)) {
             unsettled();
         }
-        verifyShellResources(operation);
+        verifyShellResources(operation, WorkspaceToolProfiles.CONFINED_SHELL.equals(profile));
     }
 
     private void verifyMcpResources(OperationRecord operation, List<RuntimeBindingRecord> bindings) {
@@ -129,7 +130,8 @@ public class WorkspaceProfileLifecycleVerifier {
                 unsettled();
             }
             var owners = jdbc.queryForList("SELECT binding_id, runtime_generation, session_state FROM ma_runtime_session"
-                    + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ? FOR UPDATE",
+                    + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ?"
+                    + JdbcLockClauses.share(jdbc),
                     operation.tenantId(), operation.sessionId(), configuration.path("runtimeSessionId").asText());
             if (owners.size() != 1 || !binding.getBindingId().equals(owners.getFirst().get("binding_id"))
                     || ((Number) owners.getFirst().get("runtime_generation")).longValue() != generation
@@ -139,7 +141,7 @@ public class WorkspaceProfileLifecycleVerifier {
         }
     }
 
-    private void verifyShellResources(OperationRecord operation) {
+    private void verifyShellResources(OperationRecord operation, boolean confined) {
         Map<String, ToolExecutionRecord> executions = executions(operation).stream()
                 .collect(Collectors.toMap(ToolExecutionRecord::getExecutionCallId, Function.identity()));
         var backgroundCalls = backgroundCalls(operation);
@@ -147,10 +149,20 @@ public class WorkspaceProfileLifecycleVerifier {
                 + " WHERE operation_kind = 'TOOL_RESULT_PROJECTION' AND tenant_id = ? AND session_id = ? FOR UPDATE", String.class,
                 operation.tenantId(), operation.sessionId()).stream().map(this::source)
                 .collect(Collectors.groupingBy(JdbcManagedToolResultStore.Source::executionCallId));
-        var inlineInputs = nativeInlineInputs(operation);
+        var inlineInputs = nativeInlineInputs(operation, confined);
         for (ToolExecutionRecord execution : executions.values()) {
             if (!execution.isSettled()) {
                 unsettled();
+            }
+            if (confined) {
+                if (hold(execution) || !execution.getReference().keySet().equals(
+                        java.util.Set.of("sessionId", "promptId", "callId", "argsDigest", "dispatchMode"))
+                        || !"deferred".equals(execution.getReference().get("dispatchMode"))
+                        || (!notStarted(execution)
+                            && !inlineInputs.contains(execution.getRuntimeSessionId() + ":" + execution.getRequestDigest()))) {
+                    unsettled();
+                }
+                continue;
             }
             if (hold(execution) || backgroundCalls.contains(execution.getExecutionCallId())) {
                 continue;
@@ -176,7 +188,8 @@ public class WorkspaceProfileLifecycleVerifier {
                 } else {
                     var rows = jdbc.queryForList("SELECT producer_phase, admission_resource_id, receipt_sequence, receipt_revision,"
                             + " CASE WHEN is_quarantined THEN 1 ELSE 0 END AS is_quarantined FROM ma_output_capture"
-                            + " WHERE tenant_id = ? AND session_id = ? AND publication_id = ? FOR UPDATE",
+                            + " WHERE scope_ref = ? AND tenant_id = ? AND session_id = ? AND publication_id = ? FOR UPDATE",
+                            ToolPublicationDataStore.scope(source.sessionKey()),
                             operation.tenantId(), operation.sessionId(), execution.getReference().get("publicationId"));
                     if (rows.size() != 1 || !"REFERENCED".equals(rows.getFirst().get("producer_phase"))
                             || ((Number) rows.getFirst().get("is_quarantined")).intValue() != 0
@@ -290,11 +303,11 @@ public class WorkspaceProfileLifecycleVerifier {
         return calls;
     }
 
-    private Set<String> nativeInlineInputs(OperationRecord operation) {
+    private Set<String> nativeInlineInputs(OperationRecord operation, boolean confined) {
         var inputs = new HashSet<String>();
         var refs = jdbc.queryForList("SELECT resource_id, kind, schema_version, byte_length, sha256"
                 + " FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
-                + " AND kind = ? AND state = 'REFERENCED' FOR UPDATE",
+                + " AND kind = ? AND state = 'REFERENCED'" + JdbcLockClauses.share(jdbc),
                 operation.tenantId(), operation.sessionId(), "managed-tool-input");
         for (var row : refs) {
             var ref = JSON.createObjectNode().put("resourceId", row.get("resource_id").toString())
@@ -308,7 +321,9 @@ public class WorkspaceProfileLifecycleVerifier {
             byte[] payload = input.path("payloadJson").textValue().getBytes(StandardCharsets.UTF_8);
             JsonNode call = ToolPublicationContract.readJson(payload);
             if (call.size() == 2 && call.path("input").isObject()
-                    && List.of("read_file", "write_file", "edit", "glob", "web_fetch", "managed_mcp_call").contains(call.path("toolName").asText())) {
+                    && (confined ? "run_shell_command".equals(call.path("toolName").asText())
+                        : List.of("read_file", "write_file", "edit", "glob", "web_fetch", "managed_mcp_call")
+                                .contains(call.path("toolName").asText()))) {
                 inputs.add(input.path("runtimeSessionId").textValue() + ":sha256:" + ToolPublicationContract.sha256(payload));
             }
         }
@@ -463,7 +478,7 @@ public class WorkspaceProfileLifecycleVerifier {
     private byte[] readContent(OperationRecord operation, String id, JsonNode expected) {
         var rows = jdbc.queryForList("SELECT resource_id, kind, schema_version, byte_length, sha256, inline_bytes, storage_kind, state"
                 + " FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
-                + " AND resource_id = ? FOR UPDATE",
+                + " AND resource_id = ?" + JdbcLockClauses.share(jdbc),
                 operation.tenantId(), operation.sessionId(), id);
         if (rows.size() != 1) {
             unsettled();

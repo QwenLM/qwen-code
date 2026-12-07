@@ -185,6 +185,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `/autofix-pr` watches of a workspace's clone, as `qwen autofix-pr status`
   // lists them.
   autofix_pr_watches: { since: 'v1' },
+  // `POST /autofix-pr/watches`: read-only batch watch listing across multiple
+  // registered workspaces, deduplicating shared git clones per request.
+  autofix_pr_watches_batch: { since: 'v1' },
   session_monitor_tool_correlation: { since: 'v1' },
   session_stats: { since: 'v1' },
   session_lsp: { since: 'v1' },
@@ -193,6 +196,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_close: { since: 'v1' },
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
+  session_delete_idle_guard: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },

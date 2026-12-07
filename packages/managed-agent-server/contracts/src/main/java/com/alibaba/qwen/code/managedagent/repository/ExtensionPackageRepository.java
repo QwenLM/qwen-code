@@ -21,12 +21,24 @@ public interface ExtensionPackageRepository {
     public Optional<Package> findLatestCatalogPackage(String tenant, String workspace, String extensionId);
     public Package get(String tenant, String workspace, Pin pin);
     public boolean hasSettings(String tenant, String workspace, Pin pin);
+    public record PackagePermissions(
+            String publisherActorId,
+            String sourceProviderId,
+            String permissionDeclarationsJson) { }
+
     public default Operation preparePublish(String tenant, String actor, String workspace, String extensionId,
             String id, String digest, String operationId, String requestDigest, String encodedManifest, Access access) {
-        return preparePublish(tenant, actor, workspace, extensionId, id, digest, operationId, requestDigest, encodedManifest, null, null, false, access);
+        return preparePublish(tenant, actor, workspace, extensionId, id, digest, operationId, requestDigest, encodedManifest, null, null, false, null, access);
+    }
+    public default Operation preparePublish(String tenant, String actor, String workspace, String extensionId,
+            String id, String digest, String operationId, String requestDigest, String encodedManifest, SourceOrigin source, StandaloneSkill skill, boolean sessionDefault, Access access) {
+        return preparePublish(tenant, actor, workspace, extensionId, id, digest, operationId, requestDigest, encodedManifest, source, skill, sessionDefault, null, access);
     }
     public Operation preparePublish(String tenant, String actor, String workspace, String extensionId,
-            String id, String digest, String operationId, String requestDigest, String encodedManifest, SourceOrigin source, StandaloneSkill skill, boolean sessionDefault, Access access);
+            String id, String digest, String operationId, String requestDigest, String encodedManifest, SourceOrigin source, StandaloneSkill skill, boolean sessionDefault, String permissionDeclarationsJson, Access access);
+    public default Optional<PackagePermissions> findPackagePermissions(String tenant, String workspace, Pin pin) {
+        return Optional.empty();
+    }
     public StandaloneSkill standaloneSkill(String tenant, String workspace, Pin pin);
     public Operation findOperation(String tenant, String actor, String workspace, String operationId, String requestDigest, Access access);
     public Package publication(String tenant, String workspace, Operation operation);

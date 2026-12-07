@@ -53,6 +53,7 @@ import { getModelPreferenceKey } from '../models/model-preferences.js';
 /** The surfaces the kernel is on for when nothing sets it. */
 const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
+  'acp',
   'ink',
   'agent-core',
 ]);
@@ -5248,6 +5249,19 @@ describe('Server Config (config.ts)', () => {
       expect(fresh.snapshot('fallback-b').available).toBe(true);
     });
 
+    it('replaces the Code Mode runtime when loading a conversation, including a same-id resume', async () => {
+      const config = await initConfig(
+        { toolMode: 'repl' },
+        LEGACY_SKIP_ALL_INIT,
+      );
+      const original = config.getCodeModeSession()!;
+      const dispose = vi.spyOn(original, 'dispose');
+      config.startNewSession(config.getSessionId());
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(config.getCodeModeSession()).toBeDefined();
+      expect(config.getCodeModeSession()).not.toBe(original);
+    });
+
     it('clears the background prompt-id registry at the session boundary (P2)', async () => {
       const config = await initConfig({}, LEGACY_SKIP_ALL_INIT);
       const clear = vi.spyOn(
@@ -7970,7 +7984,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless, the Ink TUI and AgentCore and off for every other surface', () => {
+      it('defaults to on for headless, ACP, the Ink TUI and AgentCore and off for every other surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface),
@@ -8209,7 +8223,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless, the Ink TUI and AgentCore, shared for ACP and OpenTUI, and legacy elsewhere', () => {
+      it('defaults to the kernel for headless, ACP, the Ink TUI and AgentCore, shared for OpenTUI, and legacy elsewhere', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
@@ -8433,6 +8447,106 @@ describe('Server Config (config.ts)', () => {
         await config.enableReviewWorkflow();
         expect(config.isWorkflowsEnabled()).toBe(false);
         expect(registration).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('bundled autofix-pr tool activation', () => {
+      it('does not register autofix_pr during default initialization', async () => {
+        await initConfig();
+        expect(registeredToolNames()).not.toContain(ToolNames.AUTOFIX_PR);
+      });
+
+      it.each(['registered', 'deferred', 'disabled'] as const)(
+        'uses the existing registry with %s permissions',
+        async (status) => {
+          const config = await initConfig();
+          const registry = config.getToolRegistry();
+          const names = new Set<string>();
+          vi.spyOn(registry, 'getAllToolNames').mockImplementation(() => [
+            ...names,
+          ]);
+          const record = (name: string) => {
+            names.add(name);
+          };
+          const eager = vi
+            .spyOn(registry, 'registerFactory')
+            .mockImplementation(record);
+          const deferredFactory = vi
+            .spyOn(registry, 'registerPermissionDeferredFactory')
+            .mockImplementation(record);
+          const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+          eager.mockClear();
+          deferredFactory.mockClear();
+          refresh.mockClear();
+          vi.spyOn(
+            config.getPermissionManager()!,
+            'getToolRegistrationStatus',
+          ).mockResolvedValue(status);
+          const expectRegistrations = () => {
+            expect(eager).toHaveBeenCalledTimes(
+              status === 'registered' ? 1 : 0,
+            );
+            expect(deferredFactory).toHaveBeenCalledTimes(
+              status === 'deferred' ? 1 : 0,
+            );
+          };
+          await config.enableAutofixPrTool();
+          expect(config.getToolRegistry()).toBe(registry);
+          expectRegistrations();
+          expect(refresh).toHaveBeenCalledTimes(status === 'disabled' ? 0 : 1);
+          await config.enableAutofixPrTool();
+          expectRegistrations();
+        },
+      );
+
+      it('waits for the live chat tool declarations to refresh', async () => {
+        const config = makeConfig();
+        await config.initialize();
+        vi.spyOn(config.getToolRegistry(), 'getAllToolNames').mockReturnValue([
+          ToolNames.AUTOFIX_PR,
+        ]);
+        const refresh = deferred();
+        const setTools = vi
+          .spyOn(config.getLlmClient(), 'setTools')
+          .mockReturnValue(refresh.promise);
+        let completed = false;
+        const activation = config.enableAutofixPrTool().then(() => {
+          completed = true;
+        });
+        await vi.waitFor(() => expect(setTools).toHaveBeenCalledOnce());
+        expect(completed).toBe(false);
+        refresh.resolve();
+        await activation;
+        expect(completed).toBe(true);
+      });
+
+      it.each([
+        { bareMode: true },
+        { provisionalWorkspace: true },
+        { sessionExecutionEngine: 'managed' as const },
+      ])('skips activation in restricted sessions: %j', async (restriction) => {
+        const config = makeConfig({ ...restriction });
+        const registration = vi.spyOn(config, 'getPermissionManager');
+        await config.enableAutofixPrTool();
+        expect(registration).not.toHaveBeenCalled();
+      });
+
+      it('does not activate autofix_pr or refresh the parent chat from a subagent', async () => {
+        const config = makeConfig();
+        const registry = vi.spyOn(config, 'getToolRegistry');
+        const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+        await runWithAgentContext('autofix-child', () =>
+          config.enableAutofixPrTool(),
+        );
+        expect(registry).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it('unregisters autofix_pr when transitioning to a new session', async () => {
+        const config = await initConfig();
+        const unregister = vi.spyOn(config.getToolRegistry(), 'unregisterTool');
+        config.startNewSession('replacement-autofix-session');
+        expect(unregister).toHaveBeenCalledWith(ToolNames.AUTOFIX_PR);
       });
     });
 

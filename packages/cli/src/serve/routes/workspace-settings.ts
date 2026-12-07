@@ -100,6 +100,9 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 const WEB_SHELL_SETTINGS = new Set([
   'ui.allowedApprovalModes',
   'ui.compactMode',
+  // Not `showInDialog`, but the Web Shell settings panel renders and persists
+  // its row; without this the follow-up chip opt-in is unreachable from the UI.
+  'ui.followupSuggestionCount',
   'serve.maxSessions',
   'voiceModel',
   'imageModel',
