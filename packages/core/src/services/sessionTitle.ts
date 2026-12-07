@@ -6,9 +6,13 @@
 
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { withoutAutoMemorySnapshots } from '../memory/request-context.js';
+import {
+  isAutoMemoryRecallPart,
+  withoutAutoMemorySnapshots,
+} from '../memory/request-context.js';
 import { stripTrailingUserPromptSubmitContextPart } from '../hooks/user-prompt-submit-context.js';
 import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
+import { isApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   getStartupContextLength,
@@ -154,6 +158,16 @@ export type SessionTitleOutcome =
   | { ok: true; title: string; modelUsed: string }
   | { ok: false; reason: SessionTitleFailureReason };
 
+export interface SessionTitleOptions {
+  /**
+   * Anchor conversation-based titling to the opening turns instead of the
+   * recent tail. Used by automatic initial session titling so retries or
+   * post-resume attempts still title the session after its opening goal rather
+   * than later generic follow-ups.
+   */
+  preferOpening?: boolean;
+}
+
 /**
  * Generate a short title for the current session using the configured fast
  * model. Best-effort — never throws.
@@ -172,6 +186,7 @@ export async function tryGenerateSessionTitle(
   // The keys ({@link modPromptTitleKey}) of the messages the Mods submitted,
   // which a title drawn from the conversation leaves out too.
   modPromptKeys: ReadonlySet<string> = new Set(),
+  options?: SessionTitleOptions,
 ): Promise<SessionTitleOutcome> {
   try {
     const model = config.getFastModel();
@@ -193,8 +208,12 @@ export async function tryGenerateSessionTitle(
           displayText ? [{ role: 'user', parts: [{ text: displayText }] }] : [],
         )
       : filterToDialog(fullHistory, modPromptKeys);
-    const recentHistory = takeRecentDialog(dialog, RECENT_MESSAGE_WINDOW);
-    if (recentHistory.length === 0) {
+    const anchorOpening =
+      options?.preferOpening === true && !hasDisplayProjection;
+    const selectedHistory = anchorOpening
+      ? takeInitialDialog(dialog, RECENT_MESSAGE_WINDOW)
+      : takeRecentDialog(dialog, RECENT_MESSAGE_WINDOW);
+    if (selectedHistory.length === 0) {
       return { ok: false, reason: 'empty_history' };
     }
 
@@ -204,10 +223,9 @@ export async function tryGenerateSessionTitle(
     const isAuto =
       parseOutputLanguageMarker(preference ?? '')?.toLowerCase() === 'auto';
     const useConversationLanguage = preference === undefined || isAuto;
-    const conversationText = flattenToTail(
-      recentHistory,
-      useConversationLanguage,
-    );
+    const conversationText = anchorOpening
+      ? flattenToHead(selectedHistory)
+      : flattenToTail(selectedHistory, useConversationLanguage);
     if (!conversationText) return { ok: false, reason: 'empty_history' };
 
     const titlePrompt = useConversationLanguage
@@ -369,6 +387,7 @@ function filterToDialog(
   const out: Content[] = [];
   for (const msg of history.slice(getStartupContextLength(history))) {
     if (msg.role !== 'user' && msg.role !== 'model') continue;
+    if (isApiHistoryDirectoryContext(msg)) continue;
     if (isModPrompt(msg, modPromptKeys)) continue;
     const textParts: Part[] = [];
     const parts = stripTrailingUserPromptSubmitContextPart(msg.parts ?? []);
@@ -378,7 +397,8 @@ function filterToDialog(
         part.text.trim() === '' ||
         part.thought ||
         part.thoughtSignature ||
-        isAsyncHookContextPartText(part.text)
+        isAsyncHookContextPartText(part.text) ||
+        isAutoMemoryRecallPart(part)
       ) {
         continue;
       }
@@ -390,6 +410,12 @@ function filterToDialog(
     out.push({ role: msg.role, parts: textParts });
   }
   return out;
+}
+
+function takeInitialDialog(history: Content[], windowSize: number): Content[] {
+  const firstUser = history.findIndex((msg) => msg.role === 'user');
+  const start = firstUser === -1 ? 0 : firstUser;
+  return history.slice(start, start + windowSize);
 }
 
 /**
@@ -406,15 +432,10 @@ function takeRecentDialog(history: Content[], windowSize: number): Content[] {
   return history.slice(start);
 }
 
-/**
- * Keep the recent tail for the title topic. When the title follows the user's
- * language, reserve space for a user sample if the tail cuts off the start of
- * their latest message.
- */
-function flattenToTail(
-  history: Content[],
-  preserveUserLanguage: boolean,
-): string {
+function formatDialogTranscript(history: Content[]): {
+  transcript: string;
+  latestUser: { offset: number; text: string } | undefined;
+} {
   let transcript = '';
   let latestUser: { offset: number; text: string } | undefined;
   for (const msg of history) {
@@ -430,6 +451,27 @@ function flattenToTail(
     }
     transcript += `${role}${text}`;
   }
+  return { transcript, latestUser };
+}
+
+function flattenToHead(history: Content[]): string {
+  const { transcript } = formatDialogTranscript(history);
+  if (transcript.length <= MAX_CONVERSATION_CHARS) return transcript;
+  return transcript
+    .slice(0, MAX_CONVERSATION_CHARS)
+    .replace(/[\uD800-\uDBFF]$/, '');
+}
+
+/**
+ * Keep the recent tail for the title topic. When the title follows the user's
+ * language, reserve space for a user sample if the tail cuts off the start of
+ * their latest message.
+ */
+function flattenToTail(
+  history: Content[],
+  preserveUserLanguage: boolean,
+): string {
+  const { transcript, latestUser } = formatDialogTranscript(history);
 
   const overflow = transcript.length - MAX_CONVERSATION_CHARS;
   if (overflow <= 0) return transcript;

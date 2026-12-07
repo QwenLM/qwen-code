@@ -929,6 +929,14 @@ describe('ContentGenerationPipeline', () => {
             expectedReasoningEffort: 'none',
             expectedToolChoice: 'required',
           },
+        'emit the tier-native disable shape for unconfigured qwen3.8-flash side queries':
+          {
+            model: 'qwen3.8-flash',
+            includeThoughts: false,
+            expectedThinking: undefined,
+            expectedReasoningEffort: 'none',
+            expectedToolChoice: 'required',
+          },
         'never emit the disable even under the reasoning opt-out': {
           baseUrl: TOKEN_PLAN_URL,
           model: 'qwen3.8-max-preview',
