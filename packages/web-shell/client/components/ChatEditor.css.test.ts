@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 
 // jsdom does not compute the cascade, so pin the stylesheet's source shape
 // instead. The Plan chip's close mark is stacked over the Plan icon and the
@@ -195,13 +196,13 @@ describe('Plan chip close mark', () => {
   });
 });
 
-describe('Composer tag right inset', () => {
-  // The label and value keep the four-value shorthand with a 0 right
-  // component, and the remove button closes the chip when the tag has one. A
-  // chip whose tag is not removable has no such button, so it ends on
-  // `.tagContent`, which is the box that has to carry the inset itself
-  // (issue #11997). Moving the inset onto the text, or dropping this rule,
-  // is what the pair of assertions below rules out.
+describe('Composer tag trailing inset', () => {
+  // The label and value carry no trailing padding of their own, and the remove
+  // button closes the chip when the tag has one. A chip whose tag is not
+  // removable has no such button, so it ends on `.tagContent`, which is the box
+  // that has to carry the inset itself (issue #11997). Moving the inset onto
+  // the text, or dropping this rule, is what the pair of assertions below
+  // rules out.
   it('puts the inset on the content box that ends the chip', () => {
     expect(
       sorted(entries((selector) => selector === '.tagContent:last-child')),
@@ -209,20 +210,180 @@ describe('Composer tag right inset', () => {
       {
         at: '',
         selectors: ['.tagContent:last-child'],
-        decls: ['padding-right: 7px'],
+        decls: ['padding-inline-end: 7px'],
       },
     ]);
   });
 
-  it('leaves the text boxes without a right padding of their own', () => {
-    const shorthand = entries((selector) =>
+  it('leaves the text boxes without trailing padding of their own', () => {
+    const inlinePaddings = entries((selector) =>
       /^\.tag(Label|Value)$/.test(selector),
     )
-      .map((entry) => entry.decls.find((decl) => decl.startsWith('padding:')))
+      .map((entry) =>
+        entry.decls.find((decl) => decl.startsWith('padding-inline:')),
+      )
       .filter((decl): decl is string => decl !== undefined);
-    expect(shorthand).toEqual([
-      'padding: 3px 0 3px 7px',
-      'padding: 3px 0 3px 0.5ch',
+    expect(inlinePaddings).toEqual([
+      'padding-inline: 7px 0',
+      'padding-inline: 0.5ch 0',
+    ]);
+  });
+
+  it('keeps the vertical half of the chip padding on both text boxes', () => {
+    const blockPaddings = entries((selector) =>
+      /^\.tag(Label|Value)$/.test(selector),
+    )
+      .map((entry) =>
+        entry.decls.find((decl) => decl.startsWith('padding-block:')),
+      )
+      .filter((decl): decl is string => decl !== undefined);
+    expect(blockPaddings).toEqual(['padding-block: 3px', 'padding-block: 3px']);
+  });
+});
+
+describe('Compact model picker labels', () => {
+  // The popover is capped at 360px, so every model row in it must wrap rather
+  // than ellipsize: dated snapshots of one family share a long prefix and are
+  // otherwise indistinguishable in the list (#17435). The reasoning submenu
+  // renders the same rows in its own portaled popover, so the rule also
+  // matches there.
+  const labelRules = entries((selector) =>
+    selector.includes('[data-model-id]'),
+  );
+
+  it('wraps the label of a compact model row', () => {
+    expect(labelRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownItem[data-model-id] .dropdownItemLabel',
+          ':global([data-web-shell-toolbar-popover][data-web-shell-model-submenu]) .dropdownItem[data-model-id] .dropdownItemLabel',
+        ],
+        decls: ['overflow-wrap: anywhere', 'white-space: normal'],
+      },
+    ]);
+  });
+
+  it('wraps the submenu trigger model name in the compact overlay', () => {
+    const triggerRules = entries(
+      (selector) =>
+        selector.includes('[data-web-shell-compact-overlay]') &&
+        selector.includes('.dropdownSubmenuTrigger span'),
+    );
+    expect(triggerRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ':global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay]) .dropdownSubmenuTrigger span',
+        ],
+        decls: ['white-space: normal', 'overflow-wrap: anywhere'],
+      },
+    ]);
+  });
+});
+
+describe('Model sheet touch floor', () => {
+  // The sheet also stands in for the popover in narrow desktop windows, so
+  // every sizing rule it carries must stay behind the same pointer query the
+  // search field is gated on in JS. Restating the query here would let the two
+  // drift apart silently; hoisting a rule out of the block would size a
+  // mouse-driven window for touch.
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-model-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel'),
+  ).filter((entry) =>
+    entry.decls.some((decl) =>
+      /^(min-height|min-width|inset-block):/.test(decl),
+    ),
+  );
+
+  it('has sizing rules to gate', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+  });
+
+  it('keeps every sizing rule inside the shared touch query', () => {
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+  });
+
+  it('covers the rows, the footer button, the refresh icon and the switch', () => {
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    for (const marker of [
+      '.dropdownItem:not(.sheetSectionRow)',
+      '.reasoningThinkingRow',
+      '.reasoningEffortRow',
+      '[data-web-shell-model-sheet-done]',
+      '.dropdownSearchRow > button',
+      '[data-web-shell-thinking-toggle]::after',
+    ]) {
+      expect(selectors).toContain(marker);
+    }
+  });
+});
+
+describe('Mobile expanded editor keyboard clearance', () => {
+  it('caps the dialog height to the visible viewport above the keyboard', () => {
+    // The whole rule: a dropped inset term, a stray override or a moved
+    // guard would let the expanded textarea fall back behind the iOS
+    // software keyboard, which overlays without resizing the layout
+    // viewport. Whitespace is normalized because the formatter may wrap
+    // the long min()/calc() value.
+    const found = entries(
+      (selector) => selector === '.mobileExpandedEditor',
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map((decl) =>
+        decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+      ),
+    }));
+    expect(found).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileExpandedEditor'],
+        decls: [
+          'display: flex',
+          'width: calc(100% - 16px)',
+          'max-width: 720px',
+          'height: min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))',
+          'max-height: 100%',
+          'flex-direction: column',
+          'padding: 12px',
+          'gap: 8px',
+        ],
+      },
+    ]);
+  });
+});
+
+describe('Compact git badge visibility', () => {
+  it('hides .gitBranchBadgeDot by default and shows it in compact chips', () => {
+    expect(entries((selector) => selector === '.gitBranchBadgeDot')).toEqual([
+      {
+        at: '',
+        selectors: ['.gitBranchBadgeDot'],
+        decls: expect.arrayContaining(['display: none']),
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector === ".gitBranchBadgeDot[data-compact='true']" ||
+          selector === ".gitBranchBadgeDot[data-details-collapsed='true']" ||
+          selector === '.gitBranchChipCompact .gitBranchBadgeDot',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".gitBranchBadgeDot[data-compact='true']",
+          ".gitBranchBadgeDot[data-details-collapsed='true']",
+          '.gitBranchChipCompact .gitBranchBadgeDot',
+        ],
+        decls: ['display: block'],
+      },
     ]);
   });
 });

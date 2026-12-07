@@ -57,6 +57,11 @@ describe('managed host build lane', () => {
     // "skipped" on the change that breaks it. An exact set also means an entry
     // cannot be dropped from the workflow with this suite still green.
     const expectedPaths = [
+      '!**/*.md',
+      '!**/*.spec.*',
+      '!**/*.test.*',
+      '!**/__snapshots__/**',
+      '!**/__tests__/**',
       '.github/workflows/web-shell-managed-host.yml',
       'packages/acp-bridge/package.json',
       'packages/acp-bridge/src/**',
@@ -93,11 +98,11 @@ describe('managed host build lane', () => {
     expect(workflowSource).toMatch(/\$\{\{\s*github\./);
     // Both self-hosted arms keep this credential-free boundary. The split is
     // capacity, not trust: the disposable pool is sized for untrusted forks,
-    // so trusted PRs take the persistent x64 fleet their other CI uses. The
-    // per-event routing matrix lives in
+    // so trusted repo triggers and trusted PRs take the persistent x64 fleet.
+    // The per-event routing matrix lives in
     // .github/scripts/ci-runner-routing.test.mjs; pin the shape here.
     expect(job['runs-on']).toBe(
-      '${{ (github.event_name == \'pull_request\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && ((github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\'), github.event.pull_request.author_association)) && fromJSON(\'["self-hosted", "linux", "x64", "ecs-qwen"]\') || fromJSON(\'["self-hosted", "ecs-qwen-ephemeral"]\')) || fromJSON(\'["ubuntu-latest"]\') }}',
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && ((github.event_name != \'pull_request\' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\'), github.event.pull_request.author_association)) && fromJSON(\'["self-hosted", "linux", "x64", "ecs-qwen"]\') || fromJSON(\'["self-hosted", "ecs-qwen-ephemeral"]\')) || fromJSON(\'["ubuntu-latest"]\') }}',
     );
     expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
     const checkout = job.steps.find((step) =>
@@ -111,7 +116,7 @@ describe('managed host build lane', () => {
     // disposable pool's cold install, and the warm persistent fleet keeps the
     // hosted 20. The trust terms are spelled exactly as runs-on spells them.
     expect(job['timeout-minutes']).toBe(
-      '${{ (github.event_name == \'pull_request\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\' && !(github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\'), github.event.pull_request.author_association))) && 90 || 20 }}',
+      "${{ (github.repository == 'QwenLM/qwen-code' && github.event_name == 'pull_request' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && !(github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.pull_request.author_association))) && 90 || 20 }}",
     );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
@@ -202,6 +207,25 @@ describe('managed host build lane', () => {
       `grep -rqF 'data-web-shell-portal-root":' 'packages/web-shell/dist-managed-host'`,
     );
     expect(verify.run).not.toContain("grep -q 'data-managed-empty'");
+    for (const marker of [
+      'DaemonSessionProvider',
+      'DaemonWorkspaceProvider',
+      'useDaemonWorkspace must be used within',
+      'The daemon is unavailable. Automatic refresh is paused.',
+      '__qwenWebShellDaemonWorkspaceProviderCopies',
+      'DaemonUnavailableError',
+      'web-shell:mcp-status:v1:',
+      'web-shell:tasks-status:v1:',
+    ]) {
+      expect(verify.run).toContain(`'${marker}'`);
+    }
+    expect(verify.run).toContain(
+      `if grep -rqF "$marker" 'packages/web-shell/dist-managed-host'; then`,
+    );
+    expect(verify.run).toContain(
+      `echo "::error::Managed host bundle leaked daemon runtime marker: $marker"`,
+    );
+    expect(verify.run).toContain('exit 1');
   });
 
   it('keeps the output outside the directory the app build empties', () => {

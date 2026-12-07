@@ -5,10 +5,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -21,6 +24,10 @@ import {
   Storage,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { CreateSubSessionTool } from '@qwen-code/qwen-code-core/tools/create-sub-session.js';
+import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   upsertSessionPr,
   writeSessionPrs,
@@ -32,6 +39,8 @@ import {
 import * as worktreeSessionService from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
+import type { DaemonLink } from './daemon-links.js';
+import { registerDaemonLinkRoutes } from './routes/daemon-link.js';
 
 /** Captures the launcher's operator-facing stderr output. */
 const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
@@ -52,6 +61,7 @@ const {
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_OUTGOING_PER_CALLER,
   MAX_TRACKED_SPAWNED_SESSIONS,
+  SubSessionLaunchRefusal,
 } = await import('./create-sub-session.js');
 
 type FakeEvent = { v: 1; type: string; data: unknown };
@@ -127,6 +137,8 @@ function makeFakeBridge(opts?: {
   resumedAs?: Readonly<Record<string, string>>;
   /** Live `displayName` by session. */
   titles?: Readonly<Record<string, string>>;
+  /** What spawning a child with a parent reports about the marker write. */
+  parentSessionPersisted?: boolean;
 }) {
   const closedSessions = new Set<string>();
   const spawns: Array<{
@@ -143,6 +155,7 @@ function makeFakeBridge(opts?: {
     approvalModeBeforeStart?: ApprovalMode;
   }> = [];
   const promptMetas: unknown[] = [];
+  const promptContexts: unknown[] = [];
   const externalRecords: Array<{ sessionId: string; request: unknown }> = [];
   const names: Array<{
     sessionId: string;
@@ -266,6 +279,9 @@ function makeFakeBridge(opts?: {
         ...(req.modelServiceId !== undefined && opts?.modelApplied !== undefined
           ? { modelApplied: opts.modelApplied }
           : {}),
+        ...(opts?.parentSessionPersisted !== undefined
+          ? { parentSessionPersisted: opts.parentSessionPersisted }
+          : {}),
       };
     },
     updateSessionMetadata: (
@@ -366,6 +382,8 @@ function makeFakeBridge(opts?: {
         assertCanDispatch?: () => void;
         expectedApprovalMode?: ApprovalMode;
         approvalModeBeforeStart?: ApprovalMode;
+        userPrompt?: true;
+        promptSource?: unknown;
       },
     ) => {
       capturedPromptId = ctx?.promptId ?? '';
@@ -375,6 +393,10 @@ function makeFakeBridge(opts?: {
         ctx?.assertCanDispatch?.();
         ctx?.onPromptWriteStarted?.();
         promptMetas.push(req._meta);
+        promptContexts.push({
+          userPrompt: ctx?.userPrompt,
+          promptSource: ctx?.promptSource,
+        });
         prompts.push({
           sessionId,
           promptId: ctx?.promptId ?? '',
@@ -488,6 +510,7 @@ function makeFakeBridge(opts?: {
     spawns,
     prompts,
     promptMetas,
+    promptContexts,
     externalRecords,
     names,
     closes,
@@ -585,6 +608,10 @@ describe('sub-session launcher', () => {
     });
     expect(fake.names[0]?.displayName).toBe('Hourly review');
     expect(fake.names[0]?.titleSource).toBe('auto');
+    // A scheduled run has no sender, so it is not input to the target.
+    expect(fake.promptContexts).toEqual([
+      { userPrompt: undefined, promptSource: undefined },
+    ]);
   });
 
   it('assigns a scheduled-task run session to its selected group', async () => {
@@ -1120,7 +1147,9 @@ describe('sub-session launcher', () => {
       stopReason: 'end_turn',
       parentSessionPersisted: true,
     });
+    // The tool's wait and the caller's list both read from the managed cursor.
     expect(fake.subscriptions).toEqual([
+      { sessionId: result.sessionId, lastEventId: 19 },
       { sessionId: result.sessionId, lastEventId: 19 },
     ]);
     expect(fake.spawns).toEqual([]);
@@ -1305,7 +1334,48 @@ describe('sub-session launcher', () => {
       modelServiceId: 'model-x',
       parentSessionId: 'caller-1',
     });
-    expect(fake.subscribeCalls()).toBe(1);
+    // One for the tool's wait, one for the caller's list.
+    expect(fake.subscribeCalls()).toBe(2);
+  });
+
+  it('first-turn: sends the prompt as input from the caller and reports a hook block', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [
+        chunk('blocked by hook'),
+        {
+          v: 1,
+          type: 'turn_complete',
+          data: {
+            sessionId: '',
+            stopReason: 'end_turn',
+            promptId: pid,
+            promptBlocked: true,
+          },
+        },
+      ],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+
+    const res = await launcher.launch({
+      prompt: 'greet',
+      completion: 'first-turn',
+      callerSessionId: 'caller-1',
+    });
+
+    expect(res).toEqual({
+      sessionId: 'sub-1',
+      result: 'blocked by hook',
+      stopReason: 'blocked',
+    });
+    expect(fake.promptContexts).toEqual([
+      {
+        userPrompt: true,
+        promptSource: { sessionId: 'caller-1', workspaceCwd: WS },
+      },
+    ]);
   });
 
   it.each([
@@ -1922,6 +1992,187 @@ describe('sub-session launcher', () => {
     });
     expect(launcher.listOutgoing('parent-1')).toEqual([]);
     expect(fake.workspaceEvents).toEqual([]);
+    launcher.stop();
+  });
+
+  it("lists a first-turn launch as the caller's task until its turn settles", async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const res = await launcher.launch({
+      prompt: 'research it',
+      completion: 'first-turn',
+      callerSessionId: 'parent-1',
+    });
+    expect(res).toMatchObject({ result: 'done', stopReason: 'end_turn' });
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')).toEqual([
+        expect.objectContaining({
+          id: res.sessionId,
+          sessionId: res.sessionId,
+          workspaceCwd: WS,
+          label: 'research it',
+          byPerson: false,
+          status: 'completed',
+        }),
+      ]),
+    );
+    expect(fake.workspaceEvents).toEqual([
+      { type: 'sub_session_task_changed', data: { sessionId: 'parent-1' } },
+      { type: 'sub_session_task_changed', data: { sessionId: 'parent-1' } },
+    ]);
+    expect(fake.notifications).toEqual([]);
+    launcher.stop();
+  });
+
+  it('keeps a first-turn launch listed and waiting after the tool stops waiting', async () => {
+    const fake = makeFakeBridge({
+      events: () => [
+        { v: 1, type: 'permission_request', data: { requestId: 'p1' } },
+      ],
+      blockAfterEvents: true,
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 20,
+      sentModeDrainTimeoutMs: 20,
+    });
+    const res = await launcher.launch({
+      prompt: 'research it',
+      completion: 'first-turn',
+      callerSessionId: 'parent-1',
+    });
+    // The tool's wait runs on through the pending approval...
+    expect(res.stopReason).toBe('timeout');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // ...while the record's budget pauses, so the target stays listed.
+    expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+      status: 'running',
+      waitingForInput: true,
+    });
+    launcher.stop();
+    await vi.waitFor(() =>
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'cancelled',
+        waitingForInput: false,
+      }),
+    );
+  });
+
+  it('stops following a first-turn launch whose dispatch failed', async () => {
+    const fake = makeFakeBridge({
+      sendPromptRejects: 'API 429 rate limit',
+      blockAfterEvents: true,
+      pendingPermissionIds: ['p1'],
+    });
+    const subscribe = fake.bridge.subscribeEvents.bind(fake.bridge);
+    let live = 0;
+    fake.bridge.subscribeEvents = async function* (sessionId, opts) {
+      live++;
+      try {
+        yield* subscribe(sessionId, opts);
+      } finally {
+        live--;
+      }
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 20,
+    });
+    await expect(
+      launcher.launch({
+        prompt: 'research it',
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      }),
+    ).rejects.toThrow(/dispatch failed.*API 429/i);
+    // The pending approval pauses the record's budget, so only settling the
+    // record ends its stream.
+    await vi.waitFor(() => {
+      expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+        status: 'failed',
+      });
+      expect(live).toBe(0);
+    });
+    launcher.stop();
+  });
+
+  it('counts first-turn records apart from sends and runs past their cap unlisted', async () => {
+    const fake = makeFakeBridge({ blockAfterEvents: true });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 10,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 1,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 1,
+    });
+    const launches = await Promise.all(
+      Array.from({ length: MAX_OUTGOING_PER_CALLER + 1 }, (_, i) =>
+        launcher.launch({
+          prompt: `work ${i}`,
+          completion: 'first-turn',
+          callerSessionId: 'parent-1',
+        }),
+      ),
+    );
+    expect(launches.map(({ stopReason }) => stopReason)).toEqual(
+      Array(MAX_OUTGOING_PER_CALLER + 1).fill('timeout'),
+    );
+    expect(launcher.listOutgoing('parent-1')).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    const sent = await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      prompt: 'one more',
+    });
+    expect(launcher.listOutgoing('parent-1').at(-1)).toMatchObject({
+      id: sent.sessionId,
+      status: 'running',
+    });
+    expect(fake.spawns).toHaveLength(MAX_OUTGOING_PER_CALLER + 2);
+    launcher.stop();
+  });
+
+  it('drops settled records down to the cap after more than the cap ran at once', async () => {
+    const fake = makeFakeBridge({ blockAfterEvents: true });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 10,
+      sentModeDrainTimeoutMs: 200,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 1,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 1,
+    });
+    const firstTurn = (prompt: string) =>
+      launcher.launch({
+        prompt,
+        completion: 'first-turn',
+        callerSessionId: 'parent-1',
+      });
+    await Promise.all([
+      ...Array.from({ length: MAX_OUTGOING_PER_CALLER }, (_, i) =>
+        firstTurn(`work ${i}`),
+      ),
+      launcher.launchForPerson({ callerSessionId: 'parent-1', prompt: 'send' }),
+    ]);
+    await vi.waitFor(() => {
+      const list = launcher.listOutgoing('parent-1');
+      expect(list).toHaveLength(MAX_OUTGOING_PER_CALLER);
+      expect(list.every(({ status }) => status !== 'running')).toBe(true);
+    });
+    const last = await firstTurn('last');
+    const list = launcher.listOutgoing('parent-1');
+    expect(list).toHaveLength(MAX_OUTGOING_PER_CALLER);
+    expect(list.at(-1)).toMatchObject({
+      id: last.sessionId,
+      status: 'running',
+    });
     launcher.stop();
   });
 
@@ -2667,6 +2918,7 @@ describe('sub-sessions in another workspace', () => {
     sourceCap?: number;
     targetCap?: number;
     targetRuntimeBaseDir?: string;
+    replaceOwnLauncher?: boolean;
     sentModeDispatchTimeoutMs?: number;
     closeSessionFails?: 'not-found';
   }) {
@@ -2730,7 +2982,7 @@ describe('sub-sessions in another workspace', () => {
           : selector === WS_A
             ? {
                 kind: 'found',
-                launcher: launcherA,
+                launcher: opts?.replaceOwnLauncher ? launcherB : launcherA,
                 workspaceId: 'ws-a',
                 workspaceCwd: WS_A,
                 workspaceGeneration: 'generation-a',
@@ -2738,6 +2990,7 @@ describe('sub-sessions in another workspace', () => {
               }
             : {
                 kind: 'refused',
+                code: 'workspace_not_found',
                 reason: `No registered workspace matches "${selector}".`,
               },
     });
@@ -2820,6 +3073,29 @@ describe('sub-sessions in another workspace', () => {
     expect(a.workspaceEvents).toHaveLength(2);
   });
 
+  it("lists a first-turn launch in another workspace on the caller's launcher", async () => {
+    const { a, launcherA, launcherB } = twoWorkspaces();
+    const binding = await launcherA.resolveDestination('caller', WS_B);
+    await launcherA.launch({
+      prompt: 'read QWEN.md',
+      completion: 'first-turn',
+      workspace: WS_B,
+      workspaceGeneration: binding.workspaceGeneration,
+      callerSessionId: 'caller',
+    });
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')).toEqual([
+        expect.objectContaining({
+          id: 'sub-1',
+          workspaceCwd: WS_B,
+          status: 'completed',
+        }),
+      ]),
+    );
+    expect(launcherB.listOutgoing('caller')).toEqual([]);
+    expect(a.workspaceEvents).toHaveLength(2);
+  });
+
   it("refuses a person's send to a workspace the index does not name", async () => {
     const { b, launcherA } = twoWorkspaces();
     await expect(
@@ -2834,7 +3110,7 @@ describe('sub-sessions in another workspace', () => {
 
   it('first-turn: runs in the target workspace and returns its result', async () => {
     const { a, b, launcherA } = twoWorkspaces();
-    const binding = launcherA.resolveDestination('caller', WS_B);
+    const binding = await launcherA.resolveDestination('caller', WS_B);
     expect(binding.workspaceCwd).toBe(WS_B);
     expect(b.spawns).toEqual([]);
     const res = await launcherA.launch({
@@ -3450,6 +3726,18 @@ describe('sub-sessions in another workspace', () => {
 
   it('runs locally when the named workspace is the caller own', async () => {
     const { a, b, launcherA } = twoWorkspaces();
+    await expect(
+      launcherA.resolveDestination('caller', WS_A),
+    ).resolves.toMatchObject({
+      workspaceGeneration: 'generation-a',
+      sameWorkspace: true,
+    });
+    await expect(
+      launcherA.resolveDestination('caller', WS_B),
+    ).resolves.toMatchObject({
+      workspaceGeneration: 'generation-b',
+      sameWorkspace: false,
+    });
     await launcherA.launch({
       prompt: 'p',
       completion: 'sent',
@@ -3460,6 +3748,17 @@ describe('sub-sessions in another workspace', () => {
     expect(a.spawns).toHaveLength(1);
     expect(b.spawns).toEqual([]);
     expect(a.modeChanges).toEqual([]);
+  });
+
+  it('distinguishes the current launcher from a replaced launcher under the same selector', async () => {
+    const { launcherA } = twoWorkspaces({ replaceOwnLauncher: true });
+    await expect(
+      launcherA.resolveDestination('caller', WS_A),
+    ).resolves.toMatchObject({
+      workspaceId: 'ws-a',
+      workspaceCwd: WS_A,
+      sameWorkspace: false,
+    });
   });
 
   it.each([
@@ -3489,6 +3788,91 @@ describe('sub-sessions in another workspace', () => {
       launcherA.stop();
     },
   );
+
+  it('rejects an automatic launch when AUTO is no longer effective', async () => {
+    const { a, b, launcherA } = twoWorkspaces();
+    const request = {
+      prompt: 'summarize',
+      completion: 'sent' as const,
+      workspace: WS_B,
+      workspaceGeneration: 'generation-b',
+      callerSessionId: 'caller',
+    };
+    await expect(
+      launcherA.launch({ ...request, requiresAutoMode: true }),
+    ).rejects.toThrow('requires one-time approval');
+    expect(b.spawns).toEqual([]);
+
+    a.changeApprovalMode('caller', 'auto');
+    await expect(
+      launcherA.launch({ ...request, requiresAutoMode: true }),
+    ).resolves.toMatchObject({ sessionId: 'sub-1' });
+    expect(b.spawns).toHaveLength(1);
+
+    a.changeApprovalMode('caller', 'default');
+    await expect(launcherA.launch(request)).resolves.toMatchObject({
+      sessionId: 'sub-2',
+    });
+    expect(b.spawns).toHaveLength(2);
+    launcherA.stop();
+  });
+
+  it('allows a human approval to survive a subsequent DEFAULT launch', async () => {
+    const { a, b, launcherA } = twoWorkspaces({ callerMode: 'yolo' });
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [`create_sub_session(workspace:ws-b)`],
+      getPermissionsDeny: () => [],
+      getApprovalMode: () => ApprovalMode.YOLO,
+    });
+    pm.initialize();
+    const config = {
+      getApprovalMode: () => ApprovalMode.YOLO,
+      getPermissionManager: () => pm,
+      getSubSessionWorkspaceResolver: () => async () => ({
+        workspaceId: 'ws-b',
+        workspaceCwd: WS_B,
+        workspaceGeneration: 'generation-b',
+        sameWorkspace: false,
+      }),
+      getSubSessionSpawner:
+        () =>
+        async (request: {
+          prompt: string;
+          completion: 'sent';
+          workspace?: string;
+          workspaceGeneration?: string;
+        }) => {
+          a.changeApprovalMode('caller', 'default');
+          return launcherA.launch({ ...request, callerSessionId: 'caller' });
+        },
+    } as unknown as Config;
+    const invocation = new CreateSubSessionTool(config).build({
+      prompt: 'summarize',
+      workspace: WS_B,
+    });
+    await invocation.getDefaultPermission();
+    const confirmation = await invocation.getConfirmationDetails(
+      new AbortController().signal,
+    );
+    await confirmation.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    const result = await invocation.execute(new AbortController().signal);
+    expect(result.error).toBeUndefined();
+    expect(b.spawns).toHaveLength(1);
+
+    await expect(
+      launcherA.launch({
+        prompt: 'summarize',
+        completion: 'sent',
+        workspace: WS_B,
+        workspaceGeneration: 'generation-b',
+        callerSessionId: 'caller',
+        requiresYolo: true,
+      }),
+    ).rejects.toThrow('requires one-time approval');
+    expect(b.spawns).toHaveLength(1);
+    launcherA.stop();
+  });
 
   it('rechecks the YOLO waiver at dispatch in a named local workspace', async () => {
     let markQueued!: () => void;
@@ -3636,7 +4020,11 @@ describe('sub-sessions in another workspace', () => {
         discardEmptyDirectory: async () => undefined,
       },
       isTrusted: () => true,
-      resolveWorkspace: () => ({ kind: 'refused', reason: 'unreachable' }),
+      resolveWorkspace: () => ({
+        kind: 'refused',
+        code: 'workspace_not_found',
+        reason: 'unreachable',
+      }),
     });
     await expect(
       launcher.launch({
@@ -3670,6 +4058,159 @@ describe('sub-sessions in another workspace', () => {
   });
 });
 
+describe('launches from another daemon', () => {
+  const WS_B = '/tmp/ws-b';
+  const linkCaller = (
+    callerSessionId: string,
+    approvalMode = ApprovalMode.DEFAULT,
+  ) => {
+    const report = {
+      signal: new AbortController().signal,
+      reserve: () => () => {},
+      reserveFirstTurn: () => () => {},
+      started: vi.fn(),
+      waiting: vi.fn(),
+      settled: vi.fn(),
+    };
+    return {
+      info: {
+        prompt: 'p',
+        completion: 'first-turn' as const,
+        callerSessionId: `daemon-link:grant-1:${callerSessionId}`,
+      },
+      caller: {
+        approvalMode,
+        assertCurrent: () => {},
+        deliverCompletion: async () => {},
+        report,
+        link: { capKey: 'daemon-link:grant-1' },
+      },
+      report,
+    };
+  };
+  const target = (
+    opts: Parameters<typeof makeFakeBridge>[0] & {
+      firstTurnTimeoutMs?: number;
+      sentModeDrainTimeoutMs?: number;
+      maxConcurrentPerCaller?: number;
+    } = {},
+  ) => {
+    const fake = makeFakeBridge({
+      defaultMode: 'default',
+      parentSessionPersisted: true,
+      ...opts,
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      isTrusted: () => true,
+      boundWorkspace: WS_B,
+      ...(opts.firstTurnTimeoutMs !== undefined
+        ? { firstTurnTimeoutMs: opts.firstTurnTimeoutMs }
+        : {}),
+      ...(opts.sentModeDrainTimeoutMs !== undefined
+        ? { sentModeDrainTimeoutMs: opts.sentModeDrainTimeoutMs }
+        : {}),
+      ...(opts.maxConcurrentPerCaller !== undefined
+        ? { maxConcurrentPerCaller: opts.maxConcurrentPerCaller }
+        : {}),
+    });
+    const launch = (callerSessionId: string, approvalMode?: ApprovalMode) => {
+      const { info, caller, report } = linkCaller(
+        callerSessionId,
+        approvalMode,
+      );
+      return {
+        result: launcher.launchForRemoteCaller(info, caller),
+        report,
+      };
+    };
+    return { fake, launch, launcher };
+  };
+
+  it('records the link marker as the parent and counts every caller of one grant together', async () => {
+    const { fake, launch } = target({
+      blockAfterEvents: true,
+      firstTurnTimeoutMs: 50,
+      sentModeDrainTimeoutMs: 50,
+      maxConcurrentPerCaller: 2,
+    });
+    const first = launch('a').result;
+    const second = launch('b').result;
+    const third = launch('c').result;
+    await expect(third).rejects.toBeInstanceOf(SubSessionLaunchRefusal);
+    await expect(third).rejects.toMatchObject({ code: 'too_many' });
+    await Promise.all([first, second]);
+    expect(fake.spawns.map((spawn) => spawn.parentSessionId)).toEqual([
+      'daemon-link:grant-1:a',
+      'daemon-link:grant-1:b',
+    ]);
+  });
+
+  it('holds its slot past the tool wait until the turn is no longer followed', async () => {
+    const { launch } = target({
+      blockAfterEvents: true,
+      firstTurnTimeoutMs: 20,
+      sentModeDrainTimeoutMs: 300,
+      maxConcurrentPerCaller: 1,
+    });
+    const first = launch('a');
+    expect((await first.result).stopReason).toBe('timeout');
+    await expect(launch('b').result).rejects.toMatchObject({
+      code: 'too_many',
+    });
+    await vi.waitFor(() => expect(first.report.settled).toHaveBeenCalled(), {
+      timeout: 2000,
+    });
+    const third = launch('c');
+    expect((await third.result).stopReason).toBe('timeout');
+  });
+
+  it('rolls the child back without a prompt when its parent marker was not persisted', async () => {
+    const { fake, launch } = target({ parentSessionPersisted: false });
+    await expect(launch('a').result).rejects.toMatchObject({
+      code: 'parent_not_persisted',
+    });
+    expect(fake.prompts).toEqual([]);
+    expect(fake.closes).toEqual(['sub-1']);
+  });
+
+  it.each(['sent', 'first-turn'] as const)(
+    'rolls back an undispatched %s launch if the grant check fails',
+    async (completion) => {
+      let current = true;
+      const { fake, launcher } = target({
+        beforePromptDispatch: () => {
+          current = false;
+        },
+      });
+      const { info, caller } = linkCaller('a');
+      caller.assertCurrent = () => {
+        if (!current) {
+          throw new SubSessionLaunchRefusal(
+            'unauthorized',
+            'Grant is no longer current.',
+          );
+        }
+      };
+
+      await expect(
+        launcher.launchForRemoteCaller({ ...info, completion }, caller),
+      ).rejects.toMatchObject({ code: 'unauthorized' });
+      expect(fake.prompts).toEqual([]);
+      expect(fake.closes).toEqual(['sub-1']);
+    },
+  );
+
+  it('refuses an approval mode it cannot combine with its own, with a code', async () => {
+    const { fake, launch } = target({ defaultMode: 'auto' });
+    await expect(launch('a').result).rejects.toMatchObject({
+      code: 'approval_mode_incompatible',
+    });
+    expect(fake.prompts).toEqual([]);
+  });
+});
+
 describe('sub-session workspace index', () => {
   const runtime = (
     workspaceCwd: string,
@@ -3683,13 +4224,24 @@ describe('sub-session workspace index', () => {
     ...(displayName ? { displayName } : {}),
   });
 
-  function indexOf(runtimes: Array<ReturnType<typeof runtime>>) {
+  function indexOf(
+    runtimes: Array<ReturnType<typeof runtime>>,
+    entries: Array<{
+      workspaceId: string;
+      workspaceCwd: string;
+      state: string;
+    }> = [],
+  ) {
     const registry = {
       list: () => runtimes,
       getByWorkspaceId: (id: string) =>
         runtimes.find((r) => r.workspaceId === id),
       getByWorkspaceCwd: (cwd: string) =>
         runtimes.find((r) => r.workspaceCwd === cwd),
+      getEntryByWorkspaceId: (id: string) =>
+        entries.find((e) => e.workspaceId === id),
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        entries.find((e) => e.workspaceCwd === cwd),
     };
     const index = createSubSessionWorkspaceIndex(() => registry as never);
     const launchers = runtimes.map((r) => {
@@ -3746,7 +4298,7 @@ describe('sub-session workspace index', () => {
       isTrusted: (bridge) => index.isTrusted(callerCwd, bridge),
     });
     const selector = runtimes[1]!.workspaceId;
-    const approval = caller.resolveDestination('caller', selector);
+    const approval = await caller.resolveDestination('caller', selector);
     const replacement = makeFakeBridge();
     const newRuntime = { ...runtimes[1]!, bridge: replacement.bridge };
     runtimes[1] = newRuntime;
@@ -3778,14 +4330,61 @@ describe('sub-session workspace index', () => {
     ]);
     expect(index.resolve('/tmp/nowhere')).toEqual({
       kind: 'refused',
+      code: 'workspace_not_found',
       reason:
         'No registered workspace matches "/tmp/nowhere". Workspaces you can use: Main (/tmp/ws-a).',
     });
     expect(index.resolve('/tmp/ws-b')).toEqual({
       kind: 'refused',
+      code: 'workspace_untrusted',
       reason:
         'Workspace /tmp/ws-b is not trusted. Workspaces you can use: Main (/tmp/ws-a).',
     });
+    expect(index.listTargets()).toEqual([
+      {
+        workspaceId: 'id-ws-a',
+        workspaceCwd: '/tmp/ws-a',
+        displayName: 'Main',
+      },
+    ]);
+  });
+
+  it('tells a draining or starting workspace apart from an unknown one', () => {
+    const { index } = indexOf(
+      [runtime('/tmp/ws-a', true)],
+      [
+        {
+          workspaceId: 'id-ws-d',
+          workspaceCwd: '/tmp/ws-d',
+          state: 'draining',
+        },
+        {
+          workspaceId: 'id-ws-t',
+          workspaceCwd: '/tmp/ws-t',
+          state: 'transitioning',
+        },
+      ],
+    );
+    expect(index.resolve('id-ws-d')).toMatchObject({ code: 'draining' });
+    expect(index.resolve('/tmp/ws-t')).toMatchObject({ code: 'not_ready' });
+    expect(index.resolve('id-nowhere')).toMatchObject({
+      code: 'workspace_not_found',
+    });
+    expect(
+      createSubSessionWorkspaceIndex(() => undefined).resolve('id-ws-a'),
+    ).toMatchObject({ code: 'not_ready' });
+  });
+
+  it('reports a workspace whose launcher is not registered yet as not ready', () => {
+    const starting = runtime('/tmp/ws-s', true);
+    const registry = {
+      list: () => [starting],
+      getByWorkspaceId: () => starting,
+      getByWorkspaceCwd: () => starting,
+    };
+    const index = createSubSessionWorkspaceIndex(() => registry as never);
+    expect(index.resolve('id-ws-s')).toMatchObject({ code: 'not_ready' });
+    expect(index.listTargets()).toEqual([]);
   });
 });
 
@@ -4732,4 +5331,292 @@ describe('following up a sub-session', () => {
     });
     expect(b.modeChanges).toEqual([]);
   });
+});
+
+describe('launches on a linked daemon', () => {
+  const WS_A = '/tmp/ws-a';
+  const WS_B = '/tmp/ws-b';
+  const BINDING = {
+    workspaceId: 'ws-b',
+    workspaceCwd: WS_B,
+    workspaceGeneration: 'generation-b',
+  };
+  const servers: http.Server[] = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map(
+        (server) =>
+          new Promise((resolve) => {
+            server.closeAllConnections();
+            server.close(resolve);
+          }),
+      ),
+    );
+  });
+
+  async function listen(app: http.RequestListener): Promise<string> {
+    const server = http.createServer(app);
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  /** A caller launcher on A with one link, `devbox`, to `url`. */
+  function caller(
+    url: string,
+    opts?: { canAcceptBackgroundNotifications?: boolean },
+  ) {
+    const a = makeFakeBridge({
+      approvalModes: { caller: 'default' },
+      titles: { caller: 'Fix CI' },
+      ...(opts?.canAcceptBackgroundNotifications === false
+        ? { canAcceptBackgroundNotifications: false }
+        : {}),
+    });
+    const link: DaemonLink = {
+      name: 'devbox',
+      url,
+      secret: 'good-secret',
+      createdAt: '',
+    };
+    const launcherA = createSubSessionLauncher({
+      getBridge: () => a.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS_A,
+      isTrusted: () => true,
+      readDaemonLinks: () => [link],
+    });
+    return { a, launcherA };
+  }
+
+  /** B: a real launcher behind the real link routes. */
+  async function linkedTarget(opts: Parameters<typeof makeFakeBridge>[0] = {}) {
+    const b = makeFakeBridge({
+      defaultMode: 'yolo',
+      parentSessionPersisted: true,
+      events: (pid) => [chunk('from b'), turnComplete(pid)],
+      ...opts,
+    });
+    const launcherB = createSubSessionLauncher({
+      getBridge: () => b.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      isTrusted: () => true,
+      boundWorkspace: WS_B,
+    });
+    const app = express();
+    const grant = {
+      id: 'grant-1',
+      label: 'laptop',
+      secretHash: '0'.repeat(64),
+      createdAt: '',
+    };
+    registerDaemonLinkRoutes(app, {
+      authenticator: {
+        authenticate: async (secret: string) =>
+          secret === 'good-secret' ? grant : undefined,
+        currentGrant: () => grant,
+      },
+      workspaces: {
+        resolve: (selector) =>
+          selector === WS_B || selector === 'ws-b'
+            ? {
+                kind: 'found',
+                launcher: launcherB,
+                ...BINDING,
+                assertCurrent: () => {},
+              }
+            : {
+                kind: 'refused',
+                code: 'workspace_not_found',
+                reason: 'not found',
+              },
+        listTargets: () => [{ workspaceId: 'ws-b', workspaceCwd: WS_B }],
+      },
+      workspaceRegistry: { getByWorkspaceId: () => undefined },
+    });
+    return { b, url: await listen(app) };
+  }
+
+  const launchInfo = (
+    completion: 'sent' | 'first-turn',
+    workspaceGeneration = 'generation-b',
+  ) => ({
+    prompt: 'read QWEN.md',
+    completion,
+    workspace: WS_B,
+    workspaceGeneration,
+    daemon: 'devbox',
+    callerSessionId: 'caller',
+  });
+
+  it('resolves a workspace there, never as the same workspace', async () => {
+    const { url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.resolveDestination('caller', WS_B, 'devbox'),
+    ).resolves.toEqual({ ...BINDING, sameWorkspace: false });
+  });
+
+  it('refuses an unknown link with the linked names', async () => {
+    const { launcherA } = caller('http://127.0.0.1:9');
+    await expect(
+      launcherA.resolveDestination('caller', WS_B, 'nope'),
+    ).rejects.toThrow('No daemon is linked as "nope". Linked daemons: devbox.');
+  });
+
+  it("passes on the target's refusal with its workspaces", async () => {
+    const { url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.resolveDestination('caller', '/elsewhere', 'devbox'),
+    ).rejects.toThrow('Workspaces this link can use: /tmp/ws-b (ws-b).');
+  });
+
+  it('returns the first-turn result and lists the launch under the link', async () => {
+    const { b, url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(launcherA.launch(launchInfo('first-turn'))).resolves.toEqual({
+      sessionId: 'sub-1',
+      workspaceCwd: WS_B,
+      result: 'from b',
+      stopReason: 'end_turn',
+    });
+    expect(b.prompts).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')).toEqual([
+        expect.objectContaining({
+          sessionId: 'sub-1',
+          daemonLink: 'devbox',
+          ...BINDING,
+          status: 'completed',
+        }),
+      ]),
+    );
+  });
+
+  it('delivers one sent completion that links to nothing here', async () => {
+    const { url } = await linkedTarget({
+      events: (pid) => [
+        chunk(`Comparison: a < b & c > d, "quoted" and 'literal &lt;'.`),
+        turnComplete(pid),
+      ],
+    });
+    const { a, launcherA } = caller(url);
+    await expect(launcherA.launch(launchInfo('sent'))).resolves.toMatchObject({
+      sessionId: 'sub-1',
+      taskId: 'sub-1',
+    });
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    expect(a.notifications).toHaveLength(1);
+    const { notification } = a.notifications[0]!;
+    expect(notification).toMatchObject({
+      taskId: 'sub-1',
+      status: 'completed',
+      displayText: 'Sub-session sub-1 on daemon "devbox": completed.',
+    });
+    expect(notification).not.toHaveProperty('fromSession');
+    expect(notification.modelText).toContain('<daemon>devbox</daemon>');
+    expect(notification.modelText).toContain(
+      '<result>Comparison: a &lt; b &amp; c &gt; d, &quot;quoted&quot; and &apos;literal &amp;lt;&apos;.</result>',
+    );
+    expect(notification.modelText).not.toContain('qwen-session://');
+  });
+
+  it('refuses a launch whose workspace changed since approval, before sending it', async () => {
+    const { b, url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.launch(launchInfo('first-turn', 'stale')),
+    ).rejects.toThrow('The workspace target changed');
+    expect(b.prompts).toEqual([]);
+  });
+
+  /** A target that resolves, accepts the launch, then writes `tail`. */
+  async function scriptedTarget(tail: string) {
+    const launches: string[] = [];
+    const url = await listen((req, res) => {
+      if (req.url?.endsWith('/resolve')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ protocolVersion: 1, ...BINDING }));
+        return;
+      }
+      launches.push(req.url ?? '');
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(
+        `event: accepted\ndata: ${JSON.stringify({ sessionId: 'child', ...BINDING })}\n\n${tail}`,
+      );
+    });
+    return { url, launches };
+  }
+
+  it('says a first-turn launch may still be running when contact is lost, and never resends', async () => {
+    const { url, launches } = await scriptedTarget('');
+    const { launcherA } = caller(url);
+    await expect(launcherA.launch(launchInfo('first-turn'))).rejects.toThrow(
+      'Lost contact with daemon "devbox". Sub-session child may still be running on daemon "devbox".',
+    );
+    expect(launches).toHaveLength(1);
+    expect(launcherA.listOutgoing('caller')).toEqual([
+      expect.objectContaining({ status: 'failed', lostContact: true }),
+    ]);
+  });
+
+  it('gives a sent launch a failed completion when contact is lost before its result', async () => {
+    const { url } = await scriptedTarget('');
+    const { a, launcherA } = caller(url);
+    await launcherA.launch(launchInfo('sent'));
+    await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
+    expect(a.notifications[0]!.notification).toMatchObject({
+      taskId: 'child',
+      status: 'failed',
+      displayText: 'Sub-session child on daemon "devbox": lost contact.',
+    });
+    expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+      status: 'failed',
+      lostContact: true,
+    });
+  });
+
+  it.each([
+    { description: 'the result is readable', suffix: '', result: 'done' },
+    {
+      description: 'extra text follows the closing tag',
+      suffix: '\nExtra text.',
+      result: 'The linked daemon did not provide a readable result.',
+    },
+  ])(
+    'delivers one local completion when the stream drops and $description',
+    async ({ suffix, result }) => {
+      const completion = {
+        notification: {
+          displayText: 'x',
+          modelText: `<task-notification><task-id>target-task</task-id><status>failed</status><summary>Target-side summary.</summary><session-link>qwen-session://child</session-link><result>done</result></task-notification>${suffix}`,
+          taskId: 'target-task',
+          status: 'completed',
+          kind: 'agent',
+        },
+      };
+      const { url } = await scriptedTarget(
+        `event: completion\ndata: ${JSON.stringify(completion)}\n\n`,
+      );
+      const { a, launcherA } = caller(url);
+      await launcherA.launch(launchInfo('sent'));
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+      );
+      expect(a.notifications).toHaveLength(1);
+      expect(a.notifications[0]!.notification).toMatchObject({
+        status: 'completed',
+        modelText: `<task-notification><task-id>child</task-id><status>completed</status><summary>Sub-session &quot;read QWEN.md&quot; completed.</summary><daemon>devbox</daemon><result>${result}</result></task-notification>`,
+      });
+      expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+        'lostContact',
+      );
+    },
+  );
 });

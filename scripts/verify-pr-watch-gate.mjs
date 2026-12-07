@@ -164,44 +164,30 @@ export function resolveDeliveryRoot(
  */
 export function deliverGateOutput(
   text,
-  {
-    stateRoot = null,
-    skipReason = null,
-    pr = null,
-    repo = null,
-    emit = null,
-  } = {},
+  { stateRoot = null, pr = null, repo = null, emit = null } = {},
 ) {
   const kept = filterGateOutput(text);
   const head = extractDeliveredHead(kept);
-  if (head && Number.isInteger(pr) && pr > 0) {
-    if (!stateRoot) {
-      if (skipReason) {
+  if (head && stateRoot && Number.isInteger(pr) && pr > 0) {
+    try {
+      const res = recordDelivery(stateRoot, { pr, head, repo });
+      if (res?.repoMismatch) {
         process.stderr.write(
-          `verify-pr watch: pre-delivery skipped for ${head} (${skipReason}; pass --state-root <trusted main worktree>)\n`,
+          `verify-pr watch: pre-delivery skipped for ${head} (state belongs to ${res.recordedRepo}${repo ? `, not ${repo}` : ''})\n`,
+        );
+      } else if (res?.invalidRepo) {
+        process.stderr.write(
+          `verify-pr watch: pre-delivery skipped for ${head} (invalid --repo ${repo})\n`,
+        );
+      } else if (res?.locked) {
+        process.stderr.write(
+          `verify-pr watch: pre-delivery skipped for ${head} (state lock held)\n`,
         );
       }
-    } else {
-      try {
-        const res = recordDelivery(stateRoot, { pr, head, repo });
-        if (res?.repoMismatch) {
-          process.stderr.write(
-            `verify-pr watch: pre-delivery skipped for ${head} (state belongs to ${res.recordedRepo}${repo ? `, not ${repo}` : ''})\n`,
-          );
-        } else if (res?.invalidRepo) {
-          process.stderr.write(
-            `verify-pr watch: pre-delivery skipped for ${head} (invalid --repo ${repo})\n`,
-          );
-        } else if (res?.locked) {
-          process.stderr.write(
-            `verify-pr watch: pre-delivery skipped for ${head} (state lock held)\n`,
-          );
-        }
-      } catch (error) {
-        process.stderr.write(
-          `verify-pr watch: could not pre-record delivered head ${head}: ${error.message}\n`,
-        );
-      }
+    } catch (error) {
+      process.stderr.write(
+        `verify-pr watch: could not pre-record delivered head ${head}: ${error.message}\n`,
+      );
     }
   }
   if (kept !== '' && typeof emit === 'function') {
@@ -433,7 +419,13 @@ function parseArgs(argv) {
       ) {
         throw new Error('usage: --cli requires a command or path');
       }
-      out.cli = value;
+      // Pinning the probe child's cwd to the main git worktree must not
+      // silently change where a caller-supplied relative path resolves; leave
+      // bare PATH commands and absolute paths untouched.
+      out.cli =
+        !isAbsolute(value) && (value.includes('/') || value.includes('\\'))
+          ? resolve(value)
+          : value;
     } else if (arg === '--state-root') {
       const value = argv[++i];
       if (
@@ -585,7 +577,6 @@ function main() {
   }
   deliverGateOutput(probe.stdout ?? '', {
     stateRoot: delivery.root,
-    skipReason: delivery.reason,
     pr: args.pr,
     repo: args.repo,
     emit: (line) => process.stdout.write(`${line}\n`),

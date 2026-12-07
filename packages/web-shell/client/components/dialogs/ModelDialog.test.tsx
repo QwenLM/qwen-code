@@ -40,6 +40,40 @@ afterEach(() => {
 });
 
 describe('ModelDialog current marker', () => {
+  it('matches an endpoint-qualified voice setting to a legacy API-key row', () => {
+    mount(
+      <ModelDialog
+        mode="voice"
+        onSelect={vi.fn()}
+        currentModelId={'openai:qwen3-asr-flash\0https://voice.example/v1'}
+        models={[
+          {
+            id: 'qwen3-asr-flash',
+            authType: 'openai',
+            baseUrl: 'https://voice.example/v1',
+          },
+        ]}
+      />,
+    );
+    expect(container!.querySelector('[aria-selected="true"]')).not.toBeNull();
+  });
+  it('shows subscription voice identity without an API-key field', () => {
+    mount(
+      <ModelDialog
+        mode="voice"
+        onSelect={vi.fn()}
+        models={[
+          {
+            id: 'qwen-subscription:qwen3-asr-flash',
+            authType: 'qwen-subscription',
+            label: 'Qwen ASR',
+          },
+        ]}
+      />,
+    );
+    expect(container!.textContent).toContain('[qwen-subscription]');
+    expect(container!.textContent).not.toContain('API Key');
+  });
   it('marks exactly one row current when two models share an id', () => {
     // Two providers expose the same model id "qwen"; `currentModel` is only an
     // id, so both used to be flagged. Only the first match should be current.
@@ -254,4 +288,56 @@ describe('ModelDialog highlight follows the current model', () => {
     });
     expect(activeDescendant()).toBe('model-opt-1');
   });
+});
+
+it('preserves metadata for the advisor use-main-model selection', () => {
+  mount(
+    <ModelDialog
+      mode="advisor"
+      onSelect={vi.fn()}
+      currentModelId=""
+      models={[{ id: '', label: 'Use main model' }]}
+    />,
+  );
+  expect(container!.textContent).toContain('Use main model');
+  expect(container!.textContent).toContain('Modality');
+  expect(container!.textContent).toContain('Context Window');
+});
+
+it('hides metadata for the disabled image selection', () => {
+  mount(
+    <ModelDialog
+      mode="image"
+      onSelect={vi.fn()}
+      currentModelId=""
+      models={[{ id: '', label: 'Disabled' }]}
+    />,
+  );
+  expect(container!.textContent).toContain('Disabled');
+  expect(container!.textContent).not.toContain('API Key');
+  expect(container!.textContent).not.toContain('Modality');
+});
+it('retains an unavailable image selection without offering it for selection', () => {
+  const onSelect = vi.fn();
+  const selected = 'qwen-subscription:qwen-image-3.0';
+  mount(
+    <ModelDialog
+      mode="image"
+      onSelect={onSelect}
+      currentModelId={selected}
+      models={[
+        { id: '', label: 'Disabled' },
+        { id: selected, disabled: true },
+      ]}
+    />,
+  );
+  const current = container!.querySelector<HTMLElement>(
+    '[aria-selected="true"]',
+  )!;
+  expect(current.dataset.modelId).toBe(selected);
+  expect(current.getAttribute('aria-disabled')).toBe('true');
+  expect(current.textContent).toContain('Unavailable');
+  act(() => current.click());
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(container!.textContent).not.toContain('API Key');
 });

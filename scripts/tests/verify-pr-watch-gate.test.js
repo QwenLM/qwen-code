@@ -817,6 +817,46 @@ printf '%s\\n' '${moved}'
           repoScriptsDir,
         ]).status,
       ).toBe(0);
+
+      // Symlinked --state-root pointing to the main git worktree passes the
+      // realpath equality check, and a caller-supplied relative --cli path
+      // resolves against caller cwd rather than the pinned probe cwd.
+      const symlinkRoot = join(callerCwd, 'main-link');
+      symlinkSync(mainRepo, symlinkRoot, 'dir');
+      const relBinDir = join(callerCwd, 'rel-bin');
+      mkdirSync(relBinDir, { recursive: true });
+      const relPwdLog = join(callerCwd, 'rel-pwd.txt');
+      const relCli = join(relBinDir, 'fake-qwen');
+      writeFileSync(
+        relCli,
+        `#!/usr/bin/env bash
+pwd -P > '${relPwdLog}'
+printf '%s\\n' '${moved}'
+`,
+        { mode: 0o755 },
+      );
+      const symRes = spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          '124',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--cli',
+          './rel-bin/fake-qwen',
+          '--state-root',
+          symlinkRoot,
+        ],
+        { cwd: callerCwd, encoding: 'utf8' },
+      );
+      expect(symRes.status, symRes.stderr).toBe(0);
+      expect(symRes.stdout.trim()).toBe(moved);
+      expect(realpathSync(readFileSync(relPwdLog, 'utf8').trim())).toBe(
+        realpathSync(mainRepo),
+      );
+      expect(
+        readState(mainRepo, 124)?.deferredHeads.map((e) => e.head),
+      ).toEqual([HEAD]);
     },
   );
 });
@@ -851,6 +891,18 @@ describe('resetWatchCursor and --release --reset-cursor', () => {
     const [gateName] = ownedStateFiles(123);
     const gateFile = join(root, '.qwen', 'tmp', gateName);
     writeFileSync(gateFile, '{"headSha":"abc1234"}');
+    const watchStateFile = statePath(root, 123);
+    const watchStateBody = JSON.stringify({
+      pr: 123,
+      repo: 'QwenLM/qwen-code',
+      verifiedHeads: [
+        { head: 'a'.repeat(40), round: 1, verdict: 'merge-ready' },
+      ],
+      inFlightHeads: [],
+      deferredHeads: [],
+      seqCounter: 1,
+    });
+    writeFileSync(watchStateFile, watchStateBody);
 
     // Claim and cursor both exist; --check blocks re-install before reset.
     expect(runGateCli(['123', '--check', '--state-root', root]).status).toBe(3);
@@ -866,6 +918,8 @@ describe('resetWatchCursor and --release --reset-cursor', () => {
     expect(reset.stderr).toContain('removed probe cursor (last head abc1234)');
     expect(existsSync(ownershipPath(root, 123))).toBe(false);
     expect(existsSync(gateFile)).toBe(false);
+    // --release --reset-cursor must never delete or rewrite watch-state dedup history.
+    expect(readFileSync(watchStateFile, 'utf8')).toBe(watchStateBody);
     expect(
       runGateCli(['123', '--check', '--claim', '--state-root', root]).status,
     ).toBe(0);

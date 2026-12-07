@@ -66,7 +66,23 @@ and the resting-view guard are unchanged.
 
 ### Skill contract (`.qwen/skills/verify-pr/SKILL.md`)
 
-The watch prompt and the manual re-verification step both change to:
+**Current contract / migration note (later preflight):** the numbered commands
+below preserve the original proposal and its then-current CLI progression. When
+registration uses an explicit external/trusted `--state-root`, current recovery
+repeats that identical root on every later start, completion/replay, release and
+restart. Genuine older default trusted-clone/container invocations keep the same
+omission instead of acquiring a new required option. A nonce-bearing stored
+entry requires the exact matching `--registration-nonce`; an old bare prompt
+must recover the exact start output or read only the matching live/verified
+entry in that root and pass it explicitly, never infer it from current state.
+Only a genuinely legacy entry with no `registrationNonce` may omit the option
+for that same head/round/root. Comment approval still requires a legacy
+in-flight entry to be released/restarted for a new nonce and fresh marker.
+Successful withheld/no-publish rounds complete with no comment ID and retain
+`commentId: null` rather than being released.
+
+The watch prompt and the manual re-verification step both change to (historical
+proposal):
 
 1. **Register first**: `verify-pr-watch-state.mjs <n> --start --head <H> --round
 <r> --repo <owner>/<repo>` (no `--artifact-dir` — prepare has not run yet).
@@ -78,6 +94,14 @@ The watch prompt and the manual re-verification step both change to:
 <owner>/<repo>` — the directory is recorded here (optional: a replayed
    completion omits it to inherit the recorded directory).
 
+**Current-contract correction to the historical “never reads” clause below:**
+container-only prepare retains that original no-registration-read behavior, and
+local-trust does not take a registration lock. Coordinated comment-approved
+preparation now does perform a read-only live-registration check: after the
+final network responses it takes the state lock, rechecks the same explicit
+root's head/round/nonce, and refuses stale identity before any authority write.
+A transient retry therefore preserves, rather than bypasses, that registration.
+
 New responsibility: because the marker now exists before prepare, a **prepare
 failure after `--start`** is recovered according to the round's state. A
 _transient_ failure (the round still runs) leaves the marker intact — prepare
@@ -86,8 +110,10 @@ original round, with no release (round 7); releasing first would leave the head
 unregistered between the release and a restart, re-opening the silent drop if
 the round is killed in that window. A round that _died_ is recovered by
 `--release --head <H> --round <r> --repo <owner>/<repo>` **and then start the
-head again** (`--start --head <H> --round <r+1> --repo <owner>/<repo>`) and retry
-prepare. A release alone is not a recovery: `releaseRound` files only a
+head again** (`--start --head <H> --round <r> --repo <owner>/<repo>`) and retry
+prepare. The restart keeps the same round number; its new registrationNonce is
+the freshness boundary. `<r+1>` remains an explicit alternative for comment
+approval, but it must be registered and marked at `<r+1>`. A release alone is not a recovery: `releaseRound` files only a
 `releasedHeads` push-order hint — explicitly not a deferral, and printed by no
 verb — so the head is left unregistered, and the probe cursor already advanced
 past it, so no fire delivers it again (R1-1 round 2). The release must be paired
@@ -97,7 +123,7 @@ omitted `--repo` against a recorded repo. Use `--release` + restart, **not**
 `--complete inconclusive`: inconclusive is the only verdict that increments the
 head's retry counter, and the counter's cap is the terminal not-covered state,
 so two transient prepare failures would retire a head no round ever examined
-(R1-5). The restarted round's number (`<r+1>`) becomes this round's number, and
+(R1-5). The restarted round's number (`<r>`) becomes this round's number, and
 `--complete` must repeat that value (R3-2). The recovery has a non-transient
 terminal case: if prepare refuses because the head it names is not the head
 this round registered — moved forward or force-pushed; prepare re-resolves
@@ -159,7 +185,7 @@ existing dead-round recovery (`--release` for a round that died after
   a **positional** pin asserts the registration sentence precedes the
   `Then run prepare` sentence in each section (watch `<headSha>`, manual `<H>`);
   the prepare-failure recovery pin asserts the full `--release` form carries
-  `--repo` **and the restart clause** (`--start … --round <r+1>`; removing
+  `--repo` **and the restart clause** (`--start … --round <r>`; removing
   either reds it); the watch prompt's exit-3 dead-marker bullet is pinned to the
   full `--release … --repo` form (R2-1). Round 6 adds slice-scoped pins so a
   shared sentence's copy in one section is not an alibi for the other: the
@@ -236,8 +262,13 @@ existing dead-round recovery (`--release` for a round that died after
   verdict's directory for the same head, else none.
 - **Backward compatible.** `--start --artifact-dir` still accepted; the change
   only removes a requirement and reorders the contract.
-- **No dedup/defer/release semantic change.** The marker's purpose is
-  dedup/recovery; a `null` dir does not affect it.
+- **Scoped dedup/defer/release/restart semantics.** PR #17550 itself did not
+  change dedup/defer/release semantics (a `null` dir does not affect dedup or
+  recovery). The later #17371 follow-up adds `recordDelivery` (gate
+  pre-delivery into `deferredHeads`) and `restartRound` (`--restart`, atomic
+  dead-round replacement under one lock that enforces the replaced entry's
+  `registrationNonce` when present and allocates and prints a fresh
+  `registrationNonce`).
 
 ## Files affected
 
@@ -245,16 +276,19 @@ existing dead-round recovery (`--release` for a round that died after
   real fallback; `completeRound` returns the resolved dir; a non-inconclusive
   null-dir completion warns; later #17371 follow-up adds `recordDelivery` (gate
   pre-delivery into `deferredHeads`) and `restartRound` (`--restart`, atomic
-  dead-round replacement requiring a strictly higher `--round`).
+  dead-round replacement requiring a strictly higher `--round`, enforcing the
+  replaced entry's `registrationNonce` when present, and allocating and
+  printing a fresh `registrationNonce`).
 - `scripts/verify-pr-watch-gate.mjs` — later #17371 follow-up adds
   `deliverGateOutput` + `resolveDeliveryRoot` (pre-records `resync` `headSha`
   from the script's main git worktree without cwd fallback before stdout
   emission, requires the resolved probe root to match the repository's main
-  git worktree top before spawning the probe child with `cwd` aligned to it,
+  git worktree top before spawning the probe child with `cwd` aligned to it
+  while resolving caller-supplied relative `--cli` paths against caller cwd,
   requires an absolute `--state-root`, and fails open on state
-  lock/corrupt/repo errors) and `resetWatchCursor` (`--release --reset-cursor
-[--repo <owner>/<repo>]`, cursor-first unlink with `headSha` reporting and
-  ownership/`autofix-pr`/repository-identity guards).
+  lock/corrupt/repo errors) and `resetWatchCursor`
+  (`--release --reset-cursor [--repo <owner>/<repo>]`, cursor-first unlink with
+  `headSha` reporting and ownership/`autofix-pr`/repository-identity guards).
 - `scripts/verify-capture.mjs` — opt-in `--allow-cwd-modules` fallback when
   `@xterm/headless` or `sharp` is absent next to the script (refuses `cwd`
   resolution by default so isolated `/trusted-scripts` copies never execute
@@ -263,6 +297,9 @@ existing dead-round recovery (`--release` for a round that died after
   ordering; prepare-failure-after-start recovery; `--restart`, stop/migration
   `--release --reset-cursor`, and host-clone capture guidance.
 - `scripts/tests/qwen-triage-workflow.test.js` — command/ordering pins.
+- `scripts/tests/verify-pr-model-proxy.test.js` — `SKILL.md` shell-invocation
+  pins for `--restart`, `--release --reset-cursor`, and host-clone
+  `verify-capture.mjs`.
 - `scripts/tests/verify-pr-watch-state.test.js` — registration-ahead and
   `recordDelivery` / `--restart` witnesses.
 - `scripts/tests/verify-pr-watch-gate.test.js` — pre-delivery, default root,
@@ -301,17 +338,18 @@ existing dead-round recovery (`--release` for a round that died after
      `/trusted-scripts`) or when an explicit `--state-root` is non-git, a
      worktree subdirectory, or a linked worktree — aligns the probe child's
      `cwd` to that resolved main worktree (so cursor, claim, and state share the
-     same tree), and pre-records a delivered `resync` `headSha` into
-     `deferredHeads` before writing stdout to wake the model (`startRound`
-     promotes that entry at its preserved `seq`). Because the probe writes its
-     gate cursor before exiting to `deliverGateOutput`, this **narrows** the
-     silent-drop window to the probe-cursor-write → pre-record hop rather than
-     closing it outright (full closure requires writing the marker before the
-     cursor advances). By design, `deliverGateOutput` itself stays **fail-open**
-     so a transient state failure never suppresses an already-consumed cursor
-     event: when the state lock is held, on a `repo` mismatch, on a corrupt
-     state file, or when `deliverGateOutput` is invoked with no state root, it
-     logs a warning on stderr and still emits the event unrecorded.
+     same tree, while resolving caller-supplied relative `--cli` paths against
+     caller `cwd` so pinning child `cwd` does not shift their base), and
+     pre-records a delivered `resync` `headSha` into `deferredHeads` before
+     writing stdout to wake the model (`startRound` promotes that entry at its
+     preserved `seq`). Because the probe writes its gate cursor before exiting
+     to `deliverGateOutput`, this **narrows** the silent-drop window to the
+     probe-cursor-write → pre-record hop rather than closing it outright (full
+     closure requires writing the marker before the cursor advances). By design,
+     `deliverGateOutput` itself stays **fail-open** so a transient state failure
+     never suppresses an already-consumed cursor event: when the state lock is
+     held, on a `repo` mismatch, or on a corrupt state file, it logs a warning
+     on stderr and still emits the event unrecorded.
   2. `scripts/verify-pr-watch-gate.mjs --release --reset-cursor [--repo <owner>/<repo>]`
      (`resetWatchCursor`) reads and reports the probe cursor's last `headSha`,
      unlinks `autofix-pr-<n>-gate.json` **before** removing the `verify-pr`
@@ -330,13 +368,18 @@ existing dead-round recovery (`--release` for a round that died after
      absolute `--state-root`; exiting 2 outside a git worktree on `--check` and
      `--release` while continuing to accept any explicit directory for them, and
      exiting 2 on any probe tick whose root is not the main git worktree top).
-  3. `scripts/verify-pr-watch-state.mjs --restart --head <oid> [--from-round <r>] --round <r+1>`
+  3. `scripts/verify-pr-watch-state.mjs --restart --head <oid> [--from-round <r>] --round <r+1> [--registration-nonce <nonce>]`
      (`restartRound`) atomically replaces a dead round's in-flight marker under
-     one state lock, preserves other deferred heads (including a force-pushed-back
-     head redelivered at its preserved lower `seq` while the restarted round was
-     in flight) and other `retiredSeqs` tombstones, and rejects any
+     one state lock, requires the matching `--registration-nonce` whenever the
+     replaced marker carries one (allowing omission only for legacy no-nonce
+     markers), allocates and prints a fresh `registrationNonce` (so any
+     comment-backed retry still needs a fresh marked approval carrying that new
+     value), preserves other deferred heads (including a force-pushed-back head
+     redelivered at its preserved lower `seq` while the restarted round was in
+     flight) and other `retiredSeqs` tombstones, and rejects any
      `--round <= entry.round` (while still upgrading legacy `round: null`
      markers), eliminating the unregistered window between `--release` and
-     `--start`. (`--release` followed by `--start` remains supported, and a watch
-     only wakes on head moves, so a killed round on the _last_ head still
-     awaits a new move or a manual `--restart` / `--release` + `--start`.)
+     `--start`. (`--release` followed by `--start --round <r>` or `<r+1>`
+     remains supported, and a watch only wakes on head moves, so a killed round
+     on the _last_ head still awaits a new move or a manual `--restart` /
+     `--release` + `--start`.)

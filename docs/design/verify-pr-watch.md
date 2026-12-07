@@ -45,7 +45,9 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   spawning when a non-worktree copy runs outside a clone or when `--state-root`
   is non-git, a worktree subdirectory, or a linked worktree, never falling
   back to `cwd`), aligns the probe child's `cwd` to that resolved root (so
-  cursor, claim, and state share the same tree), forwards only `resync` (head
+  cursor, claim, and state share the same tree, while resolving caller-supplied
+  relative `--cli` paths against caller `cwd` so pinning child `cwd` does not
+  shift their base), forwards only `resync` (head
   moved) and `stop`, and pre-records a delivered `resync` `headSha` into
   `deferredHeads` under the watch-state lock before printing output — narrowing
   the cursor-advance → `--start` silent-drop window to the probe-cursor-write →
@@ -182,8 +184,8 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   retried recovery of a dead round must not delete the live marker of a
   newer round that restarted the same head. Under one-round-per-PR the
   blocking marker may belong to a different head than the one being
-  started: recovery releases the head the refusal names. `--restart --head <oid> [--from-round <r>] --round <r+1>`
-  atomically replaces a dead round's in-flight marker under one lock acquisition (preserving other deferred heads — including a force-pushed-back head redelivered at its preserved lower `seq` — and other `retiredSeqs` tombstones, while rejecting any `--round <= entry.round`) without an unregistered gap. This mirrors the
+  started: recovery releases the head the refusal names. `--restart --head <oid> [--from-round <r>] --round <r+1> [--registration-nonce <nonce>]`
+  atomically replaces a dead round's in-flight marker under one lock acquisition (enforcing the replaced entry's `registrationNonce` when present, allocating and printing a fresh `registrationNonce`, preserving other deferred heads — including a force-pushed-back head redelivered at its preserved lower `seq` — and other `retiredSeqs` tombstones, while rejecting any `--round <= entry.round`) without an unregistered gap. This mirrors the
   gate's recovery for a dead claim, and `--release --reset-cursor [--repo <owner>/<repo>]`
   unlinks the probe cursor before releasing ownership — reporting its last
   `headSha`, and refusing with exit 3 while pointing the caller at plain
@@ -196,6 +198,34 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   the repository's main git worktree top, while explicit `--state-root` continues
   to accept any directory for `--check`/`--release`).
 
+## Current contract / migration note (post-preflight)
+
+The state transitions and root-less, nonce-less commands above are preserved as
+history for the original proposal. Apply these later preflight rules when using
+them with the current skill and watch-state helper:
+
+- If registration used an explicit external/trusted `--state-root`, every later
+  start, completion (including replay), release and restart must pass the
+  **identical** root. Changing or omitting it selects different state. A genuine
+  older invocation that used the helper's default trusted-clone root keeps that
+  omission on every verb; this is not a new required option for default
+  clone/container recovery.
+- A stored entry that carries a `registrationNonce` requires the exact matching
+  `--registration-nonce` on completion/replay/release. A bare prompt that
+  predates the flag is not enough for nonce-bearing state: recover the exact
+  start output or read only the matching live/verified entry in that same root
+  and pass its value explicitly; never infer it from whichever registration is
+  current now.
+- Only a genuinely legacy stored entry with **no** `registrationNonce` may use
+  the explicit no-nonce migration form (omit that option) for the same
+  head/round/root; never invent a nonce or remove it from a nonce-bearing
+  entry. Comment approval is deliberately different: a legacy in-flight
+  registration must be released/restarted to obtain a new nonce and a fresh
+  marked approval.
+- A successful withheld/no-publish round completes rather than releases, with
+  the same head/round/nonce/root and artifact directory, no comment ID, and
+  `commentId: null` retained in the verdict.
+
 ## Design decisions
 
 1. **Skill, not a new CLI.** The probe and the gate already exist; the missing
@@ -207,7 +237,7 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
    without it means the task can never fire, and the skill must refuse rather
    than schedule a broken gate.
 3. **No model turn while quiet.** Silence from the gate skips the fire. This is
-   the whole point: the watch costs one `gh api` per tick, and the 110-minute
+   the whole point: the watch costs one `gh api` per tick, and the 250-minute
    round happens only when a head actually moved.
 4. **Stop on `merged`/`closed`.** A watch outliving its PR keeps probing a dead
    endpoint and can wake the model for nothing; `stop` deletes the task.

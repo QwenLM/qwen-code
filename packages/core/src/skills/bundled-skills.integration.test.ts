@@ -5,11 +5,13 @@
  */
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MAX_SKILL_LISTING_CHARS } from '../core/environmentContext.js';
 import {
+  buildSkillLlmContent,
   renderAvailableSkillsBlock,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
@@ -44,7 +46,7 @@ describe('bundled SKILL.md files', () => {
     expect(skillNames.length).toBeGreaterThan(0);
   });
 
-  it.each(['browser-use', 'computer-use'])(
+  it.each(['browser-use', 'computer-use', 'new-app'])(
     'keeps retired %s documentation out of the bundled skill catalog',
     async (name) => {
       expect(skillNames).not.toContain(name);
@@ -63,6 +65,39 @@ describe('bundled SKILL.md files', () => {
     expect(cfg.body.length).toBeGreaterThan(0);
     if (cfg.allowedTools !== undefined) {
       expect(Array.isArray(cfg.allowedTools)).toBe(true);
+    }
+  });
+
+  it.each([
+    ['a relative QWEN_HOME', 'profile with spaces $&'],
+    ['the default home', undefined],
+  ])('gives qc-helper the user settings path for %s', async (_, qwenHome) => {
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    try {
+      const config = makeFakeConfig();
+      const manager = new SkillManager(config);
+      const skill = await manager.loadSkill('qc-helper', 'bundled');
+      expect(skill).not.toBeNull();
+      vi.stubEnv('QWEN_HOME', path.resolve('another profile'));
+      const content = buildSkillLlmContent(
+        path.dirname(skill!.filePath),
+        skill!.body,
+        skill!,
+        config,
+      );
+      const userSettings = path.join(
+        qwenHome === undefined
+          ? path.join(os.homedir(), '.qwen')
+          : path.resolve(qwenHome),
+        'settings.json',
+      );
+
+      expect(content).toContain(JSON.stringify(userSettings));
+      expect(content).not.toContain('{{userSettingsPath}}');
+      expect(content).not.toContain('~/.qwen/settings.json');
+      expect(content).toContain('`.qwen/settings.json`');
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

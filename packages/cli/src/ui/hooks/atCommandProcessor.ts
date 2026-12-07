@@ -34,7 +34,11 @@ import {
   matchExtensionByRef,
   buildExtensionRef,
 } from './extension-mention-ref.js';
-import { parseSessionRef, buildSessionRef } from './session-mention-ref.js';
+import {
+  parseSessionRef,
+  buildSessionRef,
+  SESSION_MENTION_PREFIX,
+} from './session-mention-ref.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -85,7 +89,10 @@ interface AtCommandPart {
  * Parses a query string to find all '@<path>' commands and text segments.
  * Handles \ escaped spaces within paths.
  */
-function parseAllAtCommands(query: string): AtCommandPart[] {
+function parseAllAtCommands(
+  query: string,
+  splitAdjacentSessionReferences = false,
+): AtCommandPart[] {
   const parts: AtCommandPart[] = [];
   let currentIndex = 0;
 
@@ -134,6 +141,9 @@ function parseAllAtCommands(query: string): AtCommandPart[] {
     // space ("@https://host/a.mp4。分析一下"), which a whitespace-only rule
     // would swallow into the URL.
     const isUrlRef = /^https?:\/\//i.test(query.slice(atIndex + 1));
+    const isSessionRef =
+      splitAdjacentSessionReferences &&
+      query.startsWith(SESSION_MENTION_PREFIX, atIndex + 1);
     // unreserved / gen-delims / sub-delims / pct-encoding, per RFC 3986.
     const NON_URL_CHAR = /[^A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]/;
     let pathEndIndex = atIndex + 1;
@@ -142,10 +152,23 @@ function parseAllAtCommands(query: string): AtCommandPart[] {
       const char = query[pathEndIndex]!;
       if (inEscape) {
         inEscape = false;
+        if (
+          isSessionRef &&
+          /\s/.test(char) &&
+          query[pathEndIndex + 1] === '@'
+        ) {
+          pathEndIndex++;
+        }
       } else if (char === '\\') {
         inEscape = true;
       } else if (isUrlRef) {
         if (NON_URL_CHAR.test(char)) break;
+      } else if (
+        isSessionRef &&
+        char === '@' &&
+        query.startsWith(SESSION_MENTION_PREFIX, pathEndIndex + 1)
+      ) {
+        break;
       } else if (/[,\s;!?()[\]{}]/.test(char)) {
         // Path ends at first whitespace or punctuation not escaped
         break;
@@ -184,7 +207,7 @@ function parseAllAtCommands(query: string): AtCommandPart[] {
 }
 
 export function extractAtPathCommands(query: string): string[] {
-  return parseAllAtCommands(query).flatMap((part) =>
+  return parseAllAtCommands(query, true).flatMap((part) =>
     part.type === 'atPath' && part.content !== '@'
       ? [part.content.substring(1)]
       : [],
@@ -997,9 +1020,9 @@ export async function resolveAtCommandQuery({
     if (!sessionId && ref.title) {
       let matches: Array<{ sessionId: string }> = [];
       try {
-        matches = await new SessionService(
-          config.getProjectRoot(),
-        ).findSessionsByTitle(ref.title);
+        matches = await new SessionService(config.getProjectRoot(), {
+          worktreeRoot: config.getWorktreeRoot?.(),
+        }).findSessionsByTitle(ref.title);
       } catch (error: unknown) {
         const reason = `Could not look up sessions matching "@${originalAtPath.substring(1)}" (${getErrorMessage(error)}); try a session id instead.`;
         onDebugMessage(reason);
@@ -1074,9 +1097,9 @@ export async function resolveAtCommandQuery({
 
     let resolved;
     try {
-      resolved = await new SessionReferenceService(
-        config.getProjectRoot(),
-      ).resolve(sessionId, ref.title ? { title: ref.title } : {});
+      resolved = await new SessionReferenceService(config.getProjectRoot(), {
+        worktreeRoot: config.getWorktreeRoot?.(),
+      }).resolve(sessionId, ref.title ? { title: ref.title } : {});
     } catch (error: unknown) {
       const reason = `Failed to load session "${sessionId}" (${getErrorMessage(error)}); the transcript may be corrupted or unreadable.`;
       onDebugMessage(reason);

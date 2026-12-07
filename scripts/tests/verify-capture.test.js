@@ -668,6 +668,10 @@ describe('verify-capture helper', () => {
     // test in qwen-triage-workflow.test.js.
     const flat = skill.replace(/\s+/g, ' ');
     expect(flat).toContain('node scripts/verify-capture.mjs --out');
+    expect(flat).toContain(
+      'node <trusted-clone>/scripts/verify-capture.mjs --out',
+    );
+    expect(flat).toContain('--allow-cwd-modules');
     expect(flat).toContain('no browser and no pseudo-terminal');
     // The slow browser pipeline must not be the recommended route again...
     expect(flat).not.toContain('Route: `terminal-capture` skill');

@@ -65,8 +65,12 @@ class ManagedNativeJournalSnapshotsTest {
         assertThat(snapshots.select(TENANT, WORKSPACE, SESSION, TOKEN, firstHead)).isNull();
         var first = snapshots.publish(TENANT, SESSION, TOKEN, request("first"));
         var tied = snapshots.publish(TENANT, SESSION, TOKEN, request("tie"));
+        // Same-revision snapshots tie-break on the canonical owner reference.
         String expected = java.util.List.of(first, tied).stream()
-                .min(java.util.Comparator.comparing(value -> value.manifest().resourceId()))
+                .min(java.util.Comparator.comparing(value ->
+                        com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
+                                com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.OWNER_REF_BYTES,
+                                TENANT, SESSION, value.snapshot().snapshotId())))
                 .orElseThrow().snapshot().snapshotId();
         assertThat(snapshots.select(TENANT, WORKSPACE, SESSION, TOKEN, firstHead).snapshot().snapshotId()).isEqualTo(expected);
         commitMonitor();
@@ -75,7 +79,7 @@ class ManagedNativeJournalSnapshotsTest {
                 sessions.restore(TENANT, WORKSPACE, SESSION, TOKEN)).snapshot()).isEqualTo(latest.snapshot());
         assertThat(snapshots.select(TENANT, WORKSPACE, SESSION, TOKEN, firstHead).snapshot().snapshotId()).isEqualTo(expected);
         assertThat(jdbc.snapshotSelectionSql).doesNotContain("GROUP BY")
-                .contains("ORDER BY owner_revision DESC, owner_key LIMIT 1");
+                .contains("ORDER BY owner_revision DESC, owner_ref LIMIT 1");
         assertThatThrownBy(() -> snapshots.select(TENANT, WORKSPACE, SESSION, "wrong-token", firstHead))
                 .isInstanceOf(ManagedAgentException.class);
     }
@@ -90,12 +94,10 @@ class ManagedNativeJournalSnapshotsTest {
         try (var holder = java.util.concurrent.Executors.newSingleThreadExecutor()) {
             var hold = holder.submit(() -> tx.executeWithoutResult(status -> {
                 JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, TENANT);
-                String key = com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract
-                        .sha256(TENANT.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                jdbc.update("INSERT INTO ma_tenant_guard (tenant_key, tenant_id, guard_domain) VALUES (?, ?,"
-                        + " 'output_publication') ON DUPLICATE KEY UPDATE tenant_key = tenant_key", key, TENANT);
+                jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?,"
+                        + " 'output_publication') ON DUPLICATE KEY UPDATE tenant_id = tenant_id", TENANT);
                 jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'output_publication'"
-                        + " AND tenant_key = ? FOR UPDATE", key);
+                        + " AND tenant_id = ? FOR UPDATE", TENANT);
                 held.countDown();
                 try {
                     release.await(30, java.util.concurrent.TimeUnit.SECONDS);
@@ -174,10 +176,10 @@ class ManagedNativeJournalSnapshotsTest {
         String id = "managed-native-journal-snapshot:"
                 + com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, "collision");
         byte[] bytes = "ordinary".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        jdbc.update("INSERT INTO ma_resource (resource_key, session_scope_key, tenant_id, workspace_id, session_id,"
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id,"
                 + " resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
-                + " VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
-                ManagedSessionStore.resourceKey(scope, id), scope, TENANT, WORKSPACE, SESSION, id, "managed-input",
+                + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                TENANT, WORKSPACE, SESSION, id, "managed-input",
                 bytes.length, org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes), bytes);
         assertThatThrownBy(() -> snapshots.publish(TENANT, SESSION, TOKEN, request("collision")))
                 .isInstanceOf(ManagedAgentException.class);
@@ -335,6 +337,81 @@ class ManagedNativeJournalSnapshotsTest {
         }
     }
 
+    @Test
+    void publishesAndVerifiesChunkedHookInputPartsWithoutParsingPartBytes() throws Exception {
+        JsonNode templates = ManagedHookRecordContractTest.fixtures().get("templates");
+        var data = ManagedExtensionRecordStoreTest.hookResource(
+                "hook-data", "hook-data", "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var registration = templates.get("hook_registration").deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) registration).set(
+                "catalogRef", ManagedExtensionRecordStoreTest.hookRef(data));
+        for (String status : java.util.List.of("admitted", "running", "settled")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) registration).withObject("/run").put("state", status);
+            var regRequest = journal.requestDomain(
+                    "register-" + status, "hook_registration", registration, java.util.List.of(data), 1000);
+            tx.executeWithoutResult(ignored -> journal.commit(regRequest));
+            journal.committed(regRequest);
+        }
+        byte[] inputBytes = ("{\"tool_name\":\"skill\",\"tool_response\":{\"output\":\""
+                + "中文Skill正文".repeat(6_000) + "\"}}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(inputBytes.length).isGreaterThan(60 * 1024);
+        var part1 = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-input-part-1", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 0, 60 * 1024));
+        var part2 = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-input-part-2", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 60 * 1024, inputBytes.length));
+        var manifestBody = JSON.createObjectNode();
+        manifestBody.putArray("parts")
+                .add(ManagedExtensionRecordStoreTest.hookRef(part1))
+                .add(ManagedExtensionRecordStoreTest.hookRef(part2));
+        var manifest = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-input-chunks", "managed-hook-input-chunks", ExtensionRecordJournal.bytes(manifestBody));
+        var planBody = JSON.createObjectNode();
+        planBody.set("inputRef", ManagedExtensionRecordStoreTest.hookRef(manifest));
+        var plan = ManagedExtensionRecordStoreTest.hookResource(
+                "snap-plan", "managed-hook-plan", ExtensionRecordJournal.bytes(planBody));
+        var execution = (com.fasterxml.jackson.databind.node.ObjectNode) templates.get("hook_execution").deepCopy();
+        execution.set("planRef", ManagedExtensionRecordStoreTest.hookRef(plan));
+        execution.set("inputRef", ManagedExtensionRecordStoreTest.hookRef(manifest));
+        execution.putNull("onceKey");
+        var hookRequest = journal.requestDomain(
+                "hook-chunked", "hook_execution", execution,
+                java.util.List.of(plan, manifest, part1, part2), 1000);
+        tx.executeWithoutResult(ignored -> journal.commit(hookRequest));
+        journal.committed(hookRequest);
+
+        var published = snapshots.publish(TENANT, SESSION, TOKEN, request("chunked-hook-input"));
+        assertThat(published.snapshot().pageCount()).isEqualTo(5);
+        for (String id : java.util.List.of(manifest.resourceId(), part1.resourceId(), part2.resourceId())) {
+            Long pinned = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                            + " AND owner_kind = 'NATIVE_SNAPSHOT' AND resource_id = ?",
+                    Long.class, TENANT, SESSION, id);
+            assertThat(pinned).isEqualTo(1L);
+        }
+        assertThat(snapshots.pages(TENANT, WORKSPACE, SESSION, TOKEN, "chunked-hook-input", 0, 100).pages())
+                .hasSize(5);
+
+        jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                        + " AND owner_kind = 'NATIVE_SNAPSHOT' AND resource_id = ?",
+                TENANT, SESSION, part2.resourceId());
+        assertThatThrownBy(() -> snapshots.pages(
+                TENANT, WORKSPACE, SESSION, TOKEN, "chunked-hook-input", 0, 100))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
+                        .isEqualTo("managed_session_snapshot_corrupt"));
+
+        jdbc.update("DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                        + " AND owner_kind = 'JOURNAL' AND resource_id = ?",
+                TENANT, SESSION, part2.resourceId());
+        assertThatThrownBy(() -> snapshots.publish(
+                TENANT, SESSION, TOKEN, request("chunked-hook-input-missing-part")))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
+                        .isEqualTo("managed_session_snapshot_resource_missing"));
+    }
+
     protected PublishRequest request(String id) {
         var head = sessions.restore(TENANT, WORKSPACE, SESSION, TOKEN);
         return new PublishRequest(WORKSPACE, WRITER, head.writerGeneration(), id,
@@ -403,7 +480,7 @@ class ManagedNativeJournalSnapshotsTest {
         @Override
         public <T> java.util.List<T> query(String sql, org.springframework.jdbc.core.RowMapper<T> mapper,
                 Object... arguments) {
-            if (sql.startsWith("SELECT owner_key, owner_revision FROM ma_resource_ref")) {
+            if (sql.startsWith("SELECT owner_ref, owner_revision FROM ma_resource_ref")) {
                 snapshotSelectionSql = sql;
             }
             return super.query(sql, mapper, arguments);
@@ -412,7 +489,7 @@ class ManagedNativeJournalSnapshotsTest {
         @Override
         public <T> java.util.List<T> queryForList(String sql, Class<T> type, Object... arguments) {
             var rows = super.queryForList(sql, type, arguments);
-            if (sql.startsWith("SELECT 1 FROM ma_resource WHERE resource_key = ? FOR UPDATE")) {
+            if (sql.startsWith("SELECT 1 FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE")) {
                 claimReads.incrementAndGet();
                 if (afterClaimLock != null && claimLocksToHook.getAndDecrement() > 0) {
                     afterClaimLock.run();
