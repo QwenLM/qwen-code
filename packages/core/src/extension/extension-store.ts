@@ -541,6 +541,17 @@ function removeDetachedWorkspace(
   }
 }
 
+function clearSkillWorkspaceOverrides(
+  policy: ExtensionPolicy,
+  workspacePath: string,
+): void {
+  if (!policy.skillWorkspaceOverrides) return;
+  delete policy.skillWorkspaceOverrides[workspacePath];
+  if (Object.keys(policy.skillWorkspaceOverrides).length === 0) {
+    delete policy.skillWorkspaceOverrides;
+  }
+}
+
 function assertPrimaryActivation(policy: ExtensionPolicy): void {
   if (policy.versionSlot) {
     throw new ExtensionConflictError(
@@ -1944,6 +1955,7 @@ export class ExtensionStore {
         ) {
           setWorkspaceOverride(sibling, workspace);
           addDetachedWorkspace(sibling, workspace);
+          clearSkillWorkspaceOverrides(sibling, workspace);
         }
       }
     }

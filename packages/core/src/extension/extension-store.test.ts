@@ -1328,6 +1328,32 @@ describe('ExtensionStore', () => {
     );
   });
 
+  it('drops orphaned skill overrides on version switch so the old slot is prunable', async () => {
+    const first = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
+    const second = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+    await store.ensureInitialized([first, second]);
+    await store.setWorkspaceActivation(first, workspace, 'enabled');
+    await store.setSkillWorkspaceOverrides(
+      first,
+      workspace,
+      { review: false },
+      0,
+    );
+    const switched = await store.setWorkspaceActivation(
+      second,
+      workspace,
+      'enabled',
+    );
+
+    expect(
+      switched.extensions[first.id]?.skillWorkspaceOverrides,
+    ).toBeUndefined();
+    const preview = await store.pruneUnusedVersions({ dryRun: true });
+    expect(preview.pruned.map((item) => item.id)).toContain(first.id);
+  });
+
   it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
     const primary = { id: 'a'.repeat(64), name: 'Demo' };
     const versioned = {
