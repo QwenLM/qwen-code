@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.BlockRecoveryRequest;
@@ -18,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.TransactionPage;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
@@ -40,11 +42,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +61,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 @Qualifier("managedAgentTransactionManager")
 @RestController
@@ -64,6 +69,8 @@ import java.util.Map;
         name = "enabled", havingValue = "true")
 @RequestMapping("/internal/managed-session-store/v1/sessions/{sessionId}")
 public class ManagedSessionStoreController {
+    private static final int DEADLOCK_RETRY_ATTEMPTS = 3;
+    private static final long DEADLOCK_RETRY_BACKOFF_MS = 25L;
     private final JdbcManagedSessionStore store;
     private final JdbcManagedUserMessageStore userMessages;
     private final ManagedNativeJournalSnapshots snapshots;
@@ -72,6 +79,8 @@ public class ManagedSessionStoreController {
     private ManagedSessionModelConfigs modelConfigs;
     @Autowired
     private HarnessEventIngest eventIngest;
+    @Autowired(required = false)
+    private ManagedSkillGrantAuthorizer skillGrantAuthorizer;
     @Value("${qwen.managed-agent.wake-dispatch.enabled:false}")
     private boolean wakeDispatch;
     @Value("${qwen.managed-agent.action-parking.enabled:false}")
@@ -91,6 +100,22 @@ public class ManagedSessionStoreController {
     }
 
     public record QueueClaim(String workspaceId, String writerId, long writerGeneration, String promptId, boolean initialOnly) { }
+
+    public record SkillGrantsQuery(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotBlank @Size(max = 512) String writerId,
+            @Min(1) @Max(ManagedSessionStoreModels.MAX_SAFE_COUNTER) long writerGeneration,
+            List<ManagedExtensionPackages.Pin> pins,
+            Boolean includeMcpTrust,
+            Boolean includeSubagents) {
+        public SkillGrantsQuery(
+                String workspaceId,
+                String writerId,
+                long writerGeneration,
+                List<ManagedExtensionPackages.Pin> pins) {
+            this(workspaceId, writerId, writerGeneration, pins, null, null);
+        }
+    }
 
     public record ModelConfigQuery(
             @NotBlank @Size(max = 512) String workspaceId,
@@ -139,6 +164,24 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         var selected = store.approvalSelection(tenant.tenantId(), sessionId, writerToken, request);
         return selected == null ? NullNode.getInstance() : selected;
+    }
+
+    @PostMapping("/skill-grants:query")
+    // Ordinary writer authorization locks the Session root with an upsert.
+    @Transactional
+    public Object skillGrants(TenantContext tenant, @PathVariable String sessionId,
+            @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
+            @Valid @RequestBody SkillGrantsQuery request) {
+        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+                new ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        request.workspaceId(), request.writerId(), request.writerGeneration(), null));
+        if (skillGrantAuthorizer == null) {
+            return NullNode.getInstance();
+        }
+        return skillGrantAuthorizer.authorizeSession(
+                tenant.tenantId(), request.workspaceId(), sessionId, request.pins(),
+                Boolean.TRUE.equals(request.includeMcpTrust()),
+                Boolean.TRUE.equals(request.includeSubagents()));
     }
 
     static RuntimeLifecycleAuthority lifecycleAuthority(HttpHeaders headers) {
@@ -261,8 +304,9 @@ public class ManagedSessionStoreController {
                     String writerToken,
             @Valid @RequestBody CommitTransactionRequest request,
             @RequestHeader HttpHeaders headers) {
-        return store.commit(tenant.tenantId(), sessionId,
-                writerToken, request, lifecycleAuthority(headers));
+        RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
+        return retryDeadlock(() -> store.commit(tenant.tenantId(), sessionId,
+                writerToken, request, authority));
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -286,7 +330,9 @@ public class ManagedSessionStoreController {
             @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @Valid @RequestBody PublishToolResultRequest request, @RequestHeader HttpHeaders headers) {
-        return store.publishToolResult(tenant.tenantId(), sessionId, writerToken, request, lifecycleAuthority(headers));
+        RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
+        return retryDeadlock(() -> store.publishToolResult(tenant.tenantId(), sessionId,
+                writerToken, request, authority));
     }
 
     @GetMapping("/transactions")
@@ -379,7 +425,7 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/resources:allocate")
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ResponseEntity<Object> allocateResource(TenantContext tenant,
             @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -392,7 +438,6 @@ public class ManagedSessionStoreController {
 
     @PostMapping(value = "/resources/{resourceId}:upload",
             consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
-    @Transactional
     public ResponseEntity<Object> uploadResource(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -407,7 +452,6 @@ public class ManagedSessionStoreController {
 
     @PostMapping(value = "/resources/{resourceId}:upload",
             consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Transactional
     public ResponseEntity<Object> uploadResourceJson(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -434,7 +478,6 @@ public class ManagedSessionStoreController {
     }
 
     @PostMapping("/resources/{resourceId}:finalize")
-    @Transactional
     public ResponseEntity<Object> finalizeResource(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String resourceId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
@@ -445,5 +488,24 @@ public class ManagedSessionStoreController {
                         writerGeneration));
         resourceObjects.finalize(tenant.tenantId(), sessionId, resourceId);
         return ResponseEntity.ok(Map.of("resourceId", resourceId, "state", "PUBLISHED"));
+    }
+
+    private static <T> T retryDeadlock(Supplier<T> action) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return action.get();
+            } catch (DeadlockLoserDataAccessException error) {
+                if (TransactionSynchronizationManager.isActualTransactionActive()
+                        || attempt == DEADLOCK_RETRY_ATTEMPTS) {
+                    throw error;
+                }
+                try {
+                    Thread.sleep(DEADLOCK_RETRY_BACKOFF_MS << (attempt - 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw error;
+                }
+            }
+        }
     }
 }

@@ -41,16 +41,19 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -59,6 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -303,6 +307,54 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void anIngestSubmissionKeepsItsQueuedExchangesRenewedOnlyWhileTheDispatchLeaseHolds() throws Exception {
+        var placements = placementStore();
+        var requests = mock(HarnessRequestStore.class);
+        var channelLeaf = leaf();
+        var channelClient = client("a");
+        String boot = channelClient.capabilities().getBootId();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        when(placements.placementOf("a", boot, "session")).thenReturn(placement);
+        Set<String> renewed = ConcurrentHashMap.newKeySet();
+        when(requests.extendQueued(eq("tenant"), anyString())).thenAnswer(call -> renewed.add(call.getArgument(1)));
+        when(requests.find(eq("tenant"), anyString())).thenAnswer(call -> renewed.contains(call.<String>getArgument(1))
+                ? new HarnessRequestStore.Outcome(HarnessRequestStore.State.ANSWERED, true,
+                        new HarnessRequestStore.Reply(202, Map.of(), null))
+                : new HarnessRequestStore.Outcome(HarnessRequestStore.State.PENDING, false, null));
+        when(requests.close(eq("tenant"), anyString()))
+                .thenReturn(new HarnessRequestStore.Outcome(HarnessRequestStore.State.EXPIRED, false, null));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        var transport = ArgumentCaptor.forClass(HttpClient.class);
+        var prompt = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session/session/prompt"))
+                .timeout(Duration.ofMillis(400)).POST(HttpRequest.BodyPublishers.noBody()).build();
+        // The leaf sends its prompt through the holder's channel, as the SDK client does.
+        when(channelLeaf.submit(eq("tenant"), eq("session"), eq("prompt"), any(), eq(DIGEST), eq("turn"),
+                any(BooleanSupplier.class))).thenAnswer(call -> {
+                    verify(builder, atLeastOnce()).httpClient(transport.capture());
+                    try {
+                        return new HarnessConnector.Admission(
+                                transport.getValue().send(prompt, HttpResponse.BodyHandlers.discarding()).statusCode(),
+                                "epoch");
+                    } catch (HttpTimeoutException lapsed) {
+                        return new HarnessConnector.Admission(-1, "epoch");
+                    }
+                });
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, requests, () -> channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            assertThat(pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> true)
+                    .lastEventId()).isEqualTo(202);
+            assertThat(renewed).hasSize(1);
+            assertThat(pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> false)
+                    .lastEventId()).isEqualTo(-1);
+            verify(requests, times(1)).extendQueued(eq("tenant"), anyString());
+        }
+    }
+
+    @Test
     void unattachedRecoveryReadsOnlyTheActiveOwnerAndRejectsAChangedPlacement() {
         var placements = placementStore();
         var leafB = leaf();
@@ -461,8 +513,12 @@ class HarnessPoolConnectorTest {
             pool.clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
             verify(channelLeaf).clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
             assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
-            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
-            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            pool.observeTerminal("tenant", "session", "former-boot", "prompt");
+            verify(channelLeaf, never()).observeTerminal(anyString(), anyString(), anyString(), anyString());
+            pool.observeTerminal("tenant", "session", boot, "prompt");
+            verify(channelLeaf).observeTerminal("tenant", "session", boot, "prompt");
 
             // A holder that no longer owns anything gives its channel client back on cleanup.
             pool.cleanup();
@@ -855,6 +911,13 @@ class HarnessPoolConnectorTest {
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             failure -> assertThat(failure.getStatus()).isEqualTo(503));
             verify(requests).enqueueUnaddressed(eq("tenant"), anyString(), any(), anyLong());
+            assertThatThrownBy(() -> pool.preparePackage(Map.of("tenantId", "tenant"),
+                    new ByteArrayInputStream(new byte[1]), Instant.now().minusSeconds(1)))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(504);
+                        assertThat(failure.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                    });
+            verify(requests, times(1)).enqueueUnaddressed(anyString(), anyString(), any(), anyLong());
         }
         assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
                 new ByteArrayInputStream(new byte[1])))
@@ -1289,6 +1352,136 @@ class HarnessPoolConnectorTest {
         } finally {
             logger.detachAppender(appender);
             appender.stop();
+        }
+    }
+
+    @Test
+    void coldReplicaPushEventsFailsFastWithoutDemandWhenUnheldAndRoutesWhenHeld() {
+        var placements = placementStore();
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            // When no live pull holder exists, pushEvents fails fast and never records claim demand.
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4,
+                    Long.MAX_VALUE))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("placement is unavailable");
+            verify(placements, never()).recordDemand(anyString(), anyString());
+
+            // When a live pull holder exists, pushEvents routes to that holder's channel.
+            var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+            doReturn(new Holder(held, true, true)).when(placements).holder("tenant", "session");
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", "former-boot", "turn", "prompt", "epoch", 4,
+                    Long.MAX_VALUE))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("placement is unavailable");
+            verify(channelLeaf, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyLong());
+            pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+        }
+    }
+
+    @Test
+    void cleanupEvictsStaleAttachmentsAndManagementRefsOnLiveChannelWithoutTouchingLiveOrConcurrentEntries() {
+        var h2 = h2PlacementStore();
+        String boot = UUID.randomUUID().toString();
+        String sessLive = "11111111-1111-4111-8111-111111111111";
+        String sessReleased = "22222222-2222-4222-8222-222222222222";
+        String sessClosed = "33333333-3333-4333-8333-333333333333";
+        String sessBumped = "44444444-4444-4444-8444-444444444444";
+        String sessConcurrent = "55555555-5555-4555-8555-555555555555";
+        for (String id : List.of(sessLive, sessReleased, sessClosed, sessBumped, sessConcurrent)) {
+            h2.jdbc().update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES ('tenant', ?, 'qwen-code', 1, 1)", id);
+        }
+        h2.placements().claim("tenant", sessLive,
+                new Placement("tenant", sessLive, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.placements().claim("tenant", sessReleased,
+                new Placement("tenant", sessReleased, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.jdbc().update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", sessReleased);
+        h2.placements().claim("tenant", sessClosed,
+                new Placement("tenant", sessClosed, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.jdbc().update("UPDATE ma_session SET status = 'CLOSED'"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", sessClosed);
+        h2.placements().claim("tenant", sessBumped,
+                new Placement("tenant", sessBumped, null, null, null, 0, "UNASSIGNED"), "pod-a", boot);
+        h2.jdbc().update("UPDATE ma_session SET harness_placement_epoch = 2"
+                + " WHERE tenant_id = 'tenant' AND session_id = ?", sessBumped);
+
+        var sessions = mock(com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore.class);
+        var workspaceExecution = mock(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.class);
+        var leafSettings = settings();
+        leafSettings.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
+        var realLeaf = new QwenHostedHarnessConnector(leafSettings, sessions, workspaceExecution);
+        var channelClient = client("pod-a", boot, List.of(
+                "work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1", "first-placement/1"));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+
+        @SuppressWarnings("unchecked")
+        Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef> attachments =
+                (Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef>)
+                        ReflectionTestUtils.getField(realLeaf, "attachments");
+        @SuppressWarnings("unchecked")
+        Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef> management =
+                (Map<QwenHostedHarnessConnector.AttachmentKey, com.alibaba.qwen.code.daemon.HarnessSessionRef>)
+                        ReflectionTestUtils.getField(realLeaf, "mcpManagementAttachments");
+        var refLive = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refReleased = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refReleasedMgmt = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refClosedMgmt = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refBumpedOld = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refBumpedNew = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+        var refConcurrent = mock(com.alibaba.qwen.code.daemon.HarnessSessionRef.class);
+
+        var keyLive = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessLive, 1);
+        var keyReleased = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessReleased, 1);
+        var keyClosed = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessClosed, 1);
+        var keyBumpedOld = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessBumped, 1);
+        var keyBumpedNew = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessBumped, 2);
+        var keyConcurrent = new QwenHostedHarnessConnector.AttachmentKey("tenant", sessConcurrent, 1);
+
+        attachments.put(keyLive, refLive);
+        attachments.put(keyReleased, refReleased);
+        management.put(keyReleased, refReleasedMgmt);
+        management.put(keyClosed, refClosedMgmt);
+        attachments.put(keyBumpedOld, refBumpedOld);
+        attachments.put(keyBumpedNew, refBumpedNew);
+
+        var spyPlacements = org.mockito.Mockito.spy(h2.placements());
+        // Simulate a concurrent attachment published after snapshotCachedAttachments() and during the SQL check.
+        org.mockito.Mockito.doAnswer(invocation -> {
+            Map<SessionKey, Long> result = (Map<SessionKey, Long>) invocation.callRealMethod();
+            attachments.put(keyConcurrent, refConcurrent);
+            return result;
+        }).when(spyPlacements).findActivePlacementEpochs(eq("pod-a"), eq(boot), any());
+
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(spyPlacements, realLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.recordHolderPoller("pod-a", boot, capabilities("pod-a", boot, "event-ingest/1", "holder-channel/1"));
+            // Open the channel for (pod-a, boot) via an active read-only observation.
+            pool.cachedRecoveryAttachment("tenant", sessLive);
+
+            pool.cleanup();
+
+            assertThat(attachments).containsOnlyKeys(keyLive, keyBumpedNew, keyConcurrent);
+            assertThat(management).isEmpty();
+            verify(channelClient).retireAttachment(refReleased);
+            verify(channelClient).retireAttachment(refReleasedMgmt);
+            verify(channelClient).retireAttachment(refClosedMgmt);
+            verify(channelClient).retireAttachment(refBumpedOld);
+            verify(channelClient, never()).retireAttachment(refLive);
+            verify(channelClient, never()).retireAttachment(refBumpedNew);
+            verify(channelClient, never()).retireAttachment(refConcurrent);
         }
     }
 

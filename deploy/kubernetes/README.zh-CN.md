@@ -165,11 +165,13 @@ Broker 客户端在非回环地址上要求 HTTPS）。
   `UP` 之前发送首次 work-poll 并协商共享 SQL Hosted Harness 契约。
 - 服务端 Pod 监听 `0.0.0.0:8081`，配置
   `QWEN_MANAGED_AGENT_SESSION_STORE_BASE_URL=https://<release>-internal:8081`。
-- Harness Pod 运行在独立的 `<release>-harness` Deployment 中，私下监听
-  `127.0.0.1:4170`，通过 Downward API 将自身 Kubernetes Pod 名（`metadata.name`）作为
-  `QWEN_HOSTED_HARNESS_INSTANCE_ID`，并轮询
-  `QWEN_MANAGED_HARNESS_WORK_URL=https://<release>-internal:8081`。当
-  `runtime.enabled` 为 true 时，Harness Pod 额外获得
+- Harness Pod 运行在独立的 `<release>-harness` Deployment 中，不开启任何本地
+  HTTP 监听端口，通过 Downward API 将自身 Kubernetes Pod 名（`metadata.name`）作为
+  `QWEN_HOSTED_HARNESS_INSTANCE_ID`，轮询
+  `QWEN_MANAGED_HARNESS_WORK_URL=https://<release>-internal:8081`，经由
+  `$QWEN_RUNTIME_DIR/hosted-harness-health.json` 上报 startup/liveness/readiness
+  健康状态，并在收到 `SIGTERM` 时优雅排空已持有的会话。当 `runtime.enabled` 为 true
+  时，Harness Pod 额外获得
   `QWEN_MANAGED_RUNTIME_BROKER_URL=https://<release>-internal:8081` 和
   `QWEN_MANAGED_RUNTIME_BROKER_TOKEN`；为 false 时均不注入，保持纯文本模式。
 
@@ -192,6 +194,14 @@ Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable
 - **内置 MySQL 连接上限**：内置 MySQL 8.4 StatefulSet 默认 `max_connections=151`，
   而每个服务端 Pod 的 Druid 连接池默认 `max-active=20`（使用内置 MySQL 时大约支持
   6 个服务端副本；更大规模请调高 `max_connections` 或改用独立外部 MySQL）。
+- **Harness 常驻 Session 上限**：`harness.maxSessions`（默认为空）会为 Harness Pod
+  设置 `QWEN_HOSTED_HARNESS_MAX_SESSIONS`。持有或正在打开的 Session 达到该数量的
+  Pod 不再认领新的 Session，但会继续服务已持有的 Session。留空时只有"最多同时 8 个
+  冷启动"的限制，繁忙的 Pod 可能持续认领直到内存耗尽。空闲 Session 约 10 分钟后会被
+  挂起，所以该上限主要限制突发负载。Session 的内存随其历史增长，每个 Pod 的消息正文
+  缓存最多可占用 256 MiB，因此请在 `harness.resources.limits.memory` 内为两者预留
+  空间。所有 Pod 都达到上限时，需要认领的 Turn 会在 120 秒认领截止时间后以
+  `hosted_harness_capacity_unavailable` 失败。
 - **内部 CA 轮换**：服务端 Pod 通过 Spring Boot SSL bundle 文件监听（`reload-on-update=true`）
   原地热加载 `tls.crt`/`tls.key`。由于 Node.js 仅在进程启动时读取
   `NODE_EXTRA_CA_CERTS`，轮换内部 CA 需采用两步滚动：先将新旧 CA 同时写入 `ca.crt`

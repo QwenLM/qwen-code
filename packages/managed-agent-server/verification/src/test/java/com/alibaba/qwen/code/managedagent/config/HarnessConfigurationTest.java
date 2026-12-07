@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -30,6 +31,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.actuate.health.Status;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -193,6 +195,15 @@ class HarnessConfigurationTest {
                 noObjects()))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Hosted Harness requires an enabled Session Store and binding key");
+    }
+
+    @Test
+    void harnessContractHealthIndicatorReportsDownUntilContractArrives() {
+        var harness = mock(HarnessConnector.class);
+        when(harness.awaitsContract()).thenReturn(true, false);
+        var indicator = new HarnessConfiguration.ContractHealth().harnessContractHealthIndicator(harness);
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.DOWN);
+        assertThat(indicator.health().getStatus()).isEqualTo(Status.UP);
     }
 
     private static ManagedAgentProperties pullProperties() {

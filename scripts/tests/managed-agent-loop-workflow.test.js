@@ -32,12 +32,34 @@ describe('Managed loop CI coverage', () => {
     expect(job.strategy.matrix.loop).toEqual(['shared', 'kernel']);
     expect(job.strategy['fail-fast']).toBe(false);
     expect(workflow.permissions).toEqual({ contents: 'read' });
-    expect(workflow.on.pull_request.paths).toEqual(
-      expect.arrayContaining([
-        'packages/core/**',
-        'packages/cli/**',
+    // Exact set, not arrayContaining: the negatives below (`!packages/cli/src/ui/**`
+    // and the generic test/snapshot excludes) narrow this lane away from TUI-only
+    // and test-only changes; a floor still passes when a later PR drops one.
+    expect([...workflow.on.pull_request.paths].sort()).toEqual(
+      [
+        '!**/*.md',
+        '!packages/**/*.spec.*',
+        '!packages/**/*.test.*',
+        '!packages/**/__snapshots__/**',
+        '!packages/**/__tests__/**',
+        '!packages/cli/src/ui/**',
+        '.github/actions/**',
+        '.github/workflows/managed-agent-loop.yml',
+        'integration-tests/cli/_daemon-harness.ts',
+        'integration-tests/fake-openai-server.ts',
+        'integration-tests/helpers/daemon-process.ts',
+        'integration-tests/helpers/hosted-*',
         'integration-tests/managed-loop/**',
-      ]),
+        'integration-tests/vitest.config.ts',
+        'integration-tests/vitest.managed-loop.config.ts',
+        'package.json',
+        'packages/acp-bridge/**',
+        'packages/cli/**',
+        'packages/core/**',
+        'packages/sdk-typescript/**',
+        'pnpm-lock.yaml',
+        'scripts/tests/managed-agent-loop-workflow.test.js',
+      ].sort(),
     );
   });
 

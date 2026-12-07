@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code",
   "private": true,
-  "version": "0.29.3",
+  "version": "0.29.5",
   "description": "Qwen Code",
   "repository": {
     "type": "git",
@@ -27,7 +27,7 @@
     "build": "node ../../scripts/build_package.js",
     "start": "node dist/index.js",
     "debug": "node --inspect-brk dist/index.js",
-    "lint": "eslint . --ext .ts,.tsx",
+    "lint": "oxlint && eslint . --ext .ts,.tsx",
     "format": "prettier --write .",
     "test": "vitest run",
     "test:ci": "vitest run --bail=1",
@@ -38,7 +38,7 @@
     "dist"
   ],
   "config": {
-    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.29.3"
+    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.29.5"
   },
   "dependencies": {
     "@a2a-js/sdk": "^1.1.0",
@@ -68,7 +68,7 @@
     "ansi-escapes": "^7.3.0",
     "ansi-regex": "^6.2.2",
     "chalk": "^4.1.2",
-    "chokidar": "^4.0.3",
+    "chokidar": "4.0.3",
     "command-exists": "^1.2.9",
     "diff": "^8.0.3",
     "dotenv": "^17.1.0",

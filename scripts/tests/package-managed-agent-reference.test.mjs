@@ -91,8 +91,13 @@ async function fixture(root) {
       "export const SERVE_PROTOCOL_VERSION = 'v1' as const;\n",
     'packages/cli/src/serve/managed-runtime-broker-client.ts':
       'export const MANAGED_RUNTIME_BROKER_PROTOCOL_VERSION = 2 as const;\n',
-    'packages/cli/src/serve/hosted-harness-contract.ts':
-      "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??\n  'hosted-workspace-files/1,hosted-workspace-shell/1'\n).split(',');\n",
+    'packages/cli/src/serve/hosted-harness-contract.ts': await readFile(
+      new URL(
+        '../../packages/cli/src/serve/hosted-harness-contract.ts',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
     'docs/users/managed-agent-reference-deployment.md': 'deploy\n',
     'docs/users/managed-agent-reference-deployment.zh-CN.md': '部署\n',
     'docs/users/hosted-workspace-recovery.md': 'recover\n',
@@ -556,7 +561,7 @@ test('ships systemd units with the documented kill modes', async () => {
   );
   assert.match(
     harness,
-    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --hostname 127\.0\.0\.1 --port 4170 --no-web$/m,
+    /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --no-web$/m,
   );
   assert.ok(server.endsWith('\n'));
   assert.ok(harness.endsWith('\n'));
@@ -1127,9 +1132,17 @@ test('rejects stale or ambiguous safety defaults', async (context) => {
       name: 'commented lifecycle v2 default',
       file: 'packages/cli/src/serve/hosted-harness-contract.ts',
       contents:
-        "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-files/1,hosted-workspace-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
+        "/*\nprocess.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'\n*/\nconst profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? ''\n).split(',');\n",
       error:
-        /Hosted lifecycle v2 profiles must default to canonical files and Shell/,
+        /Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell/,
+    },
+    {
+      name: 'legacy lifecycle v2 default omits confined Shell',
+      file: 'packages/cli/src/serve/hosted-harness-contract.ts',
+      contents:
+        "const profiles = (\n  process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??\n  'hosted-workspace-files/1,hosted-workspace-shell/1'\n).split(',');\n",
+      error:
+        /Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell/,
     },
     {
       name: 'duplicate public Shell default',

@@ -1888,27 +1888,32 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     }
     // A same-session reload can finish after its turn-index refresh.
     if (connection.loadingTranscript) return;
+    const configureTurnNavigation = () => {
+      if (sessionRef.current !== connectedSession) return;
+      turnNavigationStore.configure({
+        ...navigationSession,
+        client: {
+          owner: connectedSession,
+          getTurnIndexPage: (options) =>
+            connectedSession.getTurnIndexPage(options),
+          getTranscriptPage: (options) =>
+            connectedSession.getTranscriptPage({
+              ...options,
+              ...(subagentTranscriptModeRef.current === 'summary'
+                ? { compactedReplayMode: 'summary' as const }
+                : {}),
+            }),
+          materializeTranscriptEvents: materializeNavigationTranscriptEvents,
+        },
+      });
+    };
+    if (typeof requestAnimationFrame !== 'function') {
+      configureTurnNavigation();
+      return;
+    }
     // Let the replay commit paint before an auxiliary request competes with it.
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        if (sessionRef.current !== connectedSession) return;
-        turnNavigationStore.configure({
-          ...navigationSession,
-          client: {
-            owner: connectedSession,
-            getTurnIndexPage: (options) =>
-              connectedSession.getTurnIndexPage(options),
-            getTranscriptPage: (options) =>
-              connectedSession.getTranscriptPage({
-                ...options,
-                ...(subagentTranscriptModeRef.current === 'summary'
-                  ? { compactedReplayMode: 'summary' as const }
-                  : {}),
-              }),
-            materializeTranscriptEvents: materializeNavigationTranscriptEvents,
-          },
-        });
-      });
+      frame = requestAnimationFrame(configureTurnNavigation);
     });
     return () => cancelAnimationFrame(frame);
   }, [

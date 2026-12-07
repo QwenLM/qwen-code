@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
@@ -14,6 +13,8 @@ import {
   HOSTED_HARNESS_WORK_URL_ENV,
   type HostedHarnessContract,
 } from './hosted-harness-contract.js';
+import type { HostedHarnessHealthReporter } from './hosted-harness-health.js';
+import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
 const POLL_PATH = '/internal/managed-harness-work/v1/poll';
@@ -21,6 +22,11 @@ const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
+// While no Turn slot is free, the control plane learns of the next one only
+// from a poll, so a full Harness polls this often.
+const TURN_LIMITED_WAIT_MILLIS = 250;
+// The control plane delivers a Turn start only into a reported free slot.
+const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
 // How long a Session-free answer may take to post, even while stopping.
 const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -65,6 +71,8 @@ interface WorkRequest {
   readonly headers: Readonly<Record<string, string>>;
   /** Base64 request body, or null when the exchange has none. */
   readonly body: string | null;
+  /** Epoch ms after which the control plane refuses replies, when sent. */
+  readonly deadline?: number;
 }
 
 type PollOutcome =
@@ -131,42 +139,9 @@ function isRequest(value: unknown): value is WorkRequest {
     request.headers !== null &&
     !Array.isArray(request.headers) &&
     Object.values(request.headers).every((v) => typeof v === 'string') &&
-    (request.body === null || typeof request.body === 'string')
+    (request.body === null || typeof request.body === 'string') &&
+    (request.deadline === undefined || Number.isSafeInteger(request.deadline))
   );
-}
-
-/**
- * fetch waits at most five minutes for response headers, and a package
- * preparation answers only when it ends, up to its ten-minute deadline.
- */
-async function localWithoutHeaderTimeout(
-  url: string,
-  init: {
-    method: string;
-    headers: Headers;
-    body?: Buffer;
-    signal: AbortSignal;
-  },
-): Promise<Response> {
-  const request = http.request(url, {
-    method: init.method,
-    headers: Object.fromEntries(init.headers),
-    signal: init.signal,
-  });
-  const response = await new Promise<http.IncomingMessage>(
-    (resolve, reject) => {
-      request.once('response', resolve).once('error', reject).end(init.body);
-    },
-  );
-  const chunks: Buffer[] = [];
-  for await (const chunk of response) chunks.push(chunk as Buffer);
-  return new Response(chunks.length === 0 ? null : Buffer.concat(chunks), {
-    status: response.statusCode,
-    headers: Object.entries(response.headers).flatMap(
-      ([name, value]): Array<[string, string]> =>
-        typeof value === 'string' ? [[name, value]] : [],
-    ),
-  });
 }
 
 function reason(cause: unknown): string {
@@ -188,30 +163,38 @@ function errorCode(body: {
 
 /**
  * Claims released Sessions over the control plane's work poll and runs each
- * claim's load through this Harness's own load route, as if the control plane
- * had posted it. Requests for the Sessions it holds arrive in the same poll;
- * each runs through this Harness's own listener and its answer is posted back.
+ * claim's load through this Harness's own load route in-process, as if the
+ * control plane had posted it. Requests for the Sessions it holds and
+ * Session-free work (such as linked package preparations) arrive in the same
+ * poll; each runs in-process and its answer is posted back.
  * Returns a function that stops polling.
  */
 export function startHostedHarnessWorkPoll(options: {
   readonly workUrl: URL;
-  /** This Harness's own listener origin. */
-  readonly selfUrl: () => string;
+  /** Dispatches local HTTP requests directly into this Harness's Express app. */
+  readonly dispatch: HostedHarnessLocalDispatch;
   readonly token: string;
   readonly contract: HostedHarnessContract & { readonly instanceId: string };
   /** Cold-open slots a claim's load could take now; 0 while draining. */
   readonly freeSlots: () => number;
   /** Package preparations this Harness would admit now; 0 while draining. */
   readonly preparationSlots?: () => number;
+  /**
+   * Turns this Harness can start now, given the Sessions whose delivered
+   * prompt it has not answered yet; undefined when prompts are not held back.
+   */
+  readonly turnSlots?: (delivering: ReadonlySet<string>) => number | undefined;
   /** Whether a Session is resident here or opening. */
   readonly owns: (sessionId: string) => boolean;
   /** Stops a resident Session's writer renewal, so its lease lapses. */
   readonly stopWriterRenewal: (sessionId: string) => void;
+  /** Optional non-TCP health reporter updated on poll progress and heartbeats. */
+  readonly health?: HostedHarnessHealthReporter;
   readonly stallMs?: number;
   readonly pauseMs?: number;
   readonly retryCapMs?: number;
   readonly refusedMs?: number;
-}): () => Promise<void> {
+}): (() => Promise<void>) & { readonly inFlightCount: () => number } {
   const { contract, token } = options;
   const pauseMs = options.pauseMs ?? 1_000;
   const retryCapMs = options.retryCapMs ?? RETRY_CAP_MS;
@@ -224,8 +207,10 @@ export function startHostedHarnessWorkPoll(options: {
   // claim is therefore new only when the last such reply did not carry it; a
   // load that failed is never retried, and lapses unless it is abandoned. An
   // empty reply may be a deadline that passed while a reservation was being
-  // committed, so it proves nothing about the reservations still live.
-  let offered = new Set<string>();
+  // committed, so it proves nothing about the reservations still live. Each
+  // one here with a load had its load started, so polls list those claims
+  // and the control plane does not answer at once for them.
+  let offered = new Map<string, WorkClaim>();
   const loading = new Map<
     string,
     { readonly sessionId: string; readonly local: Promise<boolean> }
@@ -233,6 +218,9 @@ export function startHostedHarnessWorkPoll(options: {
   // Sessions this process loaded from a claim or received a request for, so
   // the control plane reaches them only through this poll.
   const held = new Set<string>();
+  const inFlightRequests = new Set<Promise<void>>();
+  // The Session of each delivered prompt not yet answered, by request.
+  const delivering = new Map<string, string>();
   // Whether the last reply with claims carried a placement-only one, whose
   // create can arrive only through a poll.
   let awaitingCreate = false;
@@ -294,26 +282,31 @@ export function startHostedHarnessWorkPoll(options: {
   ): void => {
     const local = (async (): Promise<boolean> => {
       try {
-        const response = await fetch(
-          `${options.selfUrl()}/session/${encodeURIComponent(claim.sessionId)}/load`,
-          {
-            method: 'POST',
-            headers: {
-              authorization: `Bearer ${token}`,
-              'content-type': 'application/json',
-              [HOSTED_HARNESS_PROTOCOL_HEADER]: String(
-                HOSTED_HARNESS_PROTOCOL_VERSION,
-              ),
-              [HOSTED_HARNESS_BOOT_ID_HEADER]: contract.bootId,
-            },
-            body: JSON.stringify(payload),
+        const response = await options.dispatch({
+          method: 'POST',
+          path: `/session/${encodeURIComponent(claim.sessionId)}/load`,
+          headers: {
+            'content-type': 'application/json',
+            [HOSTED_HARNESS_PROTOCOL_HEADER]: String(
+              HOSTED_HARNESS_PROTOCOL_VERSION,
+            ),
+            [HOSTED_HARNESS_BOOT_ID_HEADER]: contract.bootId,
           },
-        );
-        const body = (await response.json().catch(() => ({}))) as {
-          code?: unknown;
-        };
-        if (response.ok) {
-          held.add(claim.sessionId);
+          body: JSON.stringify(payload),
+        });
+        let body: { code?: unknown } = {};
+        try {
+          if (response.body.length > 0) {
+            body = JSON.parse(response.body.toString('utf8')) as {
+              code?: unknown;
+            };
+          }
+        } catch {
+          // Non-JSON error body.
+        }
+        if (response.status >= 200 && response.status < 300) {
+          if (stalled) options.stopWriterRenewal(claim.sessionId);
+          else held.add(claim.sessionId);
           return false;
         }
         writeStderrLineSafe(
@@ -339,6 +332,19 @@ export function startHostedHarnessWorkPoll(options: {
       });
   };
 
+  const skipExpired = (request: WorkRequest): boolean => {
+    if (
+      request.sessionId === null ||
+      request.deadline === undefined ||
+      request.deadline > Date.now()
+    )
+      return false;
+    writeStderrLineSafe(
+      `qwen serve: skipped expired request ${request.requestId} for Session ${request.sessionId}`,
+    );
+    return true;
+  };
+
   const execute = async (request: WorkRequest): Promise<void> => {
     // A caller woken by the reservation can deliver a channel request while
     // this process's own claim load is still opening the Session; wait for
@@ -351,26 +357,24 @@ export function startHostedHarnessWorkPoll(options: {
     // Session-free work still answers below, so its caller need not wait out
     // the item's deadline.
     if (stopping.signal.aborted && request.sessionId !== null) return;
-    const headers = new Headers();
+    if (skipExpired(request)) return;
+    const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers))
-      if (!LOCAL_HEADERS.has(name.toLowerCase())) headers.set(name, value);
-    headers.set('authorization', `Bearer ${token}`);
+      if (!LOCAL_HEADERS.has(name.toLowerCase())) headers[name] = value;
     let reply: Record<string, unknown>;
     try {
-      const init = {
+      const response = await options.dispatch({
         method: request.method,
+        path: request.path,
         headers,
-        ...(request.body === null
-          ? {}
-          : { body: Buffer.from(request.body, 'base64') }),
+        body:
+          request.body === null ? null : Buffer.from(request.body, 'base64'),
         signal: stopping.signal,
-      };
-      const url = `${options.selfUrl()}${request.path}`;
-      const response =
-        request.sessionId === null
-          ? await localWithoutHeaderTimeout(url, init)
-          : await fetch(url, init);
-      const body = Buffer.from(await response.arrayBuffer());
+      });
+      if (request.sessionId !== null && options.owns(request.sessionId)) {
+        if (stalled) options.stopWriterRenewal(request.sessionId);
+        else held.add(request.sessionId);
+      }
       reply = {
         tenantId: request.tenantId,
         instanceId: contract.instanceId,
@@ -378,11 +382,12 @@ export function startHostedHarnessWorkPoll(options: {
         status: response.status,
         headers: Object.fromEntries(
           REPLY_HEADERS.flatMap((name) => {
-            const value = response.headers.get(name);
-            return value === null ? [] : [[name, value]];
+            const value = response.headers[name];
+            return value === undefined ? [] : [[name, value]];
           }),
         ),
-        body: body.length === 0 ? null : body.toString('base64'),
+        body:
+          response.body.length === 0 ? null : response.body.toString('base64'),
       };
     } catch (cause) {
       writeStderrLineSafe(
@@ -437,22 +442,22 @@ export function startHostedHarnessWorkPoll(options: {
 
   // The control plane answers a channel client's capability negotiation from
   // this document and refuses polls without it, so polling waits until our
-  // own listener serves a capabilities object.
+  // own app serves a capabilities object.
   let capabilities: Record<string, unknown> | undefined;
   const ownCapabilities = async (): Promise<
     Record<string, unknown> | undefined
   > => {
     if (capabilities !== undefined) return capabilities;
     try {
-      const response = await fetch(`${options.selfUrl()}/capabilities`, {
-        headers: { authorization: `Bearer ${token}` },
+      const response = await options.dispatch({
+        method: 'GET',
+        path: '/capabilities',
         signal: stopping.signal,
       });
-      if (!response.ok) {
-        await response.arrayBuffer().catch(() => undefined);
+      if (response.status < 200 || response.status >= 300) {
         return undefined;
       }
-      const parsed: unknown = await response.json();
+      const parsed: unknown = JSON.parse(response.body.toString('utf8'));
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
@@ -469,8 +474,10 @@ export function startHostedHarnessWorkPoll(options: {
   const poll = async (
     freeSlots: number,
     preparationSlots: number,
+    turnSlots: number | undefined,
     document: Record<string, unknown>,
   ): Promise<PollOutcome> => {
+    const waitMillis = turnSlots === 0 ? TURN_LIMITED_WAIT_MILLIS : WAIT_MILLIS;
     try {
       const response = await fetch(pollUrl, {
         method: 'POST',
@@ -485,12 +492,20 @@ export function startHostedHarnessWorkPoll(options: {
           features: contract.features,
           freeSlots,
           preparationSlots,
-          waitMillis: WAIT_MILLIS,
+          ...(turnSlots === undefined ? {} : { turnSlots }),
+          waitMillis,
           capabilities: document,
+          startedClaims: [...offered.values()]
+            .filter((claim) => claim.load !== null)
+            .map(({ tenantId, sessionId, placementEpoch }) => ({
+              tenantId,
+              sessionId,
+              placementEpoch,
+            })),
         }),
         signal: AbortSignal.any([
           stopping.signal,
-          AbortSignal.timeout(WAIT_MILLIS + 10_000),
+          AbortSignal.timeout(waitMillis + 10_000),
         ]),
       });
       const raw: unknown = await response.json().catch(() => ({}));
@@ -541,16 +556,23 @@ export function startHostedHarnessWorkPoll(options: {
         capabilitiesRetryMs = Math.min(capabilitiesRetryMs * 2, pauseMs);
         continue;
       }
-      const outcome = await poll(freeSlots, preparationSlots, document);
+      const outcome = await poll(
+        freeSlots,
+        preparationSlots,
+        options.turnSlots?.(new Set(delivering.values())),
+        document,
+      );
       if (stopping.signal.aborted) return;
       if ('refused' in outcome) {
         // The Harness and the control plane disagree on the contract.
         note(outcome.refused);
+        options.health?.record('refused');
         await pause(refusedMs);
         continue;
       }
       if ('failed' in outcome) {
         note(outcome.failed);
+        options.health?.record('failed');
         await pause(retryMs);
         retryMs = Math.min(retryMs * 2, retryCapMs);
         continue;
@@ -559,48 +581,66 @@ export function startHostedHarnessWorkPoll(options: {
       lastPoll = Date.now();
       stalled = false;
       retryMs = pauseMs;
-      const keys = new Set<string>();
+      options.health?.record('ok', { polled: true });
+      const keys = new Map<string, WorkClaim>();
       let fresh = 0;
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
-        keys.add(key);
+        keys.set(key, claim);
         if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
         load(claim, claim.load, key);
       }
       for (const request of outcome.requests) {
-        if (request.sessionId === null) {
-          const answered = execute(request).finally(() => {
-            unanswered.delete(answered);
-          });
-          unanswered.add(answered);
-          continue;
-        }
-        held.add(request.sessionId);
-        void execute(request);
+        if (request.sessionId !== null) held.add(request.sessionId);
+        if (skipExpired(request)) continue;
+        if (
+          request.sessionId !== null &&
+          request.method === 'POST' &&
+          TURN_START.test(request.path)
+        )
+          delivering.set(request.requestId, request.sessionId);
+        const answered = execute(request).finally(() => {
+          inFlightRequests.delete(answered);
+          unanswered.delete(answered);
+          delivering.delete(request.requestId);
+        });
+        inFlightRequests.add(answered);
+        if (request.sessionId === null) unanswered.add(answered);
       }
       if (outcome.claims.length === 0) continue;
       awaitingCreate = outcome.claims.some((claim) => claim.load === null);
       // Re-offers seen without a slot stay unloaded, so they stay new.
       if (freeSlots > 0) offered = keys;
-      // A pending reservation with a load is answered at once on every poll,
-      // so pace the polls instead of spinning on it until its load acquires
-      // the writer. A placement-only one does not end a poll by itself.
-      if (fresh === 0 && outcome.claims.some((claim) => claim.load !== null))
+      // A reply with nothing but re-offers was answered at once for them: a
+      // control plane that predates startedClaims does so until the load
+      // acquires the writer, and any does for a claim seen without a slot.
+      // Pace the polls instead of spinning on them. A placement-only re-offer
+      // does not end a poll by itself.
+      if (
+        fresh === 0 &&
+        outcome.requests.length === 0 &&
+        outcome.claims.some((claim) => claim.load !== null)
+      )
         await pause(pauseMs);
     }
   };
 
   // A 403 backoff counts toward the stall too: a Harness whose polls the
   // control plane refuses receives no requests either.
+  options.health?.record('starting');
   const stall = setInterval(
     () => {
-      if (stalled || Date.now() - lastPoll < stallMs) return;
+      if (stalled || Date.now() - lastPoll < stallMs) {
+        options.health?.record();
+        return;
+      }
       stalled = true;
       const stopped = [...held].filter((id) => options.owns(id));
       held.clear();
       for (const id of stopped) options.stopWriterRenewal(id);
+      options.health?.record('stalled');
       if (stopped.length > 0)
         writeStderrLineSafe(
           `qwen serve: Harness work poll stalled; stopped writer renewal of ${stopped.length} held Session(s)`,
@@ -611,10 +651,14 @@ export function startHostedHarnessWorkPoll(options: {
   stall.unref();
 
   const running = run();
-  return async () => {
+  const stop = async () => {
     clearInterval(stall);
     stopping.abort();
     await running;
     await Promise.allSettled(unanswered);
+    options.health?.remove();
   };
+  return Object.assign(stop, {
+    inFlightCount: () => inFlightRequests.size,
+  });
 }

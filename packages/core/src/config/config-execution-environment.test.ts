@@ -209,7 +209,7 @@ describe('execution environment ownership', () => {
     });
     await expect(
       child.createToolRegistry(undefined, { skipDiscovery: true }),
-    ).rejects.toThrow('tools.codeModeOnly');
+    ).rejects.toThrow('tools.mode');
     expect(parent.getCodeModeOnly()).toBe(true);
     expect(parent.getExecutionEnvironment()).toBeUndefined();
   });
