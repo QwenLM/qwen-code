@@ -210,7 +210,9 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 let minSnapshotBytesForTest: number | undefined;
 let disabledForTest: boolean | undefined;
 let limitsForTest: PersistedIndexCacheLimits | undefined;
-let bodyDecodeHookForTest: ((filePath: string) => void) | undefined;
+let bodyDecodeHookForTest:
+  | ((filePath: string) => void | Promise<void>)
+  | undefined;
 let beforePublishLockHookForTest:
   | ((filePath: string, snapshotSize: number) => void | Promise<void>)
   | undefined;
@@ -320,7 +322,7 @@ export function setPersistedTranscriptIndexCacheLimitsForTest(
 }
 
 export function setPersistedTranscriptIndexBodyDecodeHookForTest(
-  hook: ((filePath: string) => void) | undefined,
+  hook: ((filePath: string) => void | Promise<void>) | undefined,
 ): void {
   bodyDecodeHookForTest = hook;
 }
@@ -1604,7 +1606,7 @@ export async function lookupPersistedTranscriptIndex(params: {
       }
     }
 
-    bodyDecodeHookForTest?.(params.filePath);
+    await bodyDecodeHookForTest?.(params.filePath);
     const hydrated = parsePersistedTranscriptIndexBody(
       bodyBuf.toString('utf8'),
       header,

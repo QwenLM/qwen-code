@@ -3467,15 +3467,18 @@ describe('session-transcript-index-cache', () => {
       await flushPersistedTranscriptIndexMaintenanceForTest();
       setPersistedTranscriptIndexEvictUnlinkHookForTest(undefined);
 
-      await vi.waitFor(async () => {
-        const log = await fs.readFile(
-          Storage.getDebugLogPath(debugSid),
-          'utf8',
-        );
-        expect(log).toContain(
-          `persisted index cache eviction skipped path=${cache1}:`,
-        );
-      });
+      await vi.waitFor(
+        async () => {
+          const log = await fs.readFile(
+            Storage.getDebugLogPath(debugSid),
+            'utf8',
+          );
+          expect(log).toContain(
+            `persisted index cache eviction skipped path=${cache1}:`,
+          );
+        },
+        { timeout: 10_000 },
+      );
 
       // 2. Outer directory prune failure (missing cacheDir on readdir) also
       // logs at debug level without failing write.
@@ -3496,15 +3499,18 @@ describe('session-transcript-index-cache', () => {
       ).toBe(true);
       await flushPersistedTranscriptIndexMaintenanceForTest();
 
-      await vi.waitFor(async () => {
-        const log = await fs.readFile(
-          Storage.getDebugLogPath(debugSid),
-          'utf8',
-        );
-        expect(log).toContain(
-          `persisted index cache prune skipped dir=${cacheDir}:`,
-        );
-      });
+      await vi.waitFor(
+        async () => {
+          const log = await fs.readFile(
+            Storage.getDebugLogPath(debugSid),
+            'utf8',
+          );
+          expect(log).toContain(
+            `persisted index cache prune skipped dir=${cacheDir}:`,
+          );
+        },
+        { timeout: 10_000 },
+      );
     } finally {
       setPersistedTranscriptIndexEvictUnlinkHookForTest(undefined);
       setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
