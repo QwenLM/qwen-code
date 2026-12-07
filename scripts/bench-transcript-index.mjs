@@ -735,10 +735,19 @@ try {
   let filePath;
   let managedResourceBackup;
 
+  // Disable the cross-process persisted disk index cache so the JS and Rust
+  // benchmark arms each perform an independent cold scanner run.
+  process.env.QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE = '1';
+
   if (opts.file) {
     sessionId = path.basename(opts.file, '.jsonl');
     workspaceCwd = opts.cwd ?? readFirstRecordCwd(opts.file) ?? process.cwd();
-    reader = new readerMod.SessionTranscriptReader(workspaceCwd, undefined, rt);
+    reader = new readerMod.SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      rt,
+      { allowPersistedIndexCache: false },
+    );
     filePath = reader.getSessionFilePath(sessionId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     // Copy to a frozen snapshot so active, archived, and concurrently-appended
@@ -748,7 +757,12 @@ try {
     workspaceCwd = path.join(tmpDir, 'ws');
     fs.mkdirSync(workspaceCwd, { recursive: true });
     sessionId = '11111111-2222-4333-8444-555555555555';
-    reader = new readerMod.SessionTranscriptReader(workspaceCwd, undefined, rt);
+    reader = new readerMod.SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      rt,
+      { allowPersistedIndexCache: false },
+    );
     filePath = reader.getSessionFilePath(sessionId);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     generateSyntheticTranscript(filePath, sessionId, workspaceCwd, opts.sizeMb);
