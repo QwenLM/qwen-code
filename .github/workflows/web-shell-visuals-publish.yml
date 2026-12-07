@@ -219,7 +219,6 @@ jobs:
               --max-bytes 3145728 \
               "${STAGE}"/*)"
             then
-              RAW_BASE="${RAW_BASE%/}"
               echo "Web-shell visuals hosted at ${RAW_BASE}."
             else
               RAW_BASE=''

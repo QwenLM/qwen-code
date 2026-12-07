@@ -54,8 +54,11 @@ test('workflow hosts visuals via verify-pr-assets.mjs without OSS or local git p
     /RUN_ATTEMPT: '\$\{\{ github\.event\.workflow_run\.run_attempt \}\}'/,
   );
   assert.match(workflow, /--allow-gif/);
-  assert.match(workflow, /--max-files 26/);
-  assert.match(workflow, /--max-bytes 3145728/);
+  assert.match(
+    workflow,
+    new RegExp(`--max-files ${MAX_SCREENSHOTS + MAX_GIFS}`),
+  );
+  assert.match(workflow, new RegExp(`--max-bytes ${MAX_BYTES}`));
   assert.doesNotMatch(workflow, /ossutil/);
   assert.doesNotMatch(workflow, /ALIYUN_OSS/);
   assert.doesNotMatch(workflow, /git push/);
@@ -367,21 +370,6 @@ test('hosting block records failure and continues without publishing a URL', () 
   assert.match(res.stdout, /Failed to host web-shell visuals/);
   assert.equal(record, null);
   assert.equal(hostingStatus, 'failure');
-});
-
-test('hosting block strips a trailing slash from the public base URL', () => {
-  const { res, pr, headSha, runId, runAttempt } = runHostingBlock(true, {
-    publicBaseUrl: 'https://assets.example.test/',
-  });
-  assert.equal(res.status, 0, res.stderr);
-  assert.match(
-    res.stdout,
-    new RegExp(
-      `^RAW_BASE=https://assets\\.example\\.test/pr-assets/web-shell-visuals/${pr}/${headSha}/${runId}/${runAttempt}$`,
-      'm',
-    ),
-  );
-  assert.doesNotMatch(res.stdout, /assets\.example\.test\/\/pr-assets/);
 });
 
 const publishWorkflow = () =>
