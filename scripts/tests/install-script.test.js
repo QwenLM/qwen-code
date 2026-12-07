@@ -3351,8 +3351,14 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('dist/standalone/*-opentui-preview.*');
     expect(ossWorkflow).toContain('steps.flavor.outputs.preview_args');
     expect(ossWorkflow).toContain('--include-opentui-preview');
-    expect(ossWorkflow).toContain('secrets.ALIYUN_OSS_ACCESS_KEY_ID');
-    expect(ossWorkflow).toContain('secrets.ALIYUN_OSS_ACCESS_KEY_SECRET');
+    expect(ossWorkflow).toContain("id-token: 'write'");
+    expect(ossWorkflow).toContain(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
+    );
+    expect(ossWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(ossWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
+    expect(ossWorkflow).not.toContain('secrets.ALIYUN_OSS_ACCESS_KEY_ID');
+    expect(ossWorkflow).not.toContain('secrets.ALIYUN_OSS_ACCESS_KEY_SECRET');
     expect(ossWorkflow).toContain('vars.ALIYUN_OSS_BUCKET');
     expect(ossWorkflow).toContain('vars.ALIYUN_OSS_ENDPOINT');
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
@@ -3506,8 +3512,8 @@ describe('standalone release packaging', () => {
     expect(guide).toContain('installation/install-qwen-standalone.ps1');
     expect(guide).toContain('installation/uninstall-qwen-standalone.sh');
     expect(guide).toContain('installation/uninstall-qwen-standalone.ps1');
-    expect(guide).toContain('ALIYUN_OSS_ACCESS_KEY_ID');
-    expect(guide).toContain('ALIYUN_OSS_ACCESS_KEY_SECRET');
+    expect(guide).toContain('ALIYUN_OIDC_PROVIDER_ARN');
+    expect(guide).toContain('ALIYUN_OSS_ROLE_ARN');
     expect(guide).toContain('ALIYUN_OSS_BUCKET');
     expect(guide).toContain('ALIYUN_OSS_ENDPOINT');
     expect(guide).toContain('hosted entrypoint');

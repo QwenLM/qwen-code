@@ -459,13 +459,19 @@ describe('Managed runtime publication gates', () => {
     expect(install.env.OSSUTIL_SHA256).toBe(
       'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343',
     );
-    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_ID).toBe(
-      '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}',
+    const auth = step('Authenticate to Aliyun via OIDC');
+    expect(workflow.jobs.release.permissions['id-token']).toBe('write');
+    expect(auth.uses).toBe(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
     );
-    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_SECRET).toBe(
-      '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}',
+    expect(auth.with['oidc-provider-arn']).toBe(
+      '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}',
     );
+    expect(auth.with['role-to-assume']).toBe('${{ vars.ALIYUN_OSS_ROLE_ARN }}');
+    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_ID).toBeUndefined();
+    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_SECRET).toBeUndefined();
     expect(configure.run).toContain('umask 077');
+    expect(configure.run).toContain('-t "${ALIBABA_CLOUD_SECURITY_TOKEN}"');
     expect(configure.run).toContain(
       '-L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"',
     );
@@ -614,7 +620,7 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
     (item) => item.id === 'publication',
   ).run;
 
-  it('requires both credentials before creating a private shared OSS configuration', () => {
+  it('requires all STS credentials before creating a private shared OSS configuration', () => {
     const configure = workflow.jobs.release.steps.find(
       (item) => item.name === 'Configure authenticated OSS access',
     ).run;
@@ -623,26 +629,24 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
       'touch oss-called; for value do :; done; : > "$value"',
     );
     const env = {
-      ALIYUN_OSS_ACCESS_KEY_ID: 'fixture-id',
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '',
+      ALIBABA_CLOUD_ACCESS_KEY_ID: 'fixture-id',
+      ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'fixture-secret',
+      ALIBABA_CLOUD_SECURITY_TOKEN: 'fixture-token',
       ALIYUN_OSS_ENDPOINT: 'https://example.invalid',
     };
     for (const missing of [
-      'ALIYUN_OSS_ACCESS_KEY_ID',
-      'ALIYUN_OSS_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_ACCESS_KEY_ID',
+      'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_SECURITY_TOKEN',
     ]) {
       const result = run(configure, {
         ...env,
-        ALIYUN_OSS_ACCESS_KEY_SECRET: 'fixture-secret',
         [missing]: '',
       });
       expect(result.status, result.stderr).not.toBe(0);
     }
     expect(fs.existsSync(path.join(temporary, 'oss-called'))).toBe(false);
-    expect(
-      run(configure, { ...env, ALIYUN_OSS_ACCESS_KEY_SECRET: 'fixture-secret' })
-        .status,
-    ).toBe(0);
+    expect(run(configure, env).status).toBe(0);
     expect(
       fs.statSync(path.join(temporary, 'managed-ossutilconfig')).mode & 0o777,
     ).toBe(0o600);

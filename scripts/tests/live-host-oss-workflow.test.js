@@ -35,18 +35,17 @@ describe('Live Host OSS mirror workflow', () => {
     expect(syncOss).toContain("- 'publish'");
     expect(syncOss).toContain("source: 'artifact'");
     expect(syncOss).not.toContain('secrets: inherit');
-    expect(syncOss).toContain(
-      "ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'",
-    );
-    expect(syncOss).toContain(
-      "ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'",
-    );
+    expect(syncOss).toContain("id-token: 'write'");
+    expect(syncOss).not.toContain('ALIYUN_OSS_ACCESS_KEY_ID');
+    expect(syncOss).not.toContain('ALIYUN_OSS_ACCESS_KEY_SECRET');
+    expect(syncWorkflow).toContain("id-token: 'write'");
     expect(syncWorkflow).toContain(
-      'ALIYUN_OSS_ACCESS_KEY_ID:\n        required: true',
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
     );
-    expect(syncWorkflow).toContain(
-      'ALIYUN_OSS_ACCESS_KEY_SECRET:\n        required: true',
-    );
+    expect(syncWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(syncWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
+    expect(syncWorkflow).not.toContain('ALIYUN_OSS_ACCESS_KEY_ID');
+    expect(syncWorkflow).not.toContain('ALIYUN_OSS_ACCESS_KEY_SECRET');
   });
 
   it('rejects a prerelease version that could update the stable feed', () => {

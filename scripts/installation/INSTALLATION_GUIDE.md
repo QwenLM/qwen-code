@@ -84,10 +84,11 @@ versioned release directory. Use `--version` or `QWEN_INSTALL_VERSION` to pin a
 standalone release directly.
 
 Configure the `production-release` GitHub environment with these required
-secrets before enabling OSS sync:
+variables before enabling OSS sync (using GitHub Actions OIDC to assume an
+Aliyun RAM role without static AccessKeys):
 
-- `ALIYUN_OSS_ACCESS_KEY_ID`
-- `ALIYUN_OSS_ACCESS_KEY_SECRET`
+- `ALIYUN_OIDC_PROVIDER_ARN`
+- `ALIYUN_OSS_ROLE_ARN`
 
 The workflow defaults to the production OSS bucket and Hangzhou endpoint. Set
 these GitHub Actions variables only when the bucket, endpoint, or public base

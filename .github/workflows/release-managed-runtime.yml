@@ -90,6 +90,7 @@ jobs:
       name: 'production-release'
     permissions:
       contents: 'write'
+      id-token: 'write'
     env:
       CLI_VERSION: '${{ needs.prepare.outputs.version }}'
       SOURCE_SHA: '${{ needs.prepare.outputs.sha }}'
@@ -179,20 +180,28 @@ jobs:
           install -m 0755 "${binary}" "${HOME}/.local/bin/ossutil"
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
+      - name: 'Authenticate to Aliyun via OIDC'
+        if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-run-${{ github.run_id }}'
+          role-session-expiration: '900'
+
       - name: 'Configure authenticated OSS access'
         if: "${{ github.event_name == 'release' || !inputs.dry_run }}"
         env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
           ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
         run: |-
           set -euo pipefail
           umask 077
-          if [[ -z "${ALIYUN_OSS_ACCESS_KEY_ID}" || -z "${ALIYUN_OSS_ACCESS_KEY_SECRET}" ]]; then
-            echo '::error::Both OSS credentials are required' >&2
+          if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+            echo '::error::All OIDC STS credentials are required' >&2
             exit 1
           fi
-          ossutil config -e "${ALIYUN_OSS_ENDPOINT}" -i "${ALIYUN_OSS_ACCESS_KEY_ID}" -k "${ALIYUN_OSS_ACCESS_KEY_SECRET}" -L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"
+          ossutil config -e "${ALIYUN_OSS_ENDPOINT}" -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" -L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"
 
       - name: 'Recheck the immutable tag and existing publication bytes'
         id: 'publication'
@@ -251,3 +260,7 @@ jobs:
               [[ "$(node .qwen/managed-release-tools/scripts/managed-runtime-release.js --check-url "${base}/${asset}" --file "dist/managed-runtime/${asset}")" == 'present' ]]
             done
           done
+
+      - name: 'Cleanup Aliyun OSS credentials'
+        if: '${{ always() }}'
+        run: 'rm -f "${RUNNER_TEMP}/managed-ossutilconfig" /tmp/token'

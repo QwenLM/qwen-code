@@ -461,18 +461,23 @@ describe('Desktop OSS mirror workflow', () => {
     expect(syncOss).not.toContain('secrets: inherit');
   });
 
-  it('passes only the OSS credentials into the reusable workflow', () => {
+  it('uses OIDC instead of static OSS secrets in the reusable workflow', () => {
     expect(releaseWorkflow).toContain("permissions:\n  contents: 'read'");
     const syncOss = getWorkflowJob(releaseWorkflow, 'sync-oss');
     expect(syncOss).toContain(
-      "permissions:\n      actions: 'read'\n      contents: 'read'",
+      "permissions:\n      actions: 'read'\n      contents: 'read'\n      id-token: 'write'",
     );
+    expect(syncWorkflow).toContain(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
+    );
+    expect(syncWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(syncWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
     for (const secret of [
       'ALIYUN_OSS_ACCESS_KEY_ID',
       'ALIYUN_OSS_ACCESS_KEY_SECRET',
     ]) {
-      expect(syncWorkflow).toContain(`${secret}:\n        required: true`);
-      expect(syncOss).toContain(`${secret}: '\${{ secrets.${secret} }}'`);
+      expect(syncWorkflow).not.toContain(secret);
+      expect(syncOss).not.toContain(secret);
     }
   });
 
