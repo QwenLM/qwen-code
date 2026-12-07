@@ -8,7 +8,6 @@ import { randomUUID } from 'node:crypto';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 
 export const DEFAULT_SUB_SESSION_PREPARE_TIMEOUT_MS = 10_000;
-export const MAX_PENDING_SUB_SESSION_PREPARES_PER_SESSION = 32;
 
 export type SubSessionPrepareErrorCode =
   | 'prepare_timeout'
@@ -55,6 +54,7 @@ export interface SubSessionPrepareParams {
   childSessionId: string;
   childWorkspaceCwd: string;
   timeoutMs?: number;
+  maxPendingPerSession?: number;
   signal?: AbortSignal;
 }
 
@@ -129,7 +129,14 @@ function makeStreamKey(
   return `${workspaceCwd}\0${sessionId}\0${clientId}`;
 }
 
-export function createSubSessionPrepareCoordinator(): SubSessionPrepareCoordinator {
+export interface CreateSubSessionPrepareCoordinatorOptions {
+  /** Optional default per-session pending prepare cap; omitted or <= 0 means unbounded. */
+  maxPendingPerSession?: number;
+}
+
+export function createSubSessionPrepareCoordinator(
+  coordinatorOpts?: CreateSubSessionPrepareCoordinatorOptions,
+): SubSessionPrepareCoordinator {
   const registrations = new Map<string, PrepareRegistration>();
   const pendingByRequestId = new Map<string, PendingPrepare>();
   const pendingBySession = new Map<string, Set<PendingPrepare>>();
@@ -310,6 +317,7 @@ export function createSubSessionPrepareCoordinator(): SubSessionPrepareCoordinat
       childSessionId,
       childWorkspaceCwd,
       timeoutMs,
+      maxPendingPerSession,
       signal,
     }) {
       const sessionKey = makeSessionKey(parentWorkspaceCwd, parentSessionId);
@@ -331,10 +339,15 @@ export function createSubSessionPrepareCoordinator(): SubSessionPrepareCoordinat
           'Sub-session preparation aborted before dispatch.',
         );
       }
+      const effectiveMaxPending =
+        maxPendingPerSession ?? coordinatorOpts?.maxPendingPerSession;
       const existingPending = pendingBySession.get(sessionKey);
       if (
+        effectiveMaxPending !== undefined &&
+        Number.isFinite(effectiveMaxPending) &&
+        effectiveMaxPending > 0 &&
         existingPending &&
-        existingPending.size >= MAX_PENDING_SUB_SESSION_PREPARES_PER_SESSION
+        existingPending.size >= effectiveMaxPending
       ) {
         throw new SubSessionPrepareError(
           'prepare_limit_exceeded',

@@ -244,6 +244,23 @@ export function detectFromLoopback(req: {
 }
 
 /**
+ * Pure predicate matching {@link validateMcpRuntimeServerName} so both REST
+ * and ACP dispatchers enforce identical server-name rules (length, charset,
+ * and reserved JS property names).
+ */
+export function isValidMcpRuntimeServerName(name: unknown): name is string {
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name.length <= MAX_SERVER_NAME_LENGTH &&
+    /^[A-Za-z0-9_-]+$/.test(name) &&
+    name !== '__proto__' &&
+    name !== 'constructor' &&
+    name !== 'prototype'
+  );
+}
+
+/**
  * Validate that a server name from a route parameter is a non-empty
  * alphanumeric string within the length limit and not a reserved JS
  * property name. Emits a 400 JSON response and returns `false` on

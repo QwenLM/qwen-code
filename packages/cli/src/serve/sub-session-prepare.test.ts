@@ -305,4 +305,274 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       ),
     ).toBe(true);
   });
+
+  it('allows 40 concurrent prepares by default, enforces explicit maxPendingPerSession, handles prepare_no_subscriber and abort ack, and emits all 6 payload fields (#19254 F1/R3-1/R3-9/R3-11/R3-17)', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const bridge = {
+      getSessionOwnerClientId: () => 'client-owner',
+      publishSessionControlEvent: vi.fn(
+        (
+          _sid: string,
+          event: { type: string; data: Record<string, unknown> },
+        ) => {
+          events.push(event.data);
+          return 1;
+        },
+      ),
+    } as unknown as AcpSessionBridge;
+
+    const coordinator = createSubSessionPrepareCoordinator();
+    coordinator.register('/ws/primary', 'parent-1', 'client-owner');
+
+    const pending40 = Array.from({ length: 40 }, (_, i) =>
+      coordinator.prepare({
+        parentBridge: bridge,
+        parentWorkspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        ownerClientId: 'client-owner',
+        childSessionId: `child-${i}`,
+        childWorkspaceCwd: '/ws/secondary',
+        timeoutMs: 30_000,
+      }),
+    );
+    expect(events).toHaveLength(40);
+    expect(events[0]).toEqual({
+      sessionId: 'parent-1',
+      requestId: expect.any(String),
+      parentSessionId: 'parent-1',
+      childSessionId: 'child-0',
+      workspaceCwd: '/ws/secondary',
+      parentWorkspaceCwd: '/ws/primary',
+    });
+    for (const ev of events) {
+      const ack = coordinator.acknowledge({
+        workspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        requestId: String(ev['requestId']),
+        clientId: 'client-owner',
+        action: 'ready',
+      });
+      expect(ack).toEqual({ ok: true, acknowledged: true, action: 'ready' });
+    }
+    await Promise.all(pending40);
+
+    // Explicit maxPendingPerSession limit rejects overflow with prepare_limit_exceeded.
+    const capped = createSubSessionPrepareCoordinator({
+      maxPendingPerSession: 1,
+    });
+    capped.register('/ws/primary', 'parent-1', 'client-owner');
+    const first = capped.prepare({
+      parentBridge: bridge,
+      parentWorkspaceCwd: '/ws/primary',
+      parentSessionId: 'parent-1',
+      ownerClientId: 'client-owner',
+      childSessionId: 'child-a',
+      childWorkspaceCwd: '/ws/primary',
+      timeoutMs: 30_000,
+    });
+    await expect(
+      capped.prepare({
+        parentBridge: bridge,
+        parentWorkspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        ownerClientId: 'client-owner',
+        childSessionId: 'child-b',
+        childWorkspaceCwd: '/ws/primary',
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toMatchObject({ code: 'prepare_limit_exceeded' });
+    const lastReqId = String(events[events.length - 1]?.['requestId']);
+    capped.acknowledge({
+      workspaceCwd: '/ws/primary',
+      parentSessionId: 'parent-1',
+      requestId: lastReqId,
+      clientId: 'client-owner',
+      action: 'abort',
+      reason: 'host setup failed',
+    });
+    await expect(first).rejects.toMatchObject({
+      code: 'prepare_aborted',
+      message: 'host setup failed',
+    });
+
+    // Zero live subscribers rejects immediately with prepare_no_subscriber.
+    const noSubBridge = {
+      getSessionOwnerClientId: () => 'client-owner',
+      publishSessionControlEvent: vi.fn(() => 0),
+    } as unknown as AcpSessionBridge;
+    await expect(
+      coordinator.prepare({
+        parentBridge: noSubBridge,
+        parentWorkspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        ownerClientId: 'client-owner',
+        childSessionId: 'child-nosub',
+        childWorkspaceCwd: '/ws/primary',
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toMatchObject({ code: 'prepare_no_subscriber' });
+  });
+
+  it('authorizes direct child client, cross-workspace parent owner, and rejects untrusted secondary workspace (#19254 R3-12/R3-13/R3-19)', async () => {
+    const app = express();
+    app.use(express.json());
+    const subSessionPrepare = createSubSessionPrepareCoordinator();
+    const addChildMcp = vi.fn(
+      async (sid: string, name: string, _c: unknown, cid?: string) => ({
+        name,
+        sessionId: sid,
+        transport: 'stdio' as const,
+        replaced: false,
+        shadowedSettings: false,
+        toolCount: 1,
+        originatorClientId: cid ?? '',
+      }),
+    );
+
+    const primaryBridge = {
+      knownClientIds: () => new Set(['parent-owner']),
+      isKnownClientId: (sid: string, cid: string) =>
+        sid === 'parent-1' && cid === 'parent-owner',
+      getSessionSummary: (sid: string) => {
+        if (sid === 'parent-1') return { sessionId: 'parent-1' };
+        throw Object.assign(new Error('missing'), {
+          name: 'SessionNotFoundError',
+        });
+      },
+      getSessionOwnerClientId: (sid: string) =>
+        sid === 'parent-1' ? 'parent-owner' : undefined,
+    } as unknown as AcpSessionBridge;
+
+    const secondaryBridge = {
+      knownClientIds: () => new Set(['child-direct-client']),
+      isKnownClientId: (sid: string, cid: string) =>
+        sid === 'child-sec' && cid === 'child-direct-client',
+      getSessionSummary: (sid: string) => {
+        if (sid === 'child-sec') {
+          return { sessionId: 'child-sec', parentSessionId: 'parent-1' };
+        }
+        throw Object.assign(new Error('missing'), {
+          name: 'SessionNotFoundError',
+        });
+      },
+      getSessionOwnerClientId: () => undefined,
+      addSessionRuntimeMcpServer: addChildMcp,
+    } as unknown as AcpSessionBridge;
+
+    const untrustedBridge = {
+      knownClientIds: () => new Set(['parent-owner']),
+      getSessionSummary: () => ({
+        sessionId: 'child-untrusted',
+        parentSessionId: 'parent-1',
+      }),
+      addSessionRuntimeMcpServer: vi.fn(),
+    } as unknown as AcpSessionBridge;
+
+    const primaryRuntime = {
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/primary',
+      primary: true,
+      trusted: true,
+      bridge: primaryBridge,
+    } as unknown as WorkspaceRuntime;
+    const secondaryRuntime = {
+      workspaceId: 'ws-2',
+      workspaceCwd: '/ws/secondary',
+      primary: false,
+      trusted: true,
+      bridge: secondaryBridge,
+    } as unknown as WorkspaceRuntime;
+    const untrustedRuntime = {
+      workspaceId: 'ws-3',
+      workspaceCwd: '/ws/untrusted',
+      primary: false,
+      trusted: false,
+      bridge: untrustedBridge,
+    } as unknown as WorkspaceRuntime;
+
+    const workspaceRegistry = {
+      primaryEntry: { state: 'active', current: { runtime: primaryRuntime } },
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: primaryRuntime } },
+        { state: 'active', current: { runtime: secondaryRuntime } },
+        { state: 'active', current: { runtime: untrustedRuntime } },
+      ],
+      resolveLiveSessionOwner: (sid: string) => {
+        if (sid === 'parent-1')
+          return { kind: 'found', runtime: primaryRuntime };
+        if (sid === 'child-sec')
+          return { kind: 'found', runtime: secondaryRuntime };
+        if (sid === 'child-untrusted') {
+          return { kind: 'found', runtime: untrustedRuntime };
+        }
+        return { kind: 'not_found' };
+      },
+      getByWorkspaceId: (id: string) =>
+        id === 'ws-1'
+          ? primaryRuntime
+          : id === 'ws-2'
+            ? secondaryRuntime
+            : id === 'ws-3'
+              ? untrustedRuntime
+              : undefined,
+      getEntryByWorkspaceId: (id: string) => {
+        const rt =
+          id === 'ws-1'
+            ? primaryRuntime
+            : id === 'ws-2'
+              ? secondaryRuntime
+              : id === 'ws-3'
+                ? untrustedRuntime
+                : undefined;
+        return rt ? { state: 'active', current: { runtime: rt } } : undefined;
+      },
+    } as unknown as WorkspaceRegistry;
+
+    registerSessionMcpPrepareRoutes(app, {
+      workspaceRegistry,
+      subSessionPrepare,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) =>
+        req.body && typeof req.body === 'object'
+          ? (req.body as Record<string, unknown>)
+          : {},
+      sendBridgeError: (res, err) => {
+        res.status(500).json({ error: String(err) });
+      },
+    });
+
+    // Direct child-session client succeeds.
+    const directRes = await request(app)
+      .post('/session/child-sec/mcp/servers')
+      .set('X-Qwen-Client-Id', 'child-direct-client')
+      .send({ name: 'direct-mcp', config: { command: 'node' } });
+    expect(directRes.status).toBe(200);
+    expect(addChildMcp).toHaveBeenCalledWith(
+      'child-sec',
+      'direct-mcp',
+      { command: 'node' },
+      'child-direct-client',
+    );
+
+    // Cross-workspace parent owner succeeds via qualified route.
+    const crossRes = await request(app)
+      .post('/workspaces/ws-2/session/child-sec/mcp/servers')
+      .set('X-Qwen-Client-Id', 'parent-owner')
+      .send({ name: 'parent-mcp', config: { command: 'node' } });
+    expect(crossRes.status).toBe(200);
+    expect(addChildMcp).toHaveBeenCalledWith(
+      'child-sec',
+      'parent-mcp',
+      { command: 'node' },
+      'parent-owner',
+    );
+
+    // Untrusted secondary workspace is rejected with 403 untrusted_workspace.
+    const untrustedRes = await request(app)
+      .post('/session/child-untrusted/mcp/servers')
+      .set('X-Qwen-Client-Id', 'parent-owner')
+      .send({ name: 'blocked-mcp', config: { command: 'node' } });
+    expect(untrustedRes.status).toBe(403);
+    expect(untrustedRes.body.code).toBe('untrusted_workspace');
+  });
 });

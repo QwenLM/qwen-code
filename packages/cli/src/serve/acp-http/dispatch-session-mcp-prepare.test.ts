@@ -38,7 +38,6 @@ function makeContext(
     boundWorkspace: '/ws/primary',
     workspaceRegistry,
     subSessionPrepare: createSubSessionPrepareCoordinator(),
-    maxNameLength: 256,
     sessionCtx: () => ({ clientId: 'client-1' }),
     replyConn: (_c, _id, result) => replies.push(result),
   };
@@ -150,5 +149,154 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
       },
     });
     expect(secondaryBridge.addSessionRuntimeMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('rejects reserved JS property server names on add and remove (#19254 R3-18)', async () => {
+    for (const reserved of ['__proto__', 'constructor', 'prototype']) {
+      const { ctx, conn, sent } = makeContext({ kind: 'not_found' });
+      await handleSessionMcpOrPrepareMethod({
+        ctx,
+        method: '_qwen/session/mcp/servers/add',
+        conn,
+        id: 10,
+        params: {
+          sessionId: 'child-1',
+          name: reserved,
+          config: { command: 'node' },
+        },
+        loopback: true,
+      });
+      expect(sent[0]).toMatchObject({
+        id: 10,
+        error: { data: { httpStatus: 400, code: 'invalid_server_name' } },
+      });
+    }
+  });
+
+  it('rejects non-owner on prepare enable/disable and authorizes cross-workspace parent owner (#19254 R3-5/R3-13)', async () => {
+    const secondaryBridge = {
+      getSessionSummary: vi.fn((sid: string) =>
+        sid === 'child-2'
+          ? { sessionId: 'child-2', parentSessionId: 'parent-1' }
+          : (() => {
+              throw new Error('missing');
+            })(),
+      ),
+      addSessionRuntimeMcpServer: vi.fn(async () => ({
+        name: 'browser',
+        sessionId: 'child-2',
+        transport: 'stdio',
+        replaced: false,
+        shadowedSettings: false,
+        toolCount: 1,
+        originatorClientId: 'owner-1',
+      })),
+      removeSessionRuntimeMcpServer: vi.fn(async () => ({
+        name: 'browser',
+        removed: true,
+        wasShadowingSettings: false,
+        originatorClientId: 'owner-1',
+      })),
+    } as unknown as HttpAcpBridge;
+
+    const sent: unknown[] = [];
+    const replies: unknown[] = [];
+    const primaryBridge = {
+      getSessionSummary: vi.fn((sid: string) => {
+        if (sid === 'parent-1') return { sessionId: 'parent-1' };
+        throw new Error('not on primary');
+      }),
+      getSessionOwnerClientId: vi.fn((sid: string) =>
+        sid === 'parent-1' ? 'owner-1' : undefined,
+      ),
+    } as unknown as HttpAcpBridge;
+    const workspaceRegistry = {
+      resolveLiveSessionOwner: vi.fn((sid: string) =>
+        sid === 'child-2'
+          ? {
+              kind: 'found',
+              runtime: {
+                primary: false,
+                trusted: true,
+                bridge: secondaryBridge,
+              },
+            }
+          : { kind: 'not_found' },
+      ),
+    } as unknown as WorkspaceRegistry;
+
+    const observerConn = {
+      ownsSession: vi.fn((sid: string) => sid === 'parent-1'),
+      sendConn: vi.fn((frame: unknown) => sent.push(frame)),
+    } as unknown as AcpConnection;
+    const observerCtx: SessionMcpPrepareDispatchContext = {
+      bridge: primaryBridge,
+      boundWorkspace: '/ws/primary',
+      workspaceRegistry,
+      subSessionPrepare: createSubSessionPrepareCoordinator(),
+      sessionCtx: () => ({ clientId: 'observer-2' }),
+      replyConn: (_c, _id, result) => replies.push(result),
+    };
+    await handleSessionMcpOrPrepareMethod({
+      ctx: observerCtx,
+      method: '_qwen/session/sub_session_prepare/enable',
+      conn: observerConn,
+      id: 20,
+      params: { sessionId: 'parent-1' },
+      loopback: true,
+    });
+    await handleSessionMcpOrPrepareMethod({
+      ctx: observerCtx,
+      method: '_qwen/session/sub_session_prepare/disable',
+      conn: observerConn,
+      id: 21,
+      params: { sessionId: 'parent-1' },
+      loopback: true,
+    });
+    expect(sent[0]).toMatchObject({
+      id: 20,
+      error: { data: { httpStatus: 403, code: 'not_session_owner' } },
+    });
+    expect(sent[1]).toMatchObject({
+      id: 21,
+      error: { data: { httpStatus: 403, code: 'not_session_owner' } },
+    });
+
+    const ownerCtx: SessionMcpPrepareDispatchContext = {
+      ...observerCtx,
+      sessionCtx: () => ({ clientId: 'owner-1' }),
+    };
+    await handleSessionMcpOrPrepareMethod({
+      ctx: ownerCtx,
+      method: '_qwen/session/mcp/servers/add',
+      conn: observerConn,
+      id: 22,
+      params: {
+        sessionId: 'child-2',
+        name: 'browser',
+        config: { command: 'node' },
+      },
+      loopback: true,
+    });
+    await handleSessionMcpOrPrepareMethod({
+      ctx: ownerCtx,
+      method: '_qwen/session/mcp/servers/remove',
+      conn: observerConn,
+      id: 23,
+      params: { sessionId: 'child-2', name: 'browser' },
+      loopback: true,
+    });
+    expect(secondaryBridge.addSessionRuntimeMcpServer).toHaveBeenCalledWith(
+      'child-2',
+      'browser',
+      { command: 'node' },
+      'owner-1',
+    );
+    expect(secondaryBridge.removeSessionRuntimeMcpServer).toHaveBeenCalledWith(
+      'child-2',
+      'browser',
+      'owner-1',
+    );
+    expect(replies).toHaveLength(2);
   });
 });

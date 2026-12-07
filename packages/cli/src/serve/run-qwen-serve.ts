@@ -6501,6 +6501,9 @@ async function runQwenServeImpl(
       isTrusted: (bridge) =>
         subSessionWorkspaces.isTrusted(boundWorkspace, bridge),
       subSessionPrepare,
+      ...(opts.subSessionPrepareTimeoutMs !== undefined
+        ? { subSessionPrepareTimeoutMs: opts.subSessionPrepareTimeoutMs }
+        : {}),
       getWorktreeRoot: () =>
         loadOptionalWorkspaceWorktreeRoot(
           boundWorkspace,
@@ -7181,6 +7184,9 @@ async function runQwenServeImpl(
         isTrusted: (bridge) =>
           subSessionWorkspaces.isTrusted(workspaceInput.cwd, bridge),
         subSessionPrepare,
+        ...(opts.subSessionPrepareTimeoutMs !== undefined
+          ? { subSessionPrepareTimeoutMs: opts.subSessionPrepareTimeoutMs }
+          : {}),
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(
             workspaceInput.cwd,
@@ -8264,6 +8270,9 @@ async function runQwenServeImpl(
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) => subSessionWorkspaces.isTrusted(cwd, bridge),
         subSessionPrepare,
+        ...(opts.subSessionPrepareTimeoutMs !== undefined
+          ? { subSessionPrepareTimeoutMs: opts.subSessionPrepareTimeoutMs }
+          : {}),
       });
       let wsBridge: ReturnType<typeof runtime.createAcpSessionBridge>;
       try {

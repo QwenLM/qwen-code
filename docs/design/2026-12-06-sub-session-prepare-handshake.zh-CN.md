@@ -15,6 +15,6 @@
   3. 父会话所有者通过 `POST /session/:id/mcp/servers`（含 `/workspaces/:workspace/session/:id/mcp/servers` 或 ACP `_qwen/session/mcp/servers/add`）向 `childSessionId` 挂载会话级运行时 MCP 服务。HTTP 与 ACP 均校验调用方为 `childSessionId` 已注册客户端或 `parentSessionId` 权威所有者（支持跨工作区子会话）。
   4. 父会话所有者通过 `POST /session/:id/sub-session-prepare/:requestId`（或 ACP `_qwen/session/sub_session_prepare/ack`）提交 `action: 'ready'` 或 `action: 'abort'`。
   5. 收到 `ready` 后立即派发首轮；收到 `abort`、超时、客户端断开、事件流关闭、`unregister` 或工作区销毁时 fail-closed 并回滚新创建的 `childSessionId`。
-- **回滚清理**：`SessionEntry` 记录通过 `addSessionRuntimeMcpServer` 挂载的运行时 MCP 服务，在 `closeSessionImpl` 与 `killSession` 中待 `notifyAgentSessionClose` 成功后执行有界尽力移除（`sessionMcpRuntimeRemove`），既避免回滚后泄漏宿主侧 MCP 服务，也确保 `sessionClose` 被明确拒绝时不会破坏仍在运行的会话。
+- **回滚清理**：回滚关闭子会话时，`killSession` / `closeSession` 触发子进程侧 `sessionClose` -> `Config.shutdown()`，由子进程权威销毁该会话挂载的全部运行时 MCP 服务；若 `sessionClose` 被明确拒绝，则保持存活子会话及其 `Config` 不受影响。
 - **空缺所有者重连回收**：原所有者断开时记录 `lastDepartedOwnerClientId`，允许重连的原所有者（或唯一重连客户端）在 `resumeSession` 时回收空缺所有权，同时绝不从仍在线的所有者手中抢占所有权。
 - **SDK 与双传输对齐**：`DaemonClient` 在 HTTP 与 ACP 传输上统一提供 `addSessionRuntimeMcpServer`、`removeSessionRuntimeMcpServer`、`enableSubSessionPrepare`、`disableSubSessionPrepare` 与 `acknowledgeSubSessionPrepare`。

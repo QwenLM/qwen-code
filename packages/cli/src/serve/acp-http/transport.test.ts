@@ -12317,7 +12317,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         result: { name: 'host-browser', removed: true },
       });
       expect(bridge.sessionRuntimeMcpAdds).toHaveLength(1);
+      expect(bridge.sessionRuntimeMcpAdds[0]?.originatorClientId).toBeTruthy();
       expect(bridge.sessionRuntimeMcpRemoves).toHaveLength(1);
+      expect(bridge.sessionRuntimeMcpRemoves[0]?.originatorClientId).toBe(
+        bridge.sessionRuntimeMcpAdds[0]?.originatorClientId,
+      );
     });
 
     it('_qwen/session/sub_session_prepare enable, ack (unknown 404), and disable work over ACP', async () => {

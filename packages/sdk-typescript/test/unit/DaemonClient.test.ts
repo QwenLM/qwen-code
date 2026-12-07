@@ -14386,7 +14386,11 @@ describe('sub-session prepare and session runtime MCP helpers (#19254)', () => {
         });
       }
       if (req.url.includes('/sub-session-prepare/req-1')) {
-        return jsonResponse(200, { ok: true, action: 'ready' });
+        return jsonResponse(200, {
+          ok: true,
+          acknowledged: true,
+          action: 'ready',
+        });
       }
       if (req.url.endsWith('/mcp/servers')) {
         return jsonResponse(200, {
@@ -14430,7 +14434,7 @@ describe('sub-session prepare and session runtime MCP helpers (#19254)', () => {
         { action: 'ready' },
         { clientId: 'client-1' },
       ),
-    ).resolves.toEqual({ ok: true, action: 'ready' });
+    ).resolves.toEqual({ ok: true, acknowledged: true, action: 'ready' });
     await expect(
       client.removeSessionRuntimeMcpServer('child-1', 'host-browser', {
         clientId: 'client-1',

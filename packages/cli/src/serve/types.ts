@@ -438,6 +438,11 @@ export interface ServeOptions {
    */
   permissionResponseTimeoutMs?: number;
   /**
+   * Optional timeout in ms for opt-in pre-dispatch sub-session preparation
+   * handshakes (`POST /session/:id/sub-session-prepare`). Defaults to 10000ms.
+   */
+  subSessionPrepareTimeoutMs?: number;
+  /**
    * Enable per-tier HTTP rate limiting. Off by default. When enabled,
    * requests exceeding per-tier limits receive 429 + Retry-After.
    */

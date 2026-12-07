@@ -1004,7 +1004,6 @@ interface SessionEntry {
   /** Remembered when `ownerClientId` detaches so a reconnecting owner can reclaim vacant ownership. */
   lastDepartedOwnerClientId?: string;
   /** Session-scoped runtime MCP servers attached via `addSessionRuntimeMcpServer`, keyed by name -> originatorClientId. */
-  sessionRuntimeMcpServers?: Map<string, string | undefined>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -4863,29 +4862,6 @@ export function createSessionControlPlane(
       entry.ownerClientId = clientId;
       delete entry.lastDepartedOwnerClientId;
     }
-  };
-
-  const cleanupSessionRuntimeMcpServers = async (
-    entry: SessionEntry,
-    ci: ChannelInfo | undefined,
-  ): Promise<void> => {
-    const tracked = entry.sessionRuntimeMcpServers;
-    if (!tracked || tracked.size === 0) return;
-    const servers = Array.from(tracked.entries());
-    tracked.clear();
-    if (!ci || ci.harness.isDying) return;
-    await Promise.allSettled(
-      servers.map(([name, originatorClientId]) =>
-        withTimeout(
-          entry.connection.extMethod(
-            SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-            { sessionId: entry.sessionId, name, originatorClientId },
-          ),
-          ACTIVE_WORK_CLOSE_TIMEOUT_MS,
-          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-        ).catch(() => undefined),
-      ),
-    );
   };
 
   const unregisterClient = (entry: SessionEntry, clientId?: string): void => {
@@ -9189,6 +9165,7 @@ export function createSessionControlPlane(
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
       const clientId = registerClient(entry, req.clientId);
+      reclaimVacantOwner(entry, clientId, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
       recordAttachRef(entry, clientId);
@@ -9732,6 +9709,7 @@ export function createSessionControlPlane(
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
         const clientId = registerClient(racedEntry, req.clientId);
+        reclaimVacantOwner(racedEntry, clientId, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
@@ -10333,7 +10311,6 @@ export function createSessionControlPlane(
       entry.pendingPermissionIds.clear();
       entry.pendingInteractions.clear();
     }
-    await cleanupSessionRuntimeMcpServers(entry, ci);
     if (defaultEntry === entry) defaultEntry = undefined;
     if (ci && ci.channel === entry.channel) {
       ci.sessionIds.delete(sessionId);
@@ -11423,6 +11400,7 @@ export function createSessionControlPlane(
           // microtask," which is what we get here.
           existing.attachCount++;
           const clientId = registerClient(existing, req.clientId);
+          reclaimVacantOwner(existing, clientId, req.clientId);
           recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
           // may currently be running a DIFFERENT model. Honor the request
@@ -11530,6 +11508,7 @@ export function createSessionControlPlane(
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
           const clientId = registerClient(attachedEntry, req.clientId);
+          reclaimVacantOwner(attachedEntry, clientId, req.clientId);
           recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
             // Same swallow as above — we picked up an in-flight
@@ -17873,33 +17852,21 @@ export function createSessionControlPlane(
       config,
       originatorClientId,
     ) {
-      const result = await requestSessionStatus<RuntimeMcpServerAddResult>(
+      return await requestSessionStatus<RuntimeMcpServerAddResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
         { name, config, originatorClientId },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
-      const entry = byId.get(sessionId);
-      if (entry && !entry.closing) {
-        (entry.sessionRuntimeMcpServers ??= new Map()).set(
-          name,
-          originatorClientId,
-        );
-      }
-      return result;
     },
 
     async removeSessionRuntimeMcpServer(sessionId, name, originatorClientId) {
-      try {
-        return await requestSessionStatus<RuntimeMcpServerRemoveResult>(
-          sessionId,
-          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-          { name, originatorClientId },
-          MCP_RESTART_SERVER_DEADLINE_MS,
-        );
-      } finally {
-        byId.get(sessionId)?.sessionRuntimeMcpServers?.delete(name);
-      }
+      return await requestSessionStatus<RuntimeMcpServerRemoveResult>(
+        sessionId,
+        SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+        { name, originatorClientId },
+        MCP_RESTART_SERVER_DEADLINE_MS,
+      );
     },
 
     getSessionOwnerClientId(sessionId) {
@@ -18026,7 +17993,6 @@ export function createSessionControlPlane(
         entry.closing = false;
         throw error;
       }
-      await cleanupSessionRuntimeMcpServers(entry, ci);
       if (entry.promptActive) {
         entry.promptActive = false;
         activePromptCounter--;

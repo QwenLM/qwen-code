@@ -5497,7 +5497,6 @@ export class AcpDispatcher {
               boundWorkspace: this.boundWorkspace,
               workspaceRegistry: this.workspaceRegistry,
               subSessionPrepare: this.subSessionPrepare,
-              maxNameLength: MAX_NAME_LENGTH,
               sessionCtx: (c, sid, lb) => this.sessionCtx(c, sid, lb),
               replyConn: (c, reqId, res) => this.replyConn(c, reqId, res),
             },

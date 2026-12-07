@@ -5,6 +5,7 @@
  */
 
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isValidMcpRuntimeServerName } from '../server/request-helpers.js';
 import type { SubSessionPrepareCoordinator } from '../sub-session-prepare.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { AcpConnection } from './connection-registry.js';
@@ -15,7 +16,6 @@ export interface SessionMcpPrepareDispatchContext {
   readonly boundWorkspace: string;
   readonly workspaceRegistry?: WorkspaceRegistry;
   readonly subSessionPrepare: SubSessionPrepareCoordinator;
-  readonly maxNameLength: number;
   readonly sessionCtx: (
     conn: AcpConnection,
     sessionId: string,
@@ -26,17 +26,6 @@ export interface SessionMcpPrepareDispatchContext {
     id: JsonRpcId | undefined,
     result: unknown,
   ) => void;
-}
-
-function isValidRuntimeMcpName(name: string, maxNameLength: number): boolean {
-  return (
-    name.length > 0 &&
-    name.length <= maxNameLength &&
-    /^[A-Za-z0-9_-]+$/.test(name) &&
-    name !== '__proto__' &&
-    name !== 'constructor' &&
-    name !== 'prototype'
-  );
 }
 
 function resolveSessionMcpTargetBridge(
@@ -169,13 +158,13 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
         return true;
       }
       const name = String(params['name'] ?? '');
-      if (!isValidRuntimeMcpName(name, ctx.maxNameLength)) {
+      if (!isValidMcpRuntimeServerName(name)) {
         if (id !== undefined) {
           conn.sendConn(
             error(
               id,
               RPC.INVALID_PARAMS,
-              `\`name\` required, alphanumeric/underscore/hyphen only, max ${ctx.maxNameLength} chars`,
+              '`name` required, alphanumeric/underscore/hyphen only, not a reserved JS property name',
               { httpStatus: 400, code: 'invalid_server_name' },
             ),
           );
@@ -241,13 +230,13 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
         return true;
       }
       const name = String(params['name'] ?? '');
-      if (!isValidRuntimeMcpName(name, ctx.maxNameLength)) {
+      if (!isValidMcpRuntimeServerName(name)) {
         if (id !== undefined) {
           conn.sendConn(
             error(
               id,
               RPC.INVALID_PARAMS,
-              `\`name\` required, alphanumeric/underscore/hyphen only, max ${ctx.maxNameLength} chars`,
+              '`name` required, alphanumeric/underscore/hyphen only, not a reserved JS property name',
               { httpStatus: 400, code: 'invalid_server_name' },
             ),
           );

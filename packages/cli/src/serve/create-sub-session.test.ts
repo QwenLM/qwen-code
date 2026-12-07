@@ -5562,5 +5562,160 @@ describe('following up a sub-session', () => {
       expect(fake2.prompts).toHaveLength(0);
       expect(fake2.closes).toContain('sub-1');
     });
+
+    it('rolls back on host abort ack, skips prepare on reused follow-ups, and routes cross-workspace prepare to parentBridge (#19254 R3-4/R3-11/R3-15)', async () => {
+      // 1) Host abort ack rolls back newly spawned child without dispatching prompt.
+      const fakeAbort = makeFakeBridge();
+      const coordAbort = createSubSessionPrepareCoordinator();
+      coordAbort.register(WS, 'caller', 'client-owner');
+      const abortBridge = Object.assign(fakeAbort.bridge, {
+        getSessionOwnerClientId: () => 'client-owner',
+        publishSessionControlEvent: vi.fn(
+          (_sid: string, event: { data: { requestId: string } }) => {
+            queueMicrotask(() => {
+              coordAbort.acknowledge({
+                workspaceCwd: WS,
+                parentSessionId: 'caller',
+                requestId: event.data.requestId,
+                clientId: 'client-owner',
+                action: 'abort',
+                reason: 'mcp provisioning failed',
+              });
+            });
+            return 1;
+          },
+        ),
+      });
+      const abortLauncher = createSubSessionLauncher({
+        getBridge: () => abortBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: coordAbort,
+      });
+      await expect(
+        abortLauncher.launch({
+          prompt: 'aborted child',
+          completion: 'sent',
+          callerSessionId: 'caller',
+        }),
+      ).rejects.toThrow(/mcp provisioning failed/i);
+      expect(fakeAbort.prompts).toHaveLength(0);
+      expect(fakeAbort.closes).toContain('sub-1');
+
+      // 2) Cross-workspace launch resolves parent owner & publishes prepare on parentBridge.
+      const WS_B = '/tmp/ws-secondary';
+      const parentFake = makeFakeBridge({
+        approvalModes: { caller: 'default' },
+      });
+      const childFake = makeFakeBridge({
+        approvalModes: { 'sub-1': 'default' },
+      });
+      const crossCoord = createSubSessionPrepareCoordinator();
+      crossCoord.register(WS, 'caller', 'parent-owner-1');
+      const publishedOnParent: Array<Record<string, unknown>> = [];
+      const parentBridge = Object.assign(parentFake.bridge, {
+        getSessionOwnerClientId: (sid: string) =>
+          sid === 'caller' ? 'parent-owner-1' : undefined,
+        publishSessionControlEvent: vi.fn(
+          (_sid: string, event: { data: Record<string, unknown> }) => {
+            publishedOnParent.push(event.data);
+            queueMicrotask(() => {
+              crossCoord.acknowledge({
+                workspaceCwd: WS,
+                parentSessionId: 'caller',
+                requestId: String(event.data['requestId']),
+                clientId: 'parent-owner-1',
+                action: 'ready',
+              });
+            });
+            return 1;
+          },
+        ),
+      });
+      const childLauncher = createSubSessionLauncher({
+        getBridge: () => childFake.bridge,
+        boundWorkspace: WS_B,
+        subSessionPrepare: crossCoord,
+      });
+      const parentLauncher = createSubSessionLauncher({
+        getBridge: () => parentBridge,
+        boundWorkspace: WS,
+        subSessionPrepare: crossCoord,
+        isTrusted: () => true,
+        resolveWorkspace: (selector) =>
+          selector === WS_B
+            ? {
+                kind: 'found',
+                launcher: childLauncher,
+                workspaceId: 'ws-b',
+                workspaceCwd: WS_B,
+                workspaceGeneration: 'gen-b',
+                assertCurrent: () => {},
+              }
+            : {
+                kind: 'refused',
+                reason: 'missing',
+                code: 'workspace_not_found',
+              },
+      });
+      const crossRes = await parentLauncher.launch({
+        prompt: 'cross workspace task',
+        completion: 'sent',
+        callerSessionId: 'caller',
+        workspace: WS_B,
+        workspaceId: 'ws-b',
+        workspaceGeneration: 'gen-b',
+      });
+      expect(crossRes.sessionId).toBe('sub-1');
+      expect(publishedOnParent).toHaveLength(1);
+      expect(publishedOnParent[0]).toMatchObject({
+        parentSessionId: 'caller',
+        childSessionId: 'sub-1',
+        parentWorkspaceCwd: WS,
+        workspaceCwd: WS_B,
+      });
+
+      // 3) Reused follow-up skips prepare even when caller is registered.
+      const reuseFake = makeFakeBridge({
+        resumable: ['sub-1'],
+        approvalModes: { caller: 'default', 'sub-1': 'default' },
+      });
+      const reuseCoord = createSubSessionPrepareCoordinator();
+      reuseCoord.register(WS, 'caller', 'client-owner');
+      const reusePublish = vi.fn(() => 1);
+      const reuseBridge = Object.assign(reuseFake.bridge, {
+        getSessionOwnerClientId: () => 'client-owner',
+        publishSessionControlEvent: reusePublish,
+      });
+      const reuseLauncher = createSubSessionLauncher({
+        getBridge: () => reuseBridge,
+        getArchiveCoordinator: () =>
+          ({
+            runSharedMany: async (_ids: string[], fn: () => Promise<unknown>) =>
+              fn(),
+          }) as unknown as NonNullable<
+            Parameters<
+              typeof createSubSessionLauncher
+            >[0]['getArchiveCoordinator']
+          > extends () => infer R
+            ? R
+            : never,
+        boundWorkspace: WS,
+        subSessionPrepare: reuseCoord,
+      });
+      // Seed an existing child owned by caller and follow it up.
+      await reuseFake.bridge.spawnOrAttach({
+        workspaceCwd: WS,
+        sessionScope: 'thread',
+        parentSessionId: 'caller',
+      });
+      const followUpRes = await reuseLauncher.launch({
+        prompt: 'follow up',
+        completion: 'sent',
+        callerSessionId: 'caller',
+        sessionId: 'sub-1',
+      });
+      expect(followUpRes.sessionId).toBe('sub-1');
+      expect(reusePublish).not.toHaveBeenCalled();
+    });
   });
 });

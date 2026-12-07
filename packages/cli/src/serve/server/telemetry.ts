@@ -643,6 +643,36 @@ export const legacySessionTelemetryRoutes = [
     attribution: 'pre_resolved',
     route: 'POST /session/:id/a2ui-action',
   },
+  {
+    method: 'POST',
+    path: '/session/:id/mcp/servers',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mcp/servers',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/mcp/servers/:name',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/mcp/servers/:name',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/sub-session-prepare',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/sub-session-prepare',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/sub-session-prepare',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/sub-session-prepare',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/sub-session-prepare/:requestId',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/sub-session-prepare/:requestId',
+  },
 ] as const satisfies readonly LegacySessionTelemetryRoute[];
 
 interface ResolvedDaemonTelemetryRoute {
@@ -852,6 +882,47 @@ export function resolveDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceArchivedExport[1]),
     };
   }
+  const workspaceSessionMcp = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/mcp\/servers(\/[^/]+)?$/,
+  );
+  if (workspaceSessionMcp?.[1]) {
+    if (!workspaceSessionMcp[2] && req.method === 'POST') {
+      return {
+        route: 'POST /workspaces/:workspace/session/:id/mcp/servers',
+        sessionId: decodePathSegment(workspaceSessionMcp[1]),
+      };
+    }
+    if (workspaceSessionMcp[2] && req.method === 'DELETE') {
+      return {
+        route: 'DELETE /workspaces/:workspace/session/:id/mcp/servers/:name',
+        sessionId: decodePathSegment(workspaceSessionMcp[1]),
+      };
+    }
+  }
+  const workspaceSessionPrepare = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/sub-session-prepare(\/[^/]+)?$/,
+  );
+  if (workspaceSessionPrepare?.[1]) {
+    if (!workspaceSessionPrepare[2] && req.method === 'POST') {
+      return {
+        route: 'POST /workspaces/:workspace/session/:id/sub-session-prepare',
+        sessionId: decodePathSegment(workspaceSessionPrepare[1]),
+      };
+    }
+    if (!workspaceSessionPrepare[2] && req.method === 'DELETE') {
+      return {
+        route: 'DELETE /workspaces/:workspace/session/:id/sub-session-prepare',
+        sessionId: decodePathSegment(workspaceSessionPrepare[1]),
+      };
+    }
+    if (workspaceSessionPrepare[2] && req.method === 'POST') {
+      return {
+        route:
+          'POST /workspaces/:workspace/session/:id/sub-session-prepare/:requestId',
+        sessionId: decodePathSegment(workspaceSessionPrepare[1]),
+      };
+    }
+  }
   if (
     req.method === 'GET' &&
     (path === '/autofix-pr/watches' ||
@@ -974,32 +1045,6 @@ export function resolveDaemonTelemetryRoute(
     ) {
       return { route: 'DELETE /workspace/session-groups/:groupId' };
     }
-    if (
-      /^\/session\/[^/]+\/mcp\/servers$/.test(suffix) &&
-      req.method === 'POST'
-    ) {
-      return { route: 'POST /session/:id/mcp/servers' };
-    }
-    if (
-      /^\/session\/[^/]+\/mcp\/servers\/[^/]+$/.test(suffix) &&
-      req.method === 'DELETE'
-    ) {
-      return { route: 'DELETE /session/:id/mcp/servers/:name' };
-    }
-    if (/^\/session\/[^/]+\/sub-session-prepare$/.test(suffix)) {
-      if (req.method === 'POST') {
-        return { route: 'POST /session/:id/sub-session-prepare' };
-      }
-      if (req.method === 'DELETE') {
-        return { route: 'DELETE /session/:id/sub-session-prepare' };
-      }
-    }
-    if (
-      /^\/session\/[^/]+\/sub-session-prepare\/[^/]+$/.test(suffix) &&
-      req.method === 'POST'
-    ) {
-      return { route: 'POST /session/:id/sub-session-prepare/:requestId' };
-    }
   }
   if (req.method === 'POST' && path === '/workspace/init') {
     return { route: 'POST /workspace/init' };
@@ -1023,41 +1068,6 @@ export function resolveDaemonTelemetryRoute(
   const mcpDelete = path.match(/^\/workspace\/mcp\/servers\/([^/]+)$/);
   if (mcpDelete?.[1] && req.method === 'DELETE') {
     return { route: 'DELETE /workspace/mcp/servers/:name' };
-  }
-  const sessionMcpAdd = path.match(/^\/session\/([^/]+)\/mcp\/servers$/);
-  if (sessionMcpAdd?.[1] && req.method === 'POST') {
-    return { route: 'POST /session/:id/mcp/servers' };
-  }
-  const sessionMcpDelete = path.match(
-    /^\/session\/([^/]+)\/mcp\/servers\/([^/]+)$/,
-  );
-  if (
-    sessionMcpDelete?.[1] &&
-    sessionMcpDelete?.[2] &&
-    req.method === 'DELETE'
-  ) {
-    return { route: 'DELETE /session/:id/mcp/servers/:name' };
-  }
-  const sessionPrepareToggle = path.match(
-    /^\/session\/([^/]+)\/sub-session-prepare$/,
-  );
-  if (sessionPrepareToggle?.[1]) {
-    if (req.method === 'POST') {
-      return { route: 'POST /session/:id/sub-session-prepare' };
-    }
-    if (req.method === 'DELETE') {
-      return { route: 'DELETE /session/:id/sub-session-prepare' };
-    }
-  }
-  const sessionPrepareAck = path.match(
-    /^\/session\/([^/]+)\/sub-session-prepare\/([^/]+)$/,
-  );
-  if (
-    sessionPrepareAck?.[1] &&
-    sessionPrepareAck?.[2] &&
-    req.method === 'POST'
-  ) {
-    return { route: 'POST /session/:id/sub-session-prepare/:requestId' };
   }
   if (req.method === 'POST' && path === '/workspace/auth/device-flow') {
     return { route: 'POST /workspace/auth/device-flow' };

@@ -544,7 +544,12 @@ export function registerSseEventsRoutes(
         return;
       }
       iter = opened.iter;
-      if (!virtualKey && clientId && deps.subSessionPrepare) {
+      if (
+        !virtualKey &&
+        clientId &&
+        deps.subSessionPrepare &&
+        runtime.bridge.isKnownClientId?.(sessionId, clientId)
+      ) {
         prepareStreamTarget = {
           workspaceCwd: runtime.workspaceCwd,
           sessionId,

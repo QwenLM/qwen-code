@@ -1883,6 +1883,10 @@ export function createSubSessionLauncher(
             childSessionId: sessionId,
             childWorkspaceCwd: boundWorkspace,
             timeoutMs: opts.subSessionPrepareTimeoutMs,
+            maxPendingPerSession: Math.max(
+              maxConcurrentPerCaller,
+              maxConcurrentTotal,
+            ),
             signal:
               prepSignals.length === 1
                 ? prepSignals[0]
