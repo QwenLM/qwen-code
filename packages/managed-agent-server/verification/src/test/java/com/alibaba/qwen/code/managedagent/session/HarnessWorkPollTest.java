@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -346,7 +347,8 @@ class HarnessWorkPollTest {
                     new Request("t", "held", "query", 7, 99, new Exchange("POST", "/side-queries", Map.of(), sideQuery)),
                     new Request("t", "held", "files", 7, 99,
                             new Exchange("POST", "/session/held/client-files", Map.of(), register))));
-            when(placements.get("t", "held")).thenReturn(new Placement("t", "held", "ws", "pod-b", "boot-b", 7, "ACTIVE"));
+            when(placements.findPlacedWorkspaces(Set.of(new SessionKey("t", "held"))))
+                    .thenReturn(Map.of(new SessionKey("t", "held"), "ws"));
 
             var items = bound.poll("test-token", poll(0, 0)).get(5, TimeUnit.SECONDS).requests();
 
@@ -362,6 +364,51 @@ class HarnessWorkPollTest {
             assertThat(query.path("store").path("token").asText()).isEqualTo("test-token");
             assertThat(JSON.readTree(items.get(3).body()).path("token").asText())
                     .isEqualTo(policy.clientFilesToken("t", "held", "local-files", "n"));
+            verify(placements, times(1)).findPlacedWorkspaces(Set.of(new SessionKey("t", "held")));
+            verify(placements, never()).get(anyString(), anyString());
+        } finally {
+            bound.shutdown();
+        }
+    }
+
+    @Test
+    void aDeliveredBatchResolvesWorkspacesOnceAndSkipsLookupWhenNoWriterTokenIsNeeded() throws Exception {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setToken("test-token");
+        properties.getHarness().setCapabilityDigest(DIGEST);
+        properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        properties.getSessionStore().setWorkspaceId("default-workspace");
+        var bound = new HarnessWorkPoll(placements, requests, harness, properties);
+        try {
+            byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
+            byte[] prompt = "{\"managedSessionStore\":{\"tenantId\":\"t\"}}".getBytes(StandardCharsets.UTF_8);
+            when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(
+                    new Request("t", "s0", "r0", 1, 99, new Exchange("POST", "/session/s0/decision", Map.of(), decision)),
+                    new Request("t", "s1", "r1", 2, 99, new Exchange("POST", "/session/s1/prompt", Map.of(), prompt)),
+                    new Request("t", "s2", "r2", 3, 99, new Exchange("POST", "/session/s2/prompt", Map.of(), prompt)),
+                    new Request("t", "s1", "r3", 2, 99, new Exchange("POST", "/session/s1/prompt", Map.of(), prompt))));
+            Set<SessionKey> expected = Set.of(new SessionKey("t", "s1"), new SessionKey("t", "s2"));
+            when(placements.findPlacedWorkspaces(expected)).thenReturn(Map.of(new SessionKey("t", "s1"), "ws-1"));
+
+            var items = bound.poll("test-token", poll(0, 0)).get(5, TimeUnit.SECONDS).requests();
+
+            var policy = new WriterCredentialPolicy(properties);
+            assertThat(items.get(0).body()).isSameAs(decision);
+            assertThat(JSON.readTree(items.get(1).body()).path("managedSessionStore").path("writerToken").asText())
+                    .isEqualTo(policy.issue("t", "ws-1", "s1", "pod-b", "boot-b", 2));
+            assertThat(JSON.readTree(items.get(2).body()).path("managedSessionStore").path("writerToken").asText())
+                    .isEqualTo(policy.issue("t", "default-workspace", "s2", "pod-b", "boot-b", 3));
+            assertThat(JSON.readTree(items.get(3).body()).path("managedSessionStore").path("writerToken").asText())
+                    .isEqualTo(policy.issue("t", "ws-1", "s1", "pod-b", "boot-b", 2));
+            verify(placements, times(1)).findPlacedWorkspaces(expected);
+            verify(placements, never()).get(anyString(), anyString());
+
+            // A batch without any managedSessionStore block performs zero placement workspace lookups.
+            when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(
+                    new Request("t", "s0", "r4", 1, 99, new Exchange("POST", "/session/s0/cancel", Map.of(), decision))));
+            var withoutStore = bound.poll("test-token", poll(0, 0)).get(5, TimeUnit.SECONDS).requests();
+            assertThat(withoutStore).singleElement().satisfies(item -> assertThat(item.body()).isSameAs(decision));
+            verify(placements, times(1)).findPlacedWorkspaces(any());
         } finally {
             bound.shutdown();
         }
