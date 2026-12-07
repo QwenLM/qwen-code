@@ -7,7 +7,7 @@
 // malformed, or race-mutated file is marked `"fallback"` so TypeScript runs the
 // authoritative legacy reader without semantic drift.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -7819,7 +7819,7 @@ struct LedgerBucket {
 #[derive(Default)]
 struct LedgerDayEntry {
     model_order: Vec<String>,
-    models: BTreeMap<String, LedgerBucket>,
+    models: HashMap<String, LedgerBucket>,
 }
 
 #[derive(Default)]
@@ -7830,7 +7830,7 @@ struct LedgerChunkAccum {
     needs_sequential_resum: bool,
     incomplete_evidence: bool,
     day_order: Vec<String>,
-    days: BTreeMap<String, LedgerDayEntry>,
+    days: HashMap<String, LedgerDayEntry>,
     execution_records: Vec<String>,
     latest_day: Option<String>,
     latest_day_count: usize,
@@ -7893,14 +7893,18 @@ impl LedgerChunkAccum {
             self.needs_sequential_resum = true;
         }
 
-        if !self.days.contains_key(&rec.local_date) {
+        let day_entry = if let Some(entry) = self.days.get_mut(rec.local_date.as_str()) {
+            entry
+        } else {
             self.day_order.push(rec.local_date.clone());
-        }
-        let day_entry = self.days.entry(rec.local_date.clone()).or_default();
-        if !day_entry.models.contains_key(&rec.model) {
+            self.days.entry(rec.local_date.clone()).or_default()
+        };
+        let bucket = if let Some(b) = day_entry.models.get_mut(rec.model.as_str()) {
+            b
+        } else {
             day_entry.model_order.push(rec.model.clone());
-        }
-        let bucket = day_entry.models.entry(rec.model.clone()).or_default();
+            day_entry.models.entry(rec.model.clone()).or_default()
+        };
         let norm_out = normalized_output_tokens(&rec);
         bucket.requests += 1.0;
         bucket.input_tokens += rec.input_tokens;
@@ -7915,7 +7919,7 @@ impl LedgerChunkAccum {
         };
         bucket.api_duration_ms += rec.api_duration_ms;
 
-        if !rec.session_id.is_empty() {
+        if !rec.session_id.is_empty() && !bucket.session_ids.contains(rec.session_id.as_str()) {
             bucket.session_ids.insert(rec.session_id.clone());
         }
         let has_exec_id = rec
@@ -7925,7 +7929,11 @@ impl LedgerChunkAccum {
             .unwrap_or(false);
         if !has_exec_id {
             bucket.has_unidentified = true;
-            if !rec.session_id.is_empty() {
+            if !rec.session_id.is_empty()
+                && !bucket
+                    .unidentified_session_ids
+                    .contains(rec.session_id.as_str())
+            {
                 bucket
                     .unidentified_session_ids
                     .insert(rec.session_id.clone());
@@ -8005,18 +8013,20 @@ impl LedgerChunkAccum {
             let Some(mut src_day) = other.days.remove(&day) else {
                 continue;
             };
-            if !self.days.contains_key(&day) {
+            let Some(dst_day) = self.days.get_mut(&day) else {
                 self.day_order.push(day.clone());
-            }
-            let dst_day = self.days.entry(day).or_default();
+                self.days.insert(day, src_day);
+                continue;
+            };
             for model in src_day.model_order {
                 let Some(src) = src_day.models.remove(&model) else {
                     continue;
                 };
-                if !dst_day.models.contains_key(&model) {
+                let Some(dst) = dst_day.models.get_mut(&model) else {
                     dst_day.model_order.push(model.clone());
-                }
-                let dst = dst_day.models.entry(model).or_default();
+                    dst_day.models.insert(model, src);
+                    continue;
+                };
                 dst.requests += src.requests;
                 dst.input_tokens += src.input_tokens;
                 dst.output_tokens += src.output_tokens;
@@ -9295,5 +9305,55 @@ mod tests {
             recorder.flushed_frames[3].starts_with("{\"type\":\"file\",\"idx\":3,\"status\":\"ok\"")
                 && recorder.flushed_frames[3].ends_with('\n')
         );
+    }
+
+    #[test]
+    fn ledger_chunk_accum_get_mut_preserves_order_and_merges_cleanly() {
+        let shared = SharedLedgerBudgets::new();
+        let make_row = |day: &str, model: &str, sid: &str, tokens: f64| LedgerParsedRow {
+            execution_id: Some("ex".to_string()),
+            local_date: day.to_string(),
+            session_id: sid.to_string(),
+            model: model.to_string(),
+            auth_type: "openai".to_string(),
+            input_tokens: tokens,
+            output_tokens: 0.0,
+            cached_tokens: 0.0,
+            thoughts_tokens: 0.0,
+            total_tokens: tokens,
+            api_duration_ms: 1.0,
+            #[cfg(unix)]
+            needs_sequential_resum: false,
+        };
+
+        let mut a = LedgerChunkAccum::default();
+        a.add_record(make_row("2026-12-02", "z", "s1", 10.0), b"{}", &shared);
+        a.add_record(make_row("2026-12-02", "a", "s1", 5.0), b"{}", &shared);
+        // Repeat hit on existing day/model/session
+        a.add_record(make_row("2026-12-02", "z", "s1", 7.0), b"{}", &shared);
+
+        assert_eq!(a.day_order, vec!["2026-12-02"]);
+        assert_eq!(a.days["2026-12-02"].model_order, vec!["z", "a"]);
+        assert_eq!(a.days["2026-12-02"].models["z"].input_tokens, 17.0);
+        assert_eq!(a.days["2026-12-02"].models["z"].requests, 2.0);
+        assert_eq!(a.days["2026-12-02"].models["z"].session_ids.len(), 1);
+
+        #[cfg(unix)]
+        {
+            let mut b = LedgerChunkAccum::default();
+            // Existing day with both existing model ("a") and new model ("m"), plus new earlier day
+            b.add_record(make_row("2026-12-02", "m", "s2", 3.0), b"{}", &shared);
+            b.add_record(make_row("2026-12-02", "a", "s2", 4.0), b"{}", &shared);
+            b.add_record(make_row("2026-12-01", "k", "s3", 9.0), b"{}", &shared);
+
+            a.merge_from(b);
+            assert_eq!(a.day_order, vec!["2026-12-02", "2026-12-01"]);
+            assert_eq!(a.days["2026-12-02"].model_order, vec!["z", "a", "m"]);
+            assert_eq!(a.days["2026-12-02"].models["a"].input_tokens, 9.0);
+            assert_eq!(a.days["2026-12-02"].models["a"].session_ids.len(), 2);
+            assert_eq!(a.days["2026-12-02"].models["m"].input_tokens, 3.0);
+            assert_eq!(a.days["2026-12-01"].model_order, vec!["k"]);
+            assert_eq!(a.days["2026-12-01"].models["k"].input_tokens, 9.0);
+        }
     }
 }
