@@ -11,6 +11,7 @@ Managed Agent Server's `/acp` endpoint currently ships only the initial v1 subse
 P0 closes the standard ACP protocol gaps that are already backed by existing Managed Agent Server control-plane services without changing the stateless multi-replica SQL architecture or relaxing MA tenant/actor/workspace authorization boundaries.
 
 ### In scope (P0)
+
 1. **Handshake capability advertisement (`initialize`)**: advertise `loadSession: true`, `configOptions: true`, `promptCapabilities: { image: true, embeddedContext: true }`, and `sessionCapabilities: { list: {}, resume: {} }`.
 2. **Standard ACP methods**:
    - Control-stream routed: `authenticate`, `session/list`, `session/resume`, `session/close` (in addition to `session/new`, `session/load`).
@@ -27,6 +28,7 @@ P0 closes the standard ACP protocol gaps that are already backed by existing Man
    - Accept client `answers` in either Daemon's `Record<string, string>` map shape or MA's structured `[{ questionId, optionIds?, text? }]` array shape and dispatch via `ManagedActionService.respond`.
 
 ### Out of scope (deferred to P1 / P2)
+
 - P1: Unified JSON-RPC error envelopes on HTTP validation/state failures, pre-attach buffering, WebSocket `/acp` upgrade, `session/permission` helper RPC, `usage_update` and `available_commands_update` (pending MA public projection support).
 - P2: `_qwen/*` vendor extension methods, Client-MCP over WebSocket, and WebShell `ManagedAcpConversation` UI enablement.
 

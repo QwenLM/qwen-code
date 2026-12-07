@@ -39,6 +39,56 @@ function shellResult(
   };
 }
 
+function shellCall(id: string, command: string, name = 'run_shell_command') {
+  return {
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id,
+            name,
+            args:
+              name === 'tool_call'
+                ? { name: 'run_shell_command', arguments: { command } }
+                : { command },
+          },
+        },
+      ],
+    },
+  };
+}
+
+function compactShellResult(
+  id: string,
+  commentId: number,
+  options?: { executedCommand?: string; name?: string },
+) {
+  const command = options?.executedCommand;
+  const prefix =
+    command === undefined
+      ? ''
+      : `Executed Command: ${JSON.stringify(command)}\n`;
+  return {
+    type: 'tool_result',
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id,
+            name: options?.name ?? 'run_shell_command',
+            response: {
+              output: `${prefix}Directory: (root)\nOutput (stdout and stderr combined): https://github.com/o/r/pull/1#issuecomment-${commentId}\nExecution Error: (none)\nExit Code: 0\nSignal: (none)\nProcess Group PGID: 42`,
+            },
+          },
+        },
+      ],
+    },
+  };
+}
+
 describe('extractPostedCommentIds', () => {
   it('pins the cross-package ic:/rc: wire format with literals', () => {
     // The adapter builds attrKey with these exact prefixes; a helper-only
@@ -1486,6 +1536,63 @@ describe('postedCommentIdsForTranscript (incremental scan)', () => {
     clearPostedCommentScanCache();
     if (dir) await rm(dir, { recursive: true, force: true });
     dir = undefined;
+  });
+
+  it('pairs compact results with their own shell calls across scan boundaries', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const entries = [
+      shellCall('post', 'gh pr comment 1 --body a'),
+      shellCall(
+        'read',
+        'gh api repos/o/r/issues/1/comments --jq .[0].html_url',
+      ),
+      shellCall('deferred', 'gh pr comment 1 --body b', 'tool_call'),
+    ];
+    await writeFile(
+      path,
+      entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+
+    const results = [
+      compactShellResult('read', 10),
+      compactShellResult('missing', 20),
+      compactShellResult('post', 30),
+      compactShellResult('deferred', 40, { name: 'tool_call' }),
+    ];
+    await appendFile(
+      path,
+      results.map((result) => JSON.stringify(result)).join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      'ic:30',
+      'ic:40',
+    ]);
+  });
+
+  it('uses the rewritten command for attribution and keeps legacy results readable', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const post = 'gh pr comment 1 --body a';
+    const read = 'gh api repos/o/r/issues/1/comments --jq .[0].html_url';
+    const records = [
+      shellCall('changed-to-read', post),
+      compactShellResult('changed-to-read', 10, { executedCommand: read }),
+      shellCall('changed-to-post', read),
+      compactShellResult('changed-to-post', 20, {
+        executedCommand: 'gh pr comment 1 --body "line one\nline two"',
+      }),
+      shellResult(post, 'https://github.com/o/r/pull/1#issuecomment-30'),
+    ];
+    await writeFile(
+      path,
+      records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      'ic:20',
+      'ic:30',
+    ]);
   });
 
   it('accumulates ids across appends and answers unchanged files from cache', async () => {

@@ -1307,6 +1307,9 @@ const EN: Messages = {
   'composerMobile.collapseComposer': 'Hide input',
   'composerMobile.expandComposer': 'Show input',
   'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
+  'composerMobile.expandComposerRunning': 'Show input (response in progress)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'Show input (response in progress, unsent draft)',
   'composerMobile.done': 'Done',
   'composerMobile.photos': 'Photos',
   'composerMobile.camera': 'Take photo',
