@@ -40,9 +40,13 @@ const WEB_SHELL_SMOKE_EXACT_FILES = new Set([
   'packages/core/src/utils/insight-segments.ts',
   'packages/core/src/managed-runtime/managed-permission-rules.ts',
   'packages/core/src/telemetry/hook-lifecycle-contract.ts',
+  'packages/core/src/utils/transcript-records.ts',
   'integration-tests/cli/_daemon-harness.ts',
   'integration-tests/helpers/daemon-process.ts',
   'integration-tests/fake-openai-server.ts',
+  'integration-tests/vitest.config.ts',
+  'integration-tests/globalSetup.ts',
+  'scripts/copy_bundle_assets.js',
   '.github/scripts/ci/run-in-isolated-netns.sh',
   '.github/scripts/ecs-runner/check-font-baseline.sh',
 ]);
