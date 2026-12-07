@@ -19,6 +19,14 @@ const MAX_RESOLVE_BYTES = 1024 * 1024;
 export const LINK_IDLE_TIMEOUT_MS = 60_000;
 const MAX_EVENT_BYTES = 4 * 1024 * 1024;
 const MAX_REMOTE_TEXT = 1_000;
+const PRE_DISPATCH_UNAVAILABLE_CODES = new Set([
+  'daemon_runtime_failed',
+  'daemon_runtime_starting',
+  'draining',
+  'not_ready',
+  'parent_not_persisted',
+  'sse_connection_limit_exceeded',
+]);
 
 /** A launch failure, with whether the turn may have started on the target. */
 export class DaemonLinkError extends Error {
@@ -332,9 +340,9 @@ export async function streamLinkedLaunch(
     timer.unref?.();
   };
   let sent = false;
-  const lost = (started: boolean, status?: number) =>
+  const lost = (started: boolean, detail?: string) =>
     new DaemonLinkError(
-      `Lost contact with daemon "${link.name}"${status === undefined ? '' : ` (HTTP ${status})`}.`,
+      `Lost contact with daemon "${link.name}"${detail ? ` (${detail})` : ''}.`,
       'lost_contact',
       started,
     );
@@ -359,7 +367,7 @@ export async function streamLinkedLaunch(
       if (status === 502 || status === 504) {
         // A gateway response does not tell us whether the target got the POST.
         await response.body?.cancel().catch(() => undefined);
-        throw lost(true, status);
+        throw lost(true, `HTTP ${status}`);
       }
       let text = '';
       try {
@@ -367,7 +375,23 @@ export async function streamLinkedLaunch(
       } catch {
         // The status alone still says why.
       }
-      throw refusal(link, status, parseJson(text));
+      const body = parseJson(text);
+      if (status >= 500) {
+        const code = body?.['code'];
+        const reason = remoteText(body?.['error']);
+        const refusedBeforeDispatch =
+          status === 503 &&
+          typeof code === 'string' &&
+          PRE_DISPATCH_UNAVAILABLE_CODES.has(code) &&
+          reason !== '';
+        if (!refusedBeforeDispatch) {
+          throw lost(
+            true,
+            reason ? `HTTP ${status}: ${reason}` : `HTTP ${status}`,
+          );
+        }
+      }
+      throw refusal(link, status, body);
     }
     const reader = response.body?.getReader();
     if (!reader) throw lost(true);

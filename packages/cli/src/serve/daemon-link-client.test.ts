@@ -288,29 +288,50 @@ describe('following a launch on a linked daemon', () => {
     });
   });
 
-  it('reports a refusal before the stream as not started', async () => {
+  it.each([
+    [400, 'approval_mode_incompatible'],
+    [503, 'daemon_runtime_failed'],
+    [503, 'daemon_runtime_starting'],
+    [503, 'draining'],
+    [503, 'not_ready'],
+    [503, 'parent_not_persisted'],
+    [503, 'sse_connection_limit_exceeded'],
+  ])('reports HTTP %i %s as a refusal before launch', async (status, code) => {
     const link = await serve((_req, res) => {
-      res.statusCode = 400;
-      res.end(
-        JSON.stringify({
-          code: 'approval_mode_incompatible',
-          error: 'Cannot combine caller approval mode default with auto.',
-        }),
-      );
+      res.statusCode = status;
+      res.end(JSON.stringify({ code, error: 'Launch refused by the daemon.' }));
     });
     const { error } = await launch(link);
     expect(error).toMatchObject({
-      code: 'approval_mode_incompatible',
+      code,
       mayHaveStarted: false,
+      message: 'Daemon "devbox" refused: Launch refused by the daemon.',
     });
   });
 
-  it.each([502, 504])(
-    'reports HTTP %i from a gateway as possibly started without resending',
-    async (status) => {
+  it.each([
+    ['HTTP 502', 502, 'Upstream failure'],
+    ['HTTP 503', 503, 'Upstream failure'],
+    [
+      'HTTP 503: Upstream reset',
+      503,
+      JSON.stringify({ code: 'upstream_reset', error: 'Upstream reset' }),
+    ],
+    ['HTTP 504', 504, 'Upstream failure'],
+    [
+      'HTTP 500: Prompt dispatch timed out',
+      500,
+      JSON.stringify({
+        code: 'launch_failed',
+        error: 'Prompt dispatch timed out',
+      }),
+    ],
+  ])(
+    'reports %s as possibly started without resending',
+    async (detail, status, body) => {
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(new Response('Upstream failure', { status }));
+        .mockResolvedValue(new Response(body, { status }));
       try {
         const { error } = await launch({
           name: 'devbox',
@@ -321,7 +342,7 @@ describe('following a launch on a linked daemon', () => {
         expect(error).toMatchObject({
           code: 'lost_contact',
           mayHaveStarted: true,
-          message: expect.stringContaining(`HTTP ${status}`),
+          message: expect.stringContaining(detail),
         });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
       } finally {
