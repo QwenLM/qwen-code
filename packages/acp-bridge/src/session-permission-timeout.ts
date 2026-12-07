@@ -89,14 +89,33 @@ export function resolveBridgePermissionLimits(
 }
 
 export type UnattachedPermissionMediator = Partial<
-  Pick<PermissionMediator, 'expireUnattended' | 'canSettleWithClients'>
+  Pick<
+    PermissionMediator,
+    'expireUnattended' | 'canSettleWithClients' | 'forgetSession'
+  >
 >;
+
+export function forgetSessionPermissions(
+  entry: UnattachedPermissionSessionState & {
+    readonly sessionId: string;
+    pendingPermissionIds?: { clear(): void };
+    pendingInteractions?: { clear(): void };
+  },
+  mediator: UnattachedPermissionMediator,
+): void {
+  clearUnattachedPermissionTimers(entry);
+  entry.pendingUnattachedPermissions?.clear();
+  mediator.forgetSession?.(entry.sessionId);
+  entry.pendingPermissionIds?.clear();
+  entry.pendingInteractions?.clear();
+}
 
 export interface UnattachedPermissionSessionState {
   parentSessionId?: string;
   personInitiated?: boolean;
-  interactiveClientIds?: Set<string>;
-  pendingUnattachedPermissions?: Map<string, string | undefined>;
+  attachRefs?: Map<string, number>;
+  interactiveClientRefs?: Map<string, number>;
+  pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
 }
 
@@ -111,13 +130,38 @@ export function clearUnattachedPermissionTimers(
   timers.clear();
 }
 
+export function initInteractiveClientRef(
+  entry: UnattachedPermissionSessionState,
+  clientId: string,
+  enabled = true,
+): void {
+  if (!enabled) return;
+  const refs = (entry.interactiveClientRefs ??= new Map());
+  refs.set(clientId, (refs.get(clientId) ?? 0) + 1);
+}
+
+export function initSpawnPermissionSessionState(
+  entry: UnattachedPermissionSessionState,
+  clientId: string,
+  personInitiated: boolean | undefined,
+): void {
+  if (personInitiated === true) entry.personInitiated = true;
+  initInteractiveClientRef(
+    entry,
+    clientId,
+    entry.parentSessionId === undefined || personInitiated === true,
+  );
+}
+
 export function markInteractiveClientAttached(
   entry: UnattachedPermissionSessionState,
   clientId: string,
   timeoutMs: number,
   mediator: UnattachedPermissionMediator,
+  interactive = true,
 ): void {
-  (entry.interactiveClientIds ??= new Set()).add(clientId);
+  if (!interactive) return;
+  initInteractiveClientRef(entry, clientId, true);
   syncUnattachedPermissionTimers(entry, timeoutMs, mediator);
 }
 
@@ -127,7 +171,61 @@ export function unmarkInteractiveClientDetached(
   timeoutMs: number,
   mediator: UnattachedPermissionMediator,
 ): void {
-  entry.interactiveClientIds?.delete(clientId);
+  const refs = entry.interactiveClientRefs;
+  if (!refs) return;
+  const count = refs.get(clientId);
+  if (count === undefined) return;
+  if (count <= 1) {
+    refs.delete(clientId);
+  } else {
+    refs.set(clientId, count - 1);
+  }
+  syncUnattachedPermissionTimers(entry, timeoutMs, mediator);
+}
+
+export function recordSessionAttachLedgerRef(
+  entry: UnattachedPermissionSessionState,
+  clientId: string,
+  timeoutMs: number,
+  mediator: UnattachedPermissionMediator,
+  interactive = true,
+): void {
+  const attachRefs = (entry.attachRefs ??= new Map());
+  attachRefs.set(clientId, (attachRefs.get(clientId) ?? 0) + 1);
+  markInteractiveClientAttached(
+    entry,
+    clientId,
+    timeoutMs,
+    mediator,
+    interactive,
+  );
+}
+
+export function releaseSessionAttachLedgerRef(
+  entry: UnattachedPermissionSessionState,
+  clientId: string,
+  timeoutMs: number,
+  mediator: UnattachedPermissionMediator,
+): boolean {
+  const attachRefs = entry.attachRefs;
+  const refs = attachRefs?.get(clientId);
+  if (refs === undefined || refs <= 0) return false;
+  if (refs === 1) {
+    attachRefs!.delete(clientId);
+  } else {
+    attachRefs!.set(clientId, refs - 1);
+  }
+  unmarkInteractiveClientDetached(entry, clientId, timeoutMs, mediator);
+  return true;
+}
+
+export function clearInteractiveClient(
+  entry: UnattachedPermissionSessionState,
+  clientId: string,
+  timeoutMs: number,
+  mediator: UnattachedPermissionMediator,
+): void {
+  if (!entry.interactiveClientRefs?.delete(clientId)) return;
   syncUnattachedPermissionTimers(entry, timeoutMs, mediator);
 }
 
@@ -149,8 +247,10 @@ export function syncUnattachedPermissionTimers(
     clearUnattachedPermissionTimers(entry);
     return;
   }
-  const interactive = entry.interactiveClientIds ?? EMPTY_CLIENT_IDS;
-  for (const [requestId, rejectOptionId] of pending.entries()) {
+  const refs = entry.interactiveClientRefs;
+  const interactive =
+    refs && refs.size > 0 ? new Set(refs.keys()) : EMPTY_CLIENT_IDS;
+  for (const requestId of pending.values()) {
     const canSettle = mediator.canSettleWithClients
       ? mediator.canSettleWithClients(requestId, interactive)
       : interactive.size > 0;
@@ -166,7 +266,7 @@ export function syncUnattachedPermissionTimers(
     const timers = (entry.unattachedPermissionTimers ??= new Map());
     const timer = setTimeout(() => {
       timers.delete(requestId);
-      mediator.expireUnattended?.(requestId, timeoutMs, rejectOptionId);
+      mediator.expireUnattended?.(requestId, timeoutMs);
     }, timeoutMs);
     timer.unref?.();
     timers.set(requestId, timer);
@@ -176,7 +276,6 @@ export function syncUnattachedPermissionTimers(
 export function registerUnattachedPermission(
   entry: UnattachedPermissionSessionState,
   requestId: string,
-  rejectOptionId: string | undefined,
   timeoutMs: number,
   mediator: UnattachedPermissionMediator,
 ): void {
@@ -187,8 +286,8 @@ export function registerUnattachedPermission(
   ) {
     return;
   }
-  entry.pendingUnattachedPermissions ??= new Map();
-  entry.pendingUnattachedPermissions.set(requestId, rejectOptionId);
+  entry.pendingUnattachedPermissions ??= new Set();
+  entry.pendingUnattachedPermissions.add(requestId);
   syncUnattachedPermissionTimers(entry, timeoutMs, mediator);
 }
 

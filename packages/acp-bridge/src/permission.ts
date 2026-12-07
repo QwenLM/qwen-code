@@ -173,11 +173,7 @@ export interface PermissionMediator {
    * Expire an unattended permission request (for example on an unattached
    * sub-session) directly without running policy voter authorization.
    */
-  expireUnattended(
-    requestId: string,
-    timeoutMs: number,
-    rejectOptionId?: string,
-  ): boolean;
+  expireUnattended(requestId: string, timeoutMs: number): boolean;
 
   /**
    * Whether the currently attached interactive `clientIds` can settle a

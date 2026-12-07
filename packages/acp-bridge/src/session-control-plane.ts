@@ -5,10 +5,13 @@
  */
 
 import {
-  clearUnattachedPermissionTimers,
-  markInteractiveClientAttached,
+  clearInteractiveClient,
+  forgetSessionPermissions,
+  initInteractiveClientRef,
+  initSpawnPermissionSessionState,
+  recordSessionAttachLedgerRef,
+  releaseSessionAttachLedgerRef,
   resolveBridgePermissionLimits,
-  unmarkInteractiveClientDetached,
 } from './session-permission-timeout.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -1000,8 +1003,8 @@ interface SessionEntry {
   clientIds: Map<string, number>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   personInitiated?: boolean;
-  interactiveClientIds?: Set<string>;
-  pendingUnattachedPermissions?: Map<string, string | undefined>;
+  interactiveClientRefs?: Map<string, number>;
+  pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -4942,7 +4945,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
-      unmarkInteractiveClientDetached(
+      clearInteractiveClient(
         entry,
         clientId,
         unattachedPermissionTimeoutMs,
@@ -4971,30 +4974,30 @@ export function createSessionControlPlane(
   // only at sites where the registered clientId corresponds to an
   // `attachCount` contribution (a direct `++` or a pre-folded coalesce
   // reservation) — never for owner-style registrations.
-  const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
-    entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
-    markInteractiveClientAttached(
+  const recordAttachRef = (
+    entry: SessionEntry,
+    clientId: string,
+    interactive = true,
+  ): void =>
+    recordSessionAttachLedgerRef(
       entry,
       clientId,
       unattachedPermissionTimeoutMs,
       permissionMediator,
+      interactive,
     );
-  };
 
   // Release one attach-ref for `clientId`. Returns true only when a
   // ledger ref was actually released; callers must gate every
   // `attachCount` decrement on that result so duplicate, unknown or
   // owner-clientId detaches cannot steal another attacher's count.
-  const releaseAttachRef = (entry: SessionEntry, clientId: string): boolean => {
-    const refs = entry.attachRefs.get(clientId);
-    if (refs === undefined || refs <= 0) return false;
-    if (refs === 1) {
-      entry.attachRefs.delete(clientId);
-    } else {
-      entry.attachRefs.set(clientId, refs - 1);
-    }
-    return true;
-  };
+  const releaseAttachRef = (entry: SessionEntry, clientId: string): boolean =>
+    releaseSessionAttachLedgerRef(
+      entry,
+      clientId,
+      unattachedPermissionTimeoutMs,
+      permissionMediator,
+    );
 
   const rollbackAttachRegistration = async (
     entry: SessionEntry,
@@ -6083,9 +6086,7 @@ export function createSessionControlPlane(
       seedSnapshotCaches(entry, newSessionResp);
       const clientId = registerClient(entry, requestedClientId);
       if (personInitiated === true) entry.personInitiated = true;
-      if (entry.parentSessionId === undefined || personInitiated === true) {
-        (entry.interactiveClientIds ??= new Set()).add(clientId);
-      }
+      initSpawnPermissionSessionState(entry, clientId, personInitiated);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -9046,7 +9047,7 @@ export function createSessionControlPlane(
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
-      recordAttachRef(existing, clientId);
+      recordAttachRef(existing, clientId, req.interactiveClient !== false);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9249,7 +9250,7 @@ export function createSessionControlPlane(
       const clientId = registerClient(entry, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
-      recordAttachRef(entry, clientId);
+      recordAttachRef(entry, clientId, req.interactiveClient !== false);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9790,7 +9791,7 @@ export function createSessionControlPlane(
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
         const clientId = registerClient(racedEntry, req.clientId);
-        recordAttachRef(racedEntry, clientId);
+        recordAttachRef(racedEntry, clientId, req.interactiveClient !== false);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
           try {
@@ -10002,7 +10003,11 @@ export function createSessionControlPlane(
       }
       assertAttachableSessionEntry(req.sessionId, entry);
       const clientId = registerClient(entry, req.clientId);
-      (entry.interactiveClientIds ??= new Set()).add(clientId);
+      initInteractiveClientRef(
+        entry,
+        clientId,
+        req.interactiveClient !== false,
+      );
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -10291,7 +10296,6 @@ export function createSessionControlPlane(
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock close.
       if (!requireIdle) {
-        clearUnattachedPermissionTimers(entry);
         // A permission reply can reach ACP before the native close abort.
         if (
           closeOpts?.cause !== 'workspace_runtime_stop' &&
@@ -10299,9 +10303,7 @@ export function createSessionControlPlane(
         ) {
           permissionMediator.cancelForTurnCancel(sessionId);
         }
-        permissionMediator.forgetSession(sessionId);
-        entry.pendingPermissionIds.clear();
-        entry.pendingInteractions.clear();
+        forgetSessionPermissions(entry, permissionMediator);
       }
       agentSessionClosed = await notifyAgentSessionClose(
         entry,
@@ -18013,10 +18015,7 @@ export function createSessionControlPlane(
       }
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock kill.
-      clearUnattachedPermissionTimers(entry);
-      permissionMediator.forgetSession(sessionId);
-      entry.pendingPermissionIds.clear();
-      entry.pendingInteractions.clear();
+      forgetSessionPermissions(entry, permissionMediator);
       try {
         await notifyAgentSessionClose(entry, ci, 'killSession', {
           throwOnFailure: true,

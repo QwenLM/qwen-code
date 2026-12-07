@@ -57,7 +57,8 @@ Lift history (#4175 Mode B daemon roadmap):
 - `bridgeOptions` (PR 22b/2) — `BridgeOptions` interface (factory
   construction contract: `boundWorkspace`, `channelFactory`,
   `maxSessions`, `eventRingSize`, `permissionResponseTimeoutMs`,
-  persistence callbacks, etc.) plus the `DaemonStatusProvider`
+  `unattachedPermissionTimeoutMs`, persistence callbacks, etc.) plus the
+  `DaemonStatusProvider`
   injection seam for daemon-host env / preflight cells (production
   impl in `cli/src/serve/daemon-status-provider.ts`) and the F1
   `BridgeFileSystem` injection seam for the ACP fs proxy.

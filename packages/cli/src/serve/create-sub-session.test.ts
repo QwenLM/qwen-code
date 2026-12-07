@@ -170,6 +170,7 @@ function makeFakeBridge(opts?: {
     sessionId: string;
     workspaceCwd: string;
     parentSessionId?: string;
+    interactiveClient?: boolean;
   }> = [];
   const operations: string[] = [];
   const notifications: Array<{
@@ -296,6 +297,7 @@ function makeFakeBridge(opts?: {
       sessionId: string;
       workspaceCwd: string;
       parentSessionId?: string;
+      interactiveClient?: boolean;
     }) => {
       operations.push(`resume:${req.sessionId}`);
       resumes.push(req);
@@ -4526,6 +4528,7 @@ describe('following up a sub-session', () => {
           sessionId,
           workspaceCwd: WS,
           parentSessionId: 'caller',
+          interactiveClient: false,
         },
       ]);
     } finally {
@@ -5437,5 +5440,80 @@ describe('unattached sub-session permission bound (#19253)', () => {
     expect(cancelled).toEqual([]);
     expect(fake.closes).toEqual([]);
     expect(fake.kills).toEqual([]);
+  });
+
+  it('marks model follow-up resumes non-interactive (interactiveClient: false) while keeping human follow-ups interactive', async () => {
+    const fake = makeFakeBridge({
+      restoredCallerParents: { kid: 'caller' },
+      approvalModes: { caller: 'default', kid: 'default' },
+      resumable: ['kid'],
+      events: (pid) => [chunk('ok'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+    });
+
+    await launcher.launch({
+      sessionId: 'kid',
+      prompt: 'model follow-up',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    await launcher.launchForPerson({
+      sessionId: 'kid',
+      prompt: 'human follow-up',
+      callerSessionId: 'caller',
+    });
+
+    expect(fake.resumes[0]).toMatchObject({
+      sessionId: 'kid',
+      interactiveClient: false,
+    });
+    expect(fake.resumes[1]?.sessionId).toBe('kid');
+    expect(fake.resumes[1]).not.toHaveProperty('interactiveClient', false);
+  });
+
+  it('completes cleanly without cancelling when an unattended sub-session permission resolves as timeout cancellation', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [
+        {
+          v: 1,
+          type: 'permission_requested',
+          data: { sessionId: '', requestId: 'perm-1' },
+        },
+        {
+          v: 1,
+          type: 'permission_resolved',
+          data: {
+            sessionId: '',
+            requestId: 'perm-1',
+            outcome: { kind: 'cancelled', reason: 'timeout' },
+          },
+        },
+        chunk('continued after permission timeout'),
+        turnComplete(pid),
+      ],
+    });
+    const cancelled: string[] = [];
+    fake.bridge.cancelSession = (async (sessionId: string) => {
+      cancelled.push(sessionId);
+    }) as AcpSessionBridge['cancelSession'];
+
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      firstTurnTimeoutMs: 100,
+    });
+
+    const outcome = await launcher.launch({
+      prompt: 'trigger tool permission',
+      completion: 'first-turn',
+      callerSessionId: 'caller',
+    });
+    expect(outcome.stopReason).toBe('end_turn');
+    expect(outcome.result).toBe('continued after permission timeout');
+    expect(cancelled).toEqual([]);
   });
 });

@@ -1386,6 +1386,30 @@ describe('serve rate limit env parsing', () => {
     );
   });
 
+  it('forwards --unattached-permission-timeout-ms to runQwenServe and omits it when unset', async () => {
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: false,
+    });
+    await startServeHandlerWithArgs(
+      '--no-web --unattached-permission-timeout-ms 15000',
+    );
+    expect(mockRunQwenServe).toHaveBeenCalledWith(
+      expect.objectContaining({ unattachedPermissionTimeoutMs: 15000 }),
+      expect.objectContaining({ updateRestartArgv: process.argv.slice(2) }),
+    );
+
+    mockRunQwenServe.mockClear();
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: false,
+    });
+    await startServeHandlerWithArgs('--no-web');
+    expect(mockRunQwenServe.mock.calls[0]?.[0]).not.toHaveProperty(
+      'unattachedPermissionTimeoutMs',
+    );
+  });
+
   it.each(['off', 'admit', 'enforce'])(
     'passes --child-heap-mode %s to runQwenServe',
     async (mode) => {

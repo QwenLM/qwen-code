@@ -55,6 +55,7 @@ import {
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
 import { SessionRetirementLedger } from './session-retirement.js';
+import { DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS } from './session-permission-timeout.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from './workspacePaths.js';
 import {
   DAEMON_OWNED_STANDALONE_CREATION_KEY,
@@ -48911,6 +48912,7 @@ describe('message group deletion', () => {
 
 describe('unattached sub-session permission bound (#19253)', () => {
   it('(0) defaults to opt-in (0 / disabled) so unattached sub-sessions keep waiting unless configured', async () => {
+    expect(DEFAULT_UNATTACHED_PERMISSION_TIMEOUT_MS).toBe(0);
     const handle = makeChannel();
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
@@ -48983,7 +48985,8 @@ describe('unattached sub-session permission bound (#19253)', () => {
       ],
     });
     expect(response).toEqual({
-      outcome: { outcome: 'selected', optionId: 'cancel' },
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
     });
     expect(events.some((e) => e.type === 'permission_resolved')).toBe(true);
 
@@ -49156,10 +49159,11 @@ describe('unattached sub-session permission bound (#19253)', () => {
       1,
     );
 
-    // Detaching drops attachCount back to 0 and re-arms the unattended timer.
+    // Detaching clears interactive voter refs and re-arms the unattended timer.
     await bridge.detachClient(sub.sessionId, attached.clientId);
     await expect(perm).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'cancel' },
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
     });
     await bridge.shutdown();
   });
@@ -49196,7 +49200,8 @@ describe('unattached sub-session permission bound (#19253)', () => {
         ],
       });
       expect(response).toEqual({
-        outcome: { outcome: 'selected', optionId: 'cancel' },
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
       });
       expect(events.some((e) => e.type === 'permission_resolved')).toBe(true);
       expect(events.some((e) => e.type === 'permission_forbidden')).toBe(false);
@@ -49392,7 +49397,8 @@ describe('unattached sub-session permission bound (#19253)', () => {
       });
 
       await expect(permPromise).resolves.toEqual({
-        outcome: { outcome: 'selected', optionId: 'cancel' },
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
       });
       await promptTurn;
       await bridge.shutdown();
@@ -49435,8 +49441,243 @@ describe('unattached sub-session permission bound (#19253)', () => {
 
     await bridge.detachClient(sub.sessionId, attached.clientId);
     await expect(perm).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'cancel' },
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
     });
     await bridge.shutdown();
+  });
+
+  it('(j) keeps the unattached timer armed when resumeSession passes interactiveClient: false', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 40,
+    });
+    const sub = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+    const followUp = await bridge.resumeSession({
+      sessionId: sub.sessionId,
+      workspaceCwd: WS_A,
+      interactiveClient: false,
+    });
+    expect(followUp.attached).toBe(true);
+
+    const response = await handle.agentConnection.requestPermission({
+      sessionId: sub.sessionId,
+      toolCall: { toolCallId: 'call-non-interactive', title: 'Write file' },
+      options: [
+        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    expect(response).toEqual({
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+    });
+    await bridge.detachClient(sub.sessionId, followUp.clientId);
+    await bridge.shutdown();
+  });
+
+  it('(k) refcounts reused clientId across spawn/attach/detach and handles multi-client partial detach cleanly', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 50,
+    });
+
+    // Reused clientId: spawn with clientId S, attach via resumeSession with same clientId, then detach once.
+    const sub = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'thread',
+      parentSessionId: 'parent-1',
+    });
+    const reused = await bridge.resumeSession({
+      sessionId: sub.sessionId,
+      workspaceCwd: WS_A,
+      clientId: sub.clientId,
+    });
+    expect(reused.clientId).toBe(sub.clientId);
+
+    const permReused = handle.agentConnection.requestPermission({
+      sessionId: sub.sessionId,
+      toolCall: { toolCallId: 'call-reused-client', title: 'Write file' },
+      options: [
+        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+        1,
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+      1,
+    );
+    await bridge.detachClient(sub.sessionId, sub.clientId);
+    await expect(permReused).resolves.toEqual({
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+    });
+
+    // Multi-client partial detach: two interactive clients attached -> first detaches (stays disarmed) -> second detaches (re-arms).
+    const c1 = await bridge.resumeSession({
+      sessionId: sub.sessionId,
+      workspaceCwd: WS_A,
+    });
+    const c2 = await bridge.resumeSession({
+      sessionId: sub.sessionId,
+      workspaceCwd: WS_A,
+    });
+    const permMulti = handle.agentConnection.requestPermission({
+      sessionId: sub.sessionId,
+      toolCall: { toolCallId: 'call-multi-client', title: 'Write file' },
+      options: [
+        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+        1,
+      ),
+    );
+    await bridge.detachClient(sub.sessionId, c1.clientId);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+      1,
+    );
+    await bridge.detachClient(sub.sessionId, c2.clientId);
+    await expect(permMulti).resolves.toEqual({
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+    });
+    await bridge.shutdown();
+  });
+
+  it('(l) re-arms cold-restored sub-session on detach and stays disarmed when designated or consensus voter is attached', async () => {
+    let coldPerm: Promise<RequestPermissionResponse> | undefined;
+    const handle = makeChannel({
+      promptImpl: async (req) => {
+        coldPerm = handle.agentConnection.requestPermission({
+          sessionId: req.sessionId,
+          toolCall: { toolCallId: 'call-cold-rearm', title: 'Write file' },
+          options: [
+            { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+          ],
+        });
+        await coldPerm;
+        return { stopReason: 'end_turn' as const };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 40,
+    });
+    const restored = await bridge.resumeSession({
+      sessionId: 'cold-restored-rearm-sub',
+      workspaceCwd: WS_A,
+      parentSessionId: 'parent-1',
+    });
+    const coldTurn = bridge.sendPrompt(
+      restored.sessionId,
+      {
+        sessionId: restored.sessionId,
+        prompt: [{ type: 'text', text: 'run while viewed then detach' }],
+      },
+      undefined,
+      { clientId: restored.clientId },
+    );
+    await vi.waitFor(() =>
+      expect(
+        bridge.getSessionPendingPermissionIds(restored.sessionId),
+      ).toHaveLength(1),
+    );
+    await new Promise((r) => setTimeout(r, 70));
+    expect(
+      bridge.getSessionPendingPermissionIds(restored.sessionId),
+    ).toHaveLength(1);
+    await bridge.detachClient(restored.sessionId, restored.clientId);
+    await expect(coldPerm).resolves.toEqual({
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+    });
+    await coldTurn;
+    await bridge.shutdown();
+
+    for (const permissionPolicy of ['designated', 'consensus'] as const) {
+      let permPromise: Promise<RequestPermissionResponse> | undefined;
+      const policyHandle = makeChannel({
+        promptImpl: async (req) => {
+          permPromise = policyHandle.agentConnection.requestPermission({
+            sessionId: req.sessionId,
+            toolCall: {
+              toolCallId: `call-positive-${permissionPolicy}`,
+              title: 'Write file',
+            },
+            options: [
+              { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+            ],
+          });
+          await permPromise;
+          return { stopReason: 'end_turn' as const };
+        },
+      });
+      const policyBridge = makeBridge({
+        channelFactory: async () => policyHandle.channel,
+        permissionPolicy,
+        unattachedPermissionTimeoutMs: 40,
+      });
+      const sub = await policyBridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+        parentSessionId: 'parent-1',
+      });
+      const voter = await policyBridge.resumeSession({
+        sessionId: sub.sessionId,
+        workspaceCwd: WS_A,
+      });
+      await policyBridge.detachClient(sub.sessionId, sub.clientId);
+
+      const promptTurn = policyBridge.sendPrompt(
+        sub.sessionId,
+        {
+          sessionId: sub.sessionId,
+          prompt: [{ type: 'text', text: 'eligible voter active' }],
+        },
+        undefined,
+        { clientId: voter.clientId },
+      );
+
+      await vi.waitFor(() =>
+        expect(
+          policyBridge.getSessionPendingPermissionIds(sub.sessionId),
+        ).toHaveLength(1),
+      );
+      await new Promise((r) => setTimeout(r, 75));
+      expect(
+        policyBridge.getSessionPendingPermissionIds(sub.sessionId),
+      ).toHaveLength(1);
+
+      const [reqId] = policyBridge.getSessionPendingPermissionIds(
+        sub.sessionId,
+      );
+      policyBridge.respondToPermission(
+        reqId!,
+        { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
+        { clientId: voter.clientId, fromLoopback: true },
+      );
+      await expect(permPromise).resolves.toEqual({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+      await promptTurn;
+      await policyBridge.shutdown();
+    }
   });
 });

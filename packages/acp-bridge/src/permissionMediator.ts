@@ -563,11 +563,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
    * authorization so `designated` and `consensus` policies never emit a
    * spurious `permission_forbidden` event.
    */
-  expireUnattended(
-    requestId: string,
-    timeoutMs: number,
-    rejectOptionId?: string,
-  ): boolean {
+  expireUnattended(requestId: string, timeoutMs: number): boolean {
     const pending = this.pending.get(requestId);
     if (!pending) return false;
     const firedAtMs = this.deps.now();
@@ -580,14 +576,9 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       // Stderr unavailable — drop the breadcrumb and continue.
     }
     this.safeAudit(() => this.deps.audit.recordTimeout(this.toRecord(pending)));
-    const resolution: PermissionResolution =
-      rejectOptionId !== undefined &&
-      pending.allowedOptionIds.has(rejectOptionId)
-        ? { kind: 'option', optionId: rejectOptionId }
-        : { kind: 'cancelled', reason: 'timeout' };
     this.resolveEntry(
       pending,
-      resolution,
+      { kind: 'cancelled', reason: 'timeout' },
       {
         type: 'timeout',
         issuedAtMs: pending.issuedAtMs,

@@ -614,6 +614,12 @@ export interface BridgeRestoreSessionRequest {
   /** Hold cold-restored automatic work until the route reconciles cwd. */
   deferAutomaticWorkUntilCwdRestore?: boolean;
   /**
+   * When `false`, the resumed client is not marked as an interactive viewer
+   * for `unattachedPermissionTimeoutMs` (used by daemon-internal model
+   * follow-ups). Does not change `attachCount` or attach-ref accounting.
+   */
+  interactiveClient?: boolean;
+  /**
    * Daemon-internal: session-level MCP servers for ACP `session/load` /
    * `session/resume` (see `BridgeSpawnRequest.mcpServers`). Absent means
    * none.

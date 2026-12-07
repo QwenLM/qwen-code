@@ -773,9 +773,9 @@ export interface BridgeClientSessionEntry {
   attachments: SessionAttachmentStore;
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
-  interactiveClientIds?: Set<string>;
+  interactiveClientRefs?: Map<string, number>;
   personInitiated?: boolean;
-  pendingUnattachedPermissions?: Map<string, string | undefined>;
+  pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   suspendedWorkflowApprovalRefs?: ReadonlyMap<string, ReadonlySet<symbol>>;
   pendingPermissionIds: Set<string>;
@@ -1318,20 +1318,9 @@ export class BridgeClient implements Client {
         entry.personInitiated !== true &&
         this.unattachedPermissionTimeoutMs > 0
       ) {
-        const rejectOption = options.find(
-          (o: { kind?: unknown; optionId?: unknown }) =>
-            o.kind === 'reject_once' &&
-            typeof o.optionId === 'string' &&
-            allowedOptionIds.has(o.optionId),
-        );
-        const rejectOptionId =
-          typeof rejectOption?.optionId === 'string'
-            ? rejectOption.optionId
-            : undefined;
         registerUnattachedPermission(
           entry,
           requestId,
-          rejectOptionId,
           this.unattachedPermissionTimeoutMs,
           this.mediator,
         );

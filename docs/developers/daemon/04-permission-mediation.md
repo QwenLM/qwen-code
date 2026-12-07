@@ -206,7 +206,13 @@ For **M = 2**, split votes (A selects X, B selects Y) can only be resolved by
 voter cancellation, session cancellation, or the optional interaction timeout:
 no option reaches unanimity. `permissionResponseTimeoutMs` is disabled by
 default; when configured, an unresolved split resolves as
-`{cancelled, timeout}` at that deadline. The vote-advance path logs the
+`{cancelled, timeout}` at that deadline. When `unattachedPermissionTimeoutMs > 0`
+is configured on the bridge, pending permissions on model-driven parented
+sub-sessions (`parentSessionId !== undefined`, not `personInitiated`) without an
+eligible interactive voter also resolve as `{cancelled, timeout}` once
+`unattachedPermissionTimeoutMs` elapses (or earlier if `permissionResponseTimeoutMs`
+fires first); attaching an eligible voter disarms the unattended timer and
+detaching re-arms it. The vote-advance path logs the
 applicable behavior to stderr for operators.
 
 Operators who want first-vote-wins behavior for M = 2 can explicitly set
