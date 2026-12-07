@@ -104,4 +104,40 @@ describe('verify-pr shared assets uploader', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('allows GIF files and higher file/size caps only when explicitly opted in', () => {
+    const { dir, options } = fixture();
+    const gif = join(dir, 'flow.gif');
+    writeFileSync(gif, Buffer.from('474946383961', 'hex'));
+    const api = (method, endpoint) => {
+      if (endpoint === 'repos/bot/assets')
+        return { private: false, default_branch: 'main' };
+      if (endpoint.endsWith('/git/ref/heads/pr-assets')) return {};
+      if (method === 'GET') throw httpError(404);
+      return { commit: { sha: 'd'.repeat(40) } };
+    };
+    try {
+      expect(() =>
+        publishAssets({ ...options, files: [...options.files, gif] }, api),
+      ).toThrow('PNG');
+      expect(
+        publishAssets(
+          {
+            ...options,
+            files: [...options.files, gif],
+            allowGif: true,
+            maxFiles: 26,
+            maxBytes: 3 * 1024 * 1024,
+          },
+          api,
+        ),
+      ).toBe(
+        'https://raw.githubusercontent.com/bot/assets/' +
+          'd'.repeat(40) +
+          '/verify/pr1/77-1',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
