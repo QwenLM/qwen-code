@@ -169,7 +169,9 @@ async function fixture(t) {
     }
     if (args[0] === 'info') return `${dir}\n`;
     if (args[0] === 'create') {
-      const id = `container-${counter}`;
+      const id = options.env?.DOCKER_HOST?.startsWith('ssh://')
+        ? counter.toString(16).padStart(64, '0')
+        : `container-${counter}`;
       containers.set(id, { labels: labelsFromArgs(args) });
       return id;
     }
@@ -3171,6 +3173,25 @@ test('remote ssh mode rejects cycle when remote disk capacity is below minDiskBy
   assert.equal(f.calls.filter((c) => c.program === 'gh').length, 0);
 });
 
+test('remote ssh cleanup rejects an invalid container ID before using it', async (t) => {
+  const f = await fixture(t);
+  const manager = createManager(
+    { ...f.config, dockerHost: 'ssh://runner-ctl@hz15' },
+    {
+      command: async (program, args, options) => {
+        if (program === 'docker' && args[0] === 'ps') return 'invalid-id\n';
+        return f.command(program, args, options);
+      },
+    },
+  );
+  await assert.rejects(
+    manager.cleanup(1),
+    /Invalid container ID from remote Docker/,
+  );
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(await readdir(f.config.logDir), []);
+});
+
 test('falls back to PID lockfile when flock is absent and recovers stale locks', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
@@ -3529,6 +3550,45 @@ for (const stage of ['JIT registration', 'container creation']) {
     assert.equal(await readFile(lockFile, 'utf8'), '99999999:foreign\n');
   });
 }
+
+test(
+  'ownership loss waits for every slot without resuming provisioning',
+  { timeout: 3000 },
+  async (t) => {
+    const f = await fixture(t);
+    const lockFile = join(f.config.stateDir, 'manager.lock');
+    const pending = Promise.withResolvers();
+    let jitRequests = 0;
+    let lateReplyReturned = false;
+    const manager = createManager(
+      { ...f.config, slots: 2 },
+      {
+        command: async (program, args, options) => {
+          const output = await f.command(program, args, options);
+          if (
+            program !== 'gh' ||
+            !args.some((arg) => arg.endsWith('/generate-jitconfig'))
+          )
+            return output;
+          if (++jitRequests === 1) {
+            await pending.promise;
+            lateReplyReturned = true;
+          } else {
+            await writeFile(lockFile, '99999999:foreign\n');
+            setTimeout(pending.resolve, 100);
+          }
+          return output;
+        },
+      },
+    );
+    await assert.rejects(manager.start(), /Manager lock ownership lost/);
+    assert.equal(lateReplyReturned, true);
+    assert.ok(
+      !f.calls.some(({ args }) => args[0] === 'network' && args[1] === 'create'),
+    );
+    assert.equal(await readFile(lockFile, 'utf8'), '99999999:foreign\n');
+  },
+);
 
 test('flock lock and PID fallback exclude each other across protocols', async (t) => {
   const f = await fixture(t);

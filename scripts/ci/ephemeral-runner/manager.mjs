@@ -16,6 +16,8 @@ import {
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
+
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
@@ -299,7 +301,7 @@ export function createManager(config, dependencies = {}) {
     } catch {
       current = null;
     }
-    if (current !== lockToken.trim()) {
+    if (lostOwnership || current !== lockToken.trim()) {
       lostOwnership = true;
       stopping = true;
       stopAt = Date.now();
@@ -421,7 +423,10 @@ export function createManager(config, dependencies = {}) {
       '--filter',
       `label=qwen.slot=${slot}`,
     ]);
-    return output.trim().split('\n').filter(Boolean);
+    const ids = output.trim().split('\n').filter(Boolean);
+    if (remoteSsh && ids.some((id) => !DOCKER_CONTAINER_ID.test(id)))
+      throw new Error('Invalid container ID from remote Docker');
+    return ids;
   }
 
   async function listNetworks(slot) {
@@ -441,6 +446,7 @@ export function createManager(config, dependencies = {}) {
   // provisioning and the refusal-path retry anchor must create identical
   // networks.
   async function createNetwork(slot, name) {
+    await assertStillOwner();
     return (
       await run('docker', [
         'network',
@@ -628,6 +634,7 @@ export function createManager(config, dependencies = {}) {
             throw new Error(
               'Ambiguous runner identity; manual reconciliation required',
             );
+          await assertStillOwner();
           try {
             await gh([
               '-X',
@@ -708,6 +715,7 @@ export function createManager(config, dependencies = {}) {
           throw new Error(
             `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
           );
+        await assertStillOwner();
         try {
           await gh([
             '-X',
@@ -792,6 +800,7 @@ export function createManager(config, dependencies = {}) {
       }
     };
     const removeContainer = async (id) => {
+      await assertStillOwner();
       try {
         await run('docker', ['rm', '-f', '-v', id]);
       } catch (error) {
@@ -851,7 +860,10 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
-    for (const id of networks) await run('docker', ['network', 'rm', id]);
+    for (const id of networks) {
+      await assertStillOwner();
+      await run('docker', ['network', 'rm', id]);
+    }
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
     if (orphanSweepBlocked)
@@ -859,6 +871,7 @@ export function createManager(config, dependencies = {}) {
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
+    await assertStillOwner();
     await rm(slotPath(slot), { force: true });
     log(`slot ${slot}: cleaned`);
   }
@@ -894,6 +907,7 @@ export function createManager(config, dependencies = {}) {
       uncertain: true,
     };
     await save(slot, state);
+    await assertStillOwner();
     let result;
     try {
       result = parseJson(
@@ -955,6 +969,7 @@ export function createManager(config, dependencies = {}) {
       await assertStillOwner();
       state.networkId = networkId;
       await save(slot, state);
+      await assertStillOwner();
       const env = {
         ...process.env,
         RUNNER_JIT_CONFIG: result.encoded_jit_config,
@@ -998,9 +1013,11 @@ export function createManager(config, dependencies = {}) {
         )
       ).trim();
       await assertStillOwner();
+      if (!id) throw new Error('Docker returned no container ID');
+      if (remoteSsh && !DOCKER_CONTAINER_ID.test(id))
+        throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
-      if (!id) throw new Error('Docker returned no container ID');
       if (!stopping) {
         await assertStillOwner();
         await run('docker', ['start', id]);
@@ -1031,6 +1048,7 @@ export function createManager(config, dependencies = {}) {
         // up, not this gate. Returns the refusal error, or undefined when
         // GitHub accepted the deletion.
         const retireRegistration = async () => {
+          await assertStillOwner();
           try {
             await gh([
               '-X',
@@ -1422,7 +1440,9 @@ export function createManager(config, dependencies = {}) {
           'Pool contains resources outside configured slots; reconcile before starting',
         );
       }
-      await Promise.all(
+      // A failed slot must not clear the ownership check while sibling slots
+      // are still returning from GitHub or Docker.
+      const results = await Promise.allSettled(
         Array.from({ length: config.slots }, async (_, i) => {
           const slot = i + 1;
           let failures = 0;
@@ -1477,6 +1497,8 @@ export function createManager(config, dependencies = {}) {
           }
         }),
       );
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
     } finally {
       await lock.release();
       lockToken = null;

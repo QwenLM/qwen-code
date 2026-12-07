@@ -144,9 +144,10 @@ used for a trial. Runner and base versions need routine security updates.
 
 ## Configure the manager
 
-Run one manager on each host, managing only that host's Docker socket. Give each
-host a unique `poolId`; matching runner labels let GitHub share work across the
-hosts without a central scheduler. `slots` is a per-host limit, not a fleet total.
+Run one manager per execution host, using its local Docker socket or SSH from a
+separate control machine. Give each host a unique `poolId`; matching runner
+labels let GitHub share work without a central scheduler. `slots` is a per-host
+limit, not a fleet total.
 Runner display names use `ecs-qwen-<poolId>-<slot>-<suffix>`, with two-digit
 slots and an eight-hex-character suffix, for example
 `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`. The suffix is fresh for every
@@ -171,9 +172,10 @@ root with mode `600`, inside the root-only configuration directory. The supplied
 systemd unit loads this file; do not put it in shell history, config JSON, job
 environments or the repository. Replace it and restart the service to rotate or
 renew the token. The service fails startup if `GH_TOKEN` is missing. Docker child
-environments are allowlisted, and only the one-time JIT configuration enters a
-job container. Host root and Docker administrators are trusted and can access
-host credentials; ordinary container isolation does not change that boundary.
+environments are allowlisted; the manager passes one-time JIT configuration,
+not its PAT, to the runner container. In same-host mode, host root and Docker
+administrators can access the manager PAT; ordinary container isolation does
+not protect it.
 
 Copy `config.example.json` to `/etc/qwen-ephemeral-runner/config.json` and
 replace the placeholders: repository, actual runner group ID, unique host/pool
@@ -233,11 +235,18 @@ for the execution host with a `ControlPath` (`ControlMaster auto`,
 `ControlPath ~/.ssh/cm-%C`, `ControlPersist 60s`): without a `ControlPath`
 OpenSSH opens a fresh connection per `docker` call rather than reusing a master
 socket. Multiplexing and the manager's hardcoded `-o BatchMode=yes` both need a
-passphrase-free key or a reachable agent, and `BatchMode` cannot prompt for a
-new host key, so populate the control machine's `known_hosts` for the execution
-host first (`ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts`, or
-`StrictHostKeyChecking accept-new` for that host). Restrict network rules so
-the execution host cannot initiate connections back to the control machine.
+passphrase-free key or a reachable local agent. On the execution-host alias,
+set `ForwardAgent no` and `StrictHostKeyChecking yes`. Verify the host key
+through a trusted provisioning channel before adding it to the control
+machine's `known_hosts`. Restrict network rules so the execution host cannot
+initiate connections back to the control machine.
+
+The lock protects only one local state directory, not the remote pool across
+machines. On cutover or rollback, disable automatic restarts and boot startup
+on the old controller, then stop it with a drain and reconcile its slot state,
+containers, and runner registrations before starting the replacement. After a
+shared-host cutover, revoke the PAT formerly stored on the ECS host, remove its
+credential files and copies, and use a fresh credential on the controller.
 
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
 optionally add a `proxy` object to the config:
