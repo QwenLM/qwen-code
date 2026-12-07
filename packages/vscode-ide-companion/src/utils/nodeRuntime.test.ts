@@ -191,6 +191,12 @@ describe('getCliNodeExecutable', () => {
     // 6000ms budget: two 3000ms PATH probes, then the third PATH candidate is
     // skipped, but the two hard-coded fallbacks are still probed.
     expect(execFileSyncMock).toHaveBeenCalledTimes(4);
+    expect(execFileSyncMock.mock.calls.map((call) => call[0])).toEqual([
+      '/a/bin/node',
+      '/b/bin/node',
+      '/usr/local/bin/node',
+      '/usr/bin/node',
+    ]);
     expect(
       execFileSyncMock.mock.calls.map(
         (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
@@ -317,6 +323,29 @@ describe('getCliNodeExecutable', () => {
     expect(execFileSyncMock.mock.calls.map((call) => call[0])).toContain(
       '/usr/bin/node',
     );
+  });
+
+  it('still probes a fallback after a clipped alias probe fails', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/a/bin:/b/bin:/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/a/bin/node': '/a/bin/node',
+      '/b/bin/node': '/b/bin/node',
+      // The third PATH entry resolves to the `/usr/bin/node` fallback, and is
+      // probed with a clipped timeout that fails before the fallback retries.
+      '/bin/node': '/usr/bin/node',
+      '/usr/bin/node': '/usr/bin/node',
+    });
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSyncMock.mockImplementation((executable: string) => {
+      if (executable === '/usr/bin/node') return 'v22.23.5\n';
+      now += executable === '/a/bin/node' ? 3_000 : 1_000;
+      throw new Error('ETIMEDOUT');
+    });
+
+    expect(getCliNodeExecutable()).toBe('/usr/bin/node');
   });
 
   it('probes at most once per extension host', () => {

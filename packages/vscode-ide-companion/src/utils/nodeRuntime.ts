@@ -88,9 +88,12 @@ function resolveCliNodeExecutable(): string {
       timeoutMs = Math.min(PROBE_TIMEOUT_MS, remaining);
     }
 
-    // Record only candidates that are actually probed: a budget-skipped PATH
-    // alias must not hide the budget-exempt fallback for the same file.
-    probed.add(realPath);
+    // Record a file only once it is actually probed at the full timeout: a
+    // budget-skipped or clipped PATH alias must not suppress the fallback's
+    // full-timeout retry for the same file on a merged-/usr distro.
+    if (timeoutMs === PROBE_TIMEOUT_MS) {
+      probed.add(realPath);
+    }
     const version = probeNodeVersion(candidate, timeoutMs);
     if (version && Number.parseInt(version, 10) >= MIN_NODE_MAJOR) {
       // Return the absolute path that was validated, not the raw candidate:
