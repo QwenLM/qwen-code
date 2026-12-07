@@ -82,7 +82,7 @@ import {
   LITE_READ_BUF_SIZE,
   extractLastJsonStringFields,
   isManagedExecutionTranscriptSync,
-  isManagedOwnerRecord,
+  isManagedFirstRecord,
   isManagedSessionTranscriptSync,
   managedSessionResourceRoot,
   readManagedSessionTitleInfoSync,
@@ -200,14 +200,6 @@ export {
 } from './session-resume-token-counts.js';
 
 const debugLogger = createDebugLogger('SESSION');
-
-function isManagedFirstRecord(record: ChatRecord): boolean {
-  // New Managed logs write the execution-engine marker before the header.
-  return (
-    record.subtype === 'managed_session_header_v1' ||
-    isManagedOwnerRecord(record)
-  );
-}
 
 export class BranchPointInvalidError extends Error {
   constructor(readonly recordId: string) {
@@ -2963,12 +2955,6 @@ export class SessionService {
       const initial = await handle.stat();
       if (!initial.isFile() || initial.size === 0) return null;
 
-      const fits = initial.size <= LITE_READ_BUF_SIZE * 2;
-      const headLength = fits ? initial.size : LITE_READ_BUF_SIZE;
-      const headRead = await handle.read(buffer, 0, headLength, 0);
-      signal?.throwIfAborted();
-      if (headRead.bytesRead !== headLength) return undefined;
-
       const head = await readCatalogHeadWindow(
         handle,
         filePath,
@@ -2980,7 +2966,7 @@ export class SessionService {
       );
       if (head.status === 'empty') return null;
       if (head.status === 'fallback') return undefined;
-      const { records, headComplete, headTitleWindow } = head;
+      const { records, fits, headLength, headComplete, headTitleWindow } = head;
       const { sessionId, cwd } = records[0];
       if (
         !(await this.sessionBelongsToCurrentProject(sessionId, cwd, signal))

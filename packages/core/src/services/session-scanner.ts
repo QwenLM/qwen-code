@@ -16,7 +16,7 @@ import { parseLineTolerantWithIntegrity } from '../utils/jsonl-utils.js';
 import { resolveNativePlatformBinary } from '../utils/native-platform-package.js';
 import {
   LITE_READ_BUF_SIZE,
-  isManagedOwnerRecord,
+  isManagedFirstRecord,
 } from '../utils/sessionStorageUtils.js';
 import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
@@ -1151,6 +1151,8 @@ type CatalogHeadWindowResult =
   | {
       status: 'ok';
       records: ChatRecord[];
+      fits: boolean;
+      headLength: number;
       headComplete: boolean;
       headTitleWindow: string;
     }
@@ -1168,8 +1170,9 @@ function findLastLineBreakByte(buffer: Buffer, length: number): number {
 }
 
 /**
- * Parses the initial 64 KiB head window of a catalog transcript and, when
- * line 0 already parsed cleanly but early large snapshots (such as
+ * Reads and parses the initial 64 KiB head window (or up to 128 KiB in one
+ * combined read when the file fits) of a catalog transcript and, when line 0
+ * already parsed cleanly but early large snapshots (such as
  * `attribution_snapshot` or `memory_catalog_snapshot`) pushed the first
  * `maxLines` past 64 KiB before early-complete metadata was resolved,
  * continues reading forward on the already-open handle up to
@@ -1190,6 +1193,10 @@ export async function readCatalogHeadWindow(
 ): Promise<CatalogHeadWindowResult> {
   const fits = initialSize <= LITE_READ_BUF_SIZE * 2;
   const headLength = fits ? initialSize : LITE_READ_BUF_SIZE;
+  const headRead = await handle.read(buffer, 0, headLength, 0);
+  signal?.throwIfAborted();
+  if (headRead.bytesRead !== headLength) return { status: 'fallback' };
+
   const headWindowLen = Math.min(headLength, LITE_READ_BUF_SIZE);
   const headComplete = initialSize <= LITE_READ_BUF_SIZE;
   const headRecordsEnd = headComplete
@@ -1214,11 +1221,7 @@ export async function readCatalogHeadWindow(
       );
       if (!parsed.complete || parsed.records.length !== 1) return false;
       const record = parsed.records[0];
-      if (
-        records.length === 0 &&
-        (record.subtype === 'managed_session_header_v1' ||
-          isManagedOwnerRecord(record))
-      ) {
+      if (records.length === 0 && isManagedFirstRecord(record)) {
         return false;
       }
       records.push(record);
@@ -1291,6 +1294,8 @@ export async function readCatalogHeadWindow(
   return {
     status: 'ok',
     records,
+    fits,
+    headLength,
     headComplete,
     headTitleWindow,
   };

@@ -66,9 +66,30 @@ describe('SessionService catalog transcript reads', () => {
     return line('user', { message: { role: 'user', parts: [{ text }] } });
   }
 
-  async function expectSingleOpen() {
+  async function expectSingleOpen(
+    readCalls?: Array<[number | null | undefined, number | undefined]>,
+  ) {
     const baseline = await service.listSessions();
+    const realOpen = fs.promises.open.bind(fs.promises);
     const open = vi.spyOn(fs.promises, 'open');
+    if (readCalls) {
+      open.mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (args[0] === transcript) {
+          const realRead = handle.read.bind(handle);
+          vi.spyOn(handle, 'read').mockImplementation(((
+            buf: NodeJS.ArrayBufferView,
+            offset?: number | null,
+            length?: number | null,
+            position?: number | null,
+          ) => {
+            readCalls.push([position, length ?? undefined]);
+            return realRead(buf, offset, length, position);
+          }) as typeof handle.read);
+        }
+        return handle;
+      });
+    }
     const stream = vi.spyOn(fs, 'createReadStream');
     const openSync = vi.spyOn(fs, 'openSync');
     const actual = await service.listSessions({ forCatalog: true });
@@ -359,28 +380,9 @@ describe('SessionService catalog transcript reads', () => {
     const size = fs.statSync(transcript).size;
     expect(size).toBeGreaterThan(128 * 1024);
 
-    const baseline = await service.listSessions();
     const readCalls: Array<[number | null | undefined, number | undefined]> =
       [];
-    const realOpen = fs.promises.open.bind(fs.promises);
-    vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
-      const handle = await realOpen(...args);
-      const realRead = handle.read.bind(handle);
-      vi.spyOn(handle, 'read').mockImplementation(((
-        buf: NodeJS.ArrayBufferView,
-        offset?: number | null,
-        length?: number | null,
-        position?: number | null,
-      ) => {
-        readCalls.push([position, length ?? undefined]);
-        return realRead(buf, offset, length, position);
-      }) as typeof handle.read);
-      return handle;
-    });
-
-    const actual = await service.listSessions({ forCatalog: true });
-    expect(actual).toEqual({ ...baseline, catalogReadFallbacks: 0 });
-    expect(actual.items[0]).toMatchObject({
+    expect(await expectSingleOpen(readCalls)).toMatchObject({
       prompt: '首 64KiB 已齐备，不触发续读',
       sourceType: 'default',
       sourceId: 'source-id',
@@ -472,7 +474,9 @@ describe('SessionService catalog transcript reads', () => {
     expect(size - 64 * 1024).toBeGreaterThan(
       Buffer.byteLength(headTitlePrefix),
     );
-    expect(await expectSingleOpen()).toMatchObject({
+    const readCalls: Array<[number | null | undefined, number | undefined]> =
+      [];
+    expect(await expectSingleOpen(readCalls)).toMatchObject({
       prompt: 'fits 区间快照后提示词',
       parentSessionId: 'fits-parent',
       customTitle: 'fits 首 64KiB 标题',
@@ -480,6 +484,8 @@ describe('SessionService catalog transcript reads', () => {
       sourceType: 'channel',
       sourceId: 'source-id',
     });
+    // Combined <=128 KiB buffer satisfies the entire file in one read (no continuation or tail read).
+    expect(readCalls).toEqual([[0, size]]);
   });
 
   it('preserves multi-byte UTF-8 across the 64 KiB continuation boundary without falling back', async () => {
@@ -544,12 +550,24 @@ describe('SessionService catalog transcript reads', () => {
         line('assistant', { padding: 'b'.repeat(70 * 1024) }),
       ].join('\n') + '\n',
     );
-    expect(await expectSingleOpen()).toMatchObject({
+    const size = fs.statSync(transcript).size;
+    const readCalls: Array<[number | null | undefined, number | undefined]> =
+      [];
+    expect(await expectSingleOpen(readCalls)).toMatchObject({
       prompt: '单条 200 KiB 多块重组',
       parentSessionId: 'multi-frag-parent',
       sourceType: 'channel',
       sourceId: 'source-id',
     });
+    // Initial 64 KiB head + incremental 64 KiB continuation chunks up to EOF + 64 KiB+1 tail.
+    expect(readCalls).toEqual([
+      [0, 64 * 1024],
+      [64 * 1024, 64 * 1024],
+      [128 * 1024, 64 * 1024],
+      [192 * 1024, 64 * 1024],
+      [256 * 1024, size - 256 * 1024],
+      [size - 64 * 1024 - 1, 64 * 1024 + 1],
+    ]);
   });
 
   it('still falls back when snapshots push session_source past the 1 MiB bounded head cap', async () => {
