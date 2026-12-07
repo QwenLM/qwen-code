@@ -64,7 +64,9 @@ export class WebViewContent {
     // grants both wasm-unsafe-eval and data: fonts.
     // Excel previews run the bundled parser in a blob worker.
     // Artifact previews are blob-backed: images use an object URL in `img-src`
-    // and PDF previews load that URL in an iframe `frame-src` (#9727).
+    // and PDF previews load that URL in an iframe `frame-src` (#9727). The
+    // HTML preview's srcDoc carries its own CSP with `frame-src 'none'`, which
+    // pins this widening so user HTML cannot open nested blob frames.
     const csp = `default-src 'none'; worker-src blob:; connect-src ${connectSrc}; img-src ${webview.cspSource} data: blob:; frame-src blob:; font-src data:; script-src ${webview.cspSource} 'wasm-unsafe-eval'; style-src ${webview.cspSource} 'unsafe-inline';`;
 
     return `<!DOCTYPE html>
