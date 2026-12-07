@@ -1690,6 +1690,68 @@ describe('ExtensionStore', () => {
     });
   });
 
+  it('activates the installing workspace when restoring a versioned artifact whose directory is missing', async () => {
+    const store = makeStore();
+    const identity = { id: 'f0'.repeat(32), name: 'demo' };
+    const workspaceA = workspacePath('a');
+    const workspaceB = workspacePath('b');
+    const versionSlot = '1.0.0';
+    const destinationDirectory = store.resolveVersionedDirectory(
+      identity.name,
+      versionSlot,
+    );
+
+    await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspaceA },
+    });
+
+    await fsp.rm(destinationDirectory, { recursive: true, force: true });
+
+    const restored = await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspaceB },
+    });
+    expect(restored.extensions[identity.id]?.workspaceOverrides).toEqual({
+      [workspaceA]: 'enabled',
+      [workspaceB]: 'enabled',
+    });
+  });
+
+  it('updates the persisted slot when a missing artifact is restored into a different slot', async () => {
+    const store = makeStore();
+    const identity = { id: 'a'.repeat(64), name: 'demo' };
+    const workspace = workspacePath('a');
+    const versionSlot = '1.0.0';
+    const destinationDirectory = store.resolveVersionedDirectory(
+      identity.name,
+      versionSlot,
+    );
+
+    await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+
+    // The persisted artifact is reported missing while the slot directory is
+    // still occupied on disk, so the restore allocates a fresh slot.
+    hidePath(store, destinationDirectory);
+
+    const restored = await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+    const policy = restored.extensions[identity.id]!;
+    expect(policy.versionSlot).not.toBe(versionSlot);
+    expect(store.resolveArtifactDirectory(policy)).not.toBe(
+      destinationDirectory,
+    );
+  });
+
   it('allocates a unique slot when a distinct identity already occupies the prepared slot', async () => {
     const store = makeStore();
     const first = { id: 'a'.repeat(64), name: 'demo' };

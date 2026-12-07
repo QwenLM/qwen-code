@@ -1715,6 +1715,20 @@ export class ExtensionStore {
           delete policy.artifactDirectory;
           policy.name = input.identity.name;
           policy.artifactGeneration = targetSnapshot.generation + 1;
+          if (versionedPolicyIsRestorable) {
+            policy.versionSlot = versionSlot;
+            const initial = input.initialActivation!;
+            if (initial.scope === 'workspace') {
+              this.setWorkspacePolicyActivation(
+                targetSnapshot,
+                policy,
+                canonicalizeWorkspacePath(initial.workspacePath),
+                'enabled',
+              );
+            } else {
+              assertPrimaryActivation(policy);
+            }
+          }
           targetSnapshot.extensions[input.identity.id] = policy;
         } else {
           const initial = input.initialActivation!;
