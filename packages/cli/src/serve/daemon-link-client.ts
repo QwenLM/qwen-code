@@ -397,6 +397,7 @@ export async function streamLinkedLaunch(
     if (!reader) throw lost(true);
     const decoder = new TextDecoder();
     let buffer = '';
+    let previousChunkEndedWithCr = false;
     let settled = false;
     for (;;) {
       let chunk: ReadableStreamReadResult<Uint8Array>;
@@ -408,9 +409,12 @@ export async function streamLinkedLaunch(
       }
       if (chunk.done) break;
       touch();
-      buffer += decoder
-        .decode(chunk.value, { stream: true })
-        .replace(/\r\n?/g, '\n');
+      const text = decoder.decode(chunk.value, { stream: true });
+      if (!text) continue;
+      // A CR at the end of the previous chunk already became a newline.
+      const start = previousChunkEndedWithCr && text.startsWith('\n') ? 1 : 0;
+      previousChunkEndedWithCr = text.endsWith('\r');
+      buffer += text.slice(start).replace(/\r\n?/g, '\n');
       if (buffer.length > MAX_EVENT_BYTES) {
         await reader.cancel().catch(() => undefined);
         throw new DaemonLinkError(

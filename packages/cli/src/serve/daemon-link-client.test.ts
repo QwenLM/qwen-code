@@ -268,6 +268,52 @@ describe('following a launch on a linked daemon', () => {
     ]);
   });
 
+  it.each([
+    { name: 'LF', lineEnding: '\n' },
+    { name: 'CRLF', lineEnding: '\r\n' },
+    { name: 'CR', lineEnding: '\r' },
+  ])(
+    'preserves $name-delimited events in single-byte reads',
+    async ({ lineEnding }) => {
+      const body =
+        sse('accepted', { sessionId: 'child', ...BINDING }) +
+        ': keepalive\r\n\r\n' +
+        sse('waiting', { waitingForInput: true }) +
+        sse('first_turn', { result: '你好', stopReason: 'end_turn' }) +
+        sse('settled', { status: 'completed' });
+      const bytes = new TextEncoder().encode(
+        body.replaceAll('\r\n', lineEnding),
+      );
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+          controller.close();
+        },
+      });
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(stream));
+      try {
+        const { events, error } = await launch({
+          name: 'devbox',
+          url: 'https://devbox.example',
+          secret: 'secret',
+          createdAt: '',
+        });
+        expect(error).toBeUndefined();
+        expect(events).toEqual([
+          { type: 'accepted', sessionId: 'child', ...BINDING },
+          { type: 'waiting', waitingForInput: true },
+          { type: 'first_turn', result: '你好', stopReason: 'end_turn' },
+          { type: 'settled', status: 'completed' },
+        ]);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
   it('fails with the error event the target sends', async () => {
     const link = await serve((_req, res) => {
       res.write(sse('accepted', { sessionId: 'child', ...BINDING }));
