@@ -31,7 +31,7 @@ In Web Shell, set `ui.followupSuggestionCount` to `2` or `3` to show a clickable
 
 - Clicking a chip submits that follow-up immediately while leaving any existing draft text and attachments intact.
 - Chips replace the inline ghost-text hint (and on touch devices, the single tappable fill chip) for that turn — a turn produces one face or the other, never both.
-- The chip row stays visible until you submit a prompt or switch sessions (unlike the single inline hint, typing does not hide the chips), and records the clicked follow-up in prompt history.
+- The follow-up list stays visible until you submit a prompt or switch sessions (unlike the single inline hint, typing does not hide the chips), and records the clicked follow-up in prompt history.
 - Each chip is 2–80 characters with no word-count cap; slash (`/`) and shell (`!`) commands are never emitted as clickable chips so a single click cannot auto-execute a command.
 - `1` (the default) keeps the single inline suggestion (or single tappable fill chip on touch).
 

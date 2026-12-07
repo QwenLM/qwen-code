@@ -66,7 +66,7 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
-import { FollowupSuggestions } from './FollowupSuggestions';
+import { useFollowupTranscriptTail } from './FollowupSuggestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import { isNamedSubSessionApproval } from '../adapters/toolClassification';
@@ -834,6 +834,22 @@ export function ChatPane({
     [voiceTarget, voiceUserRevision, voiceWorkspaceRevisions],
   );
   const isResponding = streamingState !== 'idle';
+  const { tailContent: followupTailContent, tailKey: followupTailKey } =
+    useFollowupTranscriptTail({
+      suggestions: followupSuggestions,
+      hidden: readOnly,
+      disabled:
+        approvalActive ||
+        isResponding ||
+        sessionHasActivePrompt ||
+        connection.runtimeStopped ||
+        shouldBlockComposerSubmit({
+          connectionStatus: connection.status,
+          hasSession: Boolean(connection.sessionId),
+        }),
+      editorRef,
+      onCommitFollowup: clearFollowup,
+    });
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
@@ -2383,20 +2399,8 @@ export function ChatPane({
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
-                      tailContent:
-                        (followupSuggestions?.length ?? 0) > 0 ? (
-                          <FollowupSuggestions
-                            suggestions={followupSuggestions}
-                            disabled={approvalActive || readOnly}
-                            onSelect={(text) => {
-                              editorRef.current?.selectFollowupChip(
-                                text,
-                                onDismissFollowup,
-                              );
-                            }}
-                          />
-                        ) : undefined,
-                      tailKey: 'followup-suggestions',
+                      tailContent: followupTailContent,
+                      tailKey: followupTailKey,
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
                         : undefined,
