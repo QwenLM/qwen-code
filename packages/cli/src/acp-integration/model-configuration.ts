@@ -273,10 +273,9 @@ export function getGptReasoningOverrideState(
     typeof nestedEffort === 'string' &&
     nestedEffort.length > 0 &&
     nestedEffort !== REASONING_EFFORT_NONE;
-  const hasPositiveMaxTokens =
-    typeof nestedObject?.max_tokens === 'number' &&
-    Number.isFinite(nestedObject.max_tokens) &&
-    nestedObject.max_tokens > 0;
+  const hasPositiveMaxTokens = isPositiveReasoningBudget(
+    nestedObject?.max_tokens,
+  );
   const effort = nestedObject
     ? efforts.find((tier) => tier === nestedObject.effort)
     : undefined;
