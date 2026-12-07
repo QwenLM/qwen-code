@@ -8346,6 +8346,7 @@ class QwenAgent implements Agent {
     settingsCwd: string,
     strict = false,
     mergedSettings: unknown = this.settings.merged,
+    mergedSettingsCwd: string = this.config.getTargetDir(),
   ): void {
     const normalizeList = (rules: readonly string[]): string[] =>
       rules.map((rule) => rule.trim()).filter((rule) => rule.length > 0);
@@ -8365,7 +8366,16 @@ class QwenAgent implements Agent {
     if (deltas.length === 0) return;
 
     const canonicalSettingsCwd = this.canonicalWorkspacePath(settingsCwd);
+    const canonicalMergedSettingsCwd =
+      this.canonicalWorkspacePath(mergedSettingsCwd);
     const foreignMergedByWorkspace = new Map<string, unknown>();
+    const failedForeignSnapshots = new Set<string>();
+    let firstSyncError: unknown;
+    const foreignKeyFor = (
+      canonicalWorkspace: string,
+      workspaceTrusted: boolean,
+    ): string => `${canonicalWorkspace}:${workspaceTrusted ? '1' : '0'}`;
+
     if (deltas.some((delta) => delta.removed.length > 0)) {
       const removedSummary = deltas
         .flatMap((d) => d.removed.map((r) => `${d.ruleType}:${r}`))
@@ -8375,26 +8385,39 @@ class QwenAgent implements Agent {
         const sessionWorkspace = this.sessionWorkspaceRoot(sessionConfig);
         const canonicalSessionWorkspace =
           this.canonicalWorkspacePath(sessionWorkspace);
+        const workspaceTrusted = Boolean(
+          sessionConfig.isTrustedFolder?.() ?? false,
+        );
+        const foreignKey = foreignKeyFor(
+          canonicalSessionWorkspace,
+          workspaceTrusted,
+        );
         if (
-          settingScope === SettingScope.Workspace ||
-          canonicalSessionWorkspace === canonicalSettingsCwd ||
+          (settingScope === SettingScope.Workspace &&
+            canonicalSessionWorkspace !== canonicalSettingsCwd) ||
+          canonicalSessionWorkspace === canonicalMergedSettingsCwd ||
           !sessionConfig.getPermissionManager?.() ||
-          foreignMergedByWorkspace.has(canonicalSessionWorkspace)
+          foreignMergedByWorkspace.has(foreignKey)
         ) {
           continue;
         }
         try {
           foreignMergedByWorkspace.set(
-            canonicalSessionWorkspace,
-            this.loadRequestSettings(sessionWorkspace).merged,
+            foreignKey,
+            readSettingsSnapshot(sessionWorkspace, {
+              environment: process.env,
+              workspaceTrusted,
+            }).merged,
           );
         } catch (error) {
+          firstSyncError ??= error;
+          failedForeignSnapshots.add(foreignKey);
+          foreignMergedByWorkspace.set(foreignKey, undefined);
           debugLogger.warn(
-            `Failed to load settings for foreign workspace ${sessionWorkspace} while syncing removed rules [${removedSummary}]; treating workspace retention as empty: ${
+            `Failed to snapshot settings for foreign workspace ${sessionWorkspace} while syncing removed rules [${removedSummary}]; applying fail-closed retention: ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
-          foreignMergedByWorkspace.set(canonicalSessionWorkspace, undefined);
         }
       }
     }
@@ -8417,52 +8440,73 @@ class QwenAgent implements Agent {
         // Isolate per-session failures so a broken manager does not abort sync.
         try {
           if (removed.length > 0) {
-            const sessionMergedSettings =
-              canonicalSessionWorkspace === canonicalSettingsCwd
-                ? mergedSettings
-                : foreignMergedByWorkspace.get(canonicalSessionWorkspace);
+            const isForeignWorkspace =
+              canonicalSessionWorkspace !== canonicalMergedSettingsCwd;
+            const workspaceTrusted = Boolean(
+              sessionConfig.isTrustedFolder?.() ?? false,
+            );
+            const foreignKey = foreignKeyFor(
+              canonicalSessionWorkspace,
+              workspaceTrusted,
+            );
             const bareOrSafeMode = Boolean(
               sessionConfig.getBareMode?.() || sessionConfig.isSafeMode?.(),
             );
-            const nonPermissionRetained = readNonPermissionRuleProviders(
-              sessionMergedSettings,
-              {
-                bareOrSafeMode,
-                argvAllowedTools: this.argv.allowedTools,
-                argvExcludeTools: this.argv.excludeTools,
-              },
-            )[ruleType];
-            const foreignPermissionRetained =
+            const snapshotFailedForTrustedForeign =
+              isForeignWorkspace &&
               !bareOrSafeMode &&
-              canonicalSessionWorkspace !== canonicalSettingsCwd
-                ? new Set(
-                    normalizeList(
-                      readPermissionRuleSet(sessionMergedSettings)[ruleType],
-                    ),
-                  )
-                : undefined;
-            for (const rule of removed) {
-              if (
-                nonPermissionRetained?.has(rule) ||
-                foreignPermissionRetained?.has(rule)
-              ) {
-                continue;
+              workspaceTrusted &&
+              failedForeignSnapshots.has(foreignKey);
+            if (snapshotFailedForTrustedForeign && ruleType === 'deny') {
+              // Fail closed: keep active deny rules when a trusted foreign
+              // workspace's settings snapshot could not be read.
+            } else {
+              const sessionMergedSettings = isForeignWorkspace
+                ? foreignMergedByWorkspace.get(foreignKey)
+                : mergedSettings;
+              const nonPermissionRetained = readNonPermissionRuleProviders(
+                sessionMergedSettings,
+                {
+                  bareOrSafeMode,
+                  argvAllowedTools: this.argv.allowedTools,
+                  argvExcludeTools: this.argv.excludeTools,
+                },
+              )[ruleType];
+              const foreignPermissionRetained =
+                !bareOrSafeMode && isForeignWorkspace
+                  ? new Set(
+                      normalizeList(
+                        readPermissionRuleSet(sessionMergedSettings)[ruleType],
+                      ),
+                    )
+                  : undefined;
+              for (const rule of removed) {
+                if (
+                  nonPermissionRetained?.has(rule) ||
+                  foreignPermissionRetained?.has(rule)
+                ) {
+                  continue;
+                }
+                pm.removePersistentRule(rule, ruleType);
               }
-              pm.removePersistentRule(rule, ruleType);
             }
           }
           for (const rule of added) {
             pm.addPersistentRule(rule, ruleType);
           }
         } catch (error) {
+          firstSyncError ??= error;
           debugLogger.warn(
             `Failed to sync permission rules to a live session: ${
               error instanceof Error ? error.message : String(error)
             }`,
           );
-          if (strict) throw error;
         }
       }
+    }
+
+    if (strict && firstSyncError !== undefined) {
+      throw firstSyncError;
     }
   }
 
@@ -16741,6 +16785,7 @@ class QwenAgent implements Agent {
           settingsCwd,
           false,
           settings.merged,
+          settingsCwd,
         );
         return buildPermissionSettings(settings) as unknown as Record<
           string,
