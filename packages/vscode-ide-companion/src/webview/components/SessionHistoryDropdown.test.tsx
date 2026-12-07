@@ -278,7 +278,9 @@ describe('SessionHistoryDropdown transcript search', () => {
     onSearchTranscripts: (
       query: string,
       signal: AbortSignal,
-    ) => Promise<ReadonlyArray<{ session: DaemonSessionSummary; snippet: string }>>;
+    ) => Promise<
+      ReadonlyArray<{ session: DaemonSessionSummary; snippet: string }>
+    >;
   }) {
     const container = document.createElement('div');
     document.body.appendChild(container);
