@@ -386,16 +386,23 @@ describe('session-transcript-index-cache', () => {
       ),
     ).toBeUndefined();
 
-    // Unknown flag bit outside VALID_PERSISTED_UUID_FLAGS_MASK.
-    expect(
-      parsePersistedTranscriptIndex(
-        reSign((b) => {
-          const by = b['by'] as unknown[][];
-          by[0]![3] = VALID_PERSISTED_UUID_FLAGS_MASK + 1;
-        }),
-        filePath,
-      ),
-    ).toBeUndefined();
+    // Unknown flag bit outside VALID_PERSISTED_UUID_FLAGS_MASK, including >= 2**32
+    // values that JS 32-bit bitwise operations would otherwise truncate to 0/1.
+    for (const badFlags of [
+      VALID_PERSISTED_UUID_FLAGS_MASK + 1,
+      2 ** 32,
+      2 ** 32 + 1,
+    ]) {
+      expect(
+        parsePersistedTranscriptIndex(
+          reSign((b) => {
+            const by = b['by'] as unknown[][];
+            by[0]![3] = badFlags;
+          }),
+          filePath,
+        ),
+      ).toBeUndefined();
+    }
 
     // Wrong version in header.
     const wrongVersion = JSON.parse(headerLine!) as Record<string, unknown>;
@@ -1045,6 +1052,124 @@ describe('session-transcript-index-cache', () => {
       }),
     ).toBe(false);
     expect(Date.now() - dirStart).toBeLessThan(250);
+
+    // 4. Paused creator before owner write never exposes an empty lock at lockPath:
+    // writer A pauses inside lockWriteHook while writer B acquires and holds the
+    // live lock; resuming A must not enter the critical section concurrently.
+    const file4 = path.join(tmpDir, 'lock-pause-before-link.jsonl');
+    const s4 = await createBackingFile(file4, 4111);
+    const idx4 = makeSampleIndex(file4, {
+      fileIdentity: { dev: s4.dev, ino: s4.ino },
+      snapshotSize: s4.size,
+      lastUpdated: s4.lastUpdated,
+    });
+    const lock4 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file4)}.lock`;
+    let releasePauseA!: () => void;
+    const pauseA = new Promise<void>((resolve) => {
+      releasePauseA = resolve;
+    });
+    let aPausedAtWrite!: () => void;
+    const aPausedPromise = new Promise<void>((resolve) => {
+      aPausedAtWrite = resolve;
+    });
+    let pauseFirstCreator = true;
+    setPersistedTranscriptIndexLockWriteHookForTest(async () => {
+      if (pauseFirstCreator) {
+        pauseFirstCreator = false;
+        aPausedAtWrite();
+        await pauseA;
+      }
+    });
+
+    let active4 = 0;
+    let maxActive4 = 0;
+    let releaseB!: () => void;
+    const pauseB = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+    let bInside!: () => void;
+    const bInsidePromise = new Promise<void>((resolve) => {
+      bInside = resolve;
+    });
+    let firstInside4 = true;
+    setPersistedTranscriptIndexInsidePublishLockHookForTest(async () => {
+      active4 += 1;
+      maxActive4 = Math.max(maxActive4, active4);
+      if (firstInside4) {
+        firstInside4 = false;
+        bInside();
+        await pauseB;
+      }
+      active4 -= 1;
+    });
+
+    const writerA = writePersistedTranscriptIndex({
+      runtimeBaseDir,
+      index: idx4,
+      estimatedIndexBytes: 20000,
+    });
+    await aPausedPromise;
+    // lockPath must NOT exist yet while A is paused before linking its temp file.
+    await expect(fs.stat(lock4)).rejects.toThrow();
+
+    const writerB = writePersistedTranscriptIndex({
+      runtimeBaseDir,
+      index: idx4,
+      estimatedIndexBytes: 20000,
+    });
+    await bInsidePromise;
+    releasePauseA();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(maxActive4).toBe(1);
+    releaseB();
+    await Promise.all([writerA, writerB]);
+    expect(maxActive4).toBe(1);
+    setPersistedTranscriptIndexLockWriteHookForTest(undefined);
+    setPersistedTranscriptIndexInsidePublishLockHookForTest(undefined);
+
+    // 5. Concurrent reclaim of a dead lock is serialized by a per-inode reclaim
+    // guard, and a crashed reclaimer's dead guard is recovered via chained hop.
+    const file5 = path.join(tmpDir, 'lock-dead-reclaim.jsonl');
+    const s5 = await createBackingFile(file5, 4111);
+    const idx5 = makeSampleIndex(file5, {
+      fileIdentity: { dev: s5.dev, ino: s5.ino },
+      snapshotSize: s5.size,
+      lastUpdated: s5.lastUpdated,
+    });
+    const lock5 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file5)}.lock`;
+    const deadPayload = `${JSON.stringify({ ownerId: 'dead-1', pid: 99999999, procStart: null, pidNs: null, host: os.hostname() })}\n`;
+    await fs.writeFile(lock5, deadPayload, 'utf8');
+    await fs.utimes(lock5, oldTime, oldTime);
+    const deadIno = (await fs.lstat(lock5)).ino;
+    // Also plant a dead reclaim guard from a crashed earlier reclaimer.
+    const deadGuard = `${lock5}.reclaim.${deadIno}`;
+    await fs.writeFile(deadGuard, deadPayload, 'utf8');
+    await fs.utimes(deadGuard, oldTime, oldTime);
+
+    let active5 = 0;
+    let maxActive5 = 0;
+    setPersistedTranscriptIndexInsidePublishLockHookForTest(async () => {
+      active5 += 1;
+      maxActive5 = Math.max(maxActive5, active5);
+      await new Promise((r) => setTimeout(r, 40));
+      active5 -= 1;
+    });
+    const [r5a, r5b] = await Promise.all([
+      writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx5,
+        estimatedIndexBytes: 20000,
+      }),
+      writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idx5,
+        estimatedIndexBytes: 20000,
+      }),
+    ]);
+    expect(r5a || r5b).toBe(true);
+    expect(maxActive5).toBe(1);
+    await expect(fs.stat(deadGuard)).rejects.toThrow();
+    setPersistedTranscriptIndexInsidePublishLockHookForTest(undefined);
   });
 
   it('honors QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE=1 and test disable switch on both write and read paths', async () => {

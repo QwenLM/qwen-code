@@ -858,6 +858,7 @@ function parsePersistedTranscriptIndexBody(
       typeCode < 0 ||
       typeCode >= RECORD_TYPES.length ||
       !isNonNegativeInt(flags) ||
+      flags > VALID_PERSISTED_UUID_FLAGS_MASK ||
       (flags & ~VALID_PERSISTED_UUID_FLAGS_MASK) !== 0 ||
       !Array.isArray(flatSegs) ||
       flatSegs.length === 0 ||
@@ -1559,20 +1560,66 @@ async function readExistingCacheHeader(
 }
 
 interface PublishLockOwnerRecord {
+  ownerId?: string;
   pid: number;
   procStart: string | null;
   pidNs: number | null;
   host: string;
 }
 
-function buildPublishLockOwnerPayload(): string {
+function buildPublishLockOwnerPayload(ownerId: string): string {
   const record: PublishLockOwnerRecord = {
+    ownerId,
     pid: process.pid,
     procStart: readProcStartToken(process.pid),
     pidNs: readPidNamespaceId(),
     host: os.hostname(),
   };
   return `${JSON.stringify(record)}\n`;
+}
+
+type InstallLockOutcome =
+  | { kind: 'installed'; ino: number }
+  | { kind: 'exists' }
+  | { kind: 'error' };
+
+/**
+ * Publishes a complete lock record atomically by writing the full owner JSON
+ * into a unique temp file and linking it into `targetPath`. Because `link`
+ * fails with `EEXIST` without overwriting and never exposes an empty file at
+ * `targetPath`, a paused creator can never leave a zero-byte lock behind.
+ */
+async function installPublishLockFile(
+  targetPath: string,
+  invokeTestHook = false,
+): Promise<InstallLockOutcome> {
+  const dir = path.dirname(targetPath);
+  const ownerId = crypto.randomBytes(8).toString('hex');
+  const tempPath = path.join(dir, `.tmp-lock-${process.pid}-${ownerId}`);
+  let fh: fsp.FileHandle | undefined;
+  try {
+    fh = await fsp.open(tempPath, getOpenFlags('createExclusive'), 0o600);
+    if (invokeTestHook) {
+      await lockWriteHookForTest?.(targetPath);
+    }
+    await fh.writeFile(buildPublishLockOwnerPayload(ownerId), 'utf8');
+    const st = await fh.stat();
+    await fh.close();
+    fh = undefined;
+    try {
+      await fsp.link(tempPath, targetPath);
+      return { kind: 'installed', ino: st.ino };
+    } catch (linkError) {
+      const code = (linkError as NodeJS.ErrnoException | undefined)?.code;
+      if (code === 'EEXIST') return { kind: 'exists' };
+      return { kind: 'error' };
+    }
+  } catch {
+    return { kind: 'error' };
+  } finally {
+    await fh?.close().catch(() => {});
+    await fsp.unlink(tempPath).catch(() => {});
+  }
 }
 
 function parsePublishLockOwner(
@@ -1646,60 +1693,113 @@ async function canReclaimPublishLock(
   return ageMs > STALE_LOCK_FILE_AGE_MS;
 }
 
+type ReclaimLockOutcome = 'reclaimed' | 'contended' | 'changed' | 'error';
+
+/**
+ * Reclaims a dead or expired `.lock` file under a per-stale-inode guard
+ * (`<lockPath>.reclaim.<staleIno>`). Because the guard is installed atomically
+ * via `installPublishLockFile` and the target inode is re-verified inside the
+ * guard before `unlink`, two concurrent reclaimers can never both delete the
+ * path and remove a newly acquired lock.
+ */
+async function tryReclaimPublishLock(
+  lockPath: string,
+  staleStat: fs.Stats,
+  now: number,
+): Promise<ReclaimLockOutcome> {
+  const baseGuardPath = `${lockPath}.reclaim.${staleStat.ino}`;
+  let guardPath = baseGuardPath;
+  const deadPredecessors: Array<{ path: string; ino: number }> = [];
+  let heldGuardIno: number | null = null;
+
+  for (let hop = 0; hop < 3; hop++) {
+    const installed = await installPublishLockFile(guardPath);
+    if (installed.kind === 'installed') {
+      heldGuardIno = installed.ino;
+      break;
+    }
+    if (installed.kind === 'error') return 'error';
+    // Another reclaimer created `guardPath`. Only chain past it if its owner
+    // is confirmed dead; never unlink another reclaimer's guard unguarded.
+    let guardSt: fs.Stats;
+    try {
+      guardSt = await fsp.lstat(guardPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      return code === 'ENOENT' ? 'changed' : 'error';
+    }
+    if (guardSt.isSymbolicLink() || !guardSt.isFile()) return 'error';
+    if (!(await canReclaimPublishLock(guardPath, guardSt, now))) {
+      return 'contended';
+    }
+    deadPredecessors.push({ path: guardPath, ino: guardSt.ino });
+    guardPath = `${baseGuardPath}.${guardSt.ino}`;
+  }
+
+  if (heldGuardIno === null) return 'contended';
+
+  try {
+    let current: fs.Stats;
+    try {
+      current = await fsp.lstat(lockPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      return code === 'ENOENT' ? 'changed' : 'error';
+    }
+    if (
+      current.isSymbolicLink() ||
+      !current.isFile() ||
+      current.ino !== staleStat.ino
+    ) {
+      return 'changed';
+    }
+    try {
+      await fsp.unlink(lockPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      return code === 'ENOENT' ? 'changed' : 'error';
+    }
+    for (const dead of deadPredecessors) {
+      await releasePublishLock(dead.path, dead.ino);
+    }
+    return 'reclaimed';
+  } finally {
+    await releasePublishLock(guardPath, heldGuardIno);
+  }
+}
+
 async function acquirePublishLock(lockPath: string): Promise<number | null> {
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
   while (true) {
-    let fh: fsp.FileHandle | undefined;
-    let createdLock = false;
+    const installed = await installPublishLockFile(lockPath, true);
+    if (installed.kind === 'installed') return installed.ino;
+    if (installed.kind === 'error') return null;
+
+    if (Date.now() >= deadline) return null;
+    let st: fs.Stats;
     try {
-      fh = await fsp.open(lockPath, getOpenFlags('createExclusive'), 0o600);
-      createdLock = true;
-      await lockWriteHookForTest?.(lockPath);
-      await fh.writeFile(buildPublishLockOwnerPayload(), 'utf8');
-      const st = await fh.stat();
-      await fh.close();
-      fh = undefined;
-      return st.ino;
-    } catch (error) {
-      await fh?.close().catch(() => {});
-      if (createdLock) {
-        await fsp.unlink(lockPath).catch(() => {});
-        return null;
-      }
-      const code = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (code !== 'EEXIST') return null;
+      st = await fsp.lstat(lockPath);
+    } catch (lstatError) {
+      const lstatCode = (lstatError as NodeJS.ErrnoException | undefined)?.code;
+      if (lstatCode !== 'ENOENT') return null;
       if (Date.now() >= deadline) return null;
-      let st: fs.Stats;
-      try {
-        st = await fsp.lstat(lockPath);
-      } catch (lstatError) {
-        const lstatCode = (lstatError as NodeJS.ErrnoException | undefined)
-          ?.code;
-        if (lstatCode !== 'ENOENT') return null;
-        if (Date.now() >= deadline) return null;
-        continue;
-      }
-      if (st.isSymbolicLink() || !st.isFile()) return null;
-      if (await canReclaimPublishLock(lockPath, st, Date.now())) {
-        try {
-          const current = await fsp.lstat(lockPath);
-          if (!current.isSymbolicLink() && current.ino === st.ino) {
-            await fsp.unlink(lockPath);
-          }
-        } catch (unlinkError) {
-          const unlinkCode = (unlinkError as NodeJS.ErrnoException | undefined)
-            ?.code;
-          if (unlinkCode !== 'ENOENT') return null;
-        }
-        if (Date.now() >= deadline) return null;
-        continue;
-      }
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) return null;
-      const delayMs = Math.min(remainingMs, 5 + Math.floor(Math.random() * 15));
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-      if (Date.now() >= deadline) return null;
+      continue;
     }
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const now = Date.now();
+    if (await canReclaimPublishLock(lockPath, st, now)) {
+      const reclaimed = await tryReclaimPublishLock(lockPath, st, now);
+      if (reclaimed === 'error') return null;
+      if (reclaimed === 'reclaimed' || reclaimed === 'changed') {
+        if (Date.now() >= deadline) return null;
+        continue;
+      }
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return null;
+    const delayMs = Math.min(remainingMs, 5 + Math.floor(Math.random() * 15));
+    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    if (Date.now() >= deadline) return null;
   }
 }
 
@@ -1744,13 +1844,35 @@ async function prunePersistedIndexCacheDir(
       }
       if (name.endsWith('.lock')) {
         if (await canReclaimPublishLock(fullPath, st, now)) {
+          await tryReclaimPublishLock(fullPath, st, now);
+        }
+        continue;
+      }
+      const reclaimMarkerIdx = name.indexOf('.lock.reclaim.');
+      if (reclaimMarkerIdx > 0) {
+        if (await canReclaimPublishLock(fullPath, st, now)) {
+          const parentLockPath = path.join(
+            cacheDir,
+            name.slice(0, reclaimMarkerIdx + '.lock'.length),
+          );
+          const targetInoStr = name
+            .slice(reclaimMarkerIdx + '.lock.reclaim.'.length)
+            .split('.')[0];
+          let parentStillMatches = false;
           try {
-            const current = await fsp.lstat(fullPath);
-            if (!current.isSymbolicLink() && current.ino === st.ino) {
-              await fsp.unlink(fullPath);
+            const parentSt = await fsp.lstat(parentLockPath);
+            if (
+              !parentSt.isSymbolicLink() &&
+              parentSt.isFile() &&
+              String(parentSt.ino) === targetInoStr
+            ) {
+              parentStillMatches = true;
             }
           } catch {
-            // Best-effort cleanup.
+            // Parent lock is gone; safe to remove orphaned guard.
+          }
+          if (!parentStillMatches) {
+            await releasePublishLock(fullPath, st.ino);
           }
         }
         continue;
