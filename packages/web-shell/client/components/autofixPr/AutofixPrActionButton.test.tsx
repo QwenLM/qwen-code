@@ -354,4 +354,304 @@ describe('AutofixPrActionButton', () => {
       }),
     ).toBeNull();
   });
+
+  describe('targetSession mode (session-owned surfaces)', () => {
+    it('dispatches fresh starts into targetSession with --in-place --watch and uses the in-session tooltip hint', async () => {
+      const ctx = makeContext();
+      const onTriggered = vi.fn();
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-current' },
+        onTriggered,
+      });
+      expect(btn?.textContent).toBe('Autofix');
+      expect(btn?.title).toBe('Start /autofix-pr for PR #42 in this session');
+
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(onTriggered).toHaveBeenCalledOnce();
+      expect(ctx.startInSession).toHaveBeenCalledWith({
+        prompt:
+          '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
+        sessionId: 'sess-current',
+        workspaceCwd: '/repo',
+      });
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
+
+    it('resumes an idle watch inside targetSession with resume failure fallback, and hides it for non-owners', async () => {
+      const idleWatch = makeWatch({
+        session: 'sess-owner',
+        checkedRecently: false,
+      });
+      const ctx = makeContext([idleWatch]);
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-owner' },
+      });
+      expect(btn?.textContent).toBe('Resume');
+
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.startInSession).toHaveBeenCalledWith({
+        prompt: '/autofix-pr resume 42',
+        sessionId: 'sess-owner',
+        workspaceCwd: '/repo',
+        failureFallback: 'Could not resume the watch',
+      });
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+
+      act(() => root?.unmount());
+      expect(
+        renderButton(ctx, { targetSession: { sessionId: 'sess-sibling' } }),
+      ).toBeNull();
+    });
+
+    it('preserves worktree mode and recorded options when restarting an ended watch owned by targetSession', async () => {
+      const endedWorktree = makeWatch({
+        session: 'sess-owner',
+        inPlace: false,
+        checkedRecently: false,
+        watch: null,
+        ended: { at: '2026-12-06T00:00:00Z', reason: 'branch held' },
+        lastWatch: {
+          every: 10,
+          reply: false,
+          resolve: false,
+          instructions: 'keep api',
+        },
+      });
+      const ctx = makeContext([endedWorktree]);
+      const btn = renderButton(ctx, {
+        targetSession: { sessionId: 'sess-owner' },
+      });
+      expect(btn?.textContent).toBe('Autofix');
+
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.startInSession).toHaveBeenCalledWith({
+        prompt:
+          '/autofix-pr https://github.com/acme/widgets/pull/42 --every 10 --no-reply --no-resolve keep api',
+        sessionId: 'sess-owner',
+        workspaceCwd: '/repo',
+      });
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
+
+    it('resolves ownership from getWatchListForWorkspace regardless of clone election order and fails closed across workspaces without a resolver', async () => {
+      const otherCloneWatch = makeWatch({
+        session: 'sess-other',
+        checkedRecently: false,
+        ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+      });
+      const ownCloneWatch = makeWatch({
+        session: 'sess-own',
+        inPlace: true,
+        watch: null,
+        checkedRecently: false,
+        ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+      });
+      const lists = new Map([
+        [
+          'clone-b',
+          { available: true, root: '/clones/b', watches: [otherCloneWatch] },
+        ],
+        ['', { available: true, root: '/clones/a', watches: [ownCloneWatch] }],
+      ]);
+      const multiCtx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([
+            ['clone-b', '/clones/b'],
+            ['', '/clones/a'],
+          ]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        getWatchListForWorkspace: (cwd) =>
+          cwd === '/clones/a'
+            ? lists.get('')
+            : cwd === '/clones/b'
+              ? lists.get('clone-b')
+              : undefined,
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+
+      // Even though clone-b was enumerated first and won watchIndex election,
+      // sess-own in clone-a still resolves its own watch from clone-a's list.
+      const ownBtn = renderButton(multiCtx, {
+        workspaceCwd: '/clones/a',
+        targetSession: { sessionId: 'sess-own' },
+      });
+      expect(ownBtn?.textContent).toBe('Autofix');
+      await act(async () => {
+        ownBtn!.click();
+        await Promise.resolve();
+      });
+      expect(multiCtx.startInSession).toHaveBeenCalledWith({
+        prompt:
+          '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
+        sessionId: 'sess-own',
+        workspaceCwd: '/clones/a',
+      });
+
+      // A session moved to clone-b does not see clone-a's watch as its own.
+      act(() => root?.unmount());
+      expect(
+        renderButton(multiCtx, {
+          workspaceCwd: '/clones/b',
+          targetSession: { sessionId: 'sess-own' },
+        }),
+      ).toBeNull();
+
+      // Without getWatchListForWorkspace, a multi-workspace context fails closed.
+      act(() => root?.unmount());
+      const { getWatchListForWorkspace: _omit, ...noResolverCtx } = multiCtx;
+      expect(
+        renderButton(noResolverCtx, {
+          workspaceCwd: '/clones/a',
+          targetSession: { sessionId: 'sess-own' },
+        }),
+      ).toBeNull();
+    });
+
+    it('withholds actions on archived, worktree-removed, or empty-id sessions while keeping active jumps to a different live owner', async () => {
+      // Archived / worktreeRemoved hide fresh starts.
+      expect(
+        renderButton(makeContext(), {
+          targetSession: { sessionId: 'sess-1', isArchived: true },
+        }),
+      ).toBeNull();
+      act(() => root?.unmount());
+      expect(
+        renderButton(makeContext(), {
+          targetSession: { sessionId: 'sess-1', worktreeRemoved: true },
+        }),
+      ).toBeNull();
+      act(() => root?.unmount());
+      // Empty sessionId fails closed.
+      expect(
+        renderButton(makeContext(), {
+          targetSession: { sessionId: '   ' },
+        }),
+      ).toBeNull();
+      act(() => root?.unmount());
+
+      // Active watch owned by another live session stays clickable on archived
+      // and worktreeRemoved rows, but is withheld if this unavailable row itself
+      // owns the watch.
+      const activeWatch = makeWatch({ session: 'sess-live' });
+      const activeCtx = makeContext([activeWatch]);
+      const archivedForeignBtn = renderButton(activeCtx, {
+        targetSession: { sessionId: 'sess-archived', isArchived: true },
+      });
+      expect(archivedForeignBtn?.textContent).toBe('Watching');
+      await act(async () => {
+        archivedForeignBtn!.click();
+        await Promise.resolve();
+      });
+      expect(activeCtx.openWatch).toHaveBeenCalledWith(
+        expect.objectContaining({ watch: activeWatch }),
+      );
+
+      act(() => root?.unmount());
+      expect(
+        renderButton(activeCtx, {
+          targetSession: { sessionId: 'sess-live', isArchived: true },
+        }),
+      ).toBeNull();
+      act(() => root?.unmount());
+      expect(
+        renderButton(activeCtx, {
+          targetSession: { sessionId: 'sess-live', worktreeRemoved: true },
+        }),
+      ).toBeNull();
+    });
+
+    it('keeps active watch jump for a same-ID archived session in another clone while withholding it for the actual archived owner, and withholds fresh start in a non-git workspace', async () => {
+      const activeCloneA = makeWatch({ session: 'shared-id' });
+      const lists = new Map([
+        ['', { available: true, root: '/clones/a', watches: [activeCloneA] }],
+        ['b', { available: true, root: '/clones/b', watches: [] }],
+        ['nogit', { available: false, watches: [] }],
+      ]);
+      const ctx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([
+            ['', '/clones/a'],
+            ['b', '/clones/b'],
+            ['nogit', '/tmp/plain-dir'],
+          ]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        getWatchListForWorkspace: (cwd) =>
+          cwd === '/clones/a'
+            ? lists.get('')
+            : cwd === '/clones/b'
+              ? lists.get('b')
+              : cwd === '/tmp/plain-dir'
+                ? lists.get('nogit')
+                : undefined,
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+
+      // Clone B archived session with same id 'shared-id' can still jump to A.
+      const jumpBtn = renderButton(ctx, {
+        workspaceCwd: '/clones/b',
+        targetSession: { sessionId: 'shared-id', isArchived: true },
+      });
+      expect(jumpBtn?.textContent).toBe('Watching');
+      await act(async () => {
+        jumpBtn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.openWatch).toHaveBeenCalledWith(
+        expect.objectContaining({ watch: activeCloneA }),
+      );
+
+      // Clone A's actual archived owner hides the jump.
+      act(() => root?.unmount());
+      expect(
+        renderButton(ctx, {
+          workspaceCwd: '/clones/a',
+          targetSession: { sessionId: 'shared-id', isArchived: true },
+        }),
+      ).toBeNull();
+
+      // Non-git workspace keeps jump to clone A's active watch...
+      act(() => root?.unmount());
+      const nonGitJump = renderButton(ctx, {
+        workspaceCwd: '/tmp/plain-dir',
+        targetSession: { sessionId: 'sess-plain' },
+      });
+      expect(nonGitJump?.textContent).toBe('Watching');
+
+      // ...but withholds fresh in-place start for an unwatched PR.
+      act(() => root?.unmount());
+      expect(
+        renderButton(ctx, {
+          prNumber: 99,
+          prUrl: 'https://github.com/acme/widgets/pull/99',
+          workspaceCwd: '/tmp/plain-dir',
+          targetSession: { sessionId: 'sess-plain' },
+        }),
+      ).toBeNull();
+    });
+  });
 });

@@ -5,6 +5,18 @@
  */
 
 import {
+  cancelledBeforeCompletionMessage,
+  cancelledAfterCompletionMessage,
+  waitForPostToolHook,
+  type PostToolHookResult,
+} from './tool-interruption.js';
+export {
+  USER_MESSAGE_INTERRUPT_ABORT_REASON,
+  TOOL_INTERRUPTED_FOR_USER_MESSAGE,
+  TOOL_DISCARDED_FOR_USER_MESSAGE,
+} from './tool-interruption.js';
+
+import {
   attachToolOutputRecovery,
   getToolOutputRecovery,
   type ToolOutputRecovery,
@@ -162,6 +174,7 @@ import {
 import {
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
+  getToolApprovalMode,
   needsConfirmation,
   isPlanModeBlocked,
   isAutoEditApproved,
@@ -518,71 +531,6 @@ const TOOL_SPAN_STATUS_TOOL_EXCEPTION = 'Tool execution failed with exception';
 const TOOL_SPAN_STATUS_TOOL_CANCELLED = 'Tool execution cancelled by user';
 
 const TOOL_SPAN_STATUS_TOOL_TIMEOUT = 'Tool execution timed out';
-
-// The cancellation notice handed to the model depends on whether the tool's
-// work actually finished. Claiming a tool "already completed" when it was
-// interrupted mid-flight makes the model skip work that never happened; the
-// converse makes it redo work whose side effects already landed. Both sites
-// that can cancel after `execute()` was entered must pick the right one.
-//
-// Both messages include an explicit stop directive so the model does not
-// misattribute the cancellation as a transient fault and retry (#10170).
-const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
-  'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
-const TOOL_CANCELLED_AFTER_COMPLETION_MESSAGE =
-  'The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.';
-/**
- * The abort reason of a turn the user ended to send a message. A tool it
- * interrupts is told to read that message, not to stop for good.
- */
-export const USER_MESSAGE_INTERRUPT_ABORT_REASON = 'qwen:mid-turn-send-now';
-export const TOOL_INTERRUPTED_FOR_USER_MESSAGE =
-  'The user interrupted this tool call to send you a message, which follows. Read it before deciding whether to run the tool again.';
-export const TOOL_DISCARDED_FOR_USER_MESSAGE =
-  'The tool had already completed, but its output was discarded when the user interrupted to send you a message, which follows. Read it before deciding whether to run the tool again.';
-
-function interruptedForUserMessage(signal: AbortSignal): boolean {
-  return signal.reason === USER_MESSAGE_INTERRUPT_ABORT_REASON;
-}
-
-function cancelledBeforeCompletionMessage(signal: AbortSignal): string {
-  return interruptedForUserMessage(signal)
-    ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
-    : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
-}
-
-function cancelledAfterCompletionMessage(signal: AbortSignal): string {
-  return interruptedForUserMessage(signal)
-    ? TOOL_DISCARDED_FOR_USER_MESSAGE
-    : TOOL_CANCELLED_AFTER_COMPLETION_MESSAGE;
-}
-
-type PostToolHookResult<T> = T & { waitInterrupted?: true };
-
-async function waitForPostToolHook<T>(
-  signal: AbortSignal,
-  interruptedResult: T,
-  runHook: (hookSignal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const hookController = new AbortController();
-  let finishWait!: () => void;
-  const interrupted = new Promise<T>((resolve) => {
-    finishWait = () => resolve(interruptedResult);
-  });
-  // Ordinary Stop still waits for the hook and keeps its output.
-  const onAbort = () => {
-    if (!interruptedForUserMessage(signal)) return;
-    finishWait();
-    hookController.abort(signal.reason);
-  };
-  if (signal.aborted) onAbort();
-  else signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    return await Promise.race([interrupted, runHook(hookController.signal)]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
 
 /**
  * Builds the failure ToolResult surfaced when a tool call exceeds the
@@ -1301,6 +1249,7 @@ const VALIDATION_RETRY_LOOP_THRESHOLD = 3;
 type SchedulerToolCallRequestInfo = ToolCallRequestInfo & {
   modelFacingName?: string;
   modelFacingArgs?: Record<string, unknown>;
+  originalShellCommand?: string | null;
   bridgeResolutionError?: {
     error: Error;
     type: ToolErrorType;
@@ -1784,9 +1733,8 @@ interface BatchAbortState {
  * Returns true if a tool call can safely execute concurrently with other
  * safe tools (no side effects, no shared mutable state). Code Mode Bash
  * calls use a separate source-aware rule because the model explicitly
- * batches independent calls. Shared by the interactive scheduler's batch
- * partitioning and the headless runner (`runNonInteractive`) so both
- * runtimes parallelize exactly the same set of tools.
+ * batches independent calls. Shared by every caller that partitions a batch,
+ * so they all parallelize exactly the same set of tools.
  *
  * `kind` is the resolved tool's {@link Kind}; pass `undefined` when the tool
  * cannot be resolved from the registry, which is treated as unsafe (the call
@@ -1895,9 +1843,8 @@ function isConcurrencySafe(
  * safe items are merged into a single parallel batch, and each unsafe item
  * forms its own sequential batch. Order is preserved.
  *
- * Shared by the interactive scheduler ({@link partitionToolCalls}) and the
- * headless runner (`partitionHeadlessToolCalls` in nonInteractiveCli) via the
- * {@link isToolCallConcurrencySafe} predicate, so the two runtimes partition
+ * Used by the scheduler ({@link partitionToolCalls}) with the
+ * {@link isToolCallConcurrencySafe} predicate, so every caller partitions
  * using one algorithm and can't silently diverge.
  *
  * Example: [Read, Read, Edit, Read] → [[Read,Read](parallel), [Edit](seq), [Read](seq)]
@@ -3933,6 +3880,11 @@ export class CoreToolScheduler {
         hook: Awaited<ReturnType<CoreToolScheduler['requestPreToolUse']>>,
       ): ToolCall => {
         if (signal.aborted) return cancelCall(reqInfo, toolInstance);
+        if (toolInstance.name === ToolNames.SHELL) {
+          const command = reqInfo.args['command'];
+          reqInfo.originalShellCommand =
+            typeof command === 'string' ? command : null;
+        }
         if (hook) {
           const terminal = this.applyPreToolUse(reqInfo, toolInstance, hook);
           if (terminal) return terminal;
@@ -4332,8 +4284,9 @@ export class CoreToolScheduler {
           } = flowResult;
 
           // ---- L5: Final decision based on permission + ApprovalMode ----
-          const approvalMode = this.config.getApprovalMode();
-          const isPlanMode = approvalMode === ApprovalMode.PLAN;
+          const approvalMode = getToolApprovalMode(this.config, canonicalName);
+          const isPlanMode =
+            this.config.getApprovalMode() === ApprovalMode.PLAN;
           const isPlanShellCall =
             isPlanMode &&
             (canonicalName === ToolNames.SHELL ||
@@ -4513,7 +4466,9 @@ export class CoreToolScheduler {
             continue;
           }
           const planShellRequiresConfirmation =
-            planShellDecision.classification === 'unknown';
+            planShellDecision.classification === 'unknown' &&
+            approvalMode !== ApprovalMode.YOLO &&
+            approvalMode !== ApprovalMode.AUTO;
 
           if (
             finalPermission === 'allow' &&
@@ -4609,6 +4564,19 @@ export class CoreToolScheduler {
               continue;
             }
 
+            if (isPlanShellCall) {
+              const stale = await validatePlanModeShellContext({
+                config: this.config,
+                decision: planShellDecision,
+                requestArgs: reqInfo.args,
+                invocationParams: invocation.params as Record<string, unknown>,
+                signal,
+              });
+              if (stale) {
+                rejectPlanShell(stale);
+                continue;
+              }
+            }
             const outcome = applyAutoModeDecision(
               decision,
               this.config,
@@ -4644,6 +4612,19 @@ export class CoreToolScheduler {
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
             ) {
               continue;
+            }
+            if (isPlanShellCall) {
+              const stale = await validatePlanModeShellContext({
+                config: this.config,
+                decision: planShellDecision,
+                requestArgs: reqInfo.args,
+                invocationParams: invocation.params as Record<string, unknown>,
+                signal,
+              });
+              if (stale) {
+                rejectPlanShell(stale);
+                continue;
+              }
             }
             switch (outcome.kind) {
               case 'approved': {
@@ -4922,6 +4903,7 @@ export class CoreToolScheduler {
               !requiresUserInteraction &&
               !preToolUseAsk &&
               !pmForcedAsk &&
+              !planShellRequiresConfirmation &&
               isAutoEditApproved(approvalMode, confirmationDetails)
             ) {
               this.setToolCallOutcome(
@@ -5915,6 +5897,9 @@ export class CoreToolScheduler {
     outcome: ToolConfirmationOutcome,
   ): void {
     const wasAutoModeFallback = this.autoModeFallbackCallIds.delete(callId);
+    const toolName = this.toolCalls.find(
+      (call) => call.request.callId === callId,
+    )?.request.name;
 
     // AUTO-mode recovery: when the user manually approves a call that fell
     // back because denialTracking was armed or the classifier was unavailable,
@@ -5922,7 +5907,9 @@ export class CoreToolScheduler {
     // Ordinary AUTO approvals for ask rules must not clear cumulative totals.
     // Cancel / abort do not reset because the user declined the action.
     if (
-      this.config.getApprovalMode() === ApprovalMode.AUTO &&
+      toolName !== undefined &&
+      getToolApprovalMode(this.config, canonicalToolName(toolName)) ===
+        ApprovalMode.AUTO &&
       wasAutoModeFallback &&
       isApproveOutcome(outcome)
     ) {
@@ -6935,6 +6922,15 @@ export class CoreToolScheduler {
         }
       };
 
+      const { originalShellCommand } =
+        scheduledCall.request as SchedulerToolCallRequestInfo;
+      if (
+        originalShellCommand !== undefined &&
+        scheduledCall.request.source !== 'code_mode'
+      ) {
+        invocation.setOriginalShellCommand?.(originalShellCommand);
+      }
+
       if (invocation instanceof ShellToolInvocation) {
         const setPidCallback = (pid: number) => {
           this.toolCalls = this.toolCalls.map((tc) =>
@@ -6994,6 +6990,8 @@ export class CoreToolScheduler {
                 setPidCallback,
                 setPromoteAbortControllerCallback,
                 canPromoteForegroundShell,
+                undefined,
+                { originalCommand: originalShellCommand },
               );
             };
             return scheduledCall.request.name === ToolNames.EXEC

@@ -22,6 +22,11 @@ const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
+// While no Turn slot is free, the control plane learns of the next one only
+// from a poll, so a full Harness polls this often.
+const TURN_LIMITED_WAIT_MILLIS = 250;
+// The control plane delivers a Turn start only into a reported free slot.
+const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
 // How long a Session-free answer may take to post, even while stopping.
 const REPLY_TIMEOUT_MS = 10_000;
 // Well inside the control plane's 30-second push fallback, so polling
@@ -174,6 +179,11 @@ export function startHostedHarnessWorkPoll(options: {
   readonly freeSlots: () => number;
   /** Package preparations this Harness would admit now; 0 while draining. */
   readonly preparationSlots?: () => number;
+  /**
+   * Turns this Harness can start now, given the Sessions whose delivered
+   * prompt it has not answered yet; undefined when prompts are not held back.
+   */
+  readonly turnSlots?: (delivering: ReadonlySet<string>) => number | undefined;
   /** Whether a Session is resident here or opening. */
   readonly owns: (sessionId: string) => boolean;
   /** Stops a resident Session's writer renewal, so its lease lapses. */
@@ -209,6 +219,8 @@ export function startHostedHarnessWorkPoll(options: {
   // the control plane reaches them only through this poll.
   const held = new Set<string>();
   const inFlightRequests = new Set<Promise<void>>();
+  // The Session of each delivered prompt not yet answered, by request.
+  const delivering = new Map<string, string>();
   // Whether the last reply with claims carried a placement-only one, whose
   // create can arrive only through a poll.
   let awaitingCreate = false;
@@ -462,8 +474,10 @@ export function startHostedHarnessWorkPoll(options: {
   const poll = async (
     freeSlots: number,
     preparationSlots: number,
+    turnSlots: number | undefined,
     document: Record<string, unknown>,
   ): Promise<PollOutcome> => {
+    const waitMillis = turnSlots === 0 ? TURN_LIMITED_WAIT_MILLIS : WAIT_MILLIS;
     try {
       const response = await fetch(pollUrl, {
         method: 'POST',
@@ -478,7 +492,8 @@ export function startHostedHarnessWorkPoll(options: {
           features: contract.features,
           freeSlots,
           preparationSlots,
-          waitMillis: WAIT_MILLIS,
+          ...(turnSlots === undefined ? {} : { turnSlots }),
+          waitMillis,
           capabilities: document,
           startedClaims: [...offered.values()]
             .filter((claim) => claim.load !== null)
@@ -490,7 +505,7 @@ export function startHostedHarnessWorkPoll(options: {
         }),
         signal: AbortSignal.any([
           stopping.signal,
-          AbortSignal.timeout(WAIT_MILLIS + 10_000),
+          AbortSignal.timeout(waitMillis + 10_000),
         ]),
       });
       const raw: unknown = await response.json().catch(() => ({}));
@@ -541,7 +556,12 @@ export function startHostedHarnessWorkPoll(options: {
         capabilitiesRetryMs = Math.min(capabilitiesRetryMs * 2, pauseMs);
         continue;
       }
-      const outcome = await poll(freeSlots, preparationSlots, document);
+      const outcome = await poll(
+        freeSlots,
+        preparationSlots,
+        options.turnSlots?.(new Set(delivering.values())),
+        document,
+      );
       if (stopping.signal.aborted) return;
       if ('refused' in outcome) {
         // The Harness and the control plane disagree on the contract.
@@ -567,17 +587,23 @@ export function startHostedHarnessWorkPoll(options: {
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
         keys.set(key, claim);
-        if (claim.load === null) continue;
         if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
-        load(claim, claim.load, key);
+        if (claim.load !== null) load(claim, claim.load, key);
       }
       for (const request of outcome.requests) {
         if (request.sessionId !== null) held.add(request.sessionId);
         if (skipExpired(request)) continue;
+        if (
+          request.sessionId !== null &&
+          request.method === 'POST' &&
+          TURN_START.test(request.path)
+        )
+          delivering.set(request.requestId, request.sessionId);
         const answered = execute(request).finally(() => {
           inFlightRequests.delete(answered);
           unanswered.delete(answered);
+          delivering.delete(request.requestId);
         });
         inFlightRequests.add(answered);
         if (request.sessionId === null) unanswered.add(answered);

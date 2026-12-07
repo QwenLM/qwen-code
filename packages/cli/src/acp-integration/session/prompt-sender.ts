@@ -8,14 +8,6 @@ import type { UserPromptSource } from '@qwen-code/qwen-code-core/hooks/types.js'
 import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { DAEMON_USER_PROMPT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 
-export function readPromptSource(value: unknown): UserPromptSource | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { sessionId, workspaceCwd } = value as Record<string, unknown>;
-  return typeof sessionId === 'string' && typeof workspaceCwd === 'string'
-    ? { session_id: sessionId, cwd: workspaceCwd }
-    : undefined;
-}
-
 /**
  * Who sent a prompt, as far as the prompt tells.
  *

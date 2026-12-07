@@ -521,6 +521,8 @@ export interface GetTasksActionOptions {
   silent?: boolean;
   /** Also list this session's launches that the daemon follows. */
   includeSubSessions?: boolean;
+  /** Include the ones on linked daemons. */
+  includeRemoteSubSessions?: boolean;
 }
 
 export interface DaemonPromptImage {

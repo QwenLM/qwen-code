@@ -2684,18 +2684,18 @@ export class ManagedToolExecutor {
                 throw error;
               }
             };
-            if (
-              entry.toolName === ShellTool.Name &&
-              (ledger || entry.captureSink)
-            ) {
+            if (entry.toolName === ShellTool.Name) {
+              // The runtime receives the effective input after Hosted hooks.
+              // Keep its command receipt while that protocol carries one input.
               return (invocation as ShellToolInvocation).execute(
                 entry.controller.signal,
                 undefined,
                 undefined,
-                trackGroup,
+                ledger || entry.captureSink ? trackGroup : undefined,
                 undefined,
                 undefined,
                 entry.captureSink,
+                { legacyCommandEcho: true },
               );
             }
             // A gate probe's command is a Shell's too: the same group

@@ -106,19 +106,19 @@ const RECORD_TYPES = new Set<TranscriptRecordType>([
   'system',
 ]);
 
-const ARTIFACT_RECORD_SUBTYPES = new Set([
+export const ARTIFACT_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_artifact_event',
   'session_artifact_snapshot',
 ]);
 
-const MANAGED_SESSION_RECORD_SUBTYPES = new Set([
+export const MANAGED_SESSION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'managed_session_header_v1',
   'managed_session_event_v1',
   'managed_session_commit_v1',
   'managed_session_snapshot_base_v1',
 ]);
 
-const NON_CONVERSATION_RECORD_SUBTYPES = new Set([
+export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_sources_snapshot',
   GENERATED_UI_STATE_SUBTYPE,
   ...MANAGED_SESSION_RECORD_SUBTYPES,
