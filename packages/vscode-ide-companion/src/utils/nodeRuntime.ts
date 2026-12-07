@@ -56,6 +56,7 @@ function resolveCliNodeExecutable(): string {
   const hostExecutable = toRealPath(process.execPath);
   const deadline = Date.now() + PROBE_BUDGET_MS;
   let budgetExhausted = false;
+  const probed = new Set<string>();
   for (const candidate of nodeCandidates()) {
     const realPath = toRealPath(candidate);
     // Skips missing files and any alias of the Electron binary itself, which
@@ -63,6 +64,13 @@ function resolveCliNodeExecutable(): string {
     if (!realPath || realPath === hostExecutable) {
       continue;
     }
+    // A merged-/usr distro exposes one node through several candidate strings
+    // (e.g. `/bin/node` and `/usr/bin/node`); probing the same file twice can
+    // burn the whole budget and skip a healthy Node later in PATH.
+    if (probed.has(realPath)) {
+      continue;
+    }
+    probed.add(realPath);
 
     // The hard-coded fallbacks are trusted absolute paths, not PATH wrappers,
     // so they are always probed (each bounded by the per-probe timeout) even
@@ -79,6 +87,9 @@ function resolveCliNodeExecutable(): string {
         continue;
       }
       timeoutMs = Math.min(PROBE_TIMEOUT_MS, remaining);
+      // A probe clipped below a full timeout spends the last of the budget;
+      // report it as exhaustion rather than "no Node found".
+      if (timeoutMs < PROBE_TIMEOUT_MS) budgetExhausted = true;
     }
 
     const version = probeNodeVersion(candidate, timeoutMs);

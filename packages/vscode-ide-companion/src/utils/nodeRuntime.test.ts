@@ -217,6 +217,56 @@ describe('getCliNodeExecutable', () => {
     expect(getCliNodeExecutable()).toBe('/usr/local/bin/node');
   });
 
+  it('clamps a PATH probe that starts with a partial budget remainder', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/a/bin:/b/bin:/c/bin');
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    execFileSyncMock.mockImplementation(() => {
+      // Each unresponsive wrapper burns 2000ms, a non-multiple of the probe
+      // timeout, so the third PATH candidate starts with a 2000ms remainder.
+      now += 2_000;
+      throw new Error('ETIMEDOUT');
+    });
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    expect(
+      execFileSyncMock.mock.calls.map(
+        (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
+      ),
+    ).toEqual([3_000, 3_000, 2_000, 3_000, 3_000]);
+    // A clipped probe still spent the last of the budget, so it is reported
+    // as exhaustion rather than "no Node found".
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('budget');
+    expect(warn.mock.calls[0]?.[0]).not.toContain('No system Node');
+  });
+
+  it('does not probe the same file twice through merged-/usr PATH entries', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    const nvmNode = '/opt/nvm/bin/node';
+    vi.stubEnv('PATH', '/bin:/usr/bin:/opt/nvm/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      // Merged-/usr distro: `/bin` is a symlink to `/usr/bin`.
+      '/bin/node': '/usr/bin/node',
+      '/usr/bin/node': '/usr/bin/node',
+      [nvmNode]: nvmNode,
+    });
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSyncMock.mockImplementation((executable: string) => {
+      if (executable === nvmNode) {
+        return 'v22.23.5\n';
+      }
+      now += 3_000;
+      throw new Error('ETIMEDOUT');
+    });
+
+    expect(getCliNodeExecutable()).toBe(nvmNode);
+  });
+
   it('probes at most once per extension host', () => {
     stubHost({ platform: 'linux', electron: '33.2.0' });
     vi.stubEnv('PATH', '/new/bin');
