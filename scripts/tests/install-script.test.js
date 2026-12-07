@@ -3352,6 +3352,17 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('steps.flavor.outputs.preview_args');
     expect(ossWorkflow).toContain('--include-opentui-preview');
     expect(ossWorkflow).toContain("id-token: 'write'");
+    const syncJobSection = ossWorkflow.slice(ossWorkflow.indexOf('\n  sync:'));
+    expect(syncJobSection).toContain("name: 'production-release'");
+    expect(syncJobSection).toContain("id-token: 'write'");
+    expect(syncJobSection).not.toContain('pnpm install');
+    expect(syncJobSection).not.toContain('npm ci');
+    const prepareJobSection = ossWorkflow.slice(
+      0,
+      ossWorkflow.indexOf('\n  sync:'),
+    );
+    expect(prepareJobSection).not.toContain("id-token: 'write'");
+    expect(prepareJobSection).not.toContain("name: 'production-release'");
     expect(ossWorkflow).toContain(
       'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
     );
@@ -3438,7 +3449,13 @@ describe('standalone release packaging', () => {
       'curl -fsSL --connect-timeout 15 --max-time 300 "${OSSUTIL_URL}"',
     );
     expect(ossWorkflow).toContain(
-      'npm run verify:installation-release -- --base-url "${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"',
+      'base_url="${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"',
+    );
+    expect(ossWorkflow).toContain(
+      'cmp -s "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS"',
+    );
+    expect(ossWorkflow).toContain(
+      '(cd "${release_tmp_dir}" && sha256sum -c SHA256SUMS)',
     );
     expect(ossWorkflow).toContain(
       'latest_version="$(curl -fsSL --connect-timeout 15 --max-time 300 "${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/latest/VERSION" | tr -d',
