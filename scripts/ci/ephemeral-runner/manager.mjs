@@ -236,16 +236,29 @@ export function createManager(config, dependencies = {}) {
   const wait = dependencies.sleep || sleep;
   const remoteDiskStats = async (remotePath) => {
     const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
-    const output = await run('ssh', [
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'ConnectTimeout=10',
-      ...(remoteSsh.port ? ['-p', remoteSsh.port] : []),
-      '--',
-      remoteSsh.target,
-      `df -Pk -- ${escaped}`,
-    ]);
+    let output;
+    try {
+      output = await run('ssh', [
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=10',
+        ...(remoteSsh.port ? ['-p', remoteSsh.port] : []),
+        '--',
+        remoteSsh.target,
+        `df -Pk -- ${escaped}`,
+      ]);
+    } catch (error) {
+      // A bare "ssh failed (exit 255)" hides whether it was an unknown host
+      // key, a wrong user, or an unreachable host. Keep the message stable per
+      // failure mode (no timestamps/attempts) so the stall detector still
+      // groups identical failures.
+      throw new Error(
+        `ssh disk check failed for ${remoteSsh.target}: ${error.message}${
+          error.stderr ? ` — ${error.stderr.trim().slice(0, 200)}` : ''
+        }`,
+      );
+    }
     const lines = output
       .trim()
       .split('\n')
@@ -253,7 +266,10 @@ export function createManager(config, dependencies = {}) {
       .filter(Boolean);
     const dataLine = lines[lines.length - 1] || '';
     const match = dataLine.match(/\s(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s/);
-    if (!match) throw new Error('Invalid remote disk capacity output');
+    if (!match)
+      throw new Error(
+        `Invalid remote disk capacity output from ${remoteSsh.target} for ${remotePath}: ${dataLine.slice(0, 200)}`,
+      );
     return { bavail: Number(match[3]), bsize: 1024 };
   };
   const diskStats =

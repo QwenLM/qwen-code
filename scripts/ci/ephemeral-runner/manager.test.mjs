@@ -3042,6 +3042,7 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
   const clock = { now: 1_000_000 };
   t.mock.method(Date, 'now', () => clock.now);
   let inspectCount = 0;
+  const inspectTimes = [];
   const command = async (program, args, options) => {
     f.calls.push({ program, args, options });
     if (program === 'ssh') {
@@ -3056,10 +3057,11 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
       args.includes('{{json .State}}')
     ) {
       inspectCount += 1;
+      inspectTimes.push(clock.now);
       return JSON.stringify(
         inspectCount < 2
           ? { Status: 'running', ExitCode: 0 }
-          : { Status: 'exited', ExitCode: 0 },
+          : { Status: 'exited', ExitCode: 126 },
       );
     }
     // Remove the duplicate push inside f.command by calling it directly only for non-overridden commands.
@@ -3081,7 +3083,7 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
     },
   );
   const result = await manager.cycle(1);
-  assert.equal(result.earlyExit, false);
+  assert.equal(result.earlyExit, true);
   assert.equal(
     f.calls.filter((c) => c.program === 'docker' && c.args[0] === 'wait')
       .length,
@@ -3092,19 +3094,24 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
     inspectCount >= 2,
     'remote ssh mode polls docker inspect until exit',
   );
+  assert.ok(
+    inspectTimes.every((t, i) => i === 0 || t - inspectTimes[i - 1] >= 5000),
+    'remote ssh mode polls docker inspect on a 5s cadence',
+  );
 
   const sshCall = f.calls.find((c) => c.program === 'ssh');
   assert.ok(sshCall, 'remote disk capacity must be checked via ssh');
-  assert.ok(sshCall.args.includes('-p') && sshCall.args.includes('2222'));
-  assert.ok(sshCall.args.includes('runner-ctl@hz15'));
-  assert.ok(
-    sshCall.args.includes('BatchMode=yes'),
-    'ssh must disable interactive prompts on a headless control host',
-  );
-  assert.ok(
-    sshCall.args.includes('ConnectTimeout=10'),
-    'ssh must bound the connect timeout',
-  );
+  assert.deepEqual(sshCall.args.slice(0, 8), [
+    '-o',
+    'BatchMode=yes',
+    '-o',
+    'ConnectTimeout=10',
+    '-p',
+    '2222',
+    '--',
+    'runner-ctl@hz15',
+  ]);
+  assert.match(sshCall.args.at(-1), /^df -Pk -- '.*'$/);
   assert.equal(sshCall.options.env.SSH_AUTH_SOCK, '/tmp/test-ssh-agent.sock');
   assert.equal(sshCall.options.env.GH_TOKEN, undefined);
 
@@ -3241,4 +3248,90 @@ test('PID lockfile fallback reclaims empty and corrupt residue', async (t) => {
       'PID lockfile is removed on clean shutdown',
     );
   }
+});
+
+test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const manager = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = manager.start();
+  await waitStarted;
+
+  // Simulate another manager taking over the lock before this one shuts down.
+  const foreign = '12345:foreign-token\n';
+  await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
+
+  manager.stop();
+  releaseWait();
+  await running;
+
+  assert.equal(
+    await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
+    foreign,
+    'release must not delete a lock it no longer owns',
+  );
+});
+
+test('remote ssh disk-check failures name the host and diagnostic', async (t) => {
+  const f = await fixture(t);
+  const command = async (program, args, options) => {
+    if (program === 'ssh') {
+      const error = new Error('ssh failed (exit 255)');
+      error.stderr = 'Host key verification failed.';
+      throw error;
+    }
+    return f.command(program, args, options);
+  };
+  const manager = createManager(
+    { ...f.config, dockerHost: 'ssh://runner-ctl@hz15' },
+    { command },
+  );
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.ok(
+      error.message.includes('ssh disk check failed for runner-ctl@hz15'),
+    );
+    assert.ok(error.message.includes('Host key verification failed.'));
+    return true;
+  });
+});
+
+test('remote ssh disk-check parse failure names the host and df line', async (t) => {
+  const f = await fixture(t);
+  const command = async (program, args, options) => {
+    if (program === 'ssh') return 'not a df header\nand not a df line\n';
+    return f.command(program, args, options);
+  };
+  const manager = createManager(
+    { ...f.config, dockerHost: 'ssh://runner-ctl@hz15' },
+    { command },
+  );
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.ok(
+      error.message.includes(
+        'Invalid remote disk capacity output from runner-ctl@hz15',
+      ),
+    );
+    assert.ok(error.message.includes('and not a df line'));
+    return true;
+  });
 });
