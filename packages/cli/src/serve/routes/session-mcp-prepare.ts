@@ -69,13 +69,8 @@ function isAuthorizedSessionMcpClient(
   if (runtime.bridge.isKnownClientId?.(sessionId, clientId)) {
     return true;
   }
-  let parentSessionId: string | undefined;
-  try {
-    parentSessionId =
-      runtime.bridge.getSessionSummary(sessionId).parentSessionId;
-  } catch {
-    return false;
-  }
+  const parentSessionId =
+    runtime.bridge.getSessionSummary(sessionId).parentSessionId;
   if (!parentSessionId) return false;
   if (runtime.bridge.getSessionOwnerClientId?.(parentSessionId) === clientId) {
     return true;

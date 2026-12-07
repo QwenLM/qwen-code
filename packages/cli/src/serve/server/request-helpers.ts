@@ -243,21 +243,29 @@ export function detectFromLoopback(req: {
   return false;
 }
 
+function getMcpRuntimeServerNameError(name: unknown): string | undefined {
+  if (typeof name !== 'string' || name.length === 0) {
+    return 'Server name is required and must be a non-empty string';
+  }
+  if (name.length > MAX_SERVER_NAME_LENGTH) {
+    return `Server name exceeds ${MAX_SERVER_NAME_LENGTH}-character limit`;
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+    return 'Server name must contain only alphanumeric characters, underscores, and hyphens';
+  }
+  if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
+    return 'Server name must not be a reserved JS property name';
+  }
+  return undefined;
+}
+
 /**
  * Pure predicate matching {@link validateMcpRuntimeServerName} so both REST
  * and ACP dispatchers enforce identical server-name rules (length, charset,
  * and reserved JS property names).
  */
 export function isValidMcpRuntimeServerName(name: unknown): name is string {
-  return (
-    typeof name === 'string' &&
-    name.length > 0 &&
-    name.length <= MAX_SERVER_NAME_LENGTH &&
-    /^[A-Za-z0-9_-]+$/.test(name) &&
-    name !== '__proto__' &&
-    name !== 'constructor' &&
-    name !== 'prototype'
-  );
+  return getMcpRuntimeServerNameError(name) === undefined;
 }
 
 /**
@@ -270,31 +278,10 @@ export function validateMcpRuntimeServerName(
   name: unknown,
   res: Response,
 ): name is string {
-  if (typeof name !== 'string' || name.length === 0) {
+  const error = getMcpRuntimeServerNameError(name);
+  if (error !== undefined) {
     res.status(400).json({
-      error: 'Server name is required and must be a non-empty string',
-      code: 'invalid_server_name',
-    });
-    return false;
-  }
-  if (name.length > MAX_SERVER_NAME_LENGTH) {
-    res.status(400).json({
-      error: `Server name exceeds ${MAX_SERVER_NAME_LENGTH}-character limit`,
-      code: 'invalid_server_name',
-    });
-    return false;
-  }
-  if (!/^[A-Za-z0-9_-]+$/.test(name)) {
-    res.status(400).json({
-      error:
-        'Server name must contain only alphanumeric characters, underscores, and hyphens',
-      code: 'invalid_server_name',
-    });
-    return false;
-  }
-  if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
-    res.status(400).json({
-      error: 'Server name must not be a reserved JS property name',
+      error,
       code: 'invalid_server_name',
     });
     return false;

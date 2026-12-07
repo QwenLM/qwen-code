@@ -153,23 +153,32 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
 
   it('rejects reserved JS property server names on add and remove (#19254 R3-18)', async () => {
     for (const reserved of ['__proto__', 'constructor', 'prototype']) {
-      const { ctx, conn, sent } = makeContext({ kind: 'not_found' });
-      await handleSessionMcpOrPrepareMethod({
-        ctx,
-        method: '_qwen/session/mcp/servers/add',
-        conn,
-        id: 10,
-        params: {
-          sessionId: 'child-1',
-          name: reserved,
-          config: { command: 'node' },
-        },
-        loopback: true,
-      });
-      expect(sent[0]).toMatchObject({
-        id: 10,
-        error: { data: { httpStatus: 400, code: 'invalid_server_name' } },
-      });
+      for (const [id, method, params] of [
+        [
+          10,
+          '_qwen/session/mcp/servers/add',
+          { sessionId: 'child-1', name: reserved, config: { command: 'node' } },
+        ],
+        [
+          11,
+          '_qwen/session/mcp/servers/remove',
+          { sessionId: 'child-1', name: reserved },
+        ],
+      ] as const) {
+        const { ctx, conn, sent } = makeContext({ kind: 'not_found' });
+        await handleSessionMcpOrPrepareMethod({
+          ctx,
+          method,
+          conn,
+          id,
+          params,
+          loopback: true,
+        });
+        expect(sent[0]).toMatchObject({
+          id,
+          error: { data: { httpStatus: 400, code: 'invalid_server_name' } },
+        });
+      }
     }
   });
 
@@ -262,8 +271,49 @@ describe('handleSessionMcpOrPrepareMethod cross-workspace routing (#19254 R2-5)'
       error: { data: { httpStatus: 403, code: 'not_session_owner' } },
     });
 
+    const ownerPrimaryBridge = {
+      getSessionSummary: vi.fn((sid: string) => {
+        if (sid === 'parent-1') return { sessionId: 'parent-1' };
+        throw new Error('not on primary');
+      }),
+      // Return undefined so the cross-workspace resolveLiveSessionOwner
+      // fallback on workspaceRegistry runs for parent-1 (R3-13).
+      getSessionOwnerClientId: vi.fn(() => undefined),
+    } as unknown as HttpAcpBridge;
+    const ownerRegistry = {
+      resolveLiveSessionOwner: vi.fn((sid: string) => {
+        if (sid === 'child-2') {
+          return {
+            kind: 'found',
+            runtime: {
+              primary: false,
+              trusted: true,
+              bridge: secondaryBridge,
+            },
+          };
+        }
+        if (sid === 'parent-1') {
+          return {
+            kind: 'found',
+            runtime: {
+              primary: false,
+              trusted: true,
+              bridge: {
+                getSessionOwnerClientId: vi.fn((psid: string) =>
+                  psid === 'parent-1' ? 'owner-1' : undefined,
+                ),
+              },
+            },
+          };
+        }
+        return { kind: 'not_found' };
+      }),
+    } as unknown as WorkspaceRegistry;
+
     const ownerCtx: SessionMcpPrepareDispatchContext = {
       ...observerCtx,
+      bridge: ownerPrimaryBridge,
+      workspaceRegistry: ownerRegistry,
       sessionCtx: () => ({ clientId: 'owner-1' }),
     };
     await handleSessionMcpOrPrepareMethod({

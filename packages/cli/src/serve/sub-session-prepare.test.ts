@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type http from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import { createSubSessionPrepareCoordinator } from './sub-session-prepare.js';
 import { registerSessionMcpPrepareRoutes } from './routes/session-mcp-prepare.js';
+import { registerSseEventsRoutes } from './routes/sse-events.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -574,5 +576,130 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       .send({ name: 'blocked-mcp', config: { command: 'node' } });
     expect(untrustedRes.status).toBe(403);
     expect(untrustedRes.body.code).toBe('untrusted_workspace');
+  });
+
+  it('returns 404 session_not_found on unknown session for qualified MCP add/delete routes (#19254 R4-5)', async () => {
+    const { app } = makeHarness();
+
+    const addRes = await request(app)
+      .post('/workspaces/ws-1/session/missing-session/mcp/servers')
+      .set('X-Qwen-Client-Id', 'client-owner')
+      .send({ name: 'mcp-1', config: { command: 'node' } });
+    expect(addRes.status).toBe(404);
+
+    const delRes = await request(app)
+      .delete('/workspaces/ws-1/session/missing-session/mcp/servers/mcp-1')
+      .set('X-Qwen-Client-Id', 'client-owner');
+    expect(delRes.status).toBe(404);
+  });
+
+  it('connects and releases subSessionPrepare stream tracking on real SSE route open/close (#19254 R3-14)', async () => {
+    const app = express();
+    const subSessionPrepare = createSubSessionPrepareCoordinator();
+    const published: Array<{ type: string; payload: Record<string, unknown> }> =
+      [];
+
+    let resolveStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      resolveStream = resolve;
+    });
+
+    const sseBridge = {
+      knownClientIds: () => new Set(['client-owner']),
+      isKnownClientId: (sid: string, cid: string) =>
+        sid === 'parent-1' && cid === 'client-owner',
+      getSessionOwnerClientId: () => 'client-owner',
+      getSessionEventEpoch: () => '1',
+      subscribeEvents: () =>
+        (async function* () {
+          await streamGate;
+          yield {
+            id: 1,
+            type: 'ready',
+            timestamp: Date.now(),
+            data: {},
+          };
+        })(),
+      publishSessionControlEvent: (
+        _sid: string,
+        type: string,
+        payload: Record<string, unknown>,
+      ) => {
+        published.push({ type, payload });
+        return 1;
+      },
+    } as unknown as AcpSessionBridge;
+
+    const runtime = {
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/primary',
+      primary: true,
+      trusted: true,
+      bridge: sseBridge,
+    } as unknown as WorkspaceRuntime;
+
+    const workspaceRegistry = {
+      primaryEntry: { state: 'active', current: { runtime } },
+      listAllEntries: () => [{ state: 'active', current: { runtime } }],
+      resolveLiveSessionOwner: (sid: string) =>
+        sid === 'parent-1' ? { kind: 'found', runtime } : { kind: 'not_found' },
+      getByWorkspaceId: (id: string) => (id === 'ws-1' ? runtime : undefined),
+      getEntryByWorkspaceId: (id: string) =>
+        id === 'ws-1' ? { state: 'active', current: { runtime } } : undefined,
+    } as unknown as WorkspaceRegistry;
+
+    registerSseEventsRoutes(app, {
+      bridge: sseBridge,
+      workspaceRegistry,
+      sendBridgeError: (res, err) => {
+        res.status(500).json({ error: String(err) });
+      },
+      resolveSubagentSessionRuntime: async () => undefined,
+      subSessionPrepare,
+    });
+
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('Expected tcp address');
+    }
+
+    try {
+      subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+      const ac = new AbortController();
+      const resp = await fetch(
+        `http://127.0.0.1:${addr.port}/session/parent-1/events`,
+        {
+          headers: { 'X-Qwen-Client-Id': 'client-owner' },
+          signal: ac.signal,
+        },
+      );
+      expect(resp.status).toBe(200);
+
+      // Prepare succeeds immediately while the live SSE stream is registered.
+      const prepPromise = subSessionPrepare.prepare({
+        parentBridge: sseBridge,
+        parentWorkspaceCwd: '/ws/primary',
+        parentSessionId: 'parent-1',
+        childSessionId: 'child-sse',
+        childWorkspaceCwd: '/ws/primary',
+        ownerClientId: 'client-owner',
+        timeoutMs: 2000,
+      });
+      expect(published).toHaveLength(1);
+
+      // Aborting the client SSE stream disconnects active stream tracking and
+      // rejects pending prepares with prepare_client_disconnected.
+      ac.abort();
+      await resp.body?.cancel().catch(() => {});
+      await expect(prepPromise).rejects.toMatchObject({
+        code: 'prepare_client_disconnected',
+      });
+    } finally {
+      resolveStream();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

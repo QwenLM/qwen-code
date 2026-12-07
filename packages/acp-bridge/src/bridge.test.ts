@@ -49052,9 +49052,9 @@ describe('session owner clientId & control event helpers (#19254)', () => {
     // Keep an event subscriber open so the session stays alive while its
     // owner detaches, leaving ownership vacant with zero registered clients.
     const subAc = new AbortController();
-    const sub = bridge.subscribeEvents(initial.sessionId, {
-      signal: subAc.signal,
-    });
+    const subIt = bridge
+      .subscribeEvents(initial.sessionId, { signal: subAc.signal })
+      [Symbol.asyncIterator]();
     await bridge.detachClient(initial.sessionId, initial.clientId);
     expect(bridge.getSessionOwnerClientId?.(initial.sessionId)).toBeUndefined();
     // Single-scope attach with a brand-new clientId reclaims vacant ownership as sole client.
@@ -49081,8 +49081,22 @@ describe('session owner clientId & control event helpers (#19254)', () => {
     expect(bridge.getSessionOwnerClientId?.(initial.sessionId)).toBe(
       reattached.clientId,
     );
+
+    // R4-3: when the owner detaches while `second` remains connected, ownership
+    // stays vacant; attaching a third unknown client (clientIds.size === 2) hits
+    // the "neither reclaim condition" branch so neither steals ownership.
+    await bridge.detachClient(initial.sessionId, reattached.clientId);
+    expect(bridge.getSessionOwnerClientId?.(initial.sessionId)).toBeUndefined();
+    const third = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      sessionScope: 'single',
+      clientId: 'third-observer',
+    });
+    expect(third.clientId).toBeTruthy();
+    expect(bridge.getSessionOwnerClientId?.(initial.sessionId)).toBeUndefined();
+
     subAc.abort();
-    await sub.return?.();
+    await subIt.return?.();
     await bridge.shutdown();
   });
 

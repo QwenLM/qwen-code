@@ -5662,7 +5662,6 @@ describe('following up a sub-session', () => {
         completion: 'sent',
         callerSessionId: 'caller',
         workspace: WS_B,
-        workspaceId: 'ws-b',
         workspaceGeneration: 'gen-b',
       });
       expect(crossRes.sessionId).toBe('sub-1');
