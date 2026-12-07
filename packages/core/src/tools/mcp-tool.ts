@@ -26,6 +26,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import { ApprovalMode } from '../config/config.js';
 import { BUNDLED_GENERATED_UI_URI } from '../config/generated-ui.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -407,6 +408,20 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return 'allow';
     }
     return 'ask';
+  }
+
+  /**
+   * AUTO-mode classifier review for trusted-server MCP calls (qwen-code#17854
+   * ruling, option (b)): server-level `trust` must not bypass the same AUTO
+   * classifier review that Shell and protected-path edits go through. Outside
+   * AUTO mode this returns false and `trust: true` keeps its documented
+   * meaning (no confirmation prompt).
+   */
+  override requiresAutoReviewOnAllow(): boolean {
+    if (this.trust !== true || !this.cliConfig?.isTrustedFolder()) {
+      return false;
+    }
+    return this.cliConfig.getApprovalMode() === ApprovalMode.AUTO;
   }
 
   /**

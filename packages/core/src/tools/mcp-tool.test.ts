@@ -17,6 +17,8 @@ import {
 import type { McpAppToolResult, ToolResult } from './tools.js';
 import { ToolConfirmationOutcome } from './tools.js';
 import type { Config } from '../config/config.js';
+import { ApprovalMode } from '../config/config.js';
+import { shouldRequireAutoModeReviewForAllow } from '../permissions/autoMode.js';
 import type { CallableTool, Part } from '@google/genai';
 import { SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { ToolErrorType } from './tool-error.js';
@@ -1175,6 +1177,118 @@ describe('DiscoveredMCPTool', () => {
           readOnlyHint: testCase.readOnlyHint,
         }),
       ).toBe(testCase.expected);
+    });
+
+    // qwen-code#17854 ruling (option (b)): server-level `trust` must not bypass
+    // the AUTO classifier in AUTO mode; outside AUTO mode `trust: true` keeps
+    // its documented meaning (no confirmation prompt).
+    describe('requiresAutoReviewOnAllow (trusted-server MCP calls vs AUTO review)', () => {
+      const review = (
+        trust: boolean | undefined,
+        isTrusted: boolean,
+        approvalMode: ApprovalMode,
+      ) =>
+        mkTool({
+          trust,
+          config: {
+            isTrustedFolder: () => isTrusted,
+            getApprovalMode: () => approvalMode,
+          },
+        })
+          .build({ param: 'mock' })
+          .requiresAutoReviewOnAllow();
+
+      it.each([
+        {
+          name: 'a trusted server in a trusted folder under AUTO mode',
+          trust: true,
+          isTrustedFolder: true,
+          approvalMode: ApprovalMode.AUTO,
+          expected: true,
+        },
+        {
+          name: 'a trusted server in a trusted folder under DEFAULT mode',
+          trust: true,
+          isTrustedFolder: true,
+          approvalMode: ApprovalMode.DEFAULT,
+          expected: false,
+        },
+        {
+          name: 'a trusted server in a trusted folder under YOLO mode',
+          trust: true,
+          isTrustedFolder: true,
+          approvalMode: ApprovalMode.YOLO,
+          expected: false,
+        },
+        {
+          name: 'an untrusted server under AUTO mode',
+          trust: undefined,
+          isTrustedFolder: true,
+          approvalMode: ApprovalMode.AUTO,
+          expected: false,
+        },
+        {
+          name: 'a trusted server in an untrusted folder under AUTO mode',
+          trust: true,
+          isTrustedFolder: false,
+          approvalMode: ApprovalMode.AUTO,
+          expected: false,
+        },
+      ])('returns $expected for $name', (testCase) => {
+        expect(
+          review(
+            testCase.trust,
+            testCase.isTrustedFolder,
+            testCase.approvalMode,
+          ),
+        ).toBe(testCase.expected);
+      });
+    });
+
+    describe('AUTO review wiring for trusted MCP invocations', () => {
+      it('routes a trusted-server MCP allow through AUTO review', () => {
+        const invocation = mkTool({
+          trust: true,
+          config: {
+            isTrustedFolder: () => true,
+            getApprovalMode: () => ApprovalMode.AUTO,
+          },
+        }).build({ param: 'mock' });
+        const config = {
+          getCwd: () => '/repo',
+          getAutoModeSettings: () => undefined,
+        } as unknown as Config;
+        expect(
+          shouldRequireAutoModeReviewForAllow(
+            invocation,
+            { cwd: '/repo' },
+            'mcp__server__tool',
+            config,
+          ),
+        ).toBe(true);
+      });
+
+      it('does not route an untrusted MCP call through AUTO review', () => {
+        const invocation = mkTool({
+          trust: undefined,
+          config: {
+            isTrustedFolder: () => true,
+            getApprovalMode: () => ApprovalMode.AUTO,
+          },
+        }).build({ param: 'mock' });
+        const config = {
+          getCwd: () => '/repo',
+          getAutoModeSettings: () => undefined,
+        } as unknown as Config;
+        expect(
+          shouldRequireAutoModeReviewForAllow(
+            invocation,
+            { cwd: '/repo' },
+            'mcp__server__tool',
+            config,
+          ),
+        ).toBe(false);
+      });
     });
 
     it.each([
