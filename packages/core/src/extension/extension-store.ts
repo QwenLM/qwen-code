@@ -1939,7 +1939,8 @@ export class ExtensionStore {
         if (
           sibling !== policy &&
           sibling.versionSlot &&
-          sibling.name.toLowerCase() === name
+          sibling.name.toLowerCase() === name &&
+          Object.hasOwn(sibling.workspaceOverrides, workspace)
         ) {
           setWorkspaceOverride(sibling, workspace);
           addDetachedWorkspace(sibling, workspace);

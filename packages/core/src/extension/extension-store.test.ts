@@ -1303,9 +1303,10 @@ describe('ExtensionStore', () => {
   it('keeps only the selected slot when switching versions', async () => {
     const first = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
     const second = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const parked = { id: 'c'.repeat(64), name: 'demo', versionSlot: '3.0.0' };
     const store = makeStore();
     const workspace = workspacePath('a');
-    await store.ensureInitialized([first, second]);
+    await store.ensureInitialized([first, second, parked]);
     await store.setWorkspaceActivation(first, workspace, 'enabled');
     await store.setWorkspaceActivation(second, workspace, 'enabled');
     const snapshot = await store.setWorkspaceActivation(
@@ -1318,6 +1319,10 @@ describe('ExtensionStore', () => {
     expect(snapshot.extensions[second.id]?.workspaceOverrides).toEqual({
       [workspace]: 'enabled',
     });
+    expect(snapshot.extensions[first.id]?.detachedWorkspaces).toEqual([
+      workspace,
+    ]);
+    expect(snapshot.extensions[parked.id]?.detachedWorkspaces).toBeUndefined();
     expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
       second.id,
     );
