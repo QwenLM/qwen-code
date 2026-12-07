@@ -72,7 +72,13 @@ export async function detectAndEnableKittyProtocol(): Promise<boolean> {
       responseBuffer += data.toString();
 
       // Check for progressive enhancement response (CSI ? <flags> u)
-      if (responseBuffer.includes('\x1b[?') && responseBuffer.includes('u')) {
+      // Re-armed once only: responseBuffer is never reset, so re-testing it on
+      // every chunk let later input (type-ahead too) postpone detection forever.
+      if (
+        !progressiveEnhancementReceived &&
+        responseBuffer.includes('\x1b[?') &&
+        responseBuffer.includes('u')
+      ) {
         progressiveEnhancementReceived = true;
         // Give more time to get the full set of kitty responses if we have an
         // indication the terminal probably supports kitty and we just need to
@@ -118,9 +124,12 @@ export async function detectAndEnableKittyProtocol(): Promise<boolean> {
     process.stdout.write('\x1b[c'); // Query device attributes
 
     // Timeout after 1000ms. The device-attributes reply ends detection as
-    // soon as it arrives, so the full window is only spent when the terminal
-    // never answers. It must cover the round trip of a remote terminal (SSH to
-    // a distant host, a browser terminal over a WebSocket), where both replies
+    // soon as it arrives. With no reply at all detection ends after this
+    // window plus the 100ms drain; a terminal that answers only the
+    // progressive-enhancement query re-arms one fresh window when that reply
+    // arrives, so at worst it ends just under two windows plus the drain.
+    // The window must cover the round trip of a remote terminal (SSH to a
+    // distant host, a browser terminal over a WebSocket), where both replies
     // can take a few hundred milliseconds (#19221).
     // When a iterm2 terminal does not have focus this can take over 90s on a
     // fast macbook so we need a somewhat longer threshold than would be ideal.

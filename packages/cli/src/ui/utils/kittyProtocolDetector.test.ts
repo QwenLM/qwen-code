@@ -135,6 +135,27 @@ describe('kittyProtocolDetector', () => {
     }
   });
 
+  it('re-arms the window only once, so later input cannot postpone detection', async () => {
+    vi.useFakeTimers();
+    try {
+      const { stdin } = installMockStreams();
+      const mod = await import('./kittyProtocolDetector.js');
+      const promise = mod.detectAndEnableKittyProtocol();
+      await vi.advanceTimersByTimeAsync(300);
+      stdin.emit('data', Buffer.from('\x1b[?1u'));
+      // Type-ahead after the reply, but no device attributes.
+      await vi.advanceTimersByTimeAsync(800);
+      stdin.emit('data', Buffer.from('hello'));
+      // The window re-armed at 300ms ends at 1300ms, plus the 100ms drain.
+      await vi.advanceTimersByTimeAsync(300);
+
+      await expect(promise).resolves.toBe(false);
+      expect(mod.isKittyProtocolEnabled()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('resolves false when the terminal never answers', async () => {
     vi.useFakeTimers();
     try {

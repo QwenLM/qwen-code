@@ -12,7 +12,7 @@
  */
 
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { probeKittyKeyboardSupport } from './kitty-negotiation.js';
 
 interface FakeStdin extends EventEmitter {
@@ -59,6 +59,20 @@ describe('probeKittyKeyboardSupport', () => {
     stdin.emit('data', Buffer.from('\x1b[?1u'));
     await expect(probe).resolves.toBe(true);
     expect(stdout.writes).toContain('\x1b[?u');
+  });
+
+  it('waits 1000ms by default, matching kittyProtocolDetector', async () => {
+    vi.useFakeTimers();
+    try {
+      const stdin = makeStdin();
+      const stdout = makeStdout();
+      const probe = probeKittyKeyboardSupport({ stdin, stdout });
+      await vi.advanceTimersByTimeAsync(500);
+      stdin.emit('data', Buffer.from('\x1b[?1u'));
+      await expect(probe).resolves.toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('resolves false when only a device-attributes reply arrives', async () => {
