@@ -1283,14 +1283,17 @@ export function createManager(config, dependencies = {}) {
         if (isLiveToken(existing)) {
           // Restore the live token via link() (exclusive create), never an
           // overwriting rename(): a racer that claimed the lock during this
-          // quarantine window keeps it, and the displaced live owner detects
-          // the loss through its own settle re-read.
+          // quarantine window keeps it. On a lost restore, leave the
+          // quarantined copy in place — deleting it would drop the displaced
+          // live owner's only ownership record while it keeps running.
+          let restored = true;
           try {
             await link(stalePath, lockPath);
           } catch (restoreError) {
             if (restoreError.code !== 'EEXIST') throw restoreError;
+            restored = false;
           }
-          await rm(stalePath, { force: true });
+          if (restored) await rm(stalePath, { force: true });
           throw new Error('Could not acquire manager lock');
         }
         // Confirmed stale: drop the residue and retry the link.
@@ -1311,7 +1314,7 @@ export function createManager(config, dependencies = {}) {
 
   async function acquirePidLock() {
     const token = await claimManagerLock();
-    return { release: () => releaseToken(token) };
+    return { token, release: () => releaseToken(token) };
   }
 
   async function acquireLock() {
@@ -1346,11 +1349,13 @@ export function createManager(config, dependencies = {}) {
     }
 
     return {
+      token,
       release: async () => {
         await releaseToken(token);
         child.stdin.end();
         await new Promise((resolveExit) => {
-          if (child.exitCode !== null) resolveExit();
+          if (child.exitCode !== null || child.signalCode !== null)
+            resolveExit();
           else child.once('exit', resolveExit);
         });
       },
@@ -1360,6 +1365,18 @@ export function createManager(config, dependencies = {}) {
   async function start() {
     const lock = await acquireLock();
     try {
+      // Re-verify ownership after the settle window: a contender that
+      // quarantined our token after we settled must make us exit before we
+      // touch shared slot state, otherwise two managers drive one pool.
+      let held = null;
+      try {
+        held = (await readFile(lockPath, 'utf8')).trim();
+      } catch {
+        held = null;
+      }
+      if (held !== lock.token.trim()) {
+        throw new Error('Could not acquire manager lock');
+      }
       const slots = (
         await run('docker', [
           'ps',

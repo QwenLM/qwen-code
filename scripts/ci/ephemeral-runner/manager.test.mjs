@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   mkdtemp,
   mkdir,
@@ -3361,6 +3361,38 @@ test('a live PID-lock owner is never quarantined by a contender', async (t) => {
   );
 });
 
+test('a live foreign PID-lock owner is refused and its token survives', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  // A live owner that is not this test process holds the lock. isLiveToken
+  // must refuse a foreign live PID, not reclaim it — a `pid === process.pid`
+  // shortcut would treat every other manager's token as stale and overwrite it.
+  const holder = spawn(
+    process.execPath,
+    ['-e', 'setTimeout(() => {}, 60000)'],
+    {
+      stdio: 'ignore',
+    },
+  );
+  t.after(() => holder.kill('SIGKILL'));
+  const liveToken = `${holder.pid}:foreign-owner\n`;
+  await writeFile(join(f.config.stateDir, 'manager.lock'), liveToken);
+
+  const manager = createManager(f.config, { command: f.command });
+  await assert.rejects(manager.start(), /Could not acquire manager lock/);
+
+  assert.equal(
+    await readFile(join(f.config.stateDir, 'manager.lock'), 'utf8'),
+    liveToken,
+    'the foreign owner token survives the contender',
+  );
+});
+
 test('PID lockfile release does not delete a lock it no longer owns', async (t) => {
   const f = await fixture(t);
   const previousPath = process.env.PATH;
@@ -3468,6 +3500,62 @@ test('flock lock refuses a live PID token', async (t) => {
   );
   const manager = createManager(f.config, { command: f.command });
   await assert.rejects(manager.start(), /Could not acquire manager lock/);
+});
+
+test('flock release settles when the flock child dies by signal', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  // The stub records its own PID (the exec-cat process that holds the
+  // advisory lock) so the test can signal it, then echoes stdin like cat.
+  await writeFile(
+    join(f.config.stateDir, 'flock'),
+    '#!/bin/sh\necho "$$" > "$2.pid"\nexec cat\n',
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  let releaseWait;
+  const waitStarted = new Promise((resolve) => {
+    f.command = (program, args, options) => {
+      if (program === 'docker' && args[0] === 'wait') {
+        resolve();
+        return new Promise((done) => {
+          releaseWait = () => done('0\n');
+        });
+      }
+      return baseCommand(program, args, options);
+    };
+  });
+  const manager = createManager(f.config, {
+    command: (program, args, options) => f.command(program, args, options),
+  });
+  const running = manager.start();
+  await waitStarted;
+
+  // Simulate a foreground Ctrl-C: the flock child (exec-cat) dies by signal,
+  // leaving exitCode null with signalCode set and its exit event already
+  // fired. release() must still settle instead of waiting for a second exit.
+  const pid = Number(
+    (
+      await readFile(join(f.config.stateDir, 'manager.lock.flock.pid'), 'utf8')
+    ).trim(),
+  );
+  process.kill(pid, 'SIGTERM');
+
+  manager.stop();
+  releaseWait();
+  const outcome = await Promise.race([
+    running.then(
+      () => 'settled',
+      () => 'rejected',
+    ),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 2000)),
+  ]);
+  assert.notEqual(outcome, 'timeout', 'release settles after a signal death');
 });
 
 test('a flock manager cannot reclaim a PID token published during its startup window', async (t) => {
