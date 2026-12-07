@@ -51,7 +51,6 @@ import {
   TRUNCATION_EDIT_REJECTION,
   TRUNCATION_RETRY_LOOP_DIRECTIVE,
   USER_MESSAGE_INTERRUPT_ABORT_REASON,
-  withPreToolUseAskReason,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
@@ -592,6 +591,7 @@ import type {
   SessionContext,
   ToolCallStartParams,
 } from './types.js';
+import { emitHookBlock, PreToolUseAsk } from './pre-tool-use-ask.js';
 import { HistoryReplayer } from './history-replayer.js';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
 import {
@@ -18338,7 +18338,7 @@ export class Session implements SessionContext {
         const toolUseId = generateToolUseId();
         const hooksEnabledForTool = !this.config.getDisableAllHooks?.();
         const messageBusForTool = this.config.getMessageBus?.();
-        let preToolUseAsk: string | undefined;
+        let preToolUseAsk: PreToolUseAsk | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
             messageBusForTool,
@@ -18354,23 +18354,12 @@ export class Session implements SessionContext {
           const preHookCancellation = cancelBeforeExecutionIfAborted(toolName);
           if (preHookCancellation) return preHookCancellation;
 
-          if (
-            !preHookResult.shouldProceed &&
-            preHookResult.blockType !== 'ask'
-          ) {
+          const hookAsk = PreToolUseAsk.from(preHookResult);
+          if (!preHookResult.shouldProceed && !hookAsk) {
             // Hook blocked the tool execution - send notification to UI
             const blockReason =
               preHookResult.blockReason || 'Blocked by PreToolUse hook';
-            try {
-              await this.messageEmitter.emitAgentMessage(
-                `✗ **PreToolUse blocked**: ${toolName} - ${blockReason}`,
-              );
-            } catch (emitError) {
-              debugLogger.debug(
-                '[Session.runTool] Failed to emit PreToolUse block message',
-                emitError,
-              );
-            }
+            await emitHookBlock(this.messageEmitter, toolName, blockReason);
             const blockMessageCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (blockMessageCancellation) return blockMessageCancellation;
@@ -18380,12 +18369,7 @@ export class Session implements SessionContext {
               executionStatus: 'not_started',
             });
           }
-          if (!preHookResult.shouldProceed) {
-            // A hook 'ask' is still the user's: the confirmation flow below
-            // asks it, with the hook's replacement input when one is given.
-            preToolUseAsk =
-              preHookResult.blockReason || 'User confirmation required';
-          }
+          preToolUseAsk = hookAsk;
           if (preHookResult.updatedInput) args = preHookResult.updatedInput;
         }
         const originalPolicyRequestArgs =
@@ -19132,15 +19116,9 @@ export class Session implements SessionContext {
               throw new Error('Unable to prepare shell confirmation.');
             }
 
-            // Plan mode judges the tool's own confirmation shape: the ask
-            // rewrite must not turn a blocked MCP call into an approvable
-            // `info` dialog.
             const planModeDetails = confirmationDetails;
             if (preToolUseAsk) {
-              confirmationDetails = withPreToolUseAskReason(
-                confirmationDetails,
-                preToolUseAsk,
-              );
+              confirmationDetails = preToolUseAsk.decorate(confirmationDetails);
             }
 
             // Centralised rule injection (for display and persistence)
