@@ -638,6 +638,7 @@ import {
   readDaemonInputAnnotations,
   readPromptSource,
 } from './daemon-prompt-context.js';
+import { subSessionCreateParams } from './sub-session-request.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
@@ -4225,21 +4226,10 @@ export class Session implements SessionContext {
     };
     this.config.setSubSessionSpawner(
       async (req) => {
-        const resp = await request(SERVE_CONTROL_EXT_METHODS.createSubSession, {
-          prompt: req.prompt,
-          completion: req.completion,
-          ...(req.model ? { model: req.model } : {}),
-          ...(req.name ? { name: req.name } : {}),
-          ...(req.workspace !== undefined
-            ? {
-                workspace: req.workspace,
-                workspaceGeneration: req.workspaceGeneration,
-                ...(req.requiresYolo ? { requiresYolo: true } : {}),
-                ...(req.requiresAutoMode ? { requiresAutoMode: true } : {}),
-              }
-            : {}),
-          ...(req.sessionId ? { sessionId: req.sessionId } : {}),
-        });
+        const resp = await request(
+          SERVE_CONTROL_EXT_METHODS.createSubSession,
+          subSessionCreateParams(req),
+        );
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
             'create_sub_session: bridge returned non-string sessionId',
@@ -4270,10 +4260,10 @@ export class Session implements SessionContext {
             : {}),
         };
       },
-      async (workspace) => {
+      async (workspace, daemon) => {
         const resp = await request(
           SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace,
-          { workspace },
+          { workspace, ...(daemon ? { daemon } : {}) },
         );
         const {
           workspaceId,
@@ -18197,6 +18187,8 @@ export class Session implements SessionContext {
       tool instanceof DiscoveredMCPTool ? tool.serverName : undefined;
     const policyToolName = tool.name;
     guardContext.policyToolName = policyToolName;
+    const originalShellCommand =
+      typeof args['command'] === 'string' ? args['command'] : null;
 
     const toolSpan = startToolSpan(
       policyToolName,
@@ -20115,7 +20107,9 @@ export class Session implements SessionContext {
             executeAttempted = true;
             executionStartedAt = performance.now();
             try {
-              const execute = () => {
+              const execute = async () => {
+                if (!codeModeContext)
+                  invocation.setOriginalShellCommand?.(originalShellCommand);
                 lifecycleExecuted = true;
                 executionStartedAt = performance.now();
                 publishToolLifecycle(
@@ -20142,36 +20136,25 @@ export class Session implements SessionContext {
                     finishToolLifecycle(lifecycleTerminalOutcome);
                 };
                 try {
-                  const execution =
-                    !codeModeContext &&
-                    canonicalToolName(toolName) === ToolNames.SHELL
-                      ? (invocation as ShellToolInvocation).execute(
-                          activeToolAbortSignal,
-                          onToolProgress,
-                          this.config.getShellExecutionConfig(),
-                          undefined,
-                          (promote) =>
-                            this.#trackMovableShell(
-                              callId,
-                              abortSignal,
-                              promote,
-                            ),
-                        )
-                      : invocation.execute(
-                          activeToolAbortSignal,
-                          onToolProgress,
-                          this.config.getShellExecutionConfig(),
-                        );
-                  return execution.then(
-                    (result) => {
-                      settle(result);
-                      return result;
-                    },
-                    (error: unknown) => {
-                      settle(undefined, error, true);
-                      throw error;
-                    },
-                  );
+                  const executionArgs = [
+                    activeToolAbortSignal,
+                    onToolProgress,
+                    this.config.getShellExecutionConfig(),
+                  ] as const;
+                  const result = await (!codeModeContext &&
+                  canonicalToolName(toolName) === ToolNames.SHELL
+                    ? (invocation as ShellToolInvocation).execute(
+                        ...executionArgs,
+                        undefined,
+                        (promote) =>
+                          this.#trackMovableShell(callId, abortSignal, promote),
+                        undefined,
+                        undefined,
+                        { originalCommand: originalShellCommand },
+                      )
+                    : invocation.execute(...executionArgs));
+                  settle(result);
+                  return result;
                 } catch (error) {
                   settle(undefined, error, true);
                   throw error;
