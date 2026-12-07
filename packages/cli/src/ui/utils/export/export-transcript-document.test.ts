@@ -3011,13 +3011,36 @@ describe('ExportTranscriptDocumentV1', () => {
 
   it('escapes HTML script terminators in serialized document data', () => {
     const escaped = escapeJsonForHtmlScriptData(
-      JSON.stringify({ text: '</ScRiPt><!--\u2028\u2029' }),
+      JSON.stringify({ text: '</ScRiPt><!--&>\u2028\u2029' }),
     );
 
+    expect(escaped).toContain('\\u003c\\/ScRiPt\\u003e');
+    expect(escaped).toContain('\\u003c!--\\u0026\\u003e');
     expect(escaped.toLowerCase()).not.toContain('</script');
     expect(escaped).not.toContain('<!--');
     expect(escaped).toContain('\\u2028');
     expect(escaped).toContain('\\u2029');
+  });
+
+  it('omits deeply percent-encoded payloads even without literal home/Users tokens', () => {
+    const document = createExportTranscriptDocumentV2(
+      [
+        record('u-encoded', null, {
+          message: {
+            role: 'user',
+            parts: [{ text: 'payload %25252520 without literal keyword' }],
+          },
+        }),
+      ],
+      sessionData,
+      EXPORT_OPTIONS,
+    );
+
+    const user = document.blocks.find((block) => block.kind === 'user');
+    expect(user).toMatchObject({ text: '[encoded content omitted]' });
+    expect(document.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'encoded_content_omitted' }),
+    );
   });
 
   it('rejects invalid producer versions and export timestamps', () => {

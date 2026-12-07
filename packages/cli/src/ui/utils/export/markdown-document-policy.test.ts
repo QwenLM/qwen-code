@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   countRichMarkdownTasks,
+  sanitizeAndTransformMarkdownDocument,
   sanitizeMarkdownDocument,
   transformRichMarkdownTasks,
+  validateMarkdownDocument,
 } from './markdown-document-policy.js';
 
 const policy = () => ({
@@ -179,5 +181,111 @@ describe('markdown document policy', () => {
 
     expect(transformed).toContain('~~~text');
     expect(countRichMarkdownTasks(transformed)).toBe(0);
+  });
+
+  it('matches separate sanitize + transform passes in sanitizeAndTransformMarkdownDocument and validateMarkdownDocument', () => {
+    const input = [
+      'Visit https://example.com/a?secret=1 and www.example.com/b?x=2 and alice@example.com',
+      '<javascript:alert(1)> and <IMG src="https://evil.invalid/pixel.png">',
+      '[ok](https://example.com/path?token=abc) and ![alt](https://evil.invalid/img.png)',
+      '',
+      '```ts',
+      'const x = 1;',
+      '```',
+      '',
+      '```python',
+      'print(2)',
+      '```',
+    ].join('\n');
+
+    const makeNormalize = () => (source: string) => {
+      try {
+        const url = new URL(source);
+        if (url.protocol !== 'https:' && url.protocol !== 'mailto:') {
+          return undefined;
+        }
+        url.search = '';
+        return url.toString();
+      } catch {
+        return undefined;
+      }
+    };
+
+    const separatePolicy = { ...policy(), normalizeUrl: makeNormalize() };
+    let separateKept = 0;
+    const expectedText = transformRichMarkdownTasks(
+      sanitizeMarkdownDocument(input, separatePolicy),
+      () => ++separateKept <= 1,
+      separatePolicy.onComplexityLimit,
+    );
+
+    const combinedPolicy = { ...policy(), normalizeUrl: makeNormalize() };
+    let combinedKept = 0;
+    const combined = sanitizeAndTransformMarkdownDocument(
+      input,
+      combinedPolicy,
+      () => ++combinedKept <= 1,
+    );
+
+    expect(combined.text).toBe(expectedText);
+    expect(combined.sanitizedChanged).toBe(true);
+    expect(combined.hadImage).toBe(true);
+    expect(combined.hadComplexityLimit).toBe(false);
+    expect(combined.richTasks).toBe(1);
+    expect(combinedPolicy.onUrlChange).toHaveBeenCalledTimes(
+      separatePolicy.onUrlChange.mock.calls.length,
+    );
+
+    const validated = validateMarkdownDocument(combined.text, {
+      ...policy(),
+      normalizeUrl: makeNormalize(),
+    });
+    expect(validated).toEqual({ text: combined.text, richTasks: 1 });
+  });
+
+  it('keeps clean rich-code-only documents marked unchanged for sanitization after demotion', () => {
+    const input = [
+      '```ts',
+      'const a = 1;',
+      '```',
+      '',
+      '```go',
+      'x := 2',
+      '```',
+    ].join('\n');
+    let kept = 0;
+    const result = sanitizeAndTransformMarkdownDocument(
+      input,
+      policy(),
+      () => ++kept <= 1,
+    );
+
+    expect(result.sanitizedChanged).toBe(false);
+    expect(result.hadImage).toBe(false);
+    expect(result.richTasks).toBe(1);
+    expect(result.text).toContain('```text [source fallback: go]');
+    expect(countRichMarkdownTasks(result.text)).toBe(1);
+  });
+
+  it('does not bypass AST depth limits or leading-dot email autolinks on the fast path', () => {
+    for (const deepList of [
+      `${'- '.repeat(260)}a]`,
+      `${Array.from({ length: 260 }, (_, i) => `${'  '.repeat(i)}- a`).join('\n')}]`,
+    ]) {
+      const activePolicy = policy();
+      expect(sanitizeMarkdownDocument(deepList, activePolicy)).toBe(
+        '[markdown omitted: complexity limit exceeded]',
+      );
+      expect(activePolicy.onComplexityLimit).toHaveBeenCalledOnce();
+    }
+
+    const emailPolicy = {
+      ...policy(),
+      normalizeUrl: () => undefined,
+    };
+    expect(sanitizeMarkdownDocument('contact a@.b now', emailPolicy)).toBe(
+      'contact [link omitted] now',
+    );
+    expect(emailPolicy.onUrlChange).toHaveBeenCalledWith('url_rejected');
   });
 });

@@ -53,6 +53,13 @@ const markdownParser = unified()
   .use(remarkGfm)
   .use(remarkMath);
 
+const MARKDOWN_HTML_IMAGE_PATTERN = /<img\b/i;
+const MARKDOWN_ANGLE_AUTOLINK_PATTERN = /<[^\s<>]*[:@][^\s<>]*>/;
+const MARKDOWN_URL_LITERAL_PATTERN = /www\.|(?:https?|mailto|xmpp):/i;
+// Match every domain shape `micromark-extension-gfm-autolink-literal` accepts,
+// including domains that start with `.` (e.g. `a@.b`).
+const MARKDOWN_EMAIL_AUTOLINK_PATTERN = /[-.\w+]+@[-\w.]*\.[-\w]+/;
+
 function mayContainNavigableMarkdown(value: string): boolean {
   return (
     value.includes(']') ||
@@ -62,12 +69,27 @@ function mayContainNavigableMarkdown(value: string): boolean {
   );
 }
 
+// Necessary syntactic conditions for CommonMark + GFM nodes that
+// `sanitizeMarkdownAst` acts on (`link`, `image`, `imageReference`,
+// `definition`, raw `<img` HTML). Checked only after `scanMarkdownSourceBudget`
+// succeeds and both `astNodeUpperBound` and `astDepthUpperBound` are within limits.
+function mayContainMarkdownSanitizeTarget(value: string): boolean {
+  return (
+    value.includes('](') ||
+    value.includes(']:') ||
+    value.includes('![') ||
+    MARKDOWN_HTML_IMAGE_PATTERN.test(value) ||
+    MARKDOWN_ANGLE_AUTOLINK_PATTERN.test(value) ||
+    MARKDOWN_URL_LITERAL_PATTERN.test(value) ||
+    (value.includes('@') && MARKDOWN_EMAIL_AUTOLINK_PATTERN.test(value))
+  );
+}
+
 function mayContainFencedCode(value: string): boolean {
   return value.includes('```') || value.includes('~~~');
 }
 
-export function parseMarkdown(value: string): MarkdownNode | undefined {
-  if (!isMarkdownSourceWithinBudget(value)) return undefined;
+function parseCheckedMarkdown(value: string): MarkdownNode | undefined {
   try {
     const root = markdownParser.parse(value) as unknown as MarkdownNode;
     return isMarkdownTreeWithinBudget(root) ? root : undefined;
@@ -76,17 +98,40 @@ export function parseMarkdown(value: string): MarkdownNode | undefined {
   }
 }
 
-function isMarkdownSourceWithinBudget(value: string): boolean {
-  if (value.length > MAX_MARKDOWN_SOURCE_CHARACTERS) return false;
-  const source = value.replace(/\r\n?/g, '\n');
+export function parseMarkdown(value: string): MarkdownNode | undefined {
+  if (!scanMarkdownSourceBudget(value).withinBudget) return undefined;
+  return parseCheckedMarkdown(value);
+}
+
+function scanMarkdownSourceBudget(value: string): {
+  withinBudget: boolean;
+  astNodeUpperBound: number;
+  astDepthUpperBound: number;
+} {
+  if (value.length > MAX_MARKDOWN_SOURCE_CHARACTERS) {
+    return {
+      withinBudget: false,
+      astNodeUpperBound: Number.POSITIVE_INFINITY,
+      astDepthUpperBound: Number.POSITIVE_INFINITY,
+    };
+  }
+  const source = value.includes('\r') ? value.replace(/\r\n?/g, '\n') : value;
   let inlineDelimiters = 0;
+  let paragraphInlineDelimiters = 0;
+  let maxParagraphInlineDelimiters = 0;
   let bracketDepth = 0;
+  let maxBracketDepth = 0;
+  let maxBlockDepth = 0;
+  let astNodeUpperBound = 1;
   let fence:
     | { character: string; length: number; blockquoteDepth: number }
     | undefined;
   let htmlBlockDepth: number | undefined;
   const blockquoteMarkerPattern = / {0,3}>[ \t]?/y;
+  const containerMarkerPattern =
+    /[ \t]*(?:>|[+\-*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))[ \t]?/y;
   for (const line of source.split('\n')) {
+    astNodeUpperBound += 6;
     const blockquoteOffsets = [0];
     let contentOffset = 0;
     let blockquoteDepth = 0;
@@ -96,12 +141,17 @@ function isMarkdownSourceWithinBudget(value: string): boolean {
       if (!blockquoteMarker) break;
       contentOffset = blockquoteMarkerPattern.lastIndex;
       blockquoteDepth += 1;
+      astNodeUpperBound += 2;
       blockquoteOffsets.push(contentOffset);
       if (!fence && blockquoteDepth > MAX_MARKDOWN_BLOCKQUOTE_DEPTH) {
-        return false;
+        return {
+          withinBudget: false,
+          astNodeUpperBound,
+          astDepthUpperBound: Number.POSITIVE_INFINITY,
+        };
       }
     }
-    const contentLine = line.slice(contentOffset);
+    const contentLine = contentOffset === 0 ? line : line.slice(contentOffset);
     if (fence && blockquoteDepth < fence.blockquoteDepth) fence = undefined;
     const fenceText = (
       fence ? line.slice(blockquoteOffsets[fence.blockquoteDepth]) : contentLine
@@ -140,41 +190,108 @@ function isMarkdownSourceWithinBudget(value: string): boolean {
     }
 
     let leadingIndent = 0;
-    for (const character of contentLine) {
-      if (character === ' ') leadingIndent += 1;
-      else if (character === '\t') leadingIndent += 4;
+    let leadingOffset = 0;
+    for (; leadingOffset < contentLine.length; leadingOffset += 1) {
+      const code = contentLine.charCodeAt(leadingOffset);
+      if (code === 32) leadingIndent += 1;
+      else if (code === 9) leadingIndent += 4;
       else break;
-      if (leadingIndent > MAX_MARKDOWN_LEADING_INDENT) return false;
+      if (leadingIndent > MAX_MARKDOWN_LEADING_INDENT) {
+        return {
+          withinBudget: false,
+          astNodeUpperBound,
+          astDepthUpperBound: Number.POSITIVE_INFINITY,
+        };
+      }
     }
+    if (leadingOffset === contentLine.length) {
+      paragraphInlineDelimiters = 0;
+      continue;
+    }
+
+    let containerMarkers = 0;
+    let markerOffset = leadingOffset;
+    while (markerOffset < contentLine.length) {
+      containerMarkerPattern.lastIndex = markerOffset;
+      const marker = containerMarkerPattern.exec(contentLine);
+      if (!marker) break;
+      containerMarkers += 1;
+      markerOffset = containerMarkerPattern.lastIndex;
+    }
+    astNodeUpperBound += containerMarkers * 2;
+    const lineBlockDepth =
+      blockquoteDepth +
+      Math.floor(leadingIndent / 2) * 2 +
+      containerMarkers * 2;
+    if (lineBlockDepth > maxBlockDepth) maxBlockDepth = lineBlockDepth;
+
     let escaped = false;
-    for (const character of contentLine) {
+    for (let i = 0; i < contentLine.length; i += 1) {
+      const code = contentLine.charCodeAt(i);
       if (escaped) {
         escaped = false;
         continue;
       }
-      if (character === '\\') {
+      if (code === 92) {
         escaped = true;
+        astNodeUpperBound += 2;
         continue;
       }
-      if (character === '[') {
+      if (code === 91) {
         bracketDepth += 1;
-        if (bracketDepth > MAX_MARKDOWN_BRACKET_DEPTH) return false;
-      } else if (character === ']') {
-        bracketDepth = Math.max(0, bracketDepth - 1);
-      } else if (
-        character === '*' ||
-        character === '_' ||
-        character === '~' ||
-        character === '$'
-      ) {
-        inlineDelimiters += 1;
-        if (inlineDelimiters > MAX_MARKDOWN_INLINE_DELIMITERS) {
-          return false;
+        if (bracketDepth > maxBracketDepth) maxBracketDepth = bracketDepth;
+        astNodeUpperBound += 3;
+        if (bracketDepth > MAX_MARKDOWN_BRACKET_DEPTH) {
+          return {
+            withinBudget: false,
+            astNodeUpperBound,
+            astDepthUpperBound: Number.POSITIVE_INFINITY,
+          };
         }
+      } else if (code === 93) {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+        astNodeUpperBound += 3;
+      } else if (code === 42 || code === 95 || code === 126 || code === 36) {
+        inlineDelimiters += 1;
+        paragraphInlineDelimiters += 1;
+        if (paragraphInlineDelimiters > maxParagraphInlineDelimiters) {
+          maxParagraphInlineDelimiters = paragraphInlineDelimiters;
+        }
+        astNodeUpperBound += 3;
+        if (inlineDelimiters > MAX_MARKDOWN_INLINE_DELIMITERS) {
+          return {
+            withinBudget: false,
+            astNodeUpperBound,
+            astDepthUpperBound: Number.POSITIVE_INFINITY,
+          };
+        }
+      } else if (
+        code === 96 ||
+        code === 124 ||
+        code === 60 ||
+        code === 33 ||
+        code === 38
+      ) {
+        astNodeUpperBound += 3;
       }
     }
   }
-  return true;
+  const astDepthUpperBound =
+    4 +
+    maxBlockDepth +
+    maxBracketDepth +
+    Math.floor(maxParagraphInlineDelimiters / 2);
+  return { withinBudget: true, astNodeUpperBound, astDepthUpperBound };
+}
+
+function isAstGuaranteedWithinBudget(scan: {
+  astNodeUpperBound: number;
+  astDepthUpperBound: number;
+}): boolean {
+  return (
+    scan.astNodeUpperBound <= MAX_MARKDOWN_AST_NODES &&
+    scan.astDepthUpperBound <= MAX_MARKDOWN_AST_DEPTH
+  );
 }
 
 function startsConservativeHtmlBlock(line: string): boolean {
@@ -280,16 +397,11 @@ function markdownDestination(value: string): string {
   return `<${value.replaceAll('<', '%3C').replaceAll('>', '%3E')}>`;
 }
 
-export function sanitizeMarkdownDocument(
+function sanitizeMarkdownAst(
   value: string,
+  root: MarkdownNode,
   policy: MarkdownDocumentPolicy,
-): string {
-  if (!mayContainNavigableMarkdown(value)) return value;
-  const root = parseMarkdown(value);
-  if (!root) {
-    policy.onComplexityLimit?.();
-    return MARKDOWN_COMPLEXITY_FALLBACK;
-  }
+): { text: string; hadImage: boolean } {
   const definitions = new Map<string, MarkdownNode>();
   const imageDefinitionIds = new Set<string>();
   const linkDefinitionIds = new Set<string>();
@@ -309,11 +421,13 @@ export function sanitizeMarkdownDocument(
   });
 
   const replacements: Replacement[] = [];
+  let hadImage = false;
   walkMarkdown(root, (node) => {
     const range = rangeOf(node);
     if (!range) return;
     if (node.type === 'code' || node.type === 'inlineCode') return false;
     if (node.type === 'image') {
+      hadImage = true;
       replacements.push({
         ...range,
         value: policy.replaceImage(node.alt ?? '', node.url),
@@ -321,6 +435,7 @@ export function sanitizeMarkdownDocument(
       return false;
     }
     if (node.type === 'imageReference') {
+      hadImage = true;
       const definition = definitions.get(normalizedIdentifier(node) ?? '');
       replacements.push({
         ...range,
@@ -328,7 +443,11 @@ export function sanitizeMarkdownDocument(
       });
       return false;
     }
-    if (node.type === 'html' && /<img\b/i.test(node.value ?? '')) {
+    if (
+      node.type === 'html' &&
+      MARKDOWN_HTML_IMAGE_PATTERN.test(node.value ?? '')
+    ) {
+      hadImage = true;
       replacements.push({
         ...range,
         value: policy.replaceImage('', undefined),
@@ -375,7 +494,37 @@ export function sanitizeMarkdownDocument(
     }
     return undefined;
   });
-  return applyReplacements(value, replacements);
+  return {
+    text:
+      replacements.length === 0
+        ? value
+        : applyReplacements(value, replacements),
+    hadImage,
+  };
+}
+
+export function sanitizeMarkdownDocument(
+  value: string,
+  policy: MarkdownDocumentPolicy,
+): string {
+  if (!mayContainNavigableMarkdown(value)) return value;
+  const scan = scanMarkdownSourceBudget(value);
+  if (!scan.withinBudget) {
+    policy.onComplexityLimit?.();
+    return MARKDOWN_COMPLEXITY_FALLBACK;
+  }
+  if (
+    isAstGuaranteedWithinBudget(scan) &&
+    !mayContainMarkdownSanitizeTarget(value)
+  ) {
+    return value;
+  }
+  const root = parseCheckedMarkdown(value);
+  if (!root) {
+    policy.onComplexityLimit?.();
+    return MARKDOWN_COMPLEXITY_FALLBACK;
+  }
+  return sanitizeMarkdownAst(value, root, policy).text;
 }
 
 function richLanguage(node: MarkdownNode): string | undefined {
@@ -406,34 +555,217 @@ function demoteFence(
   };
 }
 
+function transformRichTasksOnAst(
+  value: string,
+  root: MarkdownNode,
+  keepTask: (language: string) => boolean,
+): { text: string; keptRichTasks: number } {
+  const replacements: Replacement[] = [];
+  let keptRichTasks = 0;
+  walkMarkdown(root, (node) => {
+    const language = richLanguage(node);
+    if (!language) return;
+    if (keepTask(language)) {
+      keptRichTasks += 1;
+      return;
+    }
+    const replacement = demoteFence(value, node, language);
+    if (replacement) replacements.push(replacement);
+    else keptRichTasks += 1;
+  });
+  return {
+    text:
+      replacements.length === 0
+        ? value
+        : applyReplacements(value, replacements),
+    keptRichTasks,
+  };
+}
+
+function countRichTasksOnAst(root: MarkdownNode): number {
+  let count = 0;
+  walkMarkdown(root, (node) => {
+    if (richLanguage(node)) count += 1;
+  });
+  return count;
+}
+
+export interface MarkdownSanitizeTransformResult {
+  readonly text: string;
+  readonly sanitizedChanged: boolean;
+  readonly richTasks: number;
+  readonly hadImage: boolean;
+  readonly hadComplexityLimit: boolean;
+}
+
+export function sanitizeAndTransformMarkdownDocument(
+  value: string,
+  policy: MarkdownDocumentPolicy,
+  keepTask: (language: string) => boolean,
+): MarkdownSanitizeTransformResult {
+  const needsSanitize = mayContainNavigableMarkdown(value);
+  const needsRichTasks = mayContainFencedCode(value);
+  if (!needsSanitize && !needsRichTasks) {
+    return {
+      text: value,
+      sanitizedChanged: false,
+      richTasks: 0,
+      hadImage: false,
+      hadComplexityLimit: false,
+    };
+  }
+  const scan = scanMarkdownSourceBudget(value);
+  if (!scan.withinBudget) {
+    policy.onComplexityLimit?.();
+    return {
+      text: MARKDOWN_COMPLEXITY_FALLBACK,
+      sanitizedChanged: true,
+      richTasks: 0,
+      hadImage: false,
+      hadComplexityLimit: true,
+    };
+  }
+  const mustParseForSanitize =
+    needsSanitize &&
+    (!isAstGuaranteedWithinBudget(scan) ||
+      mayContainMarkdownSanitizeTarget(value));
+  if (!mustParseForSanitize && !needsRichTasks) {
+    return {
+      text: value,
+      sanitizedChanged: false,
+      richTasks: 0,
+      hadImage: false,
+      hadComplexityLimit: false,
+    };
+  }
+  const root = parseCheckedMarkdown(value);
+  if (!root) {
+    policy.onComplexityLimit?.();
+    return {
+      text: MARKDOWN_COMPLEXITY_FALLBACK,
+      sanitizedChanged: true,
+      richTasks: 0,
+      hadImage: false,
+      hadComplexityLimit: true,
+    };
+  }
+  let current = value;
+  let hadImage = false;
+  if (mustParseForSanitize) {
+    const sanitized = sanitizeMarkdownAst(value, root, policy);
+    current = sanitized.text;
+    hadImage = sanitized.hadImage;
+  }
+  const sanitizedChanged = current !== value;
+  if (!needsRichTasks) {
+    return {
+      text: current,
+      sanitizedChanged,
+      richTasks: 0,
+      hadImage,
+      hadComplexityLimit: false,
+    };
+  }
+  if (!sanitizedChanged) {
+    const transformed = transformRichTasksOnAst(value, root, keepTask);
+    return {
+      text: transformed.text,
+      sanitizedChanged: false,
+      richTasks: transformed.keptRichTasks,
+      hadImage,
+      hadComplexityLimit: false,
+    };
+  }
+  if (!mayContainFencedCode(current)) {
+    return {
+      text: current,
+      sanitizedChanged: true,
+      richTasks: 0,
+      hadImage,
+      hadComplexityLimit: false,
+    };
+  }
+  const transformedRoot = parseMarkdown(current);
+  if (!transformedRoot) {
+    policy.onComplexityLimit?.();
+    return {
+      text: MARKDOWN_COMPLEXITY_FALLBACK,
+      sanitizedChanged: true,
+      richTasks: 0,
+      hadImage,
+      hadComplexityLimit: true,
+    };
+  }
+  const transformed = transformRichTasksOnAst(
+    current,
+    transformedRoot,
+    keepTask,
+  );
+  return {
+    text: transformed.text,
+    sanitizedChanged: true,
+    richTasks: transformed.keptRichTasks,
+    hadImage,
+    hadComplexityLimit: false,
+  };
+}
+
+export function validateMarkdownDocument(
+  value: string,
+  policy: MarkdownDocumentPolicy,
+): { text: string; richTasks: number } {
+  const needsSanitize = mayContainNavigableMarkdown(value);
+  const needsRichTasks = mayContainFencedCode(value);
+  if (!needsSanitize && !needsRichTasks) {
+    return { text: value, richTasks: 0 };
+  }
+  const scan = scanMarkdownSourceBudget(value);
+  if (!scan.withinBudget) {
+    if (needsSanitize) {
+      policy.onComplexityLimit?.();
+      return { text: MARKDOWN_COMPLEXITY_FALLBACK, richTasks: 0 };
+    }
+    return { text: value, richTasks: 0 };
+  }
+  const mustParseForSanitize =
+    needsSanitize &&
+    (!isAstGuaranteedWithinBudget(scan) ||
+      mayContainMarkdownSanitizeTarget(value));
+  if (!mustParseForSanitize && !needsRichTasks) {
+    return { text: value, richTasks: 0 };
+  }
+  const root = parseCheckedMarkdown(value);
+  if (!root) {
+    if (needsSanitize) {
+      policy.onComplexityLimit?.();
+      return { text: MARKDOWN_COMPLEXITY_FALLBACK, richTasks: 0 };
+    }
+    return { text: value, richTasks: 0 };
+  }
+  const richTasks = needsRichTasks ? countRichTasksOnAst(root) : 0;
+  const text = mustParseForSanitize
+    ? sanitizeMarkdownAst(value, root, policy).text
+    : value;
+  return { text, richTasks };
+}
+
 export function transformRichMarkdownTasks(
   value: string,
   keepTask: (language: string) => boolean,
   onComplexityLimit?: () => void,
 ): string {
   if (!mayContainFencedCode(value)) return value;
-  const replacements: Replacement[] = [];
   const root = parseMarkdown(value);
   if (!root) {
     onComplexityLimit?.();
     return MARKDOWN_COMPLEXITY_FALLBACK;
   }
-  walkMarkdown(root, (node) => {
-    const language = richLanguage(node);
-    if (!language || keepTask(language)) return;
-    const replacement = demoteFence(value, node, language);
-    if (replacement) replacements.push(replacement);
-  });
-  return applyReplacements(value, replacements);
+  return transformRichTasksOnAst(value, root, keepTask).text;
 }
 
 export function countRichMarkdownTasks(value: string): number {
   if (!mayContainFencedCode(value)) return 0;
-  let count = 0;
   const root = parseMarkdown(value);
   if (!root) return 0;
-  walkMarkdown(root, (node) => {
-    if (richLanguage(node)) count += 1;
-  });
-  return count;
+  return countRichTasksOnAst(root);
 }

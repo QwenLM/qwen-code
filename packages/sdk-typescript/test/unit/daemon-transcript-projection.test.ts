@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   projectChatRecordsToDaemonTranscript,
+  projectChatRecordsToDaemonTranscriptAsync,
   TranscriptProjectionInputError,
 } from '../../src/daemon/transcript.js';
 
@@ -745,5 +746,76 @@ describe('projectChatRecordsToDaemonTranscript', () => {
       ['mid-text-plus-image'],
       ['mid-image-only'],
     ]);
+  });
+
+  it('produces identical results for async and sync projection across trimmed history', async () => {
+    const records: Array<Record<string, unknown>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 60; i += 1) {
+      const userId = `u-${i}`;
+      records.push(
+        record(userId, parentUuid, {
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt ${i}` }] },
+        }),
+      );
+      const assistantId = `a-${i}`;
+      const callId = `call-${i}`;
+      records.push(
+        record(assistantId, userId, {
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              { text: `reply ${i}` },
+              {
+                functionCall: {
+                  id: callId,
+                  name: 'read_file',
+                  args: { file_path: `/tmp/file-${i}.ts` },
+                },
+              },
+            ],
+          },
+        }),
+      );
+      const toolId = `t-${i}`;
+      records.push(
+        record(toolId, assistantId, {
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: [
+              {
+                functionResponse: {
+                  id: callId,
+                  name: 'read_file',
+                  response: { output: `content ${i}` },
+                },
+              },
+            ],
+          },
+          toolCallResult: {
+            callId,
+            resultDisplay: `content ${i}`,
+          },
+        }),
+      );
+      parentUuid = toolId;
+    }
+
+    const syncProjection = projectChatRecordsToDaemonTranscript(records, {
+      maxBlocks: 25,
+    });
+    const asyncProjection = await projectChatRecordsToDaemonTranscriptAsync(
+      records,
+      { maxBlocks: 25 },
+    );
+
+    expect(syncProjection.truncated).toBe(true);
+    expect(asyncProjection).toEqual(syncProjection);
+    await expect(
+      projectChatRecordsToDaemonTranscriptAsync([], { maxBlocks: 0 }),
+    ).rejects.toMatchObject({ code: 'invalid_max_blocks' });
   });
 });

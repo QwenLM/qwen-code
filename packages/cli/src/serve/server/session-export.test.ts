@@ -11,9 +11,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import {
   collectSessionData,
+  collectSessionMetadata,
   generateExportFilename,
   normalizeSessionData,
-  toHtml,
+  toHtmlAsync,
   toJson,
   toJsonl,
   toMarkdown,
@@ -25,9 +26,10 @@ import {
 
 vi.mock('../../ui/utils/export/index.js', () => ({
   collectSessionData: vi.fn(),
+  collectSessionMetadata: vi.fn(),
   generateExportFilename: vi.fn(),
   normalizeSessionData: vi.fn(),
-  toHtml: vi.fn(),
+  toHtmlAsync: vi.fn(),
   toJson: vi.fn(),
   toJsonl: vi.fn(),
   toMarkdown: vi.fn(),
@@ -54,9 +56,17 @@ describe('exportSessionTranscript', () => {
       startTime: sessionData.conversation.startTime,
       messages: [],
     });
+    vi.mocked(collectSessionMetadata).mockResolvedValue({
+      sessionId,
+      startTime: sessionData.conversation.startTime,
+      exportTime: '2025-01-01T00:00:00.000Z',
+      cwd: '/workspace',
+      promptCount: 0,
+      uniqueFiles: [],
+    });
     vi.mocked(normalizeSessionData).mockImplementation((data) => data);
     vi.mocked(generateExportFilename).mockReturnValue('session.json');
-    vi.mocked(toHtml).mockReturnValue('');
+    vi.mocked(toHtmlAsync).mockResolvedValue('');
     vi.mocked(toJson).mockReturnValue('{}');
     vi.mocked(toJsonl).mockReturnValue('');
     vi.mocked(toMarkdown).mockReturnValue('');
@@ -105,7 +115,7 @@ describe('exportSessionTranscript', () => {
     expect(loadArchivedSession).not.toHaveBeenCalled();
   });
 
-  it('passes original records to the HTML document renderer', async () => {
+  it('passes original records to the async HTML document renderer without replaying normalized messages', async () => {
     vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
       sessionData,
     );
@@ -116,8 +126,18 @@ describe('exportSessionTranscript', () => {
       format: 'html',
     });
 
-    expect(toHtml).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId }),
+    expect(collectSessionMetadata).toHaveBeenCalledWith(
+      sessionData.conversation,
+      {},
+    );
+    expect(collectSessionData).not.toHaveBeenCalled();
+    expect(normalizeSessionData).not.toHaveBeenCalled();
+    expect(toHtmlAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        startTime: sessionData.conversation.startTime,
+        metadata: expect.objectContaining({ sessionId }),
+      }),
       sessionData.conversation.messages,
     );
   });

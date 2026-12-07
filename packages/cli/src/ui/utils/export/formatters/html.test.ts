@@ -24,6 +24,7 @@ import {
   injectDocumentIntoHtmlTemplate,
   renderExportTranscriptDocumentToHtml,
   toHtml,
+  toHtmlAsync,
 } from './html.js';
 
 const { createExportTranscriptDocumentV1, createExportTranscriptDocumentV2 } =
@@ -663,5 +664,74 @@ describe('HTML export formatter', () => {
         rendererVersion: '0.0.0-incompatible',
       }),
     ).toThrow('Export transcript renderer version mismatch.');
+  });
+
+  it('produces the exact same transcript document from toHtmlAsync as toHtml', async () => {
+    const richRecords = [
+      ...records,
+      {
+        uuid: 'a2',
+        parentUuid: 'u1',
+        sessionId: 'session-secret',
+        timestamp: '2026-08-16T00:00:01.000Z',
+        cwd: '/home/alice/project',
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              text: 'Check [docs](https://example.com/guide?token=secret) at /home/alice/file.ts\n```ts\nconst ok = true;\n```',
+            },
+          ],
+        },
+      },
+    ];
+    const extractDoc = (html: string): string => {
+      const match = html.match(
+        /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(match?.[1]).toBeTruthy();
+      return match![1]!;
+    };
+
+    const syncHtml = toHtml(sessionData, richRecords);
+    const asyncHtml = await toHtmlAsync(sessionData, richRecords);
+
+    expect(extractDoc(asyncHtml)).toBe(extractDoc(syncHtml));
+    expect(asyncHtml).not.toContain('/home/alice');
+    expect(asyncHtml).not.toContain('token=secret');
+  });
+
+  it('still validates tampered documents passed directly to renderExportTranscriptDocumentToHtml', () => {
+    const document = createExportTranscriptDocumentV2(records, sessionData, {
+      rendererVersion: EXPORT_TRANSCRIPT_RENDERER_VERSION,
+      exportedAt: '2026-08-16T01:00:00.000Z',
+    });
+
+    expect(() =>
+      renderExportTranscriptDocumentToHtml({
+        ...document,
+        blocks: [
+          {
+            ...document.blocks[0]!,
+            kind: 'user',
+            text: 'Leak /home/alice/secret.txt',
+          },
+        ],
+      }),
+    ).toThrow('home_path_forbidden');
+
+    expect(() =>
+      renderExportTranscriptDocumentToHtml({
+        ...document,
+        blocks: [
+          {
+            ...document.blocks[0]!,
+            kind: 'user',
+            text: '[bad](javascript:alert(1))',
+          },
+        ],
+      }),
+    ).toThrow('invalid_markdown_url');
   });
 });
