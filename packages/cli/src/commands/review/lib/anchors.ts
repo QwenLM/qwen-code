@@ -27,7 +27,7 @@
 // anchor is a valid GitHub anchor by construction. The 422 class this module
 // replaces cannot be reached from a `resolved` result.
 
-import { parseDiff, type DiffFile } from './diff-plan.js';
+import { parseDiff, type DiffFile, type DiffHunk } from './diff-plan.js';
 
 /** One line of the post-change side of a file, as the diff renders it. */
 export interface NewSideLine {
@@ -738,6 +738,77 @@ export function validateNewSideAnchors(
                 `single new-side hunk of this file`
               : `line ${check.line} sits in no new-side hunk of this file`,
         };
+  });
+}
+
+const OLD_HUNK_RANGE = /^@@ -(\d+)(?:,(\d+))? /;
+
+function isCompleteGitHubHunk(
+  lines: readonly string[],
+  hunk: DiffHunk,
+): boolean {
+  const header = OLD_HUNK_RANGE.exec(lines[hunk.diffStart - 1]);
+  if (!header) return false;
+
+  let oldCount = 0;
+  let newCount = 0;
+  for (const line of lines.slice(hunk.diffStart, hunk.diffEnd)) {
+    if (line.startsWith('-')) oldCount++;
+    else if (line.startsWith('+')) newCount++;
+    else if (line === '' || line.startsWith(' ')) {
+      oldCount++;
+      newCount++;
+    } else if (!line.startsWith('\\ No newline at end of file')) {
+      return false;
+    }
+  }
+  return oldCount === Number(header[2] ?? 1) && newCount === hunk.newCount;
+}
+
+/** Classify anchors only when the comparison covers the entire PR diff. */
+export function validateGitHubAnchors(
+  diffText: string,
+  checks: NewSideAnchorCheck[],
+  counts: { changed_files: number; additions: number; deletions: number },
+): boolean[] | undefined {
+  const { files } = parseDiff(diffText);
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  const lines = diffText.split('\n');
+  if (
+    files.length === 0 ||
+    files.length !== counts.changed_files ||
+    files.length !== byPath.size ||
+    byPath.has('(unknown)') ||
+    files.reduce((total, file) => total + file.addedLines, 0) !==
+      counts.additions ||
+    files.reduce((total, file) => total + file.removedLines, 0) !==
+      counts.deletions ||
+    files.some((file) =>
+      file.hunks.some((hunk) => !isCompleteGitHubHunk(lines, hunk)),
+    )
+  ) {
+    return undefined;
+  }
+
+  return checks.map(({ path, line, startLine, side }) => {
+    if (!isWholeLine(line)) return false;
+    return (
+      byPath.get(path)?.hunks.some((hunk) => {
+        if (side !== 'LEFT') {
+          return (
+            hunk.newCount > 0 &&
+            hunk.newStart <= (startLine ?? line) &&
+            line <= hunk.newEnd
+          );
+        }
+
+        const header = OLD_HUNK_RANGE.exec(lines[hunk.diffStart - 1]);
+        if (!header) return false;
+        const oldStart = Number(header[1]);
+        const oldCount = Number(header[2] ?? 1);
+        return oldStart <= line && line < oldStart + oldCount;
+      }) ?? false
+    );
   });
 }
 
