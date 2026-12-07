@@ -491,6 +491,26 @@ class ManagedHostedRecoveryRecordsTest {
         assertThatThrownBy(() -> validateModel(currentExtra)).hasMessageContaining("exactly");
     }
 
+    @Test
+    void closesOverChunkedHookInputPartsThroughHookPlan() {
+        var part = stored("input-part", "managed-hook-input-part", json.createObjectNode().put("chunk", "data"));
+        ObjectNode manifestBody = json.createObjectNode();
+        manifestBody.putArray("parts").add(reference(part));
+        var manifest = stored("input-chunks", "managed-hook-input-chunks", manifestBody);
+        ObjectNode planBody = json.createObjectNode();
+        planBody.set("inputRef", reference(manifest));
+        var plan = stored("plan", "managed-hook-plan", planBody);
+        var resources = new java.util.HashMap<String, ManagedSessionStoreModels.StoredResource>();
+        resources.put("plan", plan);
+        resources.put("input-chunks", manifest);
+        resources.put("input-part", part);
+        assertThatCode(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
+                "tenant", "workspace", "session", resources::get)).doesNotThrowAnyException();
+        resources.remove("input-part");
+        assertThatThrownBy(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
+                "tenant", "workspace", "session", resources::get)).isInstanceOf(RuntimeException.class);
+    }
+
     private ObjectNode modelRequest() {
         ObjectNode body = json.createObjectNode().put("v", 1).put("promptId", "prompt")
                 .put("sourceBootId", "boot").put("sourceEventEpoch", "epoch").put("messageId", "message")
