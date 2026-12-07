@@ -5582,31 +5582,41 @@ describe('launches on a linked daemon', () => {
     });
   });
 
-  it('delivers no second completion when the stream drops between the result and settled', async () => {
-    const completion = {
-      notification: {
-        displayText: 'x',
-        modelText:
-          '<task-notification><task-id>target-task</task-id><status>completed</status><summary>Target-side summary.</summary><session-link>qwen-session://child</session-link><result>done</result></task-notification>',
-        taskId: 'target-task',
+  it.each([
+    { description: 'the result is readable', suffix: '', result: 'done' },
+    {
+      description: 'extra text follows the closing tag',
+      suffix: '\nExtra text.',
+      result: 'The linked daemon did not provide a readable result.',
+    },
+  ])(
+    'delivers one local completion when the stream drops and $description',
+    async ({ suffix, result }) => {
+      const completion = {
+        notification: {
+          displayText: 'x',
+          modelText: `<task-notification><task-id>target-task</task-id><status>failed</status><summary>Target-side summary.</summary><session-link>qwen-session://child</session-link><result>done</result></task-notification>${suffix}`,
+          taskId: 'target-task',
+          status: 'completed',
+          kind: 'agent',
+        },
+      };
+      const { url } = await scriptedTarget(
+        `event: completion\ndata: ${JSON.stringify(completion)}\n\n`,
+      );
+      const { a, launcherA } = caller(url);
+      await launcherA.launch(launchInfo('sent'));
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+      );
+      expect(a.notifications).toHaveLength(1);
+      expect(a.notifications[0]!.notification).toMatchObject({
         status: 'completed',
-        kind: 'agent',
-      },
-    };
-    const { url } = await scriptedTarget(
-      `event: completion\ndata: ${JSON.stringify(completion)}\n\n`,
-    );
-    const { a, launcherA } = caller(url);
-    await launcherA.launch(launchInfo('sent'));
-    await vi.waitFor(() =>
-      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
-    );
-    expect(a.notifications).toHaveLength(1);
-    expect(a.notifications[0]!.notification.modelText).toBe(
-      '<task-notification><task-id>child</task-id><status>completed</status><summary>Sub-session &quot;read QWEN.md&quot; completed.</summary><daemon>devbox</daemon><result>done</result></task-notification>',
-    );
-    expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
-      'lostContact',
-    );
-  });
+        modelText: `<task-notification><task-id>child</task-id><status>completed</status><summary>Sub-session &quot;read QWEN.md&quot; completed.</summary><daemon>devbox</daemon><result>${result}</result></task-notification>`,
+      });
+      expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+        'lostContact',
+      );
+    },
+  );
 });
