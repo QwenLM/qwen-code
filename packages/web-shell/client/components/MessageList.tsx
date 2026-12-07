@@ -2529,9 +2529,11 @@ export function applyTurnCollapse(
     if (!collapsed) {
       for (let i = start + 1; i <= end; i++) {
         const item = items[i]!;
-        // Attach turnCollapse to final answer for metrics display
+        // Attach turnCollapse to the tail of the displayed answer for
+        // metrics display: with a completion-split answer the range runs
+        // to the raw segment, and the footer must follow its end.
         if (
-          i === answerIdx &&
+          i === answerEndIdx &&
           item.type === 'message' &&
           item.message.role === 'assistant'
         ) {
@@ -2552,9 +2554,9 @@ export function applyTurnCollapse(
     // virtualizer entries instead of one oversized turn wrapper.
     for (let i = start + 1; i <= end; i++) {
       const item = items[i];
-      if (i === answerIdx && isActiveTurn) continue;
+      if (i === answerEndIdx && isActiveTurn) continue;
       if (
-        i === answerIdx &&
+        i === answerEndIdx &&
         item.type === 'message' &&
         item.message.role === 'assistant'
       ) {

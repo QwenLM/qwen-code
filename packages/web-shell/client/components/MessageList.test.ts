@@ -3556,6 +3556,31 @@ it('keeps the main reply final when a turn outputs card follows the ack', () => 
   expect(rowIds(rows)).not.toContain('ack');
 });
 
+it('keeps the main reply final when a local recap trails the ack', () => {
+  // A local recap splices after the turn's last message; it is the
+  // turn's trailing chrome, so it must not veto the ack fold — or the
+  // collapsed turn would show the bookkeeping ack and hide the report.
+  const items = groupParallelAgents([
+    makeUserMessage('u1'),
+    {
+      ...makeAssistantMessage('report'),
+      content: '## RLS-26042 — shard-router v29\n' + 'x'.repeat(1200),
+    },
+    makeBackgroundTurnMarker('marker'),
+    makeAckMessage('ack'),
+    {
+      id: 'recap',
+      role: 'system',
+      variant: 'info',
+      source: 'recap',
+      content: 'You are shipping the shard-router v29 rollout.',
+    },
+  ]);
+  const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+  expect(rowIds(rows)).toContain('report');
+  expect(rowIds(rows)).not.toContain('ack');
+});
+
 it('collapses a completed shell turn when the tagged ack follows the raw notification', () => {
   const items = groupParallelAgents([
     makeUserMessage('u1'),
@@ -3915,6 +3940,80 @@ describe('turn-collapse deliverable final answer', () => {
     const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
     expect(rowIds(rows)).toContain('long-reply');
     expect(rowIds(rows)).not.toContain('interim');
+  });
+
+  it('keeps the rescued report final when a headed plan precedes the marker', () => {
+    // The ack fold rescued the report as the turn's answer; the deliverable
+    // back-scan must stop at the marker instead of promoting the plan.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      {
+        ...makeAssistantMessage('plan'),
+        content: '## Plan\n' + 'p'.repeat(1500),
+      },
+      { ...makeAssistantMessage('report'), content: 'r'.repeat(700) },
+      makeBackgroundTurnMarker('marker'),
+      makeAckMessage('ack'),
+    ]);
+    const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+    expect(rowIds(rows)).toContain('report');
+    expect(rowIds(rows)).not.toContain('plan');
+  });
+
+  it('keeps the last ack final when no substantive reply precedes the second completion', () => {
+    // A bookkeeping ack never stands as the turn's main answer, so it must
+    // not license the next ack's fold: a two-completion turn with no prose
+    // would otherwise present the first shell's outcome as the answer.
+    const taskCompleted = (id: string): Message => ({
+      id,
+      role: 'system',
+      variant: 'info',
+      source: 'background_task_completed',
+      content: 'Background shell finished',
+      data: { kind: 'shell', taskId: id, status: 'completed' },
+    });
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeBackgroundTurnMarker('marker-1'),
+      taskCompleted('tc-1'),
+      makeAckMessage('ack-1'),
+      makeBackgroundTurnMarker('marker-2'),
+      taskCompleted('tc-2'),
+      makeAckMessage('ack-2'),
+    ]);
+    const rows = collapseItems(items, { backgroundSummaryGraceActive: false });
+    expect(rowIds(rows)).toContain('ack-2');
+    expect(rowIds(rows)).not.toContain('ack-1');
+  });
+
+  it('binds the turn footer to the tail segment of a completion-split answer', () => {
+    // The deliverable resolution re-points the answer to the first segment
+    // while the split walk keeps the tail visible; the footer and metrics
+    // must follow the end of the displayed range, not its start.
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      makeBackgroundTurnMarker('marker'),
+      makeMultiToolGroup('work'),
+      { ...makeAssistantMessage('head'), content: 'h'.repeat(1200) },
+      {
+        id: 'completed',
+        role: 'system',
+        variant: 'info',
+        source: 'background_task_completed',
+        content: 'Background shell finished',
+        data: { kind: 'shell', taskId: 'task', status: 'completed' },
+      },
+      makeAssistantMessage('tail'),
+    ]);
+    const rows = collapseItems(items);
+    const footed = rows.filter(
+      (item) =>
+        item.type === 'message' &&
+        item.message.role === 'assistant' &&
+        item.turnCollapse !== undefined,
+    );
+    expect(footed).toHaveLength(1);
+    expect(footed[0]!.message.id).toBe('tail');
   });
 });
 
