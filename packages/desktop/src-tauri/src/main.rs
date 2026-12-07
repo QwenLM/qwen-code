@@ -953,6 +953,9 @@ fn check_updates_silently(app: AppHandle) {
 async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let mut successful_check = false;
     let mut errors = Vec::new();
+    // Tauri stops at the first valid manifest, even when that feed has no
+    // update. Check each feed independently so a stale mirror cannot mask a
+    // newer GitHub release.
     for endpoint in UPDATE_FEED_URLS {
         let endpoint = Url::parse(endpoint)
             .map_err(|error| format!("Invalid updater endpoint {endpoint}: {error}"))?;
