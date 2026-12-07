@@ -2572,6 +2572,7 @@ describe('workspace skill settings persistence', () => {
   });
 
   it('skips writes and session refreshes when a live Skill batch is repeated', async () => {
+    // Workspace settings can disable Skills by name before they are installed.
     const skillNames = ['review', 'deploy'];
     writeSkillSettings([]);
     const bridge = makeRuntimeBridge();
