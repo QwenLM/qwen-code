@@ -280,6 +280,10 @@ export function createManager(config, dependencies = {}) {
   const stateDir = resolve(config.stateDir);
   const logDir = resolve(config.logDir);
   const lockPath = join(stateDir, 'manager.lock');
+  // flock holds its advisory lock on a dedicated file, never on the token file
+  // itself: flock creates its target as a zero-byte file before any token
+  // exists, which a flock-absent manager would read as stale residue.
+  const flockPath = join(stateDir, 'manager.lock.flock');
   const slotPath = (slot) => join(stateDir, `slot-${slot}.json`);
   const log = (message) => console.log(`[${config.poolId}] ${message}`);
   // Time-based, not retry-count-based: with jittered exponential backoff a
@@ -1207,22 +1211,19 @@ export function createManager(config, dependencies = {}) {
     }
   }
 
-  async function acquirePidLock() {
+  // Atomically claim manager.lock with our token. link() is an exclusive
+  // create, so at most one manager wins; the settle window re-reads the file
+  // to refuse when a concurrent reclaim replaced our freshly linked token.
+  async function claimManagerLock() {
     const token = `${process.pid}:${randomUUID()}\n`;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const tempPath = `${lockPath}.${process.pid}.${randomUUID()}`;
       try {
         // Write the token to a private temp file, then link() it into place so
-        // manager.lock is never observable in an empty half-written state. The
-        // flock path leaves a zero-byte file, and a crash between open('wx')
-        // and the token write used to leave one too; both would wedge start.
+        // manager.lock is never observable in an empty half-written state.
         await writeFile(tempPath, token, { mode: 0o600 });
         try {
           await link(tempPath, lockPath);
-          // A concurrent reclaim can remove this lock and link its own token
-          // between our link() and any later read. Wait a settle window, then
-          // confirm the lock still names us, otherwise refuse so exactly one
-          // manager holds the single-instance lock.
           await sleep(100);
           let owner = null;
           try {
@@ -1233,16 +1234,7 @@ export function createManager(config, dependencies = {}) {
           if (owner !== token.trim()) {
             throw new Error('Could not acquire manager lock');
           }
-          return {
-            release: async () => {
-              try {
-                const current = await readFile(lockPath, 'utf8');
-                if (current === token) await rm(lockPath, { force: true });
-              } catch {
-                // Lock file already gone.
-              }
-            },
-          };
+          return token;
         } finally {
           await rm(tempPath, { force: true });
         }
@@ -1255,8 +1247,8 @@ export function createManager(config, dependencies = {}) {
           if (readError.code === 'ENOENT') continue;
           throw readError;
         }
-        // Only a live process can own the lock. Empty or unparseable residue is
-        // stale (the flock path and the old write window both produce it).
+        // Only a live process can own the lock. Empty or unparseable residue
+        // is stale and reclaimable.
         const pid = Number(existing.split(':')[0]);
         if (Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid)) {
           throw new Error('Could not acquire manager lock');
@@ -1267,24 +1259,24 @@ export function createManager(config, dependencies = {}) {
     throw new Error('Could not acquire manager lock');
   }
 
+  async function releaseToken(token) {
+    try {
+      const current = await readFile(lockPath, 'utf8');
+      if (current === token) await rm(lockPath, { force: true });
+    } catch {
+      // Lock file already gone.
+    }
+  }
+
+  async function acquirePidLock() {
+    const token = await claimManagerLock();
+    return { release: () => releaseToken(token) };
+  }
+
   async function acquireLock() {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await mkdir(logDir, { recursive: true, mode: 0o700 });
-    // Honour the PID fallback's ownership token so the two locking protocols
-    // exclude each other: refuse a live PID holder instead of flock-ing over it.
-    let existing = '';
-    try {
-      existing = (await readFile(lockPath, 'utf8')).trim();
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-    if (existing) {
-      const pid = Number(existing.split(':')[0]);
-      if (Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid)) {
-        throw new Error('Could not acquire manager lock');
-      }
-    }
-    const child = spawn('flock', ['-n', lockPath, 'cat'], {
+    const child = spawn('flock', ['-n', flockPath, 'cat'], {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     try {
@@ -1297,26 +1289,31 @@ export function createManager(config, dependencies = {}) {
         child.stdin.on('error', () => {});
         child.stdin.write('locked\n');
       });
-      // Advertise this holder to the PID fallback in the same token shape it
-      // reads, and remove the file on release so a zero-byte residue cannot
-      // let a flock-absent manager reclaim a live flock holder's lock.
-      await writeFile(lockPath, `${process.pid}:${randomUUID()}\n`, {
-        mode: 0o600,
-      });
-      return {
-        release: async () => {
-          child.stdin.end();
-          await new Promise((resolveExit) => {
-            if (child.exitCode !== null) resolveExit();
-            else child.once('exit', resolveExit);
-          });
-          await rm(lockPath, { force: true });
-        },
-      };
     } catch (error) {
       if (error.code === 'ENOENT') return acquirePidLock();
       throw error;
     }
+
+    // Publish the ownership token through the same atomic link() as the PID
+    // fallback, so both protocols exclude each other through manager.lock.
+    let token;
+    try {
+      token = await claimManagerLock();
+    } catch (error) {
+      child.stdin.end();
+      throw error;
+    }
+
+    return {
+      release: async () => {
+        await releaseToken(token);
+        child.stdin.end();
+        await new Promise((resolveExit) => {
+          if (child.exitCode !== null) resolveExit();
+          else child.once('exit', resolveExit);
+        });
+      },
+    };
   }
 
   async function start() {

@@ -7,6 +7,7 @@ import {
   readFile,
   readdir,
   rm,
+  stat,
   symlink,
   utimes,
   writeFile,
@@ -3357,6 +3358,108 @@ test('flock lock refuses a live PID token', async (t) => {
   );
   const manager = createManager(f.config, { command: f.command });
   await assert.rejects(manager.start(), /Could not acquire manager lock/);
+});
+
+test('a flock manager cannot reclaim a PID token published during its startup window', async (t) => {
+  const f = await fixture(t);
+  const previousPath = process.env.PATH;
+  // Mimic flock's open-time lock-file creation, then hold the pre-token window
+  // open so a flock-absent manager starts while the lock file exists but no
+  // ownership token has been published yet.
+  await writeFile(
+    join(f.config.stateDir, 'flock'),
+    '#!/bin/sh\n: > "$2"\nsleep 1\nexec cat\n',
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${f.config.stateDir}:${previousPath}`;
+  t.after(() => {
+    process.env.PATH = previousPath;
+  });
+
+  const baseCommand = f.command;
+  const lockFile = join(f.config.stateDir, 'manager.lock');
+  const flockFile = join(f.config.stateDir, 'manager.lock.flock');
+  const exists = async (path) => {
+    try {
+      await stat(path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let flockReachedDocker = false;
+  const flockManager = createManager(f.config, {
+    command: (program, args, options) => {
+      if (program === 'docker') flockReachedDocker = true;
+      return baseCommand(program, args, options);
+    },
+  });
+  const flockStart = flockManager.start();
+
+  // Wait for the stub to create the lock file (the pre-token window).
+  for (
+    let i = 0;
+    i < 300 && !(await exists(lockFile)) && !(await exists(flockFile));
+    i += 1
+  ) {
+    await sleep(10);
+  }
+
+  // A manager without flock claims the token while the flock manager is still
+  // in its pre-token window, and holds it until the race is over.
+  process.env.PATH = join(f.config.stateDir, 'empty-bin');
+  let releasePid;
+  let pidReachedDocker = false;
+  const pidManager = createManager(f.config, {
+    command: (program, args, options) => {
+      if (program === 'docker' && args[0] === 'ps') {
+        pidReachedDocker = true;
+        return new Promise((done) => {
+          releasePid = () => done('');
+        });
+      }
+      return baseCommand(program, args, options);
+    },
+  });
+  const pidStart = pidManager.start();
+  for (let i = 0; i < 300 && !pidReachedDocker; i += 1) await sleep(10);
+  assert.ok(pidReachedDocker, 'PID manager acquired the lock');
+
+  // Let the flock stub finish and the flock manager attempt to publish its
+  // token. It must refuse the live PID token rather than overwrite it.
+  let flockResult = 'pending';
+  await Promise.race([
+    flockStart.then(
+      () => {
+        flockResult = 'acquired';
+      },
+      () => {
+        flockResult = 'refused';
+      },
+    ),
+    sleep(2500),
+  ]);
+  assert.equal(
+    flockResult,
+    'refused',
+    'flock manager must refuse the live PID token',
+  );
+  assert.equal(
+    flockReachedDocker,
+    false,
+    'flock manager must never reach docker',
+  );
+
+  releasePid();
+  pidManager.stop();
+  await pidStart;
+  const remaining = await readdir(f.config.stateDir);
+  assert.ok(
+    !remaining.includes('manager.lock'),
+    'PID lockfile is removed on clean shutdown',
+  );
 });
 
 test('remote ssh disk-check failures name the host and diagnostic', async (t) => {
