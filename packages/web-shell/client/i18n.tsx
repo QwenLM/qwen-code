@@ -1307,6 +1307,9 @@ const EN: Messages = {
   'composerMobile.collapseComposer': 'Hide input',
   'composerMobile.expandComposer': 'Show input',
   'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
+  'composerMobile.expandComposerRunning': 'Show input (response in progress)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'Show input (response in progress, unsent draft)',
   'composerMobile.done': 'Done',
   'composerMobile.photos': 'Photos',
   'composerMobile.camera': 'Take photo',
@@ -2381,6 +2384,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.start': 'Autofix',
   'autofixPr.action.startHint': (v) =>
     `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -3340,7 +3345,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'skilldesc.goalDraft':
     'Turn a fuzzy intention into a verifiable /goal objective',
   'skilldesc.loop': 'Run a prompt on a schedule or self-paced wakeups',
-  'skilldesc.newApp': 'Workflow for building a new app from scratch',
   'skilldesc.qcHelper': 'Answer questions about using Qwen Code',
   'skilldesc.review': 'Review changed code for bugs, security, and quality',
   'skilldesc.simplify': 'Clean up recent changes for reuse and simplicity',

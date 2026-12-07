@@ -308,7 +308,7 @@ final class JournalWriterLifecycle {
         JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         JournalStoreRows.validateCounter(request.writerGeneration(), "writerGeneration", 1);
         validateLeaseMillis(request.leaseMillis());
-        fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
+        var placement = fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
         fencing.lockSessionFirst(tenantId, sessionId);
         JournalStoreRows.HeadRow head = storeRows.requireHeartbeatHead(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
@@ -329,6 +329,9 @@ final class JournalWriterLifecycle {
                 now.getTime(),
                 tenantId,
                 sessionId);
+        if (cleanup && placement != null) {
+            JdbcHarnessPlacementStore.consumeClaim(jdbc, tenantId, sessionId);
+        }
         if (request.activation() != null) {
             var activation = request.activation();
             JournalStoreRows.validateStableId(activation.activationId(), "activationId", 128);

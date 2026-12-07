@@ -340,9 +340,8 @@ import {
   useSessionAgentRuns,
 } from './components/workspace-agents/use-session-agent-runs';
 import {
-  PendingAgentMentions,
-  SessionAgentLiveRuns,
   StopAllAgentsButton,
+  useSessionAgentSurfaces,
   type RemovedRunFocus,
 } from './components/workspace-agents/session-agent-live-runs';
 import { MemoryMessage } from './components/messages/MemoryMessage';
@@ -403,6 +402,7 @@ import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTarget,
 } from './components/artifacts/useArtifactWorkspaceTarget';
+import { statWorkspaceFile } from './utils/workspace-file-guard.js';
 import {
   readContextInstructionFile,
   type ContextInstructionFileContent,
@@ -441,10 +441,9 @@ import {
 } from './components/autofixPr/AutofixPrContext';
 import {
   autofixPrWatchesKey,
-  useAutofixPrWatches,
+  useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
-  indexAutofixPrWatches,
   nonEmptyCwd,
   watchOfTask,
   type IndexedAutofixPrWatch,
@@ -571,7 +570,11 @@ import {
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
 import { useSubSessionTasks } from './hooks/useSubSessionTasks';
-import { extractErrorDetail } from './utils/errorDetail';
+import {
+  extractErrorDetail,
+  formatError,
+  isAbortError,
+} from './utils/errorDetail';
 import {
   createScheduledTaskCancellation,
   createScheduledTaskDrop,
@@ -3339,19 +3342,6 @@ function updateCockpitLocation(open: boolean, replace = false): void {
   );
 }
 
-function formatError(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0
-    ? error.message
-    : fallback;
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    (error instanceof DOMException && error.name === 'AbortError') ||
-    (error instanceof Error && error.name === 'AbortError')
-  );
-}
-
 interface AlreadyDispatchedError extends Error {
   _alreadyDispatched: true;
 }
@@ -5181,6 +5171,9 @@ export function App({
   // The daemon lists the `/autofix-pr` watches of its workspaces' clones.
   const prWatchesAvailable =
     workspace.capabilities?.features?.includes('autofix_pr_watches') === true;
+  const prWatchesBatchAvailable =
+    workspace.capabilities?.features?.includes('autofix_pr_watches_batch') ===
+    true;
   const workspaceArtifactLibraryAvailable =
     workspace.capabilities?.features?.includes(
       WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
@@ -7676,7 +7669,19 @@ export function App({
         file.text === undefined &&
         file.data === undefined
       ) {
-        onWorkspaceFileOpen(file.workspacePath);
+        // The host opens the path blindly; stat-guard it like the in-app
+        // preview (#10585 R3-14).
+        statWorkspaceFile({
+          statActions: artifactWorkspaceActionsRef.current,
+          workspacePath: file.workspacePath,
+          workspaceCwd,
+          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          captureOwner: () => sessionOwnerGuard.capture(),
+          silentUnavailable,
+          onOpen: onWorkspaceFileOpen,
+          onFailure: (message) => pushToast('error', message),
+          failureMessage: t('files.previewFailed'),
+        });
         return;
       }
       const open = (resolvedFile: AttachmentPreviewRequest) => {
@@ -7759,22 +7764,19 @@ export function App({
       if (
         file.workspacePath &&
         file.text === undefined &&
-        file.data === undefined &&
-        artifactWorkspaceCwdRef.current === workspaceCwd &&
-        artifactWorkspaceActionsRef.current
+        file.data === undefined
       ) {
-        const owner = sessionOwnerGuard.capture();
-        void artifactWorkspaceActionsRef.current
-          .stat(file.workspacePath)
-          .then((stat) => {
-            if (!owner.isCurrent() || stat.type !== 'file') return;
-            open(file);
-          })
-          .catch((error: unknown) => {
-            if (!owner.isCurrent()) return;
-            if (!silentUnavailable)
-              pushToast('error', formatError(error, t('files.previewFailed')));
-          });
+        statWorkspaceFile({
+          statActions: artifactWorkspaceActionsRef.current,
+          workspacePath: file.workspacePath,
+          workspaceCwd,
+          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          captureOwner: () => sessionOwnerGuard.capture(),
+          silentUnavailable,
+          onOpen: () => open(file),
+          onFailure: (message) => pushToast('error', message),
+          failureMessage: t('files.previewFailed'),
+        });
         return;
       }
       open(file);
@@ -21301,36 +21303,21 @@ export function App({
     }
     return autofixPrWorkspaces.filter((ws) => ws.primary);
   }, [autofixPrWorkspaces, lockedWorkspaceCapability]);
-  const autofixPrWatchWorkspaceIds = useMemo(
-    () =>
-      autofixPrOperableWorkspaces.length > 0
-        ? autofixPrOperableWorkspaces.map((ws) =>
-            ws.primary ? undefined : ws.id,
-          )
-        : [undefined],
-    [autofixPrOperableWorkspaces],
-  );
   const autofixPrEnabled =
     prWatchesAvailable && projectFeaturesAvailable && !managedMode;
-  const sharedAutofixPrWatches = useAutofixPrWatches(
+  const {
+    workspaceIds: autofixPrWatchWorkspaceIds,
+    watches: sharedAutofixPrWatches,
+    watchIndex: autofixPrWatchIndex,
+  } = useSharedAutofixPrWatches(
     autofixPrEnabled,
-    autofixPrWatchWorkspaceIds,
-  );
-  const autofixPrWatchIndex = useMemo(() => {
-    const cwdByKey = new Map<string, string>();
-    autofixPrWatchWorkspaceIds.forEach((id, index) => {
-      const cwd =
-        autofixPrOperableWorkspaces[index]?.cwd ??
-        (id === undefined ? workspace.capabilities?.workspaceCwd : undefined);
-      if (cwd) cwdByKey.set(autofixPrWatchesKey(id), cwd);
-    });
-    return indexAutofixPrWatches(sharedAutofixPrWatches.lists, cwdByKey);
-  }, [
     autofixPrOperableWorkspaces,
-    autofixPrWatchWorkspaceIds,
-    sharedAutofixPrWatches.lists,
     workspace.capabilities?.workspaceCwd,
-  ]);
+    {
+      activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
+      batchAvailable: prWatchesBatchAvailable,
+    },
+  );
   const resolveAutofixWorkspaceCwd = useCallback(
     (requestedCwd?: string): string | undefined => {
       const normalized = nonEmptyCwd(requestedCwd);
@@ -21371,11 +21358,10 @@ export function App({
       Boolean(resolveAutofixWorkspaceCwd(workspaceCwd)),
     [resolveAutofixWorkspaceCwd],
   );
-  const isAutofixWatchStateReadyForWorkspace = useCallback(
-    (workspaceCwd?: string): boolean => {
-      if (!sharedAutofixPrWatches.loaded) return false;
+  const resolveAutofixWatchListKeyForWorkspace = useCallback(
+    (workspaceCwd?: string): string | undefined => {
       const targetCwd = resolveAutofixWorkspaceCwd(workspaceCwd);
-      if (!targetCwd) return false;
+      if (!targetCwd) return undefined;
       const idx = autofixPrOperableWorkspaces.findIndex(
         (ws) => ws.cwd === targetCwd,
       );
@@ -21385,17 +21371,36 @@ export function App({
           : targetCwd === workspace.capabilities?.workspaceCwd
             ? undefined
             : null;
-      if (id === null) return false;
-      return sharedAutofixPrWatches.lists.has(autofixPrWatchesKey(id));
+      if (id === null) return undefined;
+      return autofixPrWatchesKey(id);
     },
     [
       autofixPrOperableWorkspaces,
       autofixPrWatchWorkspaceIds,
       resolveAutofixWorkspaceCwd,
-      sharedAutofixPrWatches.lists,
-      sharedAutofixPrWatches.loaded,
       workspace.capabilities?.workspaceCwd,
     ],
+  );
+  const isAutofixWatchStateReadyForWorkspace = useCallback(
+    (workspaceCwd?: string): boolean => {
+      if (!sharedAutofixPrWatches.loaded) return false;
+      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
+      return key !== undefined && sharedAutofixPrWatches.lists.has(key);
+    },
+    [
+      resolveAutofixWatchListKeyForWorkspace,
+      sharedAutofixPrWatches.lists,
+      sharedAutofixPrWatches.loaded,
+    ],
+  );
+  const getAutofixWatchListForWorkspace = useCallback(
+    (workspaceCwd?: string) => {
+      const key = resolveAutofixWatchListKeyForWorkspace(workspaceCwd);
+      return key === undefined
+        ? undefined
+        : sharedAutofixPrWatches.lists.get(key);
+    },
+    [resolveAutofixWatchListKeyForWorkspace, sharedAutofixPrWatches.lists],
   );
   const canStartAnyAutofixWatch = useMemo(
     () =>
@@ -21612,6 +21617,7 @@ export function App({
             loaded: sharedAutofixPrWatches.loaded,
             reload: sharedAutofixPrWatches.reload,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
+            getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
@@ -21622,6 +21628,7 @@ export function App({
       autofixPrEnabled,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
+      getAutofixWatchListForWorkspace,
       isAutofixWatchStateReadyForWorkspace,
       openAutofixPrWatch,
       sharedAutofixPrWatches.error,
@@ -21998,6 +22005,8 @@ export function App({
         messageListRef.current?.scrollToBottom('auto');
         return;
       }
+      // It runs on a linked daemon this page is not connected to.
+      if (task.kind === 'session' && task.daemonLink) return;
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -26106,6 +26115,15 @@ export function App({
     hasComposerText ||
     Boolean(hasComposerAttachments) ||
     queuedPrompts.length > 0;
+  const collapsedComposerRunning =
+    streamingState !== 'idle' || sessionHasActivePrompt;
+  const collapsedComposerExpandLabel = collapsedComposerRunning
+    ? hasComposerDraft
+      ? t('composerMobile.expandComposerRunningWithDraft')
+      : t('composerMobile.expandComposerRunning')
+    : hasComposerDraft
+      ? t('composerMobile.expandComposerWithDraft')
+      : t('composerMobile.expandComposer');
   useEffect(() => {
     expandMobileComposerIfCollapsed();
   }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
@@ -26482,31 +26500,22 @@ export function App({
       submitAgentChat,
     ],
   );
-  const sessionAgentTail = useMemo(
-    () =>
-      sessionAgentRuns.runs.length > 0 ||
-      agentChatEntry.pendingMentions.length > 0 ? (
-        <>
-          <PendingAgentMentions mentions={agentChatEntry.pendingMentions} />
-          <SessionAgentLiveRuns
-            runs={sessionAgentRuns.runs}
-            focusRequest={currentRunFocus}
-            onFocusedCardRemoved={setRemovedRunFocus}
-            onCancel={cancelSessionAgentRun}
-            onRespond={respondToSessionAgentPermission}
-            onRetry={retrySessionAgentRun}
-          />
-        </>
-      ) : undefined,
-    [
-      agentChatEntry.pendingMentions,
-      cancelSessionAgentRun,
-      currentRunFocus,
-      respondToSessionAgentPermission,
-      retrySessionAgentRun,
-      sessionAgentRuns.runs,
-    ],
-  );
+  const { sessionAgentTail, remoteAgentPanel } = useSessionAgentSurfaces({
+    sessionId: connection.sessionId,
+    runs: sessionAgentRuns.runs,
+    focusRequest: currentRunFocus,
+    onFocusedCardRemoved: setRemovedRunFocus,
+    onCancel: cancelSessionAgentRun,
+    onRespond: respondToSessionAgentPermission,
+    onRetry: retrySessionAgentRun,
+    mentions: agentChatEntry.pendingMentions,
+    daemonTarget,
+    locked: Boolean(lockedWorkspaceCwd || lockedWorkspaceCapability),
+    focusedHostOrigin,
+    ordinaryWorkspaces,
+    fanoutOrigins,
+    workspacesByOrigin,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -30297,42 +30306,21 @@ export function App({
                           className={styles.collapsedComposerBar}
                           data-web-shell-collapsed-composer-fab
                         >
-                          {(streamingState !== 'idle' ||
-                            sessionHasActivePrompt) && (
-                            <button
-                              type="button"
-                              className={`${styles.collapsedComposerButton} ${styles.collapsedComposerStopButton}`}
-                              disabled={
-                                isPreparingPrompt ||
-                                isStartingNewSessionSuggestion
-                              }
-                              aria-label={t('composerMobile.stop')}
-                              title={t('composerMobile.stop')}
-                              data-web-shell-collapsed-composer-stop
-                              onClick={handleCancel}
-                            >
-                              <span
-                                className={styles.collapsedComposerStopIcon}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          )}
                           <button
                             type="button"
                             className={styles.collapsedComposerButton}
-                            aria-label={
-                              hasComposerDraft
-                                ? t('composerMobile.expandComposerWithDraft')
-                                : t('composerMobile.expandComposer')
-                            }
-                            title={
-                              hasComposerDraft
-                                ? t('composerMobile.expandComposerWithDraft')
-                                : t('composerMobile.expandComposer')
-                            }
+                            aria-label={collapsedComposerExpandLabel}
+                            title={collapsedComposerExpandLabel}
                             data-web-shell-collapsed-composer-expand
                             onClick={expandMobileComposerIfCollapsed}
                           >
+                            {collapsedComposerRunning && (
+                              <span
+                                className={styles.collapsedComposerRunningRing}
+                                data-web-shell-collapsed-composer-running-indicator
+                                aria-hidden="true"
+                              />
+                            )}
                             <PanelBottomOpenIcon
                               className={styles.collapsedComposerIcon}
                               aria-hidden="true"
@@ -31353,6 +31341,7 @@ export function App({
             )}
               </div>
             </div>
+            {remoteAgentPanel}
             {/* Stays mounted even when the panel is closed: the fullscreen
                 effect moves it to the portal root, and React must never
                 delete it while it is parked there. */}

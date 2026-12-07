@@ -132,6 +132,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         mockReq('GET', '/workspaces/ws-123/autofix-pr/watches'),
       ),
     ).toEqual({ route: 'GET /workspaces/:workspace/autofix-pr/watches' });
+    for (const path of [
+      '/autofix-pr/watches',
+      '/autofix-pr/watches/',
+      '/AUTOFIX-PR/WATCHES',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/watches',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {

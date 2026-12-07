@@ -130,6 +130,9 @@ export interface ToolInvocation<
 
   /** Release prepared resources when the scheduler finalizes the call. */
   release?(): Promise<void>;
+
+  /** Original model input for a wrapped shell result, never execution input. */
+  setOriginalShellCommand?(command: string | null): void;
 }
 
 /**
@@ -326,6 +329,8 @@ export abstract class DeclarativeTool<
     | 'entries'
     | 'matches'
     | 'shell';
+  // Show the first line of the description before the model searches for this tool.
+  declare readonly alwaysListsWhenToUse?: boolean;
 
   constructor(
     readonly name: string,

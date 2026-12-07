@@ -159,7 +159,7 @@ ANSI output streams asynchronously.
 ### Linting & Formatting
 
 ```bash
-npm run lint       # ESLint check
+npm run lint       # Oxlint + ESLint checks
 npm run lint:fix   # Auto-fix lint issues
 npm run format     # Prettier formatting
 npm run typecheck  # TypeScript type checking

@@ -46,6 +46,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -638,6 +639,15 @@ public class HarnessPoolConnector implements HarnessConnector {
         waits.answered(tenant, requestId);
     }
 
+    @Override
+    public void observeTerminal(String tenant, String session, String boot, String prompt) {
+        channels.forEach((owner, channel) -> {
+            if (owner.bootId().equals(boot)) {
+                channel.connector().observeTerminal(tenant, session, boot, prompt);
+            }
+        });
+    }
+
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(503, "harness_pool_unavailable", "No compatible Harness owner is available");
     }
@@ -859,6 +869,21 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsSessionExtensions() {
         return feature(HarnessFeature.SESSION_EXTENSIONS);
+    }
+
+    @Override
+    public boolean supportsSkillAllowedTools() {
+        return feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }
 
     @Override
@@ -1104,8 +1129,10 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Admission submit(String tenant, String session, String prompt, List<Map<String, Object>> input,
-            String digest, String ingestTurn) {
-        return call(tenant, session, leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn));
+            String digest, String ingestTurn, BooleanSupplier dispatchLeased) {
+        Selected selected = select(tenant, session, true);
+        return selected.channel().transport().whileLeased(dispatchLeased, () -> call(selected,
+                leaf -> leaf.submit(tenant, session, prompt, input, digest, ingestTurn, dispatchLeased)));
     }
 
     @Override
@@ -1126,15 +1153,19 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenant, String session, String turn, String prompt, String epoch, long after) {
+    public void pushEvents(String tenant, String session, String holderBoot, String turn, String prompt, String epoch,
+            long after, long deadlineNanos) {
+        if (deadlineNanos - System.nanoTime() <= 0) {
+            throw new IllegalStateException("The Turn's dispatch deadline has passed");
+        }
         Selected selected = select(tenant, session, false);
-        if (selected == null) {
+        if (selected == null || !holderBoot.equals(selected.placement().bootId())) {
             throw new IllegalStateException("Original Harness placement is unavailable");
         }
-        call(selected, leaf -> {
-            leaf.pushEvents(tenant, session, turn, prompt, epoch, after);
+        selected.channel().transport().beforeDeadline(deadlineNanos, () -> call(selected, leaf -> {
+            leaf.pushEvents(tenant, session, holderBoot, turn, prompt, epoch, after, deadlineNanos);
             return null;
-        });
+        }));
     }
 
     @Override

@@ -1330,6 +1330,9 @@ export const ZH: Messages = {
   'composerMobile.collapseComposer': '收起输入框',
   'composerMobile.expandComposer': '展开输入框',
   'composerMobile.expandComposerWithDraft': '展开输入框（有未发送草稿）',
+  'composerMobile.expandComposerRunning': '展开输入框（正在生成回复）',
+  'composerMobile.expandComposerRunningWithDraft':
+    '展开输入框（正在生成回复，有未发送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
@@ -2319,6 +2322,8 @@ export const ZH: Messages = {
   'autofixPr.action.start': '自动修复',
   'autofixPr.action.startHint': (v) =>
     `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
   'autofixPr.action.resume': '恢复监视',
   'autofixPr.action.resumeHint': (v) =>
     `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
@@ -3190,7 +3195,6 @@ export const ZH: Messages = {
   'skilldesc.extensionCreator': '创建、测试和定制 Qwen Code 扩展',
   'skilldesc.goalDraft': '将模糊意图改写为可验证的 /goal 目标',
   'skilldesc.loop': '按计划或自定节奏循环运行提示词',
-  'skilldesc.newApp': '从零构建新应用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相关问题',
   'skilldesc.review': '审查代码变更的正确性、安全、质量与性能',
   'skilldesc.simplify': '清理近期代码变更（复用与精简）',
