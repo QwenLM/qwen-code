@@ -40,8 +40,9 @@ export interface PersistedSessionListCacheOptions {
   /**
    * Enables stat-based directory revalidation alongside `fs.watch` (and as the
    * sole revalidation mechanism on macOS) to protect against silent or stalled
-   * OS directory watchers. Defaults to `true` when no custom `watchDirectory`
-   * test harness is supplied, and `false` otherwise.
+   * OS directory watchers. Defaults to `true` when no explicit `watchDirectory`
+   * override is supplied (including the macOS built-in fingerprint-only default),
+   * and `false` otherwise.
    */
   enableDirectoryFingerprint?: boolean;
 }
@@ -219,7 +220,21 @@ function fingerprintsMatch(
 
 type DirectoryFreshness = 'fresh' | 'content_changed' | 'dir_replaced';
 
-type InFlightDirectoryFreshness = DirectoryFreshness | 'dir_clock_only';
+type InFlightDirectoryFreshness = DirectoryFreshness | 'needs_rescan';
+
+function hasDirClockMovedSinceStart(
+  currentDirMtimeMs: number,
+  currentDirCtimeMs: number,
+  startDirMtimeMs: number | undefined,
+  startDirCtimeMs: number | undefined,
+): boolean {
+  return (
+    startDirMtimeMs !== undefined &&
+    startDirCtimeMs !== undefined &&
+    (currentDirMtimeMs !== startDirMtimeMs ||
+      currentDirCtimeMs !== startDirCtimeMs)
+  );
+}
 
 /**
  * Asynchronous directory freshness check that runs off the Node.js main thread
@@ -661,7 +676,7 @@ export class PersistedSessionListCache {
             promise: this.attachWaiter(key, slot, inFlight, options.signal),
           };
         }
-        if (inFlightFreshness === 'dir_clock_only') {
+        if (inFlightFreshness === 'needs_rescan') {
           return {
             status: 'single_flight',
             promise: this.enqueueFollowUp(
@@ -723,8 +738,6 @@ export class PersistedSessionListCache {
     };
     this.clearWatcherIdleTimer(slot.watcher);
     let preState: CatalogDirState | undefined;
-    let preDirMtimeMs: number | undefined;
-    let preDirCtimeMs: number | undefined;
     const managed = Promise.resolve()
       .then(async () => {
         controller.signal.throwIfAborted();
@@ -760,10 +773,8 @@ export class PersistedSessionListCache {
                   dirDev: preState.fingerprint.dirDev,
                   dirIno: preState.fingerprint.dirIno,
                 };
-                preDirMtimeMs = preState.fingerprint.dirMtimeMs;
-                preDirCtimeMs = preState.fingerprint.dirCtimeMs;
-                load.startDirMtimeMs = preDirMtimeMs;
-                load.startDirCtimeMs = preDirCtimeMs;
+                load.startDirMtimeMs = preState.fingerprint.dirMtimeMs;
+                load.startDirCtimeMs = preState.fingerprint.dirCtimeMs;
               } else if (preState.kind !== 'missing') {
                 load.dirIdentity = preState.identity;
               }
@@ -867,8 +878,12 @@ export class PersistedSessionListCache {
                           postState.fingerprint.dirIno;
                     } else if (
                       this.watchDirectory === undefined &&
-                      (postState.fingerprint.dirMtimeMs !== preDirMtimeMs ||
-                        postState.fingerprint.dirCtimeMs !== preDirCtimeMs)
+                      hasDirClockMovedSinceStart(
+                        postState.fingerprint.dirMtimeMs,
+                        postState.fingerprint.dirCtimeMs,
+                        load.startDirMtimeMs,
+                        load.startDirCtimeMs,
+                      )
                     ) {
                       // Without a native directory watcher, a directory timestamp
                       // change during the scan can indicate an ABA create+delete
@@ -1611,7 +1626,7 @@ export class PersistedSessionListCache {
         return 'dir_replaced';
       }
       if (probe.kind === 'stat_failed') {
-        return 'dir_clock_only';
+        return 'needs_rescan';
       }
       return 'content_changed';
     }
@@ -1625,12 +1640,14 @@ export class PersistedSessionListCache {
     if (
       this.watchDirectory === undefined &&
       load.dirFingerprint !== undefined &&
-      load.startDirMtimeMs !== undefined &&
-      load.startDirCtimeMs !== undefined &&
-      (load.dirFingerprint.dirMtimeMs !== load.startDirMtimeMs ||
-        load.dirFingerprint.dirCtimeMs !== load.startDirCtimeMs)
+      hasDirClockMovedSinceStart(
+        load.dirFingerprint.dirMtimeMs,
+        load.dirFingerprint.dirCtimeMs,
+        load.startDirMtimeMs,
+        load.startDirCtimeMs,
+      )
     ) {
-      return 'dir_clock_only';
+      return 'needs_rescan';
     }
     return 'fresh';
   }
