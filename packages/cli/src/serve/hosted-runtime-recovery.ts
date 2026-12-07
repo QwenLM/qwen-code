@@ -1460,10 +1460,10 @@ async function hostedSkillResponse(
     } else {
       const original = await readHostedHookInput(session, record.inputRef);
       if (
-        original.tool_name !== 'skill' ||
-        original.tool_use_id !== callId ||
+        original['tool_name'] !== 'skill' ||
+        original['tool_use_id'] !== callId ||
         original.prompt_id !== promptId ||
-        !isDeepStrictEqual(original.tool_input, args)
+        !isDeepStrictEqual(original['tool_input'], args)
       )
         throw new HostedHookRecoveryRequiredError();
     }

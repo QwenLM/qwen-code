@@ -52,6 +52,25 @@ it.each([managedSessionNestedResourceRefs, collectNestedResourceRefs])(
       collect(manifest, json({ parts: Array(137).fill(first) })),
     ).toThrow();
     expect(() =>
+      collect(
+        manifest,
+        json({
+          parts: Array(138).fill({ ...first, byteLength: 60_787 }),
+        }),
+      ),
+    ).toThrow();
+    expect(() =>
+      collect(
+        manifest,
+        json({
+          parts: [
+            { ...first, byteLength: 1 },
+            { ...first, byteLength: 1 },
+          ],
+        }),
+      ),
+    ).toThrow();
+    expect(() =>
       collect(manifest, json({ parts: [first, { ...second, schemaVersion: 2 }] })),
     ).toThrow();
   },

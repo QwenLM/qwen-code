@@ -2125,7 +2125,7 @@ export class HostedHookSession {
     const plan = await readHostedHookPlan(this.session, record);
     const results: HookExecutionResult[] = [];
     const event = record.eventName as HookEventName;
-    let effectiveInput = plan.input;
+    let effectiveInput: HookInput = plan.input;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
     const planBytes = plan.sequential ? await this.planDataBytes(plan) : 0;
     for (const [index, hook] of plan.hooks.entries()) {

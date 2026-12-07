@@ -101,7 +101,5 @@ export async function readManagedHookInput(
   const bytes = await read(ref);
   if (ref.kind !== MANAGED_HOOK_INPUT_CHUNKS_KIND) return bytes;
   const parts = managedHookInputChunkParts(ref, bytes);
-  const buffers: Buffer[] = [];
-  for (const part of parts) buffers.push(await read(part));
-  return Buffer.concat(buffers);
+  return Buffer.concat(await Promise.all(parts.map((part) => read(part))));
 }
