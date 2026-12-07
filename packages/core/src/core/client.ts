@@ -426,6 +426,7 @@ interface StopHookChain {
 }
 
 export interface SendMessageOptions {
+  onModelRequestDispatched?: () => void;
   onPreparedRequest?: LlmPreparedRequestCallback;
   type: SendMessageType;
   /** The caller already checked this UserQuery or dispatched it internally. */
@@ -5279,7 +5280,12 @@ export class LlmClient {
         options?.onPreparedRequest,
         options?.toolCallPreparations,
         suppressedHookContext,
-        workflowModeEligible ? () => onModelRequestDispatched?.() : undefined,
+        workflowModeEligible || options?.onModelRequestDispatched
+          ? () => {
+              options?.onModelRequestDispatched?.();
+              onModelRequestDispatched?.();
+            }
+          : undefined,
         messageType === SendMessageType.Retry,
         // Ledger membership is decided here, where the sender is known: the
         // live turn's own sends participate. Notification/Teammate first sends

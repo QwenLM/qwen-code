@@ -237,6 +237,7 @@ import {
   markApiHistoryPrompt,
   getApiHistoryPromptId,
   cloneApiHistory,
+  withholdToolResultsInHistory,
 } from '../services/session-api-history.js';
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
@@ -6926,6 +6927,10 @@ export class LlmChat {
       }
     }
     return ids;
+  }
+
+  withholdToolResults(callIds: readonly string[]): Set<string> {
+    return withholdToolResultsInHistory(this.history, callIds);
   }
 
   /**

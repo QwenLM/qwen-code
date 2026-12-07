@@ -7904,7 +7904,7 @@ class QwenAgent implements Agent {
       // cancelPendingPrompt cannot see them. Abort their controllers too, or a
       // cancelled prompt would run in full once admission frees.
       for (const call of this.activePromptCalls.get(sessionId) ?? []) {
-        session.cancelPromptAdmission(call.controller, abortReason);
+        session.cancelPromptAdmission(call.controller, abortReason, true);
       }
     });
   }
@@ -11012,7 +11012,7 @@ class QwenAgent implements Agent {
         }
         const abortReason = getPromptCancelAbortReason(params['_meta']);
         targetedCalls.forEach((call) =>
-          session.cancelPromptAdmission(call.controller, abortReason),
+          session.cancelPromptAdmission(call.controller, abortReason, true),
         );
         await Promise.all(Array.from(targetedCalls, (call) => call.settled));
         return { cancelled: true };

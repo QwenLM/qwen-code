@@ -6097,6 +6097,7 @@ export class SessionTranscriptReader {
           entry?.subtype === 'memory_catalog_snapshot' ||
           entry?.subtype === 'permission_context_snapshot' ||
           entry?.subtype === 'goal_turn_end' ||
+          entry?.subtype === 'tool_results_withheld' ||
           entry?.subtype === 'slash_command') &&
           (compressionPosition < 0 || position > compressionPosition))
       ) {
