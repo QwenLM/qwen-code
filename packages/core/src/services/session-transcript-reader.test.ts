@@ -2275,7 +2275,7 @@ describe('SessionTranscriptReader', () => {
     ]) {
       expectRestoreAttribute(name, expect.any(Number));
     }
-    expectRestoreAttribute('index_cache_state', 'fresh');
+    expectRestoreAttribute('index_cache_state', 'miss');
     expectRestoreAttribute('replay_mode', 'none');
     expectRestoreAttribute('compression_selected', expect.any(Boolean));
   });
@@ -3195,11 +3195,55 @@ describe('SessionTranscriptReader', () => {
 
   it('rejects a cold projection when the frozen transcript changes', async () => {
     const filePath = await writeRecords([record('u1', null, 'one')]);
+    const initialSize = (await fs.stat(filePath)).size;
     let appended = false;
     setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
       if (builtPath !== filePath || appended) return;
       appended = true;
       await appendRecords(filePath, record('a1', 'u1', 'late'));
+    });
+    await rejectsWith(coldProjection(), Unavailable);
+    // The verified frozen prefix stays cached so the immediate retry extends
+    // incrementally instead of rescanning from byte 0.
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+    const retried = await coldProjection();
+    expect(retried?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(buildModes).toEqual([
+      expect.objectContaining({
+        filePath,
+        mode: 'incremental',
+        startOffset: initialSize,
+      }),
+    ]);
+  });
+
+  it('rejects a cold projection and leaves cache empty when rewritten in place or truncated during build', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const raw = await fs.readFile(filePath, 'utf8');
+    const rewritten = raw.replace('"text":"reply"', '"text":"REPLY"');
+    expect(rewritten).not.toBe(raw);
+    expect(Buffer.byteLength(rewritten, 'utf8')).toBe(
+      Buffer.byteLength(raw, 'utf8'),
+    );
+    let mutated = false;
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      if (builtPath !== filePath || mutated) return;
+      mutated = true;
+      await fs.writeFile(filePath, rewritten, 'utf8');
+      const stats = await fs.stat(filePath);
+      await fs.utimes(filePath, stats.atime, new Date(stats.mtimeMs + 1000));
+    });
+    await rejectsWith(coldProjection(), Unavailable);
+    expectEmptyCache();
+
+    mutated = false;
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      if (builtPath !== filePath || mutated) return;
+      mutated = true;
+      const firstLine = `${raw.trimEnd().split('\n')[0]}\n`;
+      await fs.truncate(filePath, Buffer.byteLength(firstLine, 'utf8'));
     });
     await rejectsWith(coldProjection(), Unavailable);
     expectEmptyCache();
@@ -4302,7 +4346,7 @@ describe('SessionTranscriptReader', () => {
     expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual(warm);
   });
 
-  it('offers a restore-built oversized index to the cache for later pages (#17889)', async () => {
+  it('caches a restore-built oversized index for later pages (#17889)', async () => {
     const filePath = await writeRecords(chain('hello', 'reply'));
     setSessionTranscriptIndexCacheMaxBytesForTest(1);
     const reader = newReader();
@@ -5215,7 +5259,7 @@ describe('SessionTranscriptReader', () => {
     expect(uuids(oldPage.records)).toEqual(['a1']);
   });
 
-  it('evicts a superseded prefix when a restore-built index is offered under a full class budget', async () => {
+  it('evicts a superseded prefix when a restore-built index is cached under a full class budget', async () => {
     setSessionTranscriptIndexCacheMaxBytesForTest(1);
     const reader = newReader();
     const filePath = await writeRecords(
@@ -5299,7 +5343,7 @@ describe('SessionTranscriptReader', () => {
     },
   );
 
-  it('evicts a superseded shared-class prefix when a restore-built index is offered under a full shared budget', async () => {
+  it('evicts a superseded shared-class prefix when a restore-built index is cached under a full shared budget', async () => {
     const reader = newReader();
     const filePath = await writeRecords(
       linear('large-', 0, 19, null, (i) => `large transcript ${i}`),
@@ -5327,7 +5371,7 @@ describe('SessionTranscriptReader', () => {
     );
   });
 
-  it('keeps a superseded prefix cached when a restore offer cannot fit even after reclaiming it', async () => {
+  it('keeps a superseded prefix cached when a restore index cannot fit even after reclaiming it', async () => {
     setSessionTranscriptIndexCacheMaxBytesForTest(1);
     const reader = newReader();
     const large = (i: number) => `large transcript ${i}`;
@@ -5359,7 +5403,7 @@ describe('SessionTranscriptReader', () => {
     await expect(
       reader.readRestoreProjection(sessionId, NONE),
     ).resolves.toBeDefined();
-    // The offer builds the new index once but must not evict the old prefix
+    // Restore builds the new index once but must not evict the old prefix
     // it cannot replace.
     expect(builds.count).toBe(1);
     expect(getSessionTranscriptIndexCacheStatsForTest().byteSize).toBe(
@@ -5370,7 +5414,7 @@ describe('SessionTranscriptReader', () => {
   });
 
   it.each(['shared', 'oversized'] as const)(
-    'offers a newer snapshot into a full count cap by reclaiming the superseded entry (%s class)',
+    'admits a newer restore snapshot into a full count cap while preserving the 32-entry limit (%s class)',
     async (klass) => {
       if (klass === 'oversized') {
         setSessionTranscriptIndexCacheMaxBytesForTest(1);
@@ -5393,16 +5437,14 @@ describe('SessionTranscriptReader', () => {
       await expect(
         reader.readRestoreProjection(sessionId, NONE),
       ).resolves.toBeDefined();
-      // The offer reclaimed the superseded slot instead of overflowing the
-      // cap (the offer door does not run the count prune itself).
       expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
-      // The next page hits the offered index.
+      // The next page hits the cached index.
       await reader.readPage(sessionId, { limit: 1 });
       expect(builds.count).toBe(1);
     },
   );
 
-  it('offers into a full count cap by reclaiming a superseded entry in the other class', async () => {
+  it('admits a truncated shared-class restore snapshot into a full count cap when the old entry was oversized', async () => {
     const reader = newReader();
     const large = (i: number) => `large transcript ${i}`;
     const filePath = await writeRecords(linear('large-', 0, 1999, null, large));
@@ -5449,8 +5491,8 @@ describe('SessionTranscriptReader', () => {
       await reader.readPage(sid, { limit: 1 });
     }
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
-    // Truncate again and offer the new shared-class snapshot: the count
-    // slot must come from the superseded oversized entry (other class).
+    // Truncate again and restore the new shared-class snapshot: the LRU
+    // prune evicts the old oversized entry and caches the new snapshot.
     await fs.writeFile(filePath, newRaw);
     const builds = countBuilds(filePath);
     await expect(
@@ -5461,7 +5503,7 @@ describe('SessionTranscriptReader', () => {
     expect(builds.count).toBe(1);
   });
 
-  it('accounts a restore-offered Managed projection against the index budget class', async () => {
+  it('accounts a restore-cached Managed projection against the index budget class', async () => {
     const bigText = 'x'.repeat(256 * 1024);
     const { authority } = await openManagedFixture([
       { uuid: 'u1', parent: null, text: 'short prompt' },
@@ -5478,7 +5520,7 @@ describe('SessionTranscriptReader', () => {
     setSessionTranscriptIndexCacheOversizedMaxBytesForTest(
       physicalBytes + 1024,
     );
-    // Clear so the restore offer does not early-return on an existing key.
+    // Clear so restore starts from a cold cache entry.
     clearSessionTranscriptIndexCacheEntriesForTest();
     projectionReads.count = 0;
     await expect(
@@ -5591,7 +5633,7 @@ describe('SessionTranscriptReader', () => {
     await reader.readPage(sessionId, { limit: 3 });
     expect(projectionReads.count).toBe(1);
 
-    // The restore-offer door accounts the same crossing.
+    // Cold restore accounts the same crossing through the shared cache.
     clearSessionTranscriptIndexCacheEntriesForTest();
     projectionReads.count = 0;
     await expect(
@@ -6073,8 +6115,8 @@ describe('SessionTranscriptReader', () => {
         customTitle: 'User-Named Session',
         titleSource: 'manual',
       });
-      // offerFreshIndexToCache admitted the physical index and refused the
-      // oversized bodies.
+      // getCachedIndex admitted the physical index while accountManagedProjection
+      // refused the oversized bodies.
       expect(getSessionTranscriptIndexCacheStatsForTest().byteSize).toBe(
         physicalBytes,
       );
@@ -6198,7 +6240,7 @@ describe('SessionTranscriptReader', () => {
     await readsX1();
   });
 
-  it('does not let a fresh cold projection replace a cached pending build', async () => {
+  it('shares a cached pending build with a concurrent cold projection', async () => {
     const filePath = await writeRecords(chain('hello', 'reply'));
     let buildCount = 0;
     let releaseCachedBuild: (() => void) | undefined;
@@ -6215,25 +6257,343 @@ describe('SessionTranscriptReader', () => {
     const cachedRead = reader.readPage(sessionId);
     await vi.waitFor(() => expect(buildCount).toBe(1));
 
-    await expect(
-      reader.readRestoreProjection(sessionId, NONE),
-    ).resolves.toBeDefined();
-    expect(buildCount).toBe(2);
+    const restoreRead = reader.readRestoreProjection(sessionId, NONE);
+    await vi.waitFor(() =>
+      expect(
+        mockDebugLogger.debug.mock.calls.some((call) =>
+          String(call[0]).includes('index cache pending hit'),
+        ),
+      ).toBe(true),
+    );
+    expect(buildCount).toBe(1);
     expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
       entries: 1,
       byteSize: 0,
     });
 
     releaseCachedBuild?.();
-    await expect(cachedRead).resolves.toMatchObject({
+    const [page, projection] = await Promise.all([cachedRead, restoreRead]);
+    expect(buildCount).toBe(1);
+    expect(page).toMatchObject({
       records: [
         expect.objectContaining({ uuid: 'u1' }),
         expect.objectContaining({ uuid: 'a1' }),
       ],
     });
+    expect(projection?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expectRestoreAttribute('index_cache_state', 'pending');
     expect(
       getSessionTranscriptIndexCacheStatsForTest().byteSize,
     ).toBeGreaterThan(0);
+  });
+
+  it('reuses a warm cached transcript index on cold restore and populates cache for follow-up reads', async () => {
+    const filePath = await writeRecords([
+      ...chain('hello', 'reply'),
+      record('u2', 'a1', 'second'),
+      record('a2', 'u2', 'second reply'),
+    ]);
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    // 1. Warm cache via turn-index read, then run cold restore -> cache hit.
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+    mockAddDaemonRequestAttribute.mockClear();
+
+    const warmRestore = await reader.readRestoreProjection(sessionId, {
+      replay: { kind: 'all', hideInheritedHistory: false },
+    });
+    expect(builds.count).toBe(1);
+    expect(warmRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(warmRestore?.replay?.records)).toEqual([
+      'u1',
+      'a1',
+      'u2',
+      'a2',
+    ]);
+    expectRestoreAttribute('index_cache_state', 'hit');
+
+    // Foreign validation still runs outside the cache on warm hit.
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, NONE, {
+        validateFirstRecord: () => false,
+      }),
+      Unavailable,
+    );
+    expect(builds.count).toBe(1);
+
+    // 2. Clear cache, run cold restore, then verify follow-up turn-index,
+    // turn-hooks, transcript page, and repeated restore all hit warm cache.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    mockAddDaemonRequestAttribute.mockClear();
+
+    const coldRestore = await reader.readRestoreProjection(sessionId, NONE);
+    expect(builds.count).toBe(2);
+    expect(coldRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expectRestoreAttribute('index_cache_state', 'miss');
+
+    await reader.readTurnIndexPage(sessionId);
+    await reader.readTurnHooksPage(sessionId, 'legacy-record:u1');
+    await reader.readPage(sessionId, { limit: 4 });
+    mockAddDaemonRequestAttribute.mockClear();
+    const secondRestore = await reader.readRestoreProjection(sessionId, NONE);
+    expect(secondRestore?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expectRestoreAttribute('index_cache_state', 'hit');
+    expect(builds.count).toBe(2);
+  });
+
+  it('reuses warm cached index and Managed projection on cold restore while keeping ownership validation', async () => {
+    const { file, authority } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed prompt' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const reader = newReader();
+      const builds = countBuilds(file);
+      projectionReads.count = 0;
+
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(builds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+
+      mockAddDaemonRequestAttribute.mockClear();
+      const restored = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(builds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+      expect(uuids(restored?.replay?.records)).toEqual(['u1', 'a1']);
+      expectRestoreAttribute('index_cache_state', 'hit');
+
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, NONE, {
+          validateFirstRecord: () => false,
+        }),
+        Unavailable,
+      );
+      expect(builds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+    } finally {
+      await authority.close();
+    }
+  });
+
+  it('populates the cache on cold restore via LRU eviction when 32 other sessions already fill the cache', async () => {
+    const reader = newReader();
+    for (let i = 0; i < 32; i++) {
+      const sid = `770e8400-e29b-41d4-a716-${String(i).padStart(12, '0')}`;
+      await writeRecords(
+        linear('f-', 0, 1, null, () => 'filler', sid),
+        sid,
+      );
+      await reader.readPage(sid, { limit: 1 });
+    }
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
+
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const builds = countBuilds(filePath);
+    const restored = await reader.readRestoreProjection(sessionId, NONE);
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(builds.count).toBe(1);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(32);
+
+    await reader.readTurnIndexPage(sessionId);
+    await reader.readPage(sessionId, { limit: 2 });
+    expect(builds.count).toBe(1);
+  });
+
+  it('incrementally extends a cached prefix on cold restore after append and rebuilds after equal-size in-place rewrite', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+
+    await reader.readTurnIndexPage(sessionId);
+    expect(buildModes).toHaveLength(1);
+    expect(buildModes[0]).toMatchObject({ mode: 'full', startOffset: 0 });
+
+    await appendRecords(
+      filePath,
+      record('u2', 'a1', 'appended prompt'),
+      record('a2', 'u2', 'appended reply'),
+    );
+    const restoredAfterAppend = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(restoredAfterAppend?.runtime.recording.lastCompletedUuid).toBe('a2');
+    expect(uuids(restoredAfterAppend?.replay?.records)).toEqual([
+      'u1',
+      'a1',
+      'u2',
+      'a2',
+    ]);
+    expect(buildModes).toHaveLength(2);
+    expect(buildModes[1]).toMatchObject({
+      filePath,
+      mode: 'incremental',
+      startOffset: initialSize,
+    });
+
+    // Follow-up read hits the newly cached extended index without rebuilding.
+    await reader.readTurnIndexPage(sessionId);
+    expect(buildModes).toHaveLength(2);
+
+    // Equal-size in-place rewrite with newer mtime invalidates cache and runs a full rebuild.
+    const raw = await fs.readFile(filePath, 'utf8');
+    const rewritten = raw.replace('"text":"reply"', '"text":"REPLY"');
+    expect(rewritten).not.toBe(raw);
+    expect(Buffer.byteLength(rewritten, 'utf8')).toBe(
+      Buffer.byteLength(raw, 'utf8'),
+    );
+    await fs.writeFile(filePath, rewritten, 'utf8');
+    const stats = await fs.stat(filePath);
+    await fs.utimes(filePath, stats.atime, new Date(stats.mtimeMs + 1000));
+
+    const restoredAfterRewrite = await reader.readRestoreProjection(
+      sessionId,
+      all(false),
+    );
+    expect(buildModes).toHaveLength(3);
+    expect(buildModes[2]).toMatchObject({
+      filePath,
+      mode: 'full',
+      startOffset: 0,
+    });
+    expect(
+      restoredAfterRewrite?.replay?.records.find((r) => r.uuid === 'a1')
+        ?.message?.parts?.[0]?.text,
+    ).toBe('REPLY');
+  });
+
+  it('shares a cold restore in-flight build with concurrent turn-index reads even if the turn-index signal aborts', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    let buildCount = 0;
+    let releaseBuild: (() => void) | undefined;
+    const buildBlocked = new Promise<void>((resolve) => {
+      releaseBuild = resolve;
+    });
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      if (builtPath !== filePath) return;
+      buildCount++;
+      if (buildCount === 1) await buildBlocked;
+    });
+
+    const reader = newReader();
+    const restorePromise = reader.readRestoreProjection(sessionId, NONE);
+    await vi.waitFor(() => expect(buildCount).toBe(1));
+
+    const controller = new AbortController();
+    const turnIndexPromise = reader.readTurnIndexPage(sessionId, {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() =>
+      expect(
+        mockDebugLogger.debug.mock.calls.some((call) =>
+          String(call[0]).includes('index cache pending hit'),
+        ),
+      ).toBe(true),
+    );
+
+    const abortReason = new DOMException('cancelled', 'AbortError');
+    controller.abort(abortReason);
+    await expect(turnIndexPromise).rejects.toBe(abortReason);
+
+    releaseBuild?.();
+    const restored = await restorePromise;
+    expect(restored?.runtime.recording.lastCompletedUuid).toBe('a1');
+    expect(buildCount).toBe(1);
+
+    // Cached entry is warm for subsequent turn-index calls.
+    const turns = await reader.readTurnIndexPage(sessionId);
+    expect(turns.totalTurns).toBe(1);
+    expect(buildCount).toBe(1);
+  });
+
+  it('rejects a warm cache-hit restore when the transcript mutates in flight and incrementally extends on retry', async () => {
+    const filePath = await writeRecords(chain('hello', 'reply'));
+    const initialSize = (await fs.stat(filePath)).size;
+    const reader = newReader();
+    const builds = countBuilds(filePath);
+
+    await reader.readTurnIndexPage(sessionId);
+    expect(builds.count).toBe(1);
+
+    mockAddDaemonRequestAttribute.mockClear();
+    let appendedInFlight = false;
+    await rejectsWith(
+      reader.readRestoreProjection(sessionId, all(false), {
+        validateFirstRecord: async () => {
+          if (!appendedInFlight) {
+            appendedInFlight = true;
+            await appendRecords(filePath, record('u2', 'a1', 'late'));
+          }
+          return true;
+        },
+      }),
+      Unavailable,
+    );
+    expect(appendedInFlight).toBe(true);
+    expect(builds.count).toBe(1);
+    expectRestoreAttribute('index_cache_state', 'hit');
+
+    const buildModes: TranscriptIndexBuildModeEvent[] = [];
+    setSessionTranscriptIndexBuildModeHookForTest((e) => buildModes.push(e));
+    const retried = await reader.readRestoreProjection(sessionId, all(false));
+    expect(retried?.runtime.recording.lastCompletedUuid).toBe('u2');
+    expect(uuids(retried?.replay?.records)).toEqual(['u1', 'a1', 'u2']);
+    expect(buildModes).toEqual([
+      expect.objectContaining({
+        filePath,
+        mode: 'incremental',
+        startOffset: initialSize,
+      }),
+    ]);
+
+    // Same warm cache-hit snapshot guard for Managed sessions.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    setSessionTranscriptIndexBuildModeHookForTest(() => {});
+    const { file, authority, commit } = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed prompt' },
+      { uuid: 'a1', parent: 'u1', text: 'managed reply' },
+    ]);
+    try {
+      const managedBuilds = countBuilds(file);
+      projectionReads.count = 0;
+      await reader.readPage(sessionId, { limit: 4 });
+      expect(managedBuilds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+
+      mockAddDaemonRequestAttribute.mockClear();
+      let committedInFlight = false;
+      await rejectsWith(
+        reader.readRestoreProjection(sessionId, all(false), {
+          validateFirstRecord: async () => {
+            if (!committedInFlight) {
+              committedInFlight = true;
+              await commit('u2', 'a1', 'late managed');
+            }
+            return true;
+          },
+        }),
+        Unavailable,
+      );
+      expect(committedInFlight).toBe(true);
+      expect(managedBuilds.count).toBe(1);
+      expect(projectionReads.count).toBe(1);
+      expectRestoreAttribute('index_cache_state', 'hit');
+
+      const managedRetry = await reader.readRestoreProjection(
+        sessionId,
+        all(false),
+      );
+      expect(uuids(managedRetry?.replay?.records)).toEqual(['u1', 'a1', 'u2']);
+    } finally {
+      await authority.close();
+    }
   });
 
   it('evicts the least-recently-used index after 32 cached sessions', async () => {
