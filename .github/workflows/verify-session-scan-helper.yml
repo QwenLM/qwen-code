@@ -8,6 +8,8 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
       - 'packages/core/src/services/session-search-scanner.test.ts'
   push:
@@ -19,6 +21,8 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
       - 'packages/core/src/services/session-search-scanner.test.ts'
   workflow_dispatch:
@@ -80,6 +84,15 @@ jobs:
           rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
           node scripts/build_session_scan.mjs "${TARGET}" "${rebuilt}"
           file "${rebuilt}"
+
+      - name: 'Typecheck Windows (not(unix)) fallback branch'
+        if: "${{ matrix.target == 'x64-linux' }}"
+        run: |-
+          rustup target add x86_64-pc-windows-msvc
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings \
+            --target x86_64-pc-windows-msvc --emit=metadata \
+            -o "${RUNNER_TEMP}/qwen-session-scan-win-check.rmeta" \
+            packages/core/vendor/session-scan/src/qwen-session-scan.rs
 
       - name: 'Upload rebuilt helper artifact'
         if: 'always()'
@@ -256,6 +269,61 @@ jobs:
               const mtCommitted4 = runHelper(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
               assert.equal(mtRebuilt4, mtRebuilt1, "rebuilt multi-threaded output must match --threads 1 byte-for-byte");
               assert.equal(mtRebuilt4, mtCommitted4, "rebuilt and committed multi-threaded outputs differ");
+
+              // Single-pass --emit-hash (1T vs 4T vs OpenSSL) + verify-prefix (chunkRoot, single-bit tamper, sha256 upgrade)
+              const mtHash1 = runHelper(rebuilt, ["prune-transcript", mtFile, "--emit-hash", "--chunk-size", "131072", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtHash4 = runHelper(rebuilt, ["prune-transcript", mtFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtHashCommitted = runHelper(committed, ["prune-transcript", mtFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              assert.equal(mtHash4, mtHash1, "rebuilt --emit-hash multi-threaded output must match --threads 1");
+              assert.equal(mtHash4, mtHashCommitted, "rebuilt and committed --emit-hash outputs differ");
+              const mtHashLines = mtHash4.trimEnd().split("\n");
+              const mtHashTrailer = mtHashLines.pop();
+              assert.ok(mtHashTrailer.startsWith("#hash\t"), "missing #hash trailer");
+              assert.equal(mtHashLines.join("\n") + "\n", mtRebuilt4, "--emit-hash pruned lines must match legacy output");
+              const mtHashMeta = JSON.parse(mtHashTrailer.slice("#hash\t".length));
+              assert.equal(mtHashMeta.snapshotStable, true, "--emit-hash must report snapshotStable: true on unmodified file");
+              const mtBytes = fs.readFileSync(mtFile);
+              const mtExpectedSha = crypto.createHash("sha256").update(mtBytes).digest("hex");
+              assert.equal(mtHashMeta.sha256, mtExpectedSha, "--emit-hash sha256 must match OpenSSL");
+              const vpRebuilt = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
+              const vpCommitted = JSON.parse(runHelper(committed, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.equal(vpRebuilt.matched, true, "rebuilt verify-prefix must match untouched file");
+              assert.equal(vpCommitted.matched, true, "committed verify-prefix must match untouched file");
+              const vpUpgrade1 = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout }));
+              const vpUpgrade4 = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(vpUpgrade4, vpUpgrade1, "parallel verify-prefix --expected-sha256 must match --threads 1");
+              assert.equal(vpUpgrade4.matched, true, "verify-prefix --expected-sha256 must match");
+              assert.equal(vpUpgrade4.chunkRoot, mtHashMeta.chunkRoot, "upgrade chunkRoot must match --emit-hash");
+              assert.ok(mtBytes.length > 131072 * 8 + 7, "mtFile must span >8 chunks");
+              const mtTampered = Buffer.from(mtBytes);
+              mtTampered[131072 * 8 + 7] ^= 0x01;
+              const mtTamperedFile = path.join(tmp, "mt-tampered.jsonl");
+              fs.writeFileSync(mtTamperedFile, mtTampered);
+              const vpTampered = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtTamperedFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.equal(vpTampered.matched, false, "single-bit tamper must fail verify-prefix");
+
+              // Negative witness for --require-trailing-newline (R1-2)
+              const mtNoNl = mtBytes.subarray(0, mtBytes.length - 1);
+              const mtNoNlFile = path.join(tmp, "mt-no-nl.jsonl");
+              fs.writeFileSync(mtNoNlFile, mtNoNl);
+              const mtNoNlHash = JSON.parse(runHelper(rebuilt, ["prune-transcript", mtNoNlFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n").pop().slice("#hash\t".length));
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtNoNlFile, "--prefix-size", String(mtNoNl.length), "--chunk-size", "131072", "--expected-chunk-root", mtNoNlHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, false, "--require-trailing-newline must reject non-newline prefix");
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtNoNlFile, "--prefix-size", String(mtNoNl.length), "--chunk-size", "131072", "--expected-chunk-root", mtNoNlHash.chunkRoot], { encoding: "utf8", timeout: helperTimeout })).matched, true, "without --require-trailing-newline non-newline prefix must still match");
+
+              // Production shape prefix_size < file_len with tail-tamper control (R1-3)
+              const shortPrefixEnd = mtBytes.indexOf(0x0a, 512 * 1024) + 1;
+              assert.ok(shortPrefixEnd > 512 * 1024 && shortPrefixEnd < mtBytes.length - 1024, "shortPrefixEnd must lie strictly before EOF");
+              const shortHash = JSON.parse(runHelper(rebuilt, ["prune-transcript", mtFile, "--start-offset", "0", "--end-offset", String(shortPrefixEnd), "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n").pop().slice("#hash\t".length));
+              const mtTailMut = Buffer.from(mtBytes);
+              mtTailMut[shortPrefixEnd + 10] ^= 0x01;
+              const mtTailMutFile = path.join(tmp, "mt-tail-mut.jsonl");
+              fs.writeFileSync(mtTailMutFile, mtTailMut);
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtTailMutFile, "--prefix-size", String(shortPrefixEnd), "--chunk-size", "131072", "--expected-chunk-root", shortHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, true, "tamper strictly past prefix_size must still match");
+              const mtInsideMut = Buffer.from(mtBytes);
+              mtInsideMut[shortPrefixEnd - 10] ^= 0x01;
+              const mtInsideMutFile = path.join(tmp, "mt-inside-mut.jsonl");
+              fs.writeFileSync(mtInsideMutFile, mtInsideMut);
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtInsideMutFile, "--prefix-size", String(shortPrefixEnd), "--chunk-size", "131072", "--expected-chunk-root", shortHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, false, "tamper inside prefix_size must fail");
 
               for (const binPath of [rebuilt, committed]) {
                 let overflowCode = 0;
