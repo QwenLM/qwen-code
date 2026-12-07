@@ -23,6 +23,15 @@ interface SessionHistoryDropdownProps {
   onDelete: (session: DaemonSessionSummary) => Promise<void>;
   onLoadMore: () => void;
   onClose: () => void;
+  /**
+   * Optional keyword search over persisted message content. Returns one
+   * snippet per matching session id so rows can show why they matched.
+   * Display-name filtering stays in this component either way.
+   */
+  onSearchTranscripts?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<ReadonlyMap<string, string>>;
 }
 
 function groupSessions(
@@ -119,6 +128,7 @@ export function SessionHistoryDropdown({
   onDelete,
   onLoadMore,
   onClose,
+  onSearchTranscripts,
 }: SessionHistoryDropdownProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
@@ -127,6 +137,30 @@ export function SessionHistoryDropdown({
   const [renamingId, setRenamingId] = useState<string>();
   const [renameValue, setRenameValue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
+  const [transcriptHits, setTranscriptHits] = useState<
+    ReadonlyMap<string, string>
+  >(new Map());
+
+  useEffect(() => {
+    const query = searchQuery.trim();
+    setTranscriptHits(new Map());
+    if (!onSearchTranscripts || query === '') return;
+    const controller = new AbortController();
+    // Typing should not issue one daemon scan per keystroke.
+    const timer = setTimeout(() => {
+      onSearchTranscripts(query, controller.signal)
+        .then((hits) => {
+          if (!controller.signal.aborted) setTranscriptHits(hits);
+        })
+        .catch(() => {
+          // Search is additive: a failed scan leaves display-name matches.
+        });
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [onSearchTranscripts, searchQuery]);
 
   useEffect(() => {
     searchRef.current?.focus();
@@ -183,11 +217,13 @@ export function SessionHistoryDropdown({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const filtered = searchQuery.trim()
-    ? sessions.filter((session) =>
-        (session.displayName ?? 'Untitled')
-          .toLowerCase()
-          .includes(searchQuery.trim().toLowerCase()),
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filtered = normalizedQuery
+    ? sessions.filter(
+        (session) =>
+          (session.displayName ?? 'Untitled')
+            .toLowerCase()
+            .includes(normalizedQuery) || transcriptHits.has(session.sessionId),
       )
     : sessions;
 
@@ -374,6 +410,7 @@ export function SessionHistoryDropdown({
                 const active = session.sessionId === currentSessionId;
                 const hovered = session.sessionId === hoveredId;
                 const renaming = session.sessionId === renamingId;
+                const snippet = transcriptHits.get(session.sessionId);
                 return (
                   <div
                     key={session.sessionId}
@@ -490,15 +527,36 @@ export function SessionHistoryDropdown({
                     ) : (
                       <span
                         style={{
+                          display: 'flex',
                           minWidth: 0,
                           flex: 1,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          fontWeight: active ? 600 : 400,
+                          flexDirection: 'column',
                         }}
                       >
-                        {session.displayName || t('session.untitled')}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            fontWeight: active ? 600 : 400,
+                          }}
+                        >
+                          {session.displayName || t('session.untitled')}
+                        </span>
+                        {snippet !== undefined && (
+                          <span
+                            data-transcript-snippet=""
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              fontSize: 11,
+                              color: 'var(--vscode-descriptionForeground)',
+                            }}
+                          >
+                            {snippet}
+                          </span>
+                        )}
                       </span>
                     )}
 

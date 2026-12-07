@@ -262,3 +262,132 @@ describe('SessionHistoryDropdown calendar-week grouping', () => {
     );
   });
 });
+
+describe('SessionHistoryDropdown transcript search', () => {
+  // Debounce only; Date stays real so the date buckets keep working.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function renderSearch(props: {
+    searchQuery: string;
+    onSearchTranscripts: (
+      query: string,
+      signal: AbortSignal,
+    ) => Promise<ReadonlyMap<string, string>>;
+  }) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = async (searchQuery: string) => {
+      await act(async () => {
+        root.render(
+          <SessionHistoryDropdown
+            t={t}
+            sessions={[makeSession('s1', 'First'), makeSession('s2', 'Second')]}
+            currentSessionId="s1"
+            searchQuery={searchQuery}
+            loading={false}
+            hasMore={false}
+            onSearchChange={() => {}}
+            onSelect={() => {}}
+            onRename={async () => {}}
+            onDelete={async () => {}}
+            onLoadMore={() => {}}
+            onClose={() => {}}
+            onSearchTranscripts={props.onSearchTranscripts}
+          />,
+        );
+        await Promise.resolve();
+      });
+    };
+    mounted.push({ container, root });
+    return render(props.searchQuery).then(() => ({ container, render }));
+  }
+
+  it('adds transcript matches and shows the matching snippet', async () => {
+    const onSearchTranscripts = vi.fn(
+      async () => new Map([['s2', 'needle in the body']]),
+    );
+    const { container } = await renderSearch({
+      searchQuery: 'needle',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    // s1 matches neither the name nor the scan.
+    expect(container.querySelector('[data-session-id="s1"]')).toBeNull();
+    const row = container.querySelector('[data-session-id="s2"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain('needle in the body');
+    expect(onSearchTranscripts).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a scan whose query was replaced before it resolved', async () => {
+    const pending: Array<(hits: Map<string, string>) => void> = [];
+    const onSearchTranscripts = vi.fn(
+      () =>
+        new Promise<ReadonlyMap<string, string>>((resolve) => {
+          pending.push(resolve as (hits: Map<string, string>) => void);
+        }),
+    );
+    const { container, render } = await renderSearch({
+      searchQuery: 'a',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(pending).toHaveLength(1);
+
+    await render('ab');
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(pending).toHaveLength(2);
+
+    // The stale scan resolves after its controller was aborted.
+    await act(async () => {
+      pending[0]?.(new Map([['s2', 'stale hit']]));
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-session-id="s2"]')).toBeNull();
+
+    await act(async () => {
+      pending[1]?.(new Map([['s1', 'fresh hit']]));
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-session-id="s1"]')?.textContent,
+    ).toContain('fresh hit');
+  });
+
+  it('keeps display-name matches when the daemon search fails', async () => {
+    const onSearchTranscripts = vi.fn(async () => {
+      throw new Error('404');
+    });
+    const { container } = await renderSearch({
+      searchQuery: 'fir',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[data-session-id="s1"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="s2"]')).toBeNull();
+  });
+});

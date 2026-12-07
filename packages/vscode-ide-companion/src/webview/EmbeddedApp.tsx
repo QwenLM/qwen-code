@@ -690,6 +690,31 @@ export function EmbeddedApp() {
     ],
   );
 
+  const searchSessionTranscripts = useCallback(
+    async (query: string, signal: AbortSignal) => {
+      if (!daemonClient || !runtime?.workspaceCwd) {
+        return new Map<string, string>();
+      }
+      try {
+        const result = await daemonClient.searchWorkspaceSessions(
+          runtime.workspaceCwd,
+          query,
+          { maxResults: 50, signal },
+        );
+        return new Map(
+          result.results.map((match) => [
+            match.session.sessionId,
+            match.snippet,
+          ]),
+        );
+      } catch {
+        // An older daemon answers 404 here; display-name search still works.
+        return new Map<string, string>();
+      }
+    },
+    [daemonClient, runtime?.workspaceCwd],
+  );
+
   const openSessionHistory = useCallback(() => {
     setSessionHistoryOpen(true);
     setSessionSearchQuery('');
@@ -1327,6 +1352,7 @@ export function EmbeddedApp() {
           error={sessionListError}
           onSearchChange={setSessionSearchQuery}
           onClose={closeSessionHistory}
+          onSearchTranscripts={searchSessionTranscripts}
           onLoadMore={() => void loadSessionHistory(sessionCursor)}
           onSelect={(session) => {
             if (session.sessionId === runtime.sessionId) return;
