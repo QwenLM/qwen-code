@@ -230,6 +230,9 @@ let inspectLockReadHookForTest:
   | ((lockPath: string) => void | Promise<void>)
   | undefined;
 let lookupEntryHookForTest: ((filePath: string) => void) | undefined;
+let evictUnlinkHookForTest:
+  | ((entryPath: string) => void | Promise<void>)
+  | undefined;
 
 interface PendingRetryConfigForTest {
   maxBgRetries?: number;
@@ -272,6 +275,7 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   headerReadHookForTest = undefined;
   inspectLockReadHookForTest = undefined;
   lookupEntryHookForTest = undefined;
+  evictUnlinkHookForTest = undefined;
   pendingRetryConfigForTest = undefined;
   for (const entry of pendingReleaseLocks.values()) {
     if (entry.retryTimer !== null) {
@@ -365,6 +369,12 @@ export function setPersistedTranscriptIndexLookupEntryHookForTest(
   hook: ((filePath: string) => void) | undefined,
 ): void {
   lookupEntryHookForTest = hook;
+}
+
+export function setPersistedTranscriptIndexEvictUnlinkHookForTest(
+  hook: ((entryPath: string) => void | Promise<void>) | undefined,
+): void {
+  evictUnlinkHookForTest = hook;
 }
 
 export function isPersistedTranscriptIndexCacheDisabled(): boolean {
@@ -2406,7 +2416,9 @@ async function prunePersistedIndexCacheDir(
       if (remainingCount <= maxFiles && totalBytes <= maxTotalBytes) break;
       if (entry.name === keepFilename) continue;
       try {
-        await fsp.unlink(path.join(cacheDir, entry.name));
+        const entryPath = path.join(cacheDir, entry.name);
+        await evictUnlinkHookForTest?.(entryPath);
+        await fsp.unlink(entryPath);
         remainingCount -= 1;
         totalBytes -= entry.size;
       } catch (error) {

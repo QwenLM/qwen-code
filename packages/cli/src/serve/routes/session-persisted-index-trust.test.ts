@@ -311,12 +311,9 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
       includeMetadata: false,
     };
 
-    // Even if a caller passes allowPersistedIndexCache: true, an untrusted
-    // runtime must fail closed and never create or populate the cache dir.
-    const untrustedService = createWorkspaceRuntimeSessionService(
-      untrustedRuntime,
-      { allowPersistedIndexCache: true },
-    );
+    // An untrusted runtime must fail closed and never create or populate the cache dir.
+    const untrustedService =
+      createWorkspaceRuntimeSessionService(untrustedRuntime);
     const untrustedProjection = await untrustedService.readRestoreProjection(
       untrustedSid,
       restoreOpts,

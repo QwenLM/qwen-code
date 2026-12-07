@@ -34,6 +34,7 @@ import {
   setPersistedTranscriptIndexCacheDisabledForTest,
   setPersistedTranscriptIndexCacheLimitsForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
+  setPersistedTranscriptIndexEvictUnlinkHookForTest,
   setPersistedTranscriptIndexHeaderReadHookForTest,
   setPersistedTranscriptIndexInsidePublishLockHookForTest,
   setPersistedTranscriptIndexInspectLockReadHookForTest,
@@ -3209,7 +3210,7 @@ describe('session-transcript-index-cache', () => {
     ).toEqual({ kind: 'miss' });
   });
 
-  it('spares an aged lock owned by an external live OS process (real pid/procStart/pidNs) and reclaims it once that child exits', async () => {
+  it('spares an aged lock produced by an external live OS process via production lock writer and reclaims it once that child exits', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
     await fs.mkdir(cacheDir, { recursive: true });
@@ -3221,30 +3222,76 @@ describe('session-transcript-index-cache', () => {
       snapshotSize: st.size,
       lastUpdated: st.lastUpdated,
     });
+    const serialized = serializePersistedTranscriptIndex(idx, undefined, 20000);
     const lockPath = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fp)}.lock`;
+    const cacheModuleUrl = new URL(
+      './session-transcript-index-cache.ts',
+      import.meta.url,
+    ).href;
 
+    // Spawn an external child that executes the production writer
+    // (`writePersistedTranscriptIndex` -> `buildPublishLockOwnerPayload`) and
+    // holds the acquired lock so writer and aged-lock reader are paired end-to-end.
+    const childScript = `
+      const mod = await import(${JSON.stringify(cacheModuleUrl)});
+      mod.setPersistedTranscriptIndexCacheMinBytesForTest(0);
+      const hydrated = mod.parsePersistedTranscriptIndex(
+        ${JSON.stringify(serialized)},
+        ${JSON.stringify(fp)},
+      );
+      if (!hydrated) throw new Error('failed to hydrate child fixture');
+      mod.setPersistedTranscriptIndexInsidePublishLockHookForTest(async () => {
+        setInterval(() => {}, 10000);
+        process.stdout.write('LOCKED\\n');
+        await new Promise(() => {});
+      });
+      await mod.writePersistedTranscriptIndex({
+        runtimeBaseDir: ${JSON.stringify(runtimeBaseDir)},
+        index: hydrated.index,
+        estimatedIndexBytes: 20000,
+      });
+    `;
+    const childEnv = { ...process.env };
+    delete childEnv['QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE'];
     const child = spawn(
       process.execPath,
-      ['-e', 'process.stdout.write("READY\\n"); setInterval(() => {}, 10000);'],
-      { stdio: ['ignore', 'pipe', 'ignore'] },
+      ['--import', 'tsx', '--input-type=module', '-e', childScript],
+      { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] },
     );
 
     try {
+      let childStderr = '';
+      child.stderr!.on('data', (chunk: Buffer) => {
+        childStderr += chunk.toString('utf8');
+      });
       await new Promise<void>((resolve, reject) => {
         let buf = '';
         child.once('error', reject);
         child.once('exit', (code) =>
-          reject(new Error(`child exited before READY (code=${code})`)),
+          reject(
+            new Error(
+              `child exited before LOCKED (code=${code}, stderr=${childStderr})`,
+            ),
+          ),
         );
         child.stdout!.on('data', (chunk: Buffer) => {
           buf += chunk.toString('utf8');
-          if (buf.includes('READY')) resolve();
+          if (buf.includes('LOCKED')) resolve();
         });
       });
 
       const childPid = child.pid!;
       expect(childPid).toBeGreaterThan(0);
       expect(childPid).not.toBe(process.pid);
+
+      const childProducedPayload = await fs.readFile(lockPath, 'utf8');
+      const parsedOwner = JSON.parse(childProducedPayload.trim()) as {
+        pid?: number;
+        procStart?: string | null;
+        pidNs?: string | null;
+        host?: string;
+      };
+      expect(parsedOwner.pid).toBe(childPid);
 
       const realProcStart = readProcStartToken(childPid);
       const realPidNs = readPidNamespaceId();
@@ -3253,19 +3300,14 @@ describe('session-transcript-index-cache', () => {
         expect(realPidNs).not.toBeNull();
       }
 
-      const externalPayload = `${JSON.stringify({
-        ownerId: 'external-live-child-owner',
-        pid: childPid,
-        procStart: realProcStart,
-        pidNs: realPidNs,
-        host: os.hostname(),
-      })}\n`;
-      await fs.writeFile(lockPath, externalPayload, 'utf8');
+      // Age the production-written external lock past both the 2s grace window
+      // and the 30s stale threshold.
       const aged = new Date(Date.now() - 60_000);
       await fs.utimes(lockPath, aged, aged);
 
       // 1. While the external child is alive, publish MUST fail closed and
       // leave the child's aged lock untouched (even well past 30s).
+      expect(child.exitCode).toBeNull();
       expect(
         await writePersistedTranscriptIndex({
           runtimeBaseDir,
@@ -3273,7 +3315,8 @@ describe('session-transcript-index-cache', () => {
           estimatedIndexBytes: 20000,
         }),
       ).toBe(false);
-      expect(await fs.readFile(lockPath, 'utf8')).toBe(externalPayload);
+      expect(child.exitCode).toBeNull();
+      expect(await fs.readFile(lockPath, 'utf8')).toBe(childProducedPayload);
 
       // Background directory maintenance from a sibling publish must also spare
       // the external live child's aged lock.
@@ -3291,7 +3334,7 @@ describe('session-transcript-index-cache', () => {
         }),
       ).toBe(true);
       await flushPersistedTranscriptIndexMaintenanceForTest();
-      expect(await fs.readFile(lockPath, 'utf8')).toBe(externalPayload);
+      expect(await fs.readFile(lockPath, 'utf8')).toBe(childProducedPayload);
 
       // 2. On Linux, verify mismatched procStart on the SAME live PID IS
       // treated as a recycled PID (reclaimable), proving procStart is checked.
@@ -3362,15 +3405,27 @@ describe('session-transcript-index-cache', () => {
     }
   });
 
-  it('logs prune errors at debug level without failing writes', async () => {
+  it('logs both per-entry eviction and outer prune errors at debug level without failing writes', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 1,
+      maxTotalBytes: 10 * 1024 * 1024,
+      maxFileBytes: 10 * 1024 * 1024,
+    });
     const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
-    const fp = path.join(tmpDir, 'prune-debug-log.jsonl');
-    const st = await createBackingFile(fp, 4111);
-    const idx = makeSampleIndex(fp, {
-      fileIdentity: { dev: st.dev, ino: st.ino },
-      snapshotSize: st.size,
-      lastUpdated: st.lastUpdated,
+    const fp1 = path.join(tmpDir, 'prune-debug-evict-1.jsonl');
+    const fp2 = path.join(tmpDir, 'prune-debug-evict-2.jsonl');
+    const s1 = await createBackingFile(fp1, 4111);
+    const s2 = await createBackingFile(fp2, 4111);
+    const idx1 = makeSampleIndex(fp1, {
+      fileIdentity: { dev: s1.dev, ino: s1.ino },
+      snapshotSize: s1.size,
+      lastUpdated: s1.lastUpdated,
+    });
+    const idx2 = makeSampleIndex(fp2, {
+      fileIdentity: { dev: s2.dev, ino: s2.ino },
+      snapshotSize: s2.size,
+      lastUpdated: s2.lastUpdated,
     });
 
     const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
@@ -3382,8 +3437,48 @@ describe('session-transcript-index-cache', () => {
     setDebugLogSession({ getSessionId: () => debugSid });
 
     try {
-      // Remove cacheDir during own-lock release so the immediately scheduled
-      // background prune hits ENOENT on readdir and logs at debug level.
+      // 1. Per-entry eviction unlink failure logs at debug level without failing write.
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idx1,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+      const cache1 = persistedTranscriptIndexCachePath(runtimeBaseDir, fp1);
+      const older = new Date(Date.now() - 10_000);
+      await fs.utimes(cache1, older, older);
+
+      setPersistedTranscriptIndexEvictUnlinkHookForTest((entryPath) => {
+        if (entryPath === cache1) {
+          throw Object.assign(new Error('permission denied'), {
+            code: 'EACCES',
+          });
+        }
+      });
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idx2,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(true);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
+      setPersistedTranscriptIndexEvictUnlinkHookForTest(undefined);
+
+      await vi.waitFor(async () => {
+        const log = await fs.readFile(
+          Storage.getDebugLogPath(debugSid),
+          'utf8',
+        );
+        expect(log).toContain(
+          `persisted index cache eviction skipped path=${cache1}:`,
+        );
+      });
+
+      // 2. Outer directory prune failure (missing cacheDir on readdir) also
+      // logs at debug level without failing write.
       let removedOnce = false;
       setPersistedTranscriptIndexReleaseReadHookForTest(async () => {
         if (!removedOnce) {
@@ -3395,7 +3490,7 @@ describe('session-transcript-index-cache', () => {
       expect(
         await writePersistedTranscriptIndex({
           runtimeBaseDir,
-          index: idx,
+          index: idx1,
           estimatedIndexBytes: 20000,
         }),
       ).toBe(true);
@@ -3411,6 +3506,7 @@ describe('session-transcript-index-cache', () => {
         );
       });
     } finally {
+      setPersistedTranscriptIndexEvictUnlinkHookForTest(undefined);
       setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
       setDebugLogSession(null);
       resetDebugLoggingState();
