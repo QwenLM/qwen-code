@@ -323,6 +323,7 @@ describe('Managed local front door', () => {
       headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
     });
     expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect((await get(`${target}/extra`)).status).toBe(404);
     expect(calls).toHaveLength(1);
   });
 
