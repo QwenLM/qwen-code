@@ -32,9 +32,11 @@ import {
 } from './session-scanner.js';
 import {
   estimatePrefixHashMetadataBytes,
+  openRegularTranscriptFile,
   PREFIX_SHA256_HEX_LENGTH,
   PREFIX_SHA256_PLACEHOLDER,
   recordIndexCacheAdmissionForTest as noteAdmission,
+  shouldAvoidPureJsMidstateDelta,
   TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
   updateHashFromRange,
@@ -2718,38 +2720,36 @@ async function forEachLineInSnapshot(
   const startOffset = options.startOffset ?? 0;
   const signal = options.signal;
   signal?.throwIfAborted();
-  if (snapshotSize <= startOffset) return;
+  const handle = await openRegularTranscriptFile(filePath, signal);
+  if (!handle) {
+    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+  }
+  if (snapshotSize <= startOffset) {
+    await handle.close().catch(() => {});
+    return;
+  }
   const maxLineBytes = getSessionTranscriptMaxLineBytes();
   const scheduler = new CooperativeReadScheduler();
   let pending: Buffer[] = [];
   let pendingLength = 0;
   let pendingOffset = startOffset;
   let streamOffset = startOffset;
+  let bytesReadTotal = 0;
   let stoppedEarly = false;
-  const stream = fs.createReadStream(filePath, {
-    start: startOffset,
-    end: snapshotSize - 1,
-    highWaterMark: READ_CHUNK_SIZE,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
 
   const makePendingLine = (): Buffer =>
     pending.length === 1 ? pending[0]! : Buffer.concat(pending, pendingLength);
 
   try {
-    for await (const chunk of stream) {
+    while (streamOffset < snapshotSize) {
       signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const toRead = Math.min(READ_CHUNK_SIZE, snapshotSize - streamOffset);
+      const readBuf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(readBuf, 0, toRead, streamOffset);
+      signal?.throwIfAborted();
+      if (bytesRead === 0) break;
+      bytesReadTotal += bytesRead;
+      const buffer = readBuf.subarray(0, bytesRead);
       options.onRawChunk?.(buffer);
       let lineStart = 0;
       while (lineStart < buffer.length) {
@@ -2777,7 +2777,6 @@ async function forEachLineInSnapshot(
         const keepGoing = await onLine(line, lineOffset, line.length);
         if (keepGoing === false) {
           stoppedEarly = true;
-          stream.destroy();
           break;
         }
         await scheduler.afterUnit(line.length, signal);
@@ -2824,15 +2823,12 @@ async function forEachLineInSnapshot(
     }
     throw error;
   } finally {
-    if (signal) {
-      signal.removeEventListener('abort', onAbort);
-    }
     readStreamBytesHookForTest?.({
       filePath,
       startOffset,
-      bytesRead: stream.bytesRead,
+      bytesRead: bytesReadTotal,
     });
-    stream.destroy();
+    await handle.close().catch(() => {});
   }
 }
 
@@ -2944,16 +2940,11 @@ async function withAggregatedRecordReadContext<T>(
   index: TranscriptIndex,
   callback: (context: AggregatedRecordReadContext) => Promise<T>,
 ): Promise<T> {
-  let handle: fsp.FileHandle;
-  try {
-    handle = await fsp.open(index.filePath, 'r');
-  } catch (error) {
-    if (isFileMissingError(error)) {
-      throw new SessionTranscriptSnapshotUnavailableError(
-        path.basename(index.filePath, '.jsonl'),
-      );
-    }
-    throw error;
+  const handle = await openRegularTranscriptFile(index.filePath);
+  if (!handle) {
+    throw new SessionTranscriptSnapshotUnavailableError(
+      path.basename(index.filePath, '.jsonl'),
+    );
   }
   const context: AggregatedRecordReadContext = {
     handle,
@@ -2966,7 +2957,7 @@ async function withAggregatedRecordReadContext<T>(
   try {
     return await callback(context);
   } finally {
-    await context.handle.close();
+    await context.handle.close().catch(() => {});
   }
 }
 
@@ -3419,7 +3410,41 @@ async function buildIndex(params: {
     }
 
     if (!finalizedHash) {
-      const deltaHasher = new TranscriptDeltaHasher(verifiedBase);
+      let jsVerifiedBase = verifiedBase;
+      const deltaBytes = snapshotSize - scanStartOffset;
+      if (
+        usedBase &&
+        jsVerifiedBase?.kind === 'midstate' &&
+        shouldAvoidPureJsMidstateDelta(deltaBytes, scanStartOffset)
+      ) {
+        // Mirror the base-side pure-JS size guard when the delta is both above
+        // the cap and large enough relative to the base (delta*16 >= base) that
+        // re-verifying the base on native OpenSSL beats pure-JS double hashing.
+        const reverifyScheduler = new CooperativeReadScheduler();
+        const nativeHash = await verifyPrefixSha256(
+          filePath,
+          scanStartOffset,
+          usedBase.state.prefixSha256,
+          signal,
+          (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
+        );
+        if (nativeHash) {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=legacy`,
+          );
+          jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
+        } else {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=reset_to_full`,
+          );
+          usedBase = undefined;
+          scanStartOffset = 0;
+          lastByte = -1;
+          acc = createScanAccumulators();
+          jsVerifiedBase = undefined;
+        }
+      }
+      const deltaHasher = new TranscriptDeltaHasher(jsVerifiedBase);
       try {
         await forEachLineInSnapshot(
           filePath,

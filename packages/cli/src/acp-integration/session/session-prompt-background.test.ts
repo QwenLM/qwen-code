@@ -3516,7 +3516,10 @@ describe('Session', () => {
         expect(permissionHook).toHaveBeenCalledTimes(asks ? 1 : 0);
         expect(request).toHaveBeenCalledTimes(asks ? 1 : 0);
         if (deny && deny !== workspace) {
-          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
+          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
+            workspace,
+            undefined,
+          );
         }
         if (asks) {
           const { options, toolCall } = request.mock.calls[0]![0];
@@ -3536,7 +3539,10 @@ describe('Session', () => {
               },
             });
           }
-          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
+          expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
+            workspace,
+            undefined,
+          );
           expect(resolveWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
             request.mock.invocationCallOrder[0],
           );
@@ -3872,6 +3878,7 @@ describe('Session', () => {
           () =>
             expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
               'repo-b-id',
+              undefined,
             ),
           { timeout: 1_000 },
         );
