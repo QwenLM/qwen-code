@@ -10910,7 +10910,7 @@ Other open files:
     // rebuilt in front of earlier turns (resume, compaction) records none.
     const startupText = (date: string) =>
       wrapSystemReminder(
-        `This is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${date}.\nMy operating system is: linux`,
+        `Today's date is ${date}.\nMy operating system is: linux`,
       );
     const startupContext = (date: string): Content => ({
       role: 'user',

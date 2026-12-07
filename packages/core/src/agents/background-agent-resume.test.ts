@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { Content, FunctionDeclaration } from '@google/genai';
+import type { Content, FunctionDeclaration, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import {
   BackgroundTaskRegistry,
@@ -29,7 +29,7 @@ import { ToolNames } from '../tools/tool-names.js';
 import { AgentTerminateMode } from './runtime/agent-types.js';
 import { StopHookOutput } from '../hooks/types.js';
 import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
-import { AgentEventEmitter } from './runtime/agent-events.js';
+import { AgentEventEmitter, AgentEventType } from './runtime/agent-events.js';
 import {
   getCurrentAgentDepth,
   runWithAgentConfiguredToolAllowlist,
@@ -50,8 +50,10 @@ import {
   fnCall,
   fnResponse,
   modelText,
+  streamOf,
   userText,
 } from '../test-utils/model-fixtures.js';
+import type { LlmChat } from '../core/llm-chat.js';
 
 type ExecuteContext = { get: (key: string) => unknown };
 
@@ -332,6 +334,17 @@ describe('BackgroundAgentResumeService', () => {
       getToolRegistry: () => stubToolRegistry,
       createToolRegistry: vi.fn().mockResolvedValue(overrideToolRegistry),
       getPermissionManager: () => permissionManager,
+      isUnifiedAgentLoopEnabled: () => true,
+      isEventBusAgentLoopEnabled: () => true,
+      getMaxToolCallsPerTurn: () => Number.POSITIVE_INFINITY,
+      getToolOutputBatchBudget: () => Number.POSITIVE_INFINITY,
+      getToolResultBytesWritten: () => 0,
+      getDebugLogger: () => ({
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      }),
     } as unknown as Config;
 
     return {
@@ -531,12 +544,9 @@ describe('BackgroundAgentResumeService', () => {
     });
 
   // Spies AgentHeadless.create so the real subagent's execute records its
-  // context and the error processFunctionCalls reports for `deniedTool`.
-  function spyForkCreate(
-    deniedTool: string,
-    promptId: string,
-    toolsList: FunctionDeclaration[],
-  ) {
+  // context and the error its tool step reports for `deniedTool`, in a round
+  // whose model calls it.
+  function spyForkCreate(deniedTool: string, toolsList: FunctionDeclaration[]) {
     const captured: { context?: unknown; deniedError?: unknown } = {};
     const originalCreate = AgentHeadless.create;
     const createSpy = vi
@@ -545,19 +555,46 @@ describe('BackgroundAgentResumeService', () => {
         const subagent = await originalCreate(...args);
         vi.spyOn(subagent, 'execute').mockImplementation(async (context) => {
           captured.context = context;
-          const denial = await subagent
-            .getCore()
-            .processFunctionCalls(
-              [{ id: 'call-denied', name: deniedTool, args: {} }],
-              new AbortController(),
-              promptId,
-              1,
-              toolsList,
-            );
-          captured.deniedError =
-            denial.messages[0]?.parts?.[0]?.functionResponse?.response?.[
-              'error'
-            ];
+          // One round whose model calls `deniedTool`, then answers.
+          const core = subagent.getCore();
+          core
+            .getEventEmitter()
+            .on(AgentEventType.TOOL_RESPONSES_FINALIZED, ({ responses }) => {
+              captured.deniedError ??= (
+                responses[0]?.responseParts as Part[] | undefined
+              )?.[0]?.functionResponse?.response?.['error'];
+            });
+          let sent = 0;
+          const call = { id: 'call-denied', name: deniedTool, args: {} };
+          const chat = {
+            sendMessageStream: async () =>
+              streamOf({
+                type: 'chunk',
+                value:
+                  sent++ === 0
+                    ? {
+                        functionCalls: [call],
+                        candidates: [
+                          { content: { parts: [{ functionCall: call }] } },
+                        ],
+                      }
+                    : {
+                        candidates: [
+                          {
+                            content: { parts: [{ text: 'Done.' }] },
+                            finishReason: 'STOP',
+                          },
+                        ],
+                      },
+              }),
+            getHistoryToolCallFingerprints: () => [],
+          } as unknown as LlmChat;
+          await core.runReasoningLoop(
+            chat,
+            [{ role: 'user', parts: [{ text: 'Go.' }] }],
+            toolsList,
+            new AbortController(),
+          );
         });
         vi.spyOn(subagent, 'getTerminateMode').mockReturnValue(
           AgentTerminateMode.GOAL,
@@ -2021,16 +2058,12 @@ describe('BackgroundAgentResumeService', () => {
           reply: 'Working silently',
         },
       );
-      const { createSpy, captured } = spyForkCreate(
-        deniedTool,
-        'resume-policy-test',
-        [
-          { name: 'Read' },
-          ...(includeDisplayImage ? [{ name: ToolNames.DISPLAY_IMAGE }] : []),
-          { name: 'Edit' },
-          { name: ToolNames.ASK_USER_QUESTION },
-        ],
-      );
+      const { createSpy, captured } = spyForkCreate(deniedTool, [
+        { name: 'Read' },
+        ...(includeDisplayImage ? [{ name: ToolNames.DISPLAY_IMAGE }] : []),
+        { name: 'Edit' },
+        { name: ToolNames.ASK_USER_QUESTION },
+      ]);
       const currentSystemInstruction: Content = {
         role: 'system',
         parts: [{ text: 'current parent system instruction' }],
@@ -2128,6 +2161,8 @@ describe('BackgroundAgentResumeService', () => {
         'Earlier capability listings in the conversation history are obsolete',
       );
       expect(contextArg.get('task_prompt')).toContain('continue');
+      // The resumed run is in the background; wait for its tool step.
+      await vi.waitFor(() => expect(captured.deniedError).toBeDefined());
       expect(captured.deniedError).toContain('execution allowlist');
       expect(captured.deniedError).not.toContain('not found');
       expect(stubToolRegistry.getTool).not.toHaveBeenCalled();
@@ -2167,11 +2202,10 @@ describe('BackgroundAgentResumeService', () => {
       },
     );
     const deniedBuild = vi.fn();
-    const { createSpy, captured } = spyForkCreate(
-      'mcp__slack__post_message',
-      'resume-blocklist-test',
-      [{ name: 'Read' }, { name: 'mcp__slack__post_message' }],
-    );
+    const { createSpy, captured } = spyForkCreate('mcp__slack__post_message', [
+      { name: 'Read' },
+      { name: 'mcp__slack__post_message' },
+    ]);
     const { service, stubToolRegistry } = createService({
       currentForkRuntime: {
         systemInstruction: 'current parent system instruction',
@@ -2200,6 +2234,7 @@ describe('BackgroundAgentResumeService', () => {
     const toolConfig = createSpy.mock.calls[0]?.[5];
     expect(toolConfig?.executionAllowedTools).toEqual(['mcp__*']);
     expect(toolConfig?.disallowedTools).toEqual(['mcp__slack']);
+    await vi.waitFor(() => expect(captured.deniedError).toBeDefined());
     expect(captured.deniedError).toContain('execution allowlist');
     expect(captured.deniedError).not.toContain('not found');
     expect(deniedBuild).not.toHaveBeenCalled();

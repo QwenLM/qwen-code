@@ -37,6 +37,7 @@ import {
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 import { pickE2eRenderer } from '../renderer-matrix.js';
+import { isStandaloneDateReminder } from '../helpers/date-reminder.js';
 import { IS_CONTAINER_SANDBOX, readDebugLogs } from '../test-helper.js';
 import { InteractiveSession } from './interactive-session.js';
 
@@ -296,9 +297,6 @@ const FOREGROUND_SHELL_VOLATILE: Volatile = {
   keys: SHELL_SIZE_VOLATILE_KEYS,
 };
 
-const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )/;
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -308,10 +306,6 @@ const userTurns = (messages: JsonObject[]) =>
       message['role'] === 'user' &&
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
-
-const isDateReminder = (part: unknown) =>
-  typeof (part as JsonObject)?.['text'] === 'string' &&
-  DATE_REMINDER.test((part as JsonObject)['text'] as string);
 
 /**
  * `dir` is the workspace; `scratch`, which holds it, is the run's home;
@@ -364,7 +358,7 @@ describe('normalize', () => {
         role: 'user',
         content: [
           {
-            text: `<system-reminder>\nThis is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${today}.\n</system-reminder>`,
+            text: `<system-reminder>\nToday's date is ${today}.\nMy operating system is: linux\n</system-reminder>`,
           },
         ],
       },
@@ -385,6 +379,18 @@ describe('normalize', () => {
         '/scratch',
       ),
     );
+  });
+
+  it('preserves startup context when filtering standalone date reminders', () => {
+    const startup = startupContext('Wednesday, November 11, 2026');
+    expect(isStandaloneDateReminder(startup.messages[0].content[0])).toBe(
+      false,
+    );
+    expect(
+      isStandaloneDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
+      }),
+    ).toBe(true);
   });
 
   // The background shell's launch text names its process, whose width the
@@ -488,7 +494,6 @@ describe('normalize', () => {
     // queued-input scenario's sizes move with the pid's width in the same
     // way. These texts cross a multiple of four, which steps both ceilings.
     const shellText = (pid: number, output = 'queue-now') =>
-      `Command: echo ${output} && node -e "setTimeout(() => {}, 5000)"\n` +
       'Directory: (root)\n' +
       `Output (stdout and stderr combined): ${output}\n` +
       'Execution Error: (none)\n' +
@@ -583,7 +588,9 @@ function modelRequests(
             .map((message) => ({
               ...message,
               content: Array.isArray(message['content'])
-                ? message['content'].filter((part) => !isDateReminder(part))
+                ? message['content'].filter(
+                    (part) => !isStandaloneDateReminder(part),
+                  )
                 : message['content'],
             }))
             .filter(

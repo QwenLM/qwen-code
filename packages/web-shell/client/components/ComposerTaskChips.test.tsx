@@ -395,6 +395,18 @@ describe('ComposerTaskChips', () => {
     expect(list.querySelector('svg')).toBeNull();
   });
 
+  it('names the linked daemon a session runs on', () => {
+    render([sent('kid-1'), { ...sent('kid-2'), daemonLink: 'devbox' }]);
+    act(() => chips()[0]!.click());
+    const rows = Array.from(
+      container.querySelectorAll('[data-testid="composer-task-list"] button'),
+    );
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('look at kid-1'),
+      expect.stringContaining('devbox · look at kid-2'),
+    ]);
+  });
+
   it('closes the list on a click outside the chips', () => {
     render([workflow('wf-1'), workflow('wf-2')]);
     act(() => chips()[0].click());

@@ -78,6 +78,9 @@ public interface HarnessRequestStore {
 
     public Outcome find(String tenant, String requestId);
 
+    /** The time left until the item's stored deadline; not positive once it passed or the item is gone. */
+    public long remainingMillis(String tenant, String requestId);
+
     /** Those of the given items still pending or delivered; any other has an outcome to read, or none at all. */
     public Set<Key> findOpen(Collection<Key> keys);
 
