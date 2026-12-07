@@ -206,13 +206,21 @@ describe('notebook_edit deferral', () => {
       expect(read.llmContent).toContain('notes');
 
       const searchTool = registry.getTool(ToolNames.TOOL_SEARCH)!;
+      add(registry, {
+        name: 'export_notes',
+        description: 'Exports cells from a Jupyter notebook (.ipynb).',
+        shouldDefer: true,
+      });
       for (const query of [
         'notebook',
         'ipynb',
         'jupyter',
+        'cell',
         'select:notebook_edit',
       ]) {
-        const searchResult = await searchTool.build({ query }).execute(signal);
+        const searchResult = await searchTool
+          .build({ query, max_results: 1 })
+          .execute(signal);
         expect(searchResult.error).toBeUndefined();
         expect(searchResult.llmContent).toContain('"name":"notebook_edit"');
         expect(searchResult.llmContent).toContain('"notebook_path"');

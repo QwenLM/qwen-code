@@ -835,6 +835,8 @@ export class NotebookEditTool
       true, // isOutputMarkdown
       false, // canUpdateOutput
       true, // shouldDefer
+      false, // alwaysLoad
+      'jupyter ipynb cell cells',
     );
   }
 
