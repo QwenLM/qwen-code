@@ -1678,25 +1678,30 @@ CREATE TABLE ma_acp_control_request (
     connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the owning ACP connection identifier.',
     request_key CHAR(36) NOT NULL COMMENT 'Unique identifier of this control-stream ACP request.',
     rpc_id_json VARCHAR(160) NOT NULL COMMENT 'Serialized JSON-RPC id of the control request.',
-    method VARCHAR(32) NOT NULL COMMENT 'ACP control method: session/new or session/load.',
+    stream_scope VARCHAR(16) NOT NULL DEFAULT 'CONTROL' COMMENT 'Target SSE return stream: CONTROL or SESSION.',
+    method VARCHAR(32) NOT NULL COMMENT 'ACP request method routed through this table.',
     session_id VARCHAR(64) COMMENT 'Target or created Managed Session identifier.',
-    workspace_id VARCHAR(128) NOT NULL COMMENT 'Validated Managed Workspace identifier.',
-    cwd_relative VARCHAR(512) NOT NULL COMMENT 'Validated workspace-relative working directory.',
+    workspace_id VARCHAR(128) COMMENT 'Validated Managed Workspace identifier when applicable.',
+    cwd_relative VARCHAR(512) COMMENT 'Validated workspace-relative working directory when applicable.',
     state VARCHAR(16) NOT NULL COMMENT 'Control request state: PENDING, COMPLETED, or FAILED.',
     result_json MEDIUMTEXT COMMENT 'Serialized JSON-RPC result payload once completed, or NULL while pending.',
     error_code VARCHAR(128) COMMENT 'Safe error code when the control request failed.',
     error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when the control request failed.',
     error_message VARCHAR(512) COMMENT 'Safe error message when the control request failed.',
+    emitted_event_id BIGINT UNSIGNED COMMENT 'Assigned Session SSE frame id for SESSION-scoped replies, or NULL before delivery.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_acp_control_request_business_key UNIQUE (connection_hash, request_key),
-    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 ELSE -1 END = CHAR_LENGTH(method))),
+    CONSTRAINT uk_ma_acp_control_request_session_event UNIQUE (connection_hash, stream_scope, session_id, emitted_event_id),
+    CONSTRAINT ck_ma_acp_control_request_scope CHECK ((CASE stream_scope WHEN 'CONTROL' THEN 7 WHEN 'SESSION' THEN 7 ELSE -1 END = CHAR_LENGTH(stream_scope))),
+    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'authenticate' THEN 12 WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 WHEN 'session/resume' THEN 14 WHEN 'session/list' THEN 12 WHEN 'session/close' THEN 13 WHEN 'session/cancel' THEN 14 WHEN 'session/set_config_option' THEN 25 WHEN 'session/set_mode' THEN 16 WHEN 'session/set_model' THEN 17 ELSE -1 END = CHAR_LENGTH(method))),
     CONSTRAINT ck_ma_acp_control_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'COMPLETED' THEN 9 WHEN 'FAILED' THEN 6 ELSE -1 END = CHAR_LENGTH(state))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_acp_control_request_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Low-frequency ACP control-stream requests (session/new, session/load) for stateless cross-node delivery.';
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='ACP control and session RPC requests for stateless cross-node delivery.';
 
 CREATE INDEX idx_ma_acp_control_request_conn ON ma_acp_control_request (connection_hash, id);
+CREATE INDEX idx_ma_acp_control_request_session ON ma_acp_control_request (connection_hash, stream_scope, session_id, id);
 
 CREATE TABLE ma_hosted_cleanup_retry (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this cleanup retry lease.',
