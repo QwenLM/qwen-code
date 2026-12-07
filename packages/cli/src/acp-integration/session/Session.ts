@@ -44,14 +44,16 @@ import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/ag
 import {
   getToolResultErrorMessage,
   INCOMPLETE_ARGS_EDIT_REJECTION,
-  INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE,
   isToolCallConcurrencySafe,
   TOOL_DISCARDED_FOR_USER_MESSAGE,
   TOOL_INTERRUPTED_FOR_USER_MESSAGE,
   TRUNCATION_EDIT_REJECTION,
-  TRUNCATION_RETRY_LOOP_DIRECTIVE,
   USER_MESSAGE_INTERRUPT_ABORT_REASON,
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import {
+  partialEditRefusalMessage,
+  recordDaemonPartialEditRefusal,
+} from './partial-edit-refusal.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { isToolOutputTruncated } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
@@ -74,6 +76,7 @@ import {
 import {
   getStructuredErrorCause,
   LlmEventType,
+  outputBudgetAtTruncation,
   type StructuredError,
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import { toolCallArgumentsWereIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
@@ -955,6 +958,8 @@ export type DaemonToolLoopState = {
 /** What the send wrapper knows about one model response, for its calls. */
 type ModelResponseFacts = {
   outputTruncated: boolean;
+  // What the cut spent of the output limit, the fact `turn.ts` derives.
+  outputBudgetAtTruncation?: ToolCallRequestInfo['outputBudgetAtTruncation'];
   /** Tools whose refused partial edit this response already counted. */
   refusedPartialEdits: Set<string>;
 };
@@ -1049,9 +1054,6 @@ type SharedRoundResult =
 
 const userPromptBlockedNotice = (reason: string | undefined) =>
   `✗ **UserPromptSubmit blocked**: ${reason || 'No reason provided'}`;
-
-// The refusal of a partial edit adds the retry directive from this count.
-const PARTIAL_EDIT_DIRECTIVE_AT = 2;
 
 const PERMISSION_CANCEL_SKIP_MESSAGE =
   'Skipped because a permission request was cancelled before the user answered; user input is required before continuing.';
@@ -1255,29 +1257,6 @@ function recordDaemonToolCalls(
       toolCallLimit: cap,
     },
   );
-}
-
-// Counted apart from schema errors and once per response and tool, as the
-// scheduler counts per batch: a response cut off mid-batch refuses every edit
-// in it before the model has seen a single refusal. As in the scheduler, a
-// change of cause restarts the count, and a call from the tool that builds
-// clears it, so only refusals the model has not recovered from add up.
-function recordDaemonPartialEditRefusal(
-  loopState: DaemonToolLoopState,
-  toolName: string,
-  cause: string,
-  response: ModelResponseFacts | undefined,
-): number {
-  const counts = (loopState.partialEditRefusals ??= new Map());
-  const previous = counts.get(toolName);
-  const sameCause = previous?.cause === cause;
-  if (sameCause && response?.refusedPartialEdits.has(toolName)) {
-    return previous.count;
-  }
-  response?.refusedPartialEdits.add(toolName);
-  const count = (sameCause ? previous.count : 0) + 1;
-  counts.set(toolName, { cause, count });
-  return count;
 }
 
 // The drain is served from an in-memory queue, so a conforming client answers
@@ -11711,6 +11690,10 @@ export class Session implements SessionContext {
               FinishReason.MAX_TOKENS
             ) {
               attempt.outputTruncated = true;
+              attempt.outputBudgetAtTruncation = outputBudgetAtTruncation(
+                event.value.usageMetadata,
+                chat.getLastRequestMaxOutputTokens?.(),
+              );
             }
           } else if (event.type === StreamEventType.COMPRESSED) {
             config.resetWorkflowModeContext?.();
@@ -18311,13 +18294,13 @@ export class Session implements SessionContext {
               : 0;
           return earlyErrorResponse(
             new Error(
-              count >= PARTIAL_EDIT_DIRECTIVE_AT
-                ? `${rejection}${
-                    outputTruncated
-                      ? TRUNCATION_RETRY_LOOP_DIRECTIVE
-                      : INCOMPLETE_ARGS_RETRY_LOOP_DIRECTIVE
-                  }`
-                : rejection,
+              partialEditRefusalMessage(
+                outputTruncated,
+                count,
+                outputTruncated
+                  ? response?.outputBudgetAtTruncation
+                  : undefined,
+              ),
             ),
             toolName,
             {

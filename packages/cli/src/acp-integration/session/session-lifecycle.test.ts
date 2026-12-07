@@ -3867,6 +3867,59 @@ describe('Session', () => {
       expect(sent).toContain('truncated due to max_tokens limit');
     });
 
+    /** A cut the response's usage corroborates: 12288 − 8192 = 4096 spent. */
+    function cutOffWithUsage(
+      usageMetadata: Record<string, number> = {
+        totalTokenCount: 12288,
+        promptTokenCount: 8192,
+        candidatesTokenCount: 4096,
+      },
+    ) {
+      return {
+        type: core.StreamEventType.CHUNK,
+        value: {
+          functionCalls: [call('call-cut')],
+          candidates: [{ finishReason: FinishReason.MAX_TOKENS }],
+          usageMetadata,
+        },
+      };
+    }
+
+    it('names the output budget the cut spent (#17306)', async () => {
+      const execute = useTool(core.Kind.Edit, 'write_file');
+      Object.assign(mockChat, {
+        getLastRequestMaxOutputTokens: vi.fn().mockReturnValue(8192),
+      });
+
+      const sent = await prompt(cutOffWithUsage());
+
+      expect(execute).not.toHaveBeenCalled();
+      // The sentence the scheduler's own guard appends, so the refusal reads
+      // the same whichever harness surface issued the write.
+      expect(sent).toContain('used 4096 of the 8192-token output limit');
+      expect(sent).toContain('size each part well under that limit');
+    });
+
+    it('leaves the budget out when the cut reports only zeroed counts', async () => {
+      const execute = useTool(core.Kind.Edit, 'write_file');
+      Object.assign(mockChat, {
+        getLastRequestMaxOutputTokens: vi.fn().mockReturnValue(8192),
+      });
+
+      // OpenAI converters stamp every count with `|| 0`.
+      const sent = await prompt(
+        cutOffWithUsage({
+          totalTokenCount: 0,
+          promptTokenCount: 0,
+          candidatesTokenCount: 0,
+        }),
+      );
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(sent).toContain('truncated due to max_tokens limit');
+      expect(sent).not.toContain('output limit');
+    });
+
     it('refuses an edit whose arguments arrived incomplete', async () => {
       const execute = useTool(core.Kind.Edit, 'write_file');
       const incomplete = call('call-incomplete');

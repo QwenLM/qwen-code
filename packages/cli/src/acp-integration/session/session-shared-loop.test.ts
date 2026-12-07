@@ -891,6 +891,46 @@ describe('Session', () => {
       );
     });
 
+    it('names the output budget of a cut-off call on the shared tool batch (#17306)', async () => {
+      const execute = useTool(core.Kind.Edit, 'write_file');
+      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+      runAcpToolBatchSpy.mockImplementationOnce(
+        (
+          await vi.importActual<typeof import('./acp-tool-batch.js')>(
+            './acp-tool-batch.js',
+          )
+        ).runAcpToolBatch as never,
+      );
+      (
+        session as unknown as { liveScreenContextTool: object }
+      ).liveScreenContextTool = {};
+      const cutCall = toolCall({
+        id: 'call-cut',
+        name: 'write_file',
+        args: { file_path: '/tmp/notes.txt', content: 'p' },
+      });
+      // The client records the truncation and its budget on the cut
+      // response's pending calls; the mocked model stream omits that step,
+      // so mark the request here as the client would.
+      Object.assign((cutCall as { value: core.ToolCallRequestInfo }).value, {
+        wasOutputTruncated: true,
+        outputBudgetAtTruncation: { usedTokens: 4096, limitTokens: 8192 },
+      });
+      const send = useSharedRounds([
+        cutCall,
+        finished(FinishReason.MAX_TOKENS),
+      ]);
+
+      await prompt();
+
+      // The shared batch schedules the client's own requests, so the
+      // scheduler's guard has the budget without further wiring.
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(send.mock.calls[1][0])).toContain(
+        'used 4096 of the 8192-token output limit',
+      );
+    });
+
     it('executes trusted live tools without permission checks while keeping ordinary tools on ACP permission on the shared batch', async () => {
       const directory = path.join(os.tmpdir(), 'qwen-live-shared-batch');
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });

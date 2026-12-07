@@ -1027,37 +1027,11 @@ export class Turn {
               // split write should be (#16417). The limit is whatever the
               // send layer actually used — clamp, escalation, or user
               // override.
-              // Prefer total − prompt: Gemini-family providers report
-              // reasoning tokens separately in thoughtsTokenCount, and the
-              // output-limit consumption includes them. A bare
-              // candidatesTokenCount under-reports there and the model would
-              // size its retry too large. Fall back to candidatesTokenCount
-              // when total or prompt is missing, zero-coerced (OpenAI
-              // converters stamp totalTokenCount unconditionally with
-              // `|| 0`), or non-finite. A MAX_TOKENS cut always consumed
-              // output tokens, so both arms refuse to certify a budget
-              // nothing was taken from — a zero or non-finite count is a
-              // coerced/missing value, not a measurement (#16417 R1-1/R4-1).
-              const usage = resp.usageMetadata;
-              const total = usage?.totalTokenCount;
-              const prompt = usage?.promptTokenCount;
-              const candidates = usage?.candidatesTokenCount;
-              const usedTokens =
-                total !== undefined &&
-                prompt !== undefined &&
-                Number.isFinite(total) &&
-                Number.isFinite(prompt) &&
-                total > prompt
-                  ? total - prompt
-                  : candidates !== undefined &&
-                      Number.isFinite(candidates) &&
-                      candidates > 0
-                    ? candidates
-                    : undefined;
-              const limitTokens = this.chat.getLastRequestMaxOutputTokens?.();
-              if (usedTokens !== undefined && limitTokens !== undefined) {
-                tc.outputBudgetAtTruncation = { usedTokens, limitTokens };
-              }
+              const budget = outputBudgetAtTruncation(
+                resp.usageMetadata,
+                this.chat.getLastRequestMaxOutputTokens?.(),
+              );
+              if (budget) tc.outputBudgetAtTruncation = budget;
             }
           }
 
@@ -1179,4 +1153,75 @@ function getCitations(resp: GenerateContentResponse): string[] {
       }
       return citation.uri!;
     });
+}
+
+/**
+ * What a `MAX_TOKENS` cut spent of the output budget, from the response's
+ * usage and the limit the send layer used. Undefined when either number was
+ * not measured, so no caller can certify a budget from a missing value.
+ *
+ * Prefer total − prompt: Gemini-family providers report reasoning tokens
+ * separately in thoughtsTokenCount, and the output-limit consumption
+ * includes them. A bare candidatesTokenCount under-reports there and the
+ * model would size its retry too large. Fall back to candidatesTokenCount
+ * when total or prompt is missing, zero-coerced (OpenAI converters stamp
+ * totalTokenCount unconditionally with `|| 0`), or non-finite. A MAX_TOKENS
+ * cut always consumed output tokens, so both arms refuse to certify a budget
+ * nothing was taken from — a zero or non-finite count is a coerced/missing
+ * value, not a measurement (#16417 R1-1/R4-1).
+ *
+ * Shared by every harness that reports a truncation without the `Turn`'s
+ * own request objects — the subagent runtime and the ACP session's own
+ * executor (#17306) — so all of them derive the same numbers.
+ */
+export function outputBudgetAtTruncation(
+  usage: GenerateContentResponseUsageMetadata | undefined,
+  limitTokens: number | undefined,
+): { usedTokens: number; limitTokens: number } | undefined {
+  const total = usage?.totalTokenCount;
+  const prompt = usage?.promptTokenCount;
+  const candidates = usage?.candidatesTokenCount;
+  const usedTokens =
+    total !== undefined &&
+    prompt !== undefined &&
+    Number.isFinite(total) &&
+    Number.isFinite(prompt) &&
+    total > prompt
+      ? total - prompt
+      : candidates !== undefined &&
+          Number.isFinite(candidates) &&
+          candidates > 0
+        ? candidates
+        : undefined;
+  return usedTokens !== undefined && limitTokens !== undefined
+    ? { usedTokens, limitTokens }
+    : undefined;
+}
+
+/**
+ * The sentence a truncation rejection adds when the cut's budget is known:
+ * what the response spent of the output limit and, only when the usage
+ * corroborates the cut (used ≥ half the limit), the advice to size each part
+ * of a split write. A provider can cut far below the configured ceiling
+ * (#16417's own DeepSeek case: cut near 3K against a 64K ceiling), and
+ * telling the model to size parts "well under 64K" when 95% of that budget
+ * was never spent licenses a retry an order of magnitude too large
+ * (#16417 R1-2). Empty for an unknown budget.
+ *
+ * Shared by the scheduler and the ACP session's own executor, which applies
+ * the scheduler's partial-edit guard itself (#17306).
+ */
+export function truncationBudgetNote(
+  budget: { usedTokens: number; limitTokens: number } | undefined,
+): string {
+  if (!budget) return '';
+  const usageCorroboratesCut = budget.usedTokens >= budget.limitTokens / 2;
+  return (
+    ` This response used ${budget.usedTokens} of the ` +
+    `${budget.limitTokens}-token output limit.` +
+    (usageCorroboratesCut
+      ? ` No single response can carry the whole file — size ` +
+        `each part well under that limit.`
+      : '')
+  );
 }
