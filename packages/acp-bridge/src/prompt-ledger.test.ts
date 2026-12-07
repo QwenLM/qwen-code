@@ -314,6 +314,50 @@ describe('readPromptLedgerRecordsAsync tail window', () => {
 });
 
 describe('readPromptLedgerRecordsAsync maxBytes', () => {
+  async function importWithMockedStatSize(getSize: () => number): Promise<{
+    readPromptLedgerRecordsAsync: typeof readPromptLedgerRecordsAsync;
+    restore: () => void;
+  }> {
+    vi.resetModules();
+    vi.doMock('@qwen-code/qwen-code-core/utils/no-follow-open.js', async () => {
+      const actual = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/utils/no-follow-open.js')
+      >('@qwen-code/qwen-code-core/utils/no-follow-open.js');
+      return {
+        ...actual,
+        openNoFollow: async (
+          p: Parameters<typeof actual.openNoFollow>[0],
+          opts?: Parameters<typeof actual.openNoFollow>[1],
+        ) => {
+          const handle = await actual.openNoFollow(p, opts);
+          const origStat = handle.stat.bind(handle);
+          return new Proxy(handle, {
+            get(target, prop, receiver) {
+              if (prop === 'stat') {
+                return async () => {
+                  const st = await origStat();
+                  const fake = Object.create(Object.getPrototypeOf(st));
+                  Object.assign(fake, st, { size: getSize() });
+                  return fake;
+                };
+              }
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        },
+      };
+    });
+    const mod = await import('./prompt-ledger.js');
+    return {
+      readPromptLedgerRecordsAsync: mod.readPromptLedgerRecordsAsync,
+      restore: () => {
+        vi.doUnmock('@qwen-code/qwen-code-core/utils/no-follow-open.js');
+        vi.resetModules();
+      },
+    };
+  }
+
   it('accepts a ledger exactly at maxBytes and rejects size > maxBytes with EFBIG', async () => {
     const filePath = ledgerPath('max-bytes');
     appendPromptLedgerRecord(filePath, {
@@ -358,49 +402,14 @@ describe('readPromptLedgerRecordsAsync maxBytes', () => {
     const realSize = statSync(filePath).size;
     const maxBytes = Math.floor(realSize / 2);
 
-    vi.resetModules();
-    vi.doMock('@qwen-code/qwen-code-core/utils/no-follow-open.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('@qwen-code/qwen-code-core/utils/no-follow-open.js')
-      >('@qwen-code/qwen-code-core/utils/no-follow-open.js');
-      return {
-        ...actual,
-        openNoFollow: async (
-          p: Parameters<typeof actual.openNoFollow>[0],
-          opts?: Parameters<typeof actual.openNoFollow>[1],
-        ) => {
-          const handle = await actual.openNoFollow(p, opts);
-          const origStat = handle.stat.bind(handle);
-          return new Proxy(handle, {
-            get(target, prop, receiver) {
-              if (prop === 'stat') {
-                return async () => {
-                  const st = await origStat();
-                  const fake = Object.create(Object.getPrototypeOf(st));
-                  // Report a pre-growth size below maxBytes while the real
-                  // descriptor holds `realSize > maxBytes` bytes.
-                  Object.assign(fake, st, { size: Math.floor(maxBytes / 2) });
-                  return fake;
-                };
-              }
-              const value = Reflect.get(target, prop, receiver);
-              return typeof value === 'function' ? value.bind(target) : value;
-            },
-          });
-        },
-      };
-    });
-
+    const { readPromptLedgerRecordsAsync: readGrowing, restore } =
+      await importWithMockedStatSize(() => Math.floor(maxBytes / 2));
     try {
-      const { readPromptLedgerRecordsAsync: readGrowing } = await import(
-        './prompt-ledger.js'
-      );
       await expect(readGrowing(filePath, { maxBytes })).rejects.toMatchObject({
         code: 'EFBIG',
       });
     } finally {
-      vi.doUnmock('@qwen-code/qwen-code-core/utils/no-follow-open.js');
-      vi.resetModules();
+      restore();
     }
   });
 
@@ -422,42 +431,9 @@ describe('readPromptLedgerRecordsAsync maxBytes', () => {
     writeFileSync(truncatedPath, '', 'utf8');
 
     let fakeStatSize = Math.floor(realSize / 3);
-    vi.resetModules();
-    vi.doMock('@qwen-code/qwen-code-core/utils/no-follow-open.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('@qwen-code/qwen-code-core/utils/no-follow-open.js')
-      >('@qwen-code/qwen-code-core/utils/no-follow-open.js');
-      return {
-        ...actual,
-        openNoFollow: async (
-          p: Parameters<typeof actual.openNoFollow>[0],
-          opts?: Parameters<typeof actual.openNoFollow>[1],
-        ) => {
-          const handle = await actual.openNoFollow(p, opts);
-          const origStat = handle.stat.bind(handle);
-          return new Proxy(handle, {
-            get(target, prop, receiver) {
-              if (prop === 'stat') {
-                return async () => {
-                  const st = await origStat();
-                  const fake = Object.create(Object.getPrototypeOf(st));
-                  Object.assign(fake, st, { size: fakeStatSize });
-                  return fake;
-                };
-              }
-              const value = Reflect.get(target, prop, receiver);
-              return typeof value === 'function' ? value.bind(target) : value;
-            },
-          });
-        },
-      };
-    });
-
+    const { readPromptLedgerRecordsAsync: readChunked, restore } =
+      await importWithMockedStatSize(() => fakeStatSize);
     try {
-      const { readPromptLedgerRecordsAsync: readChunked } = await import(
-        './prompt-ledger.js'
-      );
-
       // Multi-chunk success: fake stat.size < realSize <= maxBytes so chunk 0
       // fills completely (stat.size + 1) and chunk 1 reads the remaining tail
       // (short read trimmed via subarray), exercising Buffer.concat(chunks, total).
@@ -474,12 +450,11 @@ describe('readPromptLedgerRecordsAsync maxBytes', () => {
       );
 
       // Truncated-before-read: stat reports non-zero size while descriptor is
-      // now 0 bytes -> bytesRead === 0 breaks cleanly and returns [].
+      // now 0 bytes -> exits cleanly and returns [].
       fakeStatSize = 128;
       expect(await readChunked(truncatedPath, { maxBytes: 1024 })).toEqual([]);
     } finally {
-      vi.doUnmock('@qwen-code/qwen-code-core/utils/no-follow-open.js');
-      vi.resetModules();
+      restore();
     }
   });
 });

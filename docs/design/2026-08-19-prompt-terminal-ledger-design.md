@@ -1,5 +1,7 @@
 # Prompt Terminal Ledger
 
+[English](2026-08-19-prompt-terminal-ledger-design.md) | [简体中文](2026-08-19-prompt-terminal-ledger-design.zh-CN.md)
+
 ## Problem
 
 The daemon's turn terminal events (`turn_complete` / `turn_error`) are synthesized by the ACP bridge from agent signals and published over SSE. They are never persisted. After a daemon restart, `POST /session/:id/load` performs a cold restore whose replay is produced by the agent subprocess re-reading the session JSONL transcript (`collectHistoryReplayUpdates` → `HistoryReplayer`), which emits only `session_update` chunk-class events — never terminal events.

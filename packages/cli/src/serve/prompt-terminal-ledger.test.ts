@@ -1498,6 +1498,7 @@ describe('readTranscriptTailUuid', () => {
 
 describe('async prompt ledger usage and size ceiling', () => {
   it('passes RECONCILE_LEDGER_MAX_BYTES to both reconcile reads and tailBytes to recent-terminal reads', async () => {
+    expect(RECONCILE_LEDGER_MAX_BYTES).toBe(1024 * 1024);
     const fixture = makeFixture();
     writeLedger(fixture, [
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },

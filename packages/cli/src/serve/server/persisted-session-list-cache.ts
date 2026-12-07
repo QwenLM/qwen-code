@@ -1208,7 +1208,6 @@ export class PersistedSessionListCache {
   ): boolean {
     return (
       watchDir !== undefined &&
-      watchDir !== '' &&
       slot.watcher?.dir === watchDir &&
       this.watchedTtlMs > this.ttlMs
     );
