@@ -9089,18 +9089,21 @@ export function registerSessionRoutes(
             ) => SubSessionLauncher | undefined;
           }
         ).subSessionLauncherFor?.(runtime);
+        // A client that cannot tell a session on a linked daemon from one
+        // here would open the wrong session, so those rows are opt-in.
+        const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
         res.status(200).json({
           ...status,
-          subSessions: (launcher?.listOutgoing(sessionId) ?? []).map(
-            (task) => ({
+          subSessions: (launcher?.listOutgoing(sessionId) ?? [])
+            .filter((task) => includeRemote || task.daemonLink === undefined)
+            .map((task) => ({
               kind: 'session',
               ...task,
               runtimeMs: Math.max(
                 0,
                 (task.endTime ?? status.now) - task.startTime,
               ),
-            }),
-          ),
+            })),
         });
       },
     ),
