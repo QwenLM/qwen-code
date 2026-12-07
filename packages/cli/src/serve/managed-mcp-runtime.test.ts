@@ -876,6 +876,7 @@ describe('Managed MCP Runtime', () => {
     { env: { ['KEY\0']: 'value' } },
     { description: 'bad\0desc' },
     { description: 'x'.repeat(4097) },
+    { includeTools: ['bad\0name'] },
     { discoveryTimeoutMs: 0 },
     { discoveryTimeoutMs: 300_001 },
   ])(
@@ -884,6 +885,35 @@ describe('Managed MCP Runtime', () => {
       expect(() => runtime([{ ...stdioDefinition(), ...input }])).toThrow(
         'managed_mcp_manifest_invalid',
       );
+    },
+  );
+
+  it.each([{ includeTools: ['echo'] }, { includeTools: [] }])(
+    'restricts the tool catalog and direct calls to $includeTools',
+    async ({ includeTools }) => {
+      const instance = runtime([{ ...stdioDefinition(), includeTools }]);
+      const catalog = (await settled(instance, configure())).catalog!;
+      expect(catalog.discovery.tools).toBe('complete');
+      expect(catalog.tools.map((tool) => tool.name)).toEqual(includeTools);
+      const denied = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, 'denied', {
+          kind: 'tool_call',
+          name: 'drop',
+          arguments: {},
+        }),
+      );
+      expect(denied.error?.code).toBe('managed_mcp_capability_unavailable');
+      expect(
+        await readFile(path.join(directory, 'calls-1'), 'utf8'),
+      ).not.toContain('tools/call');
+      for (const name of includeTools) {
+        const allowed = await instance.invokeTool(
+          runtimeSessionId,
+          invoke(catalog, 'allowed', { kind: 'tool_call', name, arguments: {} }),
+        );
+        expect(allowed.response).toBeDefined();
+      }
     },
   );
 
