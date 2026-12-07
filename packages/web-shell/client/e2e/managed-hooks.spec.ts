@@ -10,7 +10,7 @@ const session: JavaAgentSession = {
   createdAt: 1,
   updatedAt: 1,
   lastSequence: 0,
-  capabilities: { tasks: false, artifacts: false, actions: false },
+  capabilities: { tasks: false, artifacts: false, actions: false, workspaceTurns: false },
 };
 const hookCatalog = {
   object: 'agent.hook_catalog',

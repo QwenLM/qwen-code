@@ -1,9 +1,0 @@
-{
-  "extends": "../../../tsconfig.json",
-  "compilerOptions": {
-    "composite": false,
-    "incremental": false,
-    "noEmit": true
-  },
-  "include": ["**/*.ts"]
-}
