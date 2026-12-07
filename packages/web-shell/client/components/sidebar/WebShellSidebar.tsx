@@ -6766,19 +6766,22 @@ export function WebShellSidebar({
         // bound the start width could never move the visible edge. Storing
         // the capped width would let a temporarily narrow host shrink the
         // user's preference, so keep the pre-drag (window-capped) width.
+        const dragMax = getSidebarDragMaxWidth(containerWidth, railLayout);
         const cappedByContainer =
-          rawWidth >= getSidebarDragMaxWidth(containerWidth, railLayout) &&
-          startStateWidth > nextWidth;
+          rawWidth >= dragMax && startStateWidth > nextWidth;
         // While the cap binds, the rendered edge cannot follow the pointer,
         // so the rect-based delta is container-scoped in *both* directions:
         // persisting it would overwrite the window-scoped preference with a
-        // narrow value on an ordinary leftward jitter. Map the pointer delta
-        // onto the state width instead; the visible width still renders under
-        // the cap, the same snap the past-cap branch already accepts.
+        // narrow value on an ordinary leftward jitter. Only remap tiny
+        // pointer jitter (no intentional drag past the cap edge) onto the
+        // stored preference; once the user drags meaningfully below the
+        // container cap, persist the visible width they actually dragged to.
         const capBoundAtStart = startStateWidth > startWidth;
+        const smallCapJitter =
+          capBoundAtStart && Math.abs(rawWidth - startWidth) <= 8;
         const finalWidth = cappedByContainer
           ? clampSidebarWidth(startStateWidth, sidebarMinWidth)
-          : capBoundAtStart
+          : smallCapJitter
             ? clampSidebarWidth(
                 startStateWidth + (rawWidth - startWidth),
                 sidebarMinWidth,
@@ -10005,7 +10008,9 @@ export function WebShellSidebar({
             : undefined
         }
         data-narrow={isNarrowSidebar ? '' : undefined}
-        data-web-shell-sidebar-selection-mode={selectionMode ? '' : undefined}
+        data-web-shell-sidebar-selection-mode={
+          selectionMode && !bulkWorking && !bulkDeleteCandidate ? '' : undefined
+        }
         style={sidebarStyle}
       >
         {groupMenu && (

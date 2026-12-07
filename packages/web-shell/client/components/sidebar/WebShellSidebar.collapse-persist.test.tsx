@@ -3191,6 +3191,134 @@ describe('WebShellSidebar rail navigation', () => {
     expect(sidebar.hasAttribute('data-docked-tablet')).toBe(false);
   });
 
+  it('persists the visible dragged width when intentionally dragging below the docked tablet cap', async () => {
+    window.localStorage.removeItem('qwen-code-web-shell-sidebar-width');
+    renderSidebar(false, { layout: 'rail', containerWidth: 800 });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    // At containerWidth=800, default stored/state width is 356px while the
+    // docked tablet CSS cap renders 310px (max(310, floor(800 * 0.38))).
+    vi.spyOn(sidebar, 'getBoundingClientRect').mockReturnValue({
+      width: 310,
+    } as DOMRect);
+    const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
+    act(() => {
+      handle.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          clientX: 310,
+          pointerId: 1,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 276, pointerId: 1 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent('pointerup', { clientX: 276, pointerId: 1 }),
+      );
+    });
+    // Dragging left to 276px (below the 310px cap) must persist the 276px width
+    // the user saw rather than snapping back to 356 + (276 - 310) = 322px.
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-sidebar-width'),
+    ).toBe('276');
+    expect(sidebar.style.getPropertyValue('--web-shell-sidebar-width')).toBe(
+      '276px',
+    );
+  });
+
+  it('drops data-web-shell-sidebar-selection-mode while bulk deletion confirmation is open or bulk work is running', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_organization', 'session_delete_idle_guard'],
+    };
+    workspace.capabilities = connection.capabilities;
+    const first = makeSession('session-idle', {
+      displayName: 'Idle session',
+      activeWorkState: 'idle',
+    });
+    active.sessions = [first];
+    active.data = active.sessions;
+    let resolvePin: ((value: unknown) => void) | undefined;
+    workspaceActions.updateSessionOrganization.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePin = resolve;
+        }),
+    );
+
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const sidebar = container.querySelector<HTMLElement>('aside')!;
+    const selectButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    )!;
+    act(() => {
+      click(selectButton);
+    });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-web-shell-sidebar-selection-mode')).toBe(
+      true,
+    );
+
+    const checkbox = container.querySelector<HTMLElement>('[role="checkbox"]')!;
+    expect(checkbox).not.toBeNull();
+    act(() => {
+      click(checkbox);
+    });
+    await flushSidebar();
+
+    // Opening the bulk-delete confirmation dialog drops the selection-mode
+    // marker so App's drawer Escape handler does not see a stale marker while
+    // the dialog owns Escape.
+    const deleteButton = container.querySelector<HTMLButtonElement>(
+      'button[title="Delete"]',
+    )!;
+    expect(deleteButton).not.toBeNull();
+    expect(deleteButton.disabled).toBe(false);
+    act(() => {
+      click(deleteButton);
+    });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-web-shell-sidebar-selection-mode')).toBe(
+      false,
+    );
+
+    // Cancelling the confirmation dialog restores the marker.
+    const cancelButton = document.querySelector<HTMLButtonElement>(
+      '[role="dialog"] button[class*="secondaryButton"]',
+    )!;
+    expect(cancelButton).not.toBeNull();
+    act(() => {
+      click(cancelButton);
+    });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-web-shell-sidebar-selection-mode')).toBe(
+      true,
+    );
+
+    // While a bulk mutation (e.g. Pin) is in flight, bulkWorking is true so
+    // the selection Escape listener is unregistered and the marker drops too.
+    const pinButton = container.querySelector<HTMLButtonElement>(
+      'button[title="Pin"]',
+    )!;
+    expect(pinButton).not.toBeNull();
+    expect(pinButton.disabled).toBe(false);
+    act(() => {
+      click(pinButton);
+    });
+    await flushSidebar();
+    expect(sidebar.hasAttribute('data-web-shell-sidebar-selection-mode')).toBe(
+      false,
+    );
+
+    await act(async () => {
+      resolvePin?.({});
+      await Promise.resolve();
+    });
+    await flushSidebar();
+  });
+
   it('drops the rail tooltip when the rail unmounts under it', async () => {
     renderSidebar(false, { layout: 'rail' });
     await flushSidebar();

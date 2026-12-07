@@ -25051,6 +25051,7 @@ export function App({
     handleCycleMode,
     artifactPanelFullscreen,
     waitingMinigameOpen,
+    mobileDrawerOpen,
   });
   escLiveRef.current = {
     streamingState,
@@ -25063,6 +25064,7 @@ export function App({
     handleCycleMode,
     artifactPanelFullscreen,
     waitingMinigameOpen,
+    mobileDrawerOpen,
   };
 
   // Clear a half-armed two-press whenever the streaming/idle boundary flips — the
@@ -25171,6 +25173,33 @@ export function App({
         escScopeTarget.closest('[data-keyboard-scope]')
       )
         return;
+
+      // Active sidebar bulk-selection mode owns Escape when the event comes
+      // from inside the sidebar (or unfocused document root) or while the
+      // compact mobile drawer is open. Yield here before decideEscapeIntent
+      // arms stream cancel / composer clear and sets defaultPrevented, which
+      // would otherwise preempt the sidebar's later window-bubble listener.
+      const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
+      const hasSelectionMode =
+        document.querySelector('[data-web-shell-sidebar-selection-mode]') !==
+          null ||
+        (sidebarRoot instanceof ShadowRoot &&
+          sidebarRoot.querySelector(
+            '[data-web-shell-sidebar-selection-mode]',
+          ) !== null);
+      if (hasSelectionMode) {
+        const insideSidebar =
+          escScopeTarget instanceof Element &&
+          escScopeTarget.closest('[data-sidebar-shell]') !== null;
+        const onDocumentRoot =
+          escScopeTarget === null ||
+          escScopeTarget === document ||
+          escScopeTarget === document.body ||
+          escScopeTarget === document.documentElement;
+        if (live.mobileDrawerOpen || insideSidebar || onDocumentRoot) {
+          return;
+        }
+      }
 
       // Streaming takes priority over clearing text (queued prompts stay intact
       // and drain after the turn settles); see decideEscapeIntent for the rules.
