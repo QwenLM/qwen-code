@@ -3669,7 +3669,7 @@ it.each(['input', 'plan'] as const)(
           onceKey: 'available',
           config:
             limit === 'plan'
-              ? { type: HookType.Prompt, prompt: 'x'.repeat(550 * 1024) }
+              ? { type: HookType.Prompt, prompt: 'x'.repeat(35 * 1024) }
               : original.config,
         },
       ],
@@ -3677,7 +3677,7 @@ it.each(['input', 'plan'] as const)(
     const fields = {
       tool_name: 'write_file',
       tool_input: {
-        text: 'x'.repeat((limit === 'input' ? 1050 : 550) * 1024),
+        text: 'x'.repeat((limit === 'input' ? 1050 : 1000) * 1024),
         file: 'a',
       },
     };
