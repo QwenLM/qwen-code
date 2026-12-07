@@ -54,15 +54,28 @@ jobs:
           deadline=$(( SECONDS + RESOLVE_TIMEOUT_SECONDS ))
           while :; do
             version="$(npm view "${specifier}" version 2>"${err_log}" | tail -n 1)" || true
+            # A resolvable version does not mean the tarball is downloadable:
+            # the packument can list the new version while the .tgz is still
+            # in flight, so an install leg starting now 404s on the tarball.
+            # Gate on a fetchable tarball, not the version string alone.
             if [[ -n "${version}" ]]; then
-              break
+              # Query the tarball for the resolved version (not the specifier)
+              # so the `@latest` path cannot certify one version's tarball
+              # while it emits another when the dist-tag moves between the two
+              # reads. Only query it after a version resolved: npm treats an
+              # empty version as `latest`, so an unguarded lookup would
+              # succeed and truncate the version 404 the timeout replays.
+              tarball="$(npm view "@qwen-code/qwen-code@${version}" dist.tarball 2>>"${err_log}" | tail -n 1)" || true
+              if [[ -n "${tarball}" ]] && curl -fsSL -o /dev/null -r 0-0 "${tarball}" 2>>"${err_log}"; then
+                break
+              fi
             fi
             if (( SECONDS >= deadline )); then
               cat "${err_log}" >&2
-              echo "::error::No published qwen version matches '${INPUT_VERSION:-latest}' after ${RESOLVE_TIMEOUT_SECONDS}s."
+              echo "::error::No downloadable qwen package matches '${INPUT_VERSION:-latest}' after ${RESOLVE_TIMEOUT_SECONDS}s."
               exit 1
             fi
-            echo "'${specifier}' is not on the registry yet; retrying in ${RESOLVE_INTERVAL_SECONDS}s."
+            echo "'${specifier}' is not downloadable yet; retrying in ${RESOLVE_INTERVAL_SECONDS}s."
             sleep "${RESOLVE_INTERVAL_SECONDS}"
           done
           echo "version=${version}" >> "${GITHUB_OUTPUT}"

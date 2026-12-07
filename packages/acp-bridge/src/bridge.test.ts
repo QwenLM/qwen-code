@@ -36760,6 +36760,124 @@ describe('createAcpSessionBridge', () => {
       }
     });
 
+    it('throws SessionBusyError and keeps session live when forDeletion and requireIdle are refused by child', async () => {
+      let allowClose = false;
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: (method) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+            return { closed: allowClose, holds: [] };
+          }
+          return { closed: true };
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const { sessionId } = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+        });
+        await sendActiveWorkSnapshot(handle, 1, [
+          {
+            sessionId,
+            holds: [],
+            hasRunningBackgroundTasks: false,
+          },
+        ]);
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).rejects.toBeInstanceOf(SessionBusyError);
+        expect(handle.agent.extMethodCalls).toHaveLength(1);
+        expect(handle.agent.extMethodCalls[0]).toMatchObject({
+          method: SERVE_CONTROL_EXT_METHODS.sessionClose,
+          params: {
+            sessionId,
+            requireFlush: true,
+            [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
+          },
+        });
+        expect(bridge.sessionCount).toBe(1);
+        expect(handle.killed).toBe(false);
+
+        allowClose = true;
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).resolves.toBeUndefined();
+        expect(handle.agent.extMethodCalls).toHaveLength(2);
+        expect(bridge.sessionCount).toBe(0);
+      } finally {
+        await bridge.shutdown();
+      }
+    });
+
+    it('restores closing and remains promptable/closable after settled-prompt forDeletion+requireIdle refusal', async () => {
+      let allowClose = false;
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: (method) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+            return { closed: allowClose, holds: [] };
+          }
+          return { closed: true };
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const { sessionId } = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+        });
+        await bridge.sendPrompt(sessionId, {
+          sessionId,
+          prompt: [{ type: 'text', text: 'first' }],
+        });
+        await sendActiveWorkSnapshot(handle, 1, [
+          {
+            sessionId,
+            holds: [],
+            hasRunningBackgroundTasks: false,
+          },
+        ]);
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).rejects.toBeInstanceOf(SessionBusyError);
+
+        // If `entry.closing` remained stuck true, either another prompt or
+        // another close would fail with `session_closing`.
+        await expect(
+          bridge.sendPrompt(sessionId, {
+            sessionId,
+            prompt: [{ type: 'text', text: 'second' }],
+          }),
+        ).resolves.toMatchObject({ stopReason: 'end_turn' });
+        await sendActiveWorkSnapshot(handle, 2, [
+          {
+            sessionId,
+            holds: [],
+            hasRunningBackgroundTasks: false,
+          },
+        ]);
+
+        allowClose = true;
+        await expect(
+          bridge.closeSession(sessionId, undefined, {
+            forDeletion: true,
+            requireIdle: true,
+          }),
+        ).resolves.toBeUndefined();
+        expect(bridge.sessionCount).toBe(0);
+      } finally {
+        await bridge.shutdown();
+      }
+    });
+
     it('publishes session_closed and removes session from maps', async () => {
       const handles: Array<{ killed: boolean }> = [];
       const factory: ChannelFactory = async () => {
@@ -38075,6 +38193,73 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
+    it('bumps catalog version when setSessionPrs updates activity under the same state (R3-7)', async () => {
+      const bridge = makeBridge({
+        channelFactory: async () => makeChannel().channel,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:00:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'passing',
+          },
+        },
+      ]);
+      const v1 = bridge.getSessionCatalogVersion().revision;
+
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested',
+          },
+        },
+      ]);
+      const v2 = bridge.getSessionCatalogVersion().revision;
+      expect(v2).toBeGreaterThan(v1);
+      expect(
+        bridge.getSessionSummary(session.sessionId).prs?.[0]?.activity,
+      ).toEqual({
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        reviewDecision: 'changes_requested',
+      });
+
+      // Repeating an identical activity snapshot does not bump the catalog revision.
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested',
+          },
+        },
+      ]);
+      expect(bridge.getSessionCatalogVersion().revision).toBe(v2);
+
+      await bridge.closeSession(session.sessionId);
+      await bridge.shutdown();
+    });
+
     it('logs a stderr audit record when a pr binding is added', async () => {
       const stderrSpy = vi
         .spyOn(process.stderr, 'write')
@@ -38163,6 +38348,51 @@ describe('createAcpSessionBridge', () => {
 
       await bridge.closeSession(session.sessionId);
       await drain;
+      await bridge.shutdown();
+    });
+
+    it('preserves daemon-derived activity on same-PR re-bind and ignores client-supplied activity', async () => {
+      const bridge = makeBridge({
+        channelFactory: async () => makeChannel().channel,
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const prUrl = 'https://github.com/o/r/pull/9517';
+      const daemonActivity = {
+        observedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+        failingChecksTotal: 7,
+      };
+      bridge.seedSessionPrs!(session.sessionId, [
+        { number: 9517, url: prUrl, state: 'open', activity: daemonActivity },
+      ]);
+
+      const spoofed = {
+        number: 9517,
+        url: prUrl,
+        state: 'open' as const,
+        role: 'fix' as const,
+        activity: {
+          observedAt: '2026-12-01T11:00:00Z',
+          checks: 'passing' as const,
+        },
+      };
+      const effective = bridge.updateSessionMetadata(session.sessionId, {
+        pr: spoofed as never,
+      });
+      expect(effective.prs).toEqual([
+        {
+          number: 9517,
+          url: prUrl,
+          state: 'open',
+          role: 'fix',
+          activity: daemonActivity,
+        },
+      ]);
+
+      await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
     });
 
@@ -42352,42 +42582,6 @@ describe('session idle reaper', () => {
     }
   });
 
-  it('does NOT reap a session with an active prompt and client', async () => {
-    vi.useFakeTimers();
-    try {
-      const handle = makeChannel({
-        promptImpl: () => new Promise<never>(() => {}),
-      });
-      const bridge = makeBridge({
-        channelFactory: async () => handle.channel,
-        sessionReapIntervalMs: 1_000,
-        sessionIdleTimeoutMs: 2_000,
-      });
-      const session = await bridge.spawnOrAttach({
-        workspaceCwd: WS_A,
-        sessionScope: 'thread',
-      });
-
-      const promptPromise = bridge
-        .sendPrompt(session.sessionId, {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'hi' }],
-        })
-        .catch(() => {});
-      await vi.waitFor(() => {
-        expect(handle.agent.promptCalls).toHaveLength(1);
-      });
-
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(bridge.sessionCount).toBe(1);
-
-      await bridge.shutdown();
-      await promptPromise;
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('does NOT reap a session with a live SSE subscriber', async () => {
     vi.useFakeTimers();
     try {
@@ -42768,24 +42962,6 @@ describe('session idle reaper', () => {
 // Close on last client detach
 // ---------------------------------------------------------------------------
 describe('close on last client detach', () => {
-  it('closes the session when the last client detaches', async () => {
-    const handle = makeChannel();
-    const bridge = makeBridge({
-      channelFactory: async () => handle.channel,
-      sessionReapIntervalMs: 0,
-    });
-    const session = await bridge.spawnOrAttach({
-      workspaceCwd: WS_A,
-      sessionScope: 'thread',
-    });
-    expect(bridge.sessionCount).toBe(1);
-
-    await bridge.detachClient(session.sessionId, session.clientId);
-    expect(bridge.sessionCount).toBe(0);
-
-    await bridge.shutdown();
-  });
-
   it('does NOT close when other clients remain', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({

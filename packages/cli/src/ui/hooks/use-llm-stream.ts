@@ -167,6 +167,7 @@ import {
   type TrackedExecutingToolCall,
   type TrackedWaitingToolCall,
 } from './useReactToolScheduler.js';
+import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { useSessionStats } from '../contexts/SessionContext.js';
@@ -609,7 +610,7 @@ const EDIT_TOOL_NAMES = new Set([
   ToolNames.WRITE_FILE,
   ToolNames.NOTEBOOK_EDIT,
 ]);
-const STREAM_UPDATE_THROTTLE_MS = 60;
+const STREAM_UPDATE_THROTTLE_MS = 17;
 const STREAM_PENDING_ITEM_MAX_CHARS = 16_384;
 // Rows kept in reserve below the commit budget so the incremental commit fires
 // BEFORE MarkdownDisplay's safety-net clip (which reserves 2). Keeping the
@@ -3222,6 +3223,7 @@ export const useLlmStream = (
         : undefined;
       const bufferedEvents: BufferedStreamEvent[] = [];
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastStreamFlushAt: number | undefined;
 
       const discardBufferedStreamEvents = () => {
         if (flushTimer) {
@@ -3229,6 +3231,7 @@ export const useLlmStream = (
           flushTimer = null;
         }
         bufferedEvents.length = 0;
+        lastStreamFlushAt = undefined;
       };
 
       const flushBufferedStreamEvents = () => {
@@ -3240,6 +3243,7 @@ export const useLlmStream = (
         if (bufferedEvents.length === 0) {
           return;
         }
+        lastStreamFlushAt = performance.now();
 
         while (bufferedEvents.length > 0) {
           const nextEvent = bufferedEvents.shift()!;
@@ -3360,9 +3364,22 @@ export const useLlmStream = (
           return;
         }
 
+        const remaining =
+          lastStreamFlushAt === undefined
+            ? STREAM_UPDATE_THROTTLE_MS
+            : Math.max(
+                0,
+                lastStreamFlushAt +
+                  STREAM_UPDATE_THROTTLE_MS -
+                  performance.now(),
+              );
+        if (remaining === 0) {
+          flushBufferedStreamEvents();
+          return;
+        }
         flushTimer = setTimeout(() => {
           flushBufferedStreamEvents();
-        }, STREAM_UPDATE_THROTTLE_MS);
+        }, Math.ceil(remaining));
       };
 
       const handleStreamEvent = (
@@ -8057,24 +8074,21 @@ export const useLlmStream = (
               toolCallWithSnapshotFileName,
             );
 
-            await fs.writeFile(
+            await atomicWriteJSON(
               toolCallWithSnapshotFilePath,
-              JSON.stringify(
-                {
-                  history,
-                  clientHistory,
-                  ...(promptIds?.some(Boolean) ? { promptIds } : {}),
-                  toolCall: {
-                    callId: toolCall.request.callId,
-                    name: toolCall.request.name,
-                    args: toolCall.request.args,
-                  },
-                  promptId,
-                  filePath,
+              {
+                history,
+                clientHistory,
+                ...(promptIds?.some(Boolean) ? { promptIds } : {}),
+                toolCall: {
+                  callId: toolCall.request.callId,
+                  name: toolCall.request.name,
+                  args: toolCall.request.args,
                 },
-                null,
-                2,
-              ),
+                promptId,
+                filePath,
+              },
+              { flush: false },
             );
           } catch (error) {
             onDebugMessage(

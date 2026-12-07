@@ -77,6 +77,11 @@ export function stageManagedExtensionManifests(input: {
             ? 'sse'
             : 'streamable-http';
       const serverId = `${pkg.pin.extensionId}:${name}`;
+      const description =
+        typeof recipe['description'] === 'string' &&
+        recipe['description'].trim().length > 0
+          ? recipe['description']
+          : undefined;
       const definition: ManagedMcpDefinition = {
         tenantId: input.tenantId,
         workspaceId: input.workspaceId,
@@ -105,6 +110,10 @@ export function stageManagedExtensionManifests(input: {
         ...(recipe['timeout'] === undefined
           ? {}
           : { timeoutMs: Number(recipe['timeout']) }),
+        ...(recipe['discoveryTimeoutMs'] === undefined
+          ? {}
+          : { discoveryTimeoutMs: Number(recipe['discoveryTimeoutMs']) }),
+        ...(description === undefined ? {} : { description }),
       };
       const unchanged = input.mcp.matchingSessionDefinition(
         input.runtimeSessionId,

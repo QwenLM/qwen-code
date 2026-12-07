@@ -1072,6 +1072,22 @@ export interface DaemonMetricsSeriesBucket {
   childRssBytes: number;
 }
 
+/** One recent slow normalized HTTP route surfaced for overload diagnostics. */
+export interface DaemonSlowRouteSummary {
+  /** Normalized low-cardinality HTTP route template. */
+  route: string;
+  /** Completed requests for this route in the recent window. */
+  count: number;
+  /** Slowest single request duration in the recent window (ms). */
+  maxMs: number;
+  /** Mean request duration in the recent window (ms). */
+  avgMs: number;
+  /** Completed requests at or above the slow threshold (250 ms) in the recent window. */
+  slowCount: number;
+  /** Epoch ms when this route last completed a request in the recent window. */
+  lastSeenAtMs: number;
+}
+
 /**
  * Status report envelope returned from `GET /daemon/status`. Fields the
  * daemon may add over time arrive as additive optional members, mirroring
@@ -1251,6 +1267,17 @@ export interface DaemonStatusReport {
       loadRatio: number;
       eventLoopLagP99Ms: number;
       sampledAtMs: number;
+      /** Active monitor thresholds (omitted when disabled or on older daemons). */
+      thresholds?: {
+        loadRatioEnter: number;
+        loadRatioExit: number;
+        loadCorroborationEnterMs: number;
+        loadCorroborationExitMs: number;
+        eventLoopLagEnterMs: number;
+        eventLoopLagExitMs: number;
+        sustainSamples: number;
+        sampleIntervalMs: number;
+      };
     };
     channel: { live: boolean };
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
@@ -1449,6 +1476,8 @@ export interface DaemonStatusReport {
      */
     metrics?: {
       series: DaemonMetricsSeriesBucket[];
+      /** Top recent slow normalized routes (>= 250 ms), slowest first. */
+      slowRoutes?: DaemonSlowRouteSummary[];
     };
     /**
      * Prompt/session activity counters. Optional because this is additive to
@@ -1564,12 +1593,37 @@ export interface DaemonBranchInfo {
   baseCommit?: string;
 }
 
+export interface DaemonSessionPrCommentActivity {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type DaemonSessionPrReviewDecision =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export interface DaemonSessionPrActivity {
+  observedAt: string;
+  commentsObservedAt?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: DaemonSessionPrReviewDecision;
+  latestComment?: DaemonSessionPrCommentActivity;
+}
+
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
 export interface DaemonSessionPrInfo {
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
   state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived activity; absent until a full GitHub view succeeds. */
+  activity?: DaemonSessionPrActivity;
   /**
    * Binding provenance: `create`/`worktree` are the session's own delivery
    * units; `review` is a PR merely mentioned in a review/verify command and is

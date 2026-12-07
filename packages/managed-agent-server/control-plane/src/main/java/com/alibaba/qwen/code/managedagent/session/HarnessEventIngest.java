@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
@@ -10,6 +11,8 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -26,21 +29,24 @@ import java.util.Set;
 @Component
 public class HarnessEventIngest {
     static final String OWNER_PREFIX = AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX;
+    private static final Logger LOG = LoggerFactory.getLogger(HarnessEventIngest.class);
     private static final Set<String> ACTIVE = Set.of("ACCEPTED", "RUNNING", "CANCELLING");
 
     private final AgentStateStore store;
     private final ManagedSessionStore sessionStore;
     private final HarnessEventProjector projector;
+    private final HarnessConnector harness;
     private final Duration leaseDuration;
     private final Duration renewInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
 
     public HarnessEventIngest(AgentStateStore store, ManagedSessionStore sessionStore,
-            HarnessEventProjector projector, ManagedAgentSettings properties) {
+            HarnessEventProjector projector, HarnessConnector harness, ManagedAgentSettings properties) {
         this.store = store;
         this.sessionStore = sessionStore;
         this.projector = projector;
+        this.harness = harness;
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch().getLeaseRenewInterval();
         this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
@@ -55,6 +61,8 @@ public class HarnessEventIngest {
                 ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end()));
         String owner = OWNER_PREFIX + request.writerId();
         TurnRecord turn = requireOwned(tenantId, sessionId, request, owner);
+        // Adoption in requireOwned takes the push's afterSequence as the lost 202's watermark. That holds only
+        // while requireOwned runs before this check and no reply before an admission carries a cursor.
         long cursor = cursor(turn);
         if (request.afterSequence() > cursor) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_CURSOR_MISMATCH,
@@ -63,6 +71,7 @@ public class HarnessEventIngest {
         if (request.throughSequence() > cursor) {
             try {
                 if (record(turn, owner, request, events, cursor)) {
+                    harness.observeTerminal(tenantId, sessionId, request.writerId(), turn.promptId());
                     return receipt(tenantId, sessionId, request, true);
                 }
             } catch (IllegalStateException lost) {
@@ -131,8 +140,16 @@ public class HarnessEventIngest {
                     "The Turn is not active for this prompt.", null);
         }
         if (!request.eventEpoch().equals(turn.harnessEventEpoch())) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_READY,
-                    "The Turn's admission at this event epoch is not recorded.", null);
+            // An end marker may come from a sealed writer, so only a plain push stands in for a lost 202.
+            if (turn.harnessEventEpoch() != null || request.end() != null
+                    || !store.adoptIngestAdmission(tenantId, sessionId, turn.turnId(), request.promptId(),
+                            request.writerId(), request.eventEpoch(), request.afterSequence(), leaseDuration)) {
+                throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_READY,
+                        "The Turn's admission at this event epoch is not recorded.", null);
+            }
+            LOG.info("Managed Harness event ingest adopted a Turn admission whose reply was lost tenant={}"
+                    + " session={} turn={} writer={}", tenantId, sessionId, turn.turnId(), request.writerId());
+            turn = store.findTurn(tenantId, sessionId, request.turnId()).orElseThrow();
         }
         if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null
                 || turn.dispatchLeaseUntil() < store.databaseNow()) {

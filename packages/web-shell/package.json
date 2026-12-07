@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/web-shell",
-  "version": "0.29.3",
+  "version": "0.29.5",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QwenLM/qwen-code.git",
@@ -42,8 +42,8 @@
     "build": "cross-env NODE_OPTIONS=\"--max-old-space-size=4096\" npm run build:steps",
     "build:steps": "vite build && vite build --config vite.lib.config.ts && vite build --config vite.lib.config.ts --mode transcript && tsc -p tsconfig.lib.json && npm run generate:notices",
     "build:managed-host": "vite build --config vite.lib.config.ts --mode managed-host",
-    "lint": "cd ../.. && eslint packages/web-shell --ext .ts,.tsx",
-    "lint:fix": "cd ../.. && eslint packages/web-shell --ext .ts,.tsx --fix",
+    "lint": "cd ../.. && oxlint packages/web-shell && eslint packages/web-shell --ext .ts,.tsx",
+    "lint:fix": "cd ../.. && oxlint --fix packages/web-shell && eslint packages/web-shell --ext .ts,.tsx --fix",
     "format:check": "cd ../.. && prettier --experimental-cli --check packages/web-shell",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate:managed-agent-api": "node scripts/generate-managed-agent-api.mjs",

@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/external-context",
-  "version": "0.29.3",
+  "version": "0.29.5",
   "private": true,
   "description": "Provider-bound external context for Qwen Code",
   "type": "module",
@@ -13,7 +13,7 @@
     "test": "vitest run --config vitest.config.ts",
     "test:ci": "vitest run --config vitest.config.ts",
     "typecheck": "tsc --noEmit && npm --prefix examples/provider-extension-local run typecheck",
-    "lint": "eslint src examples/provider-extension-local/src"
+    "lint": "oxlint src examples/provider-extension-local/src && eslint src examples/provider-extension-local/src"
   },
   "files": [
     "contracts",

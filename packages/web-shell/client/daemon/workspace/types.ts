@@ -534,8 +534,17 @@ export interface DaemonAutofixPrWatch {
   watch: {
     every: number;
     reply: boolean;
+    resolve?: boolean;
     instructions: string;
     task?: string;
+  } | null;
+  /** Watch settings preserved when `cleanup` ended a watch while keeping its
+   * worktree, without the ended `task` id. */
+  lastWatch?: {
+    every: number;
+    reply: boolean;
+    resolve?: boolean;
+    instructions: string;
   } | null;
   /** A `cleanup` that kept the worktree ended the watch. */
   ended: { at: string; reason: string } | null;
@@ -565,6 +574,11 @@ export interface DaemonAutofixPrWatchList {
   /** State files that could not be read, with the reason. */
   unreadable?: Array<{ pr: number; error: string }>;
 }
+
+/** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+export type DaemonAutofixPrWatchBatchEntry =
+  | { ok: true; list: DaemonAutofixPrWatchList }
+  | { ok: false; error: string };
 
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
@@ -864,6 +878,12 @@ export interface DaemonWorkspaceActions
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+
+  /** Batch `/autofix-pr` watches across multiple registered workspaces in one
+   * request (`POST /autofix-pr/watches`, advertised as `autofix_pr_watches_batch`). */
+  listAutofixPrWatchesBatch?(
+    workspaceIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, DaemonAutofixPrWatchBatchEntry>>;
 
   /** Workspace-scoped prompt/shell input history (`workspace_input_history`). */
   loadInputHistory(opts: {

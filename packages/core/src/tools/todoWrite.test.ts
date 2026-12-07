@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { TodoWriteParams } from './todoWrite.js';
 import { TodoWriteTool, listTodoSessions } from './todoWrite.js';
@@ -276,7 +277,10 @@ describe('TodoWriteTool', () => {
       noTodoFile();
       writesSucceed();
 
-      const result = await runInPrompt(params);
+      const result = await runWithCodeModeFields(() => runInPrompt(params));
+      expect(result.codeModeData).toEqual({
+        fields: { write_status: 'updated', todos: params.todos },
+      });
 
       expectChangedReminder(result, params.todos);
       expect(result.returnDisplay).toMatchObject({
@@ -340,7 +344,12 @@ describe('TodoWriteTool', () => {
       ];
       storedTodos({ planId: 'plan-abc', todos: existingTodos });
 
-      const result = await runInPrompt({ todos: existingTodos });
+      const result = await runWithCodeModeFields(() =>
+        runInPrompt({ todos: existingTodos }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: { write_status: 'unchanged' },
+      });
 
       // No file write or hooks should fire
       expect(mockAtomicWrite).not.toHaveBeenCalled();
@@ -726,8 +735,16 @@ describe('TodoWriteTool', () => {
       mockFs.mkdir.mockResolvedValue(undefined);
       mockAtomicWrite.mockRejectedValue(new Error('Write failed'));
 
-      const result = await run({
-        todos: [todo('1', 'Task 1', 'pending'), todo('2', 'Task 2', 'pending')],
+      const result = await runWithCodeModeFields(() =>
+        run({
+          todos: [
+            todo('1', 'Task 1', 'pending'),
+            todo('2', 'Task 2', 'pending'),
+          ],
+        }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: { write_status: 'failed' },
       });
 
       expect(result.llmContent).toContain('Failed to modify todos');
@@ -741,7 +758,12 @@ describe('TodoWriteTool', () => {
       writesSucceed();
       storedTodos({ todos: [todo('1', 'Old Task', 'pending')] });
 
-      const result = await runInPrompt({ todos: [] });
+      const result = await runWithCodeModeFields(() =>
+        runInPrompt({ todos: [] }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: { write_status: 'updated', todos: [] },
+      });
 
       expect(result.llmContent).toContain('Todo list has been cleared');
       expect(result.llmContent).toContain('<system-reminder>');
@@ -905,7 +927,10 @@ describe('TodoWriteTool', () => {
       const params = { todos: [todo('1', 'Task 1', 'pending')] };
       noTodoFile();
 
-      const result = await run(params);
+      const result = await runWithCodeModeFields(() => run(params));
+      expect(result.codeModeData).toEqual({
+        fields: { write_status: 'blocked' },
+      });
 
       expect(hooks.fireTodoCreatedEvent).toHaveBeenCalledWith(
         '1',

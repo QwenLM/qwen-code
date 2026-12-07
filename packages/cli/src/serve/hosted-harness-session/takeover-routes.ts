@@ -32,6 +32,7 @@ import {
 import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
+  HostedModelRoundLimitError,
   hostedToolOutputBudget,
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
@@ -42,20 +43,20 @@ import {
   fillParkedRoundAgentGaps,
   fillParkedRoundCommandGaps,
   HostedChildLedgerRecoveryRequiredError,
+  type HostedRuntimeStop,
   settleCancelledAgentWaitRuns,
   settleCancelledCommandWaitRuns,
   settleParkedTurnCancelled,
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
+import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
+  consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
-import type {
-  HostedWorkspaceBroker,
-  HostedWorkspaceBrokerOptions,
-} from '../hosted-workspace-broker.js';
+import type { HostedWorkspaceBrokerOptions } from '../hosted-workspace-broker.js';
 import {
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
@@ -403,7 +404,7 @@ export function registerHostedTakeoverRoutes({
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
         ) =>
           record(session, sessionId, type, parentUuid, {
@@ -419,13 +420,13 @@ export function registerHostedTakeoverRoutes({
           model: string,
           identity?: Pick<
             ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills'
+            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
           diagnostics?: readonly ManagedInvocationObservation[],
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant') {
-            const streamed = deltas.takeMessageId();
+            const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
           await session.managed.sink.write(message, diagnostics);
@@ -460,6 +461,7 @@ export function registerHostedTakeoverRoutes({
             mcp: session.mcp,
             clientFiles: session.clientFiles,
             skills: session.skills,
+            skillGrants: await refreshHostedSkillGrants(session),
             extensionConfig: session.extensionBundle
               ? {
                   revision: session.extensionBundle.configRevision,
@@ -777,6 +779,10 @@ export function registerHostedTakeoverRoutes({
             skills: session.skills,
             toolTurn,
             resumeFromToolResults: resumeParts,
+            initialRound: consumedHostedModelRounds(projected, promptId),
+            ...(session.extensionAgentMaxTurns !== undefined
+              ? { maxRounds: session.extensionAgentMaxTurns }
+              : {}),
             textDeltas: deltas,
           });
           await commit(
@@ -794,6 +800,8 @@ export function registerHostedTakeoverRoutes({
             failureReason = 'image_input_unsupported';
           if (state === 'error' && cause instanceof HostedModelUnavailableError)
             failureReason = 'model_unavailable';
+          if (state === 'error' && cause instanceof HostedModelRoundLimitError)
+            failureReason = 'model_round_limit';
           if (state === 'error' && cause instanceof HostedModelApiError)
             failureReason = cause.code;
           if (state === 'error') {
@@ -1158,8 +1166,7 @@ export function registerHostedTakeoverRoutes({
       // Executions the stop accepted on the Broker's terminal fence alone:
       // their journal entry must stay honest (no stop was observed), on the
       // first settle and on a compensating retry alike.
-      let unobserved: ReadonlySet<string> | undefined;
-      let broker: HostedWorkspaceBroker | undefined;
+      let stopped: HostedRuntimeStop | undefined;
       try {
         // The phase-shape invariants decide the two settlement shapes
         // outright (R1-51): the agent wait's park names outstanding runs
@@ -1251,7 +1258,6 @@ export function registerHostedTakeoverRoutes({
           // the ids a stop counted before throwing, which its return value
           // would have discarded.
           const carried = new Set(session.recoveryUnobserved?.get(promptId));
-          let stopped: Awaited<ReturnType<typeof stopParkedRuntimeExecutions>>;
           try {
             stopped = await stopParkedRuntimeExecutions({
               session: session.managed,
@@ -1262,8 +1268,6 @@ export function registerHostedTakeoverRoutes({
           } finally {
             persistRecoveryUnobserved(session, promptId, carried);
           }
-          broker = stopped.broker;
-          unobserved = carried;
           // Settle the parked executions as cancelled so the terminal record
           // can move the checkpoint past the durable wait instead of wedging
           // the session on its next prompt.
@@ -1275,8 +1279,7 @@ export function registerHostedTakeoverRoutes({
               sessionId,
               cwd: session.cwd,
               promptId,
-              unobserved,
-              broker,
+              ...stopped,
               shell: session.shell,
             });
             if (settleOutcome === 'not-runnable')
@@ -1347,7 +1350,7 @@ export function registerHostedTakeoverRoutes({
         // runtime_session_busy while an execution is active. An agent wait
         // never held one — its recovery acquires nothing (acquiredRuntime
         // false), so there is no lease to hand back here.
-        const releaseBroker = broker;
+        const releaseBroker = stopped?.broker;
         const handedBack =
           releaseBroker === undefined ||
           (session.mcp &&
@@ -1371,13 +1374,13 @@ export function registerHostedTakeoverRoutes({
           // existed; the teardown skips what is now a redundant handback.
           session.runtimeLeaseHeld = undefined;
           session.runtimeLeaseOwedByTerminalRoute = false;
-        } else if (broker !== undefined) {
+        } else if (releaseBroker !== undefined) {
           // Owed under the identity whose release just failed: the next
           // settled /prompt, a cancel replay, or close hands it back on the
           // same key.
           session.runtimeLeaseHeld = {
             promptId,
-            runtimeSessionId: broker.runtimeSessionId,
+            runtimeSessionId: releaseBroker.runtimeSessionId,
           };
           session.runtimeLeaseOwedByTerminalRoute = true;
         }
@@ -1406,8 +1409,7 @@ export function registerHostedTakeoverRoutes({
             sessionId,
             cwd: session.cwd,
             promptId,
-            unobserved,
-            broker,
+            ...stopped,
             shell: session.shell,
           }).then(
             // A noop is completion here — the identity already moved past

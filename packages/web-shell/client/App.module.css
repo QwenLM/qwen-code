@@ -960,13 +960,11 @@
   cursor: not-allowed;
 }
 
+/* Cancel is a rare action sitting beside the primary expand FAB: keep the
+   stop FAB neutral-bordered and muted so it does not read as the bar's tap
+   target and get hit when the user reaches for expand. */
 .collapsedComposerStopButton {
-  border-color: color-mix(
-    in srgb,
-    var(--status-running-fg, var(--agent-blue-500)) 45%,
-    var(--border)
-  );
-  color: var(--status-running-fg, var(--agent-blue-500));
+  color: var(--muted-foreground);
 }
 
 .collapsedComposerIcon {
@@ -1480,4 +1478,16 @@
 .conversationSearchButton:focus-visible {
   outline: 1px solid var(--foreground);
   outline-offset: 2px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
