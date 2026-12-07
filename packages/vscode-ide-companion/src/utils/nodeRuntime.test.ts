@@ -348,6 +348,35 @@ describe('getCliNodeExecutable', () => {
     expect(getCliNodeExecutable()).toBe('/usr/bin/node');
   });
 
+  it('does not repeat a clipped probe that answered below the engine floor', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/a/bin:/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/a/bin/node': '/a/bin/node',
+      '/bin/node': '/usr/bin/node',
+      '/usr/local/bin/node': '/usr/local/bin/node',
+      '/usr/bin/node': '/usr/bin/node',
+    });
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSyncMock.mockImplementation((executable: string) => {
+      if (executable === '/a/bin/node') {
+        // Overshoots its own 3000ms timeout, leaving a 2000ms clip for `/bin`.
+        now += 4_000;
+        throw new Error('ETIMEDOUT');
+      }
+      return 'v20.19.4\n';
+    });
+
+    expect(getCliNodeExecutable()).toBe(HOST_EXEC_PATH);
+    const probed = execFileSyncMock.mock.calls.map((call) => call[0]);
+    // `/bin/node` answered during its clipped probe, so the same file must not
+    // be probed again through the `/usr/bin/node` fallback.
+    expect(probed).toEqual(['/a/bin/node', '/bin/node', '/usr/local/bin/node']);
+    expect(probed).not.toContain('/usr/bin/node');
+  });
+
   it('probes at most once per extension host', () => {
     stubHost({ platform: 'linux', electron: '33.2.0' });
     vi.stubEnv('PATH', '/new/bin');
