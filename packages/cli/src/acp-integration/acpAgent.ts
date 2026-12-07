@@ -8538,7 +8538,9 @@ class QwenAgent implements Agent {
       // Isolate per-session failures so a broken manager does not abort sync.
       try {
         const sessionDeltas =
-          sharedDeltas ?? this.computePermissionDeltas(before(pm), after);
+          typeof before === 'function'
+            ? this.computePermissionDeltas(before(pm), after)
+            : (sharedDeltas ?? []);
         if (sessionDeltas.length === 0) continue;
 
         const isForeignWorkspace =
