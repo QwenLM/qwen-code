@@ -43,29 +43,18 @@ const pin = {
   definitionDigest: 'a'.repeat(64),
 };
 const options = { baseUrl: 'http://127.0.0.1:1', token: 'test' };
-const skills = new HostedSkillCatalog(
-  [
-    {
-      name: 'review',
-      description: 'Review code.',
-      body: 'Original secret body.',
-    },
-    {
-      name: 'testing',
-      description: 'Test code.',
-      body: 'Replacement test body.',
-    },
-  ],
-  [
-    {
-      name: 'command',
-      description: 'Run a command prompt.',
-      prompt: 'Review these arguments: $ARGUMENTS',
-      extensionId: 'test-extension',
-      modelInvocable: true,
-    },
-  ],
-);
+const skills = new HostedSkillCatalog([
+  {
+    name: 'review',
+    description: 'Review code.',
+    body: 'Original secret body.',
+  },
+  {
+    name: 'testing',
+    description: 'Test code.',
+    body: 'Replacement test body.',
+  },
+]);
 
 beforeEach(async () => {
   hookCommand = '';
@@ -147,39 +136,30 @@ beforeEach(async () => {
     authorizeLifecycle: async () => undefined,
     hookControl,
   } as unknown as HostedWorkspaceBroker;
-  await writeCall('prompt', { skill: 'review' });
-});
-
-async function writeCall(
-  promptId: string,
-  args: Record<string, string>,
-  callId = 'call',
-) {
-  const history = await session.sink.project();
   await session.sink.write({
     uuid: randomUUID(),
-    parentUuid: history.at(-1)?.uuid ?? null,
-    sessionId: session.authority.sessionHeader.sessionKey.sessionId,
+    parentUuid: null,
+    sessionId: sessionKey.sessionId,
     timestamp: new Date().toISOString(),
     type: 'assistant',
     cwd: root,
     version: 'test',
-    daemonPromptId: promptId,
+    daemonPromptId: 'prompt',
     model: 'model',
     message: {
       role: 'model',
       parts: [
         {
           functionCall: {
-            id: callId,
+            id: 'call',
             name: 'skill',
-            args,
+            args: { skill: 'review' },
           },
         },
       ],
     },
   });
-}
+});
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -190,12 +170,11 @@ afterEach(async () => {
 async function firePreTool(
   fields: Record<string, unknown> = {},
   toolInputOrder?: string,
-  occurrenceId = 'prompt:call',
 ): Promise<void> {
   const hooks = new HostedHookSession(options, session, pin, broker);
   await hooks.fire(
     HookEventName.PreToolUse,
-    occurrenceId,
+    'prompt:call',
     {
       tool_name: 'skill',
       tool_input: { skill: 'review' },
@@ -212,11 +191,6 @@ async function firePreTool(
 }
 
 async function recover(): Promise<number> {
-  await reopen();
-  return recoverCurrent('prompt');
-}
-
-async function reopen(): Promise<void> {
   const sessionKey = session.authority.sessionHeader.sessionKey;
   await session.close();
   session = await openManagedSession({
@@ -229,14 +203,11 @@ async function reopen(): Promise<void> {
     workerId: 'replacement',
     activationLeaseDurationMs: 60_000,
   });
-}
-
-function recoverCurrent(promptId: string): Promise<number> {
   return answerResumedTurnCalls({
     session,
-    sessionId: session.authority.sessionHeader.sessionKey.sessionId,
+    sessionId: sessionKey.sessionId,
     cwd: root,
-    promptId,
+    promptId: 'prompt',
     skills,
     hooks: new HostedHookSession(options, session, pin, broker),
   });
@@ -286,44 +257,6 @@ it('uses the saved Hook updatedInput after replacement instead of the original S
     history.at(-1)?.message?.parts?.[0].functionResponse?.response?.['output'],
   ).toBe(skills.response({ skill: 'testing' }));
   expect(JSON.stringify(history.at(-1))).not.toContain('Original secret body.');
-  expect(hookControl).toHaveBeenCalledTimes(controls);
-});
-
-it('reads each chunk of a referenced Skill PreToolUse input once during recovery', async () => {
-  const promptId = 'large-prompt';
-  const args = { skill: 'command', args: 'x'.repeat(70 * 1024) };
-  const callId = 'large-call';
-  await writeCall(promptId, args, callId);
-  output = {
-    hookSpecificOutput: {
-      hookEventName: HookEventName.PreToolUse,
-      updatedInput: { skill: 'testing' },
-    },
-  };
-  await firePreTool(
-    { tool_input: args, prompt_id: promptId, tool_use_id: callId },
-    undefined,
-    `${promptId}:${callId}`,
-  );
-  const controls = hookControl.mock.calls.length;
-  // The local writer verifies the full resource closure during takeover.
-  // Count only the subsequent Skill replay, not those independent reads.
-  await reopen();
-  const reads = vi.spyOn(session.resources, 'read');
-  try {
-    expect(await recoverCurrent(promptId)).toBe(1);
-    const parts = reads.mock.calls
-      .map(([ref]) => ref)
-      .filter((ref) => ref.kind === 'managed-hook-input-part');
-    expect(parts.length).toBeGreaterThan(1);
-    expect(new Set(parts.map((ref) => ref.resourceId)).size).toBe(parts.length);
-  } finally {
-    reads.mockRestore();
-  }
-  expect(
-    (await session.sink.project()).at(-1)?.message?.parts?.[0].functionResponse
-      ?.response?.['output'],
-  ).toBe(skills.response({ skill: 'testing' }));
   expect(hookControl).toHaveBeenCalledTimes(controls);
 });
 
@@ -393,7 +326,7 @@ it('durably refuses an interrupted Skill call before its PreToolUse marker commi
 it.each(['default', 'auto-edit', 'yolo'])(
   'replays the committed byte-limit refusal with its recorded %s mode after the Hook input was stripped',
   async (permissionMode) => {
-    hookCommand = 'x'.repeat(70 * 1024);
+    hookCommand = 'x'.repeat(1050 * 1024);
     await firePreTool({ permission_mode: permissionMode });
     expect(
       hookControl.mock.calls.some(
@@ -431,7 +364,7 @@ it.each([
 ])(
   'rejects a stripped Hook input bound to different fields: %j',
   async (fields) => {
-    hookCommand = 'x'.repeat(70 * 1024);
+    hookCommand = 'x'.repeat(1050 * 1024);
     await firePreTool(fields);
     const controls = hookControl.mock.calls.length;
     await expect(recover()).rejects.toBeInstanceOf(

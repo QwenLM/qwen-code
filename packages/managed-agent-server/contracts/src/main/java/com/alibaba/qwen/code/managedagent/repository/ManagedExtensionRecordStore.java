@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -14,8 +13,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
-import java.io.IOException;
-import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -133,36 +130,6 @@ public interface ManagedExtensionRecordStore {
                     : null;
         } catch (JsonProcessingException error) {
             return null;
-        }
-    }
-
-    /** Same object, duplicate-key, finite-number and trailing-token checks as parse, without a tree. */
-    public static boolean isValidObject(Reader reader) throws IOException {
-        try (var parser = Codec.JSON.createParser(reader)) {
-            if (parser.nextToken() != JsonToken.START_OBJECT) {
-                return false;
-            }
-            int depth = 1;
-            while (depth > 0) {
-                JsonToken token = parser.nextToken();
-                if (token == null) {
-                    return false;
-                }
-                if (token.isStructStart()) {
-                    depth++;
-                } else if (token.isStructEnd()) {
-                    depth--;
-                } else if (token.isNumeric()) {
-                    if (!Double.isFinite(parser.getNumberValue().doubleValue())) {
-                        return false;
-                    }
-                } else if (token == JsonToken.VALUE_STRING) {
-                    parser.finishToken();
-                }
-            }
-            return parser.nextToken() == null;
-        } catch (JsonProcessingException error) {
-            return false;
         }
     }
 

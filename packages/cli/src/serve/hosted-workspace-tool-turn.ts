@@ -301,8 +301,6 @@ import {
   HOSTED_TOOL_INPUT_ORDER,
   HostedHookInputConflictError,
   hostedHookOccurrenceId,
-  readHostedHookInput,
-  readHostedHookPlan,
   recordedToolHookFields,
   semanticInputDigest,
 } from './hosted-hook-session.js';
@@ -3726,13 +3724,13 @@ export class HostedWorkspaceToolTurn {
               );
               if (!marker) return undefined;
               const record = parseHookExecution(marker.record);
-              const [originalInput, resultBytes] = await Promise.all([
-                readHostedHookInput(this.session, record.inputRef),
+              const [inputBytes, resultBytes] = await Promise.all([
+                this.session.resources.read(record.inputRef),
                 record.resultRef
                   ? this.session.resources.read(record.resultRef)
                   : undefined,
               ]);
-              const original = originalInput as {
+              const original = JSON.parse(inputBytes.toString()) as {
                 tool_input?: Record<string, unknown>;
                 tool_use_id?: string;
                 tool_name?: string;
@@ -3746,7 +3744,15 @@ export class HostedWorkspaceToolTurn {
                 original.tool_use_id === call.callId &&
                 original.tool_name === call.name;
               if (!matches) {
-                const plan = await readHostedHookPlan(this.session, record);
+                const plan = JSON.parse(
+                  (
+                    await this.session.resources.read(record.planRef)
+                  ).toString(),
+                ) as {
+                  refusedInputDigest?: string;
+                  hooks?: unknown[];
+                  input?: unknown;
+                };
                 matches =
                   typeof plan.refusedInputDigest === 'string' &&
                   /^[a-f0-9]{64}$/.test(plan.refusedInputDigest) &&
@@ -4135,7 +4141,13 @@ export class HostedWorkspaceToolTurn {
     );
     if (!marker) return undefined;
     const record = parseHookExecution(marker.record);
-    const plan = await readHostedHookPlan(this.session, record);
+    const plan = JSON.parse(
+      (await this.session.resources.read(record.planRef)).toString(),
+    ) as {
+      input: Record<string, unknown>;
+      refusedInputDigest?: string;
+      toolInputOrder?: unknown;
+    };
     const saved = record.resultRef
       ? (JSON.parse(
           (await this.session.resources.read(record.resultRef)).toString(),

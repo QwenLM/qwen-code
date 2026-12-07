@@ -22,11 +22,6 @@ import {
 import { parseMonitorRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { parseMcpConfiguration } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-record.js';
-import {
-  MANAGED_HOOK_INPUT_CHUNKS_KIND,
-  managedHookPlanInputRef,
-  readManagedHookInput,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-input-chunks.js';
 import { MANAGED_MESSAGE_KIND } from '@qwen-code/qwen-code-core/managed-runtime/managed-message-chunks.js';
 import {
   assertManagedSessionDurableRef,
@@ -102,7 +97,6 @@ const RESTORE_CONTAINER_KINDS = new Set([
   'managed-checkpoint-history',
   'managed-hook-plan',
   'managed-hook-message-chunks',
-  MANAGED_HOOK_INPUT_CHUNKS_KIND,
 ]);
 
 async function readShellReceipt(
@@ -369,10 +363,6 @@ async function checkWorkspaceRestore(
     if (ref.kind === 'managed-hook-plan') {
       const plan = object(JSON.parse(bytes.toString()));
       if (!plan) throw new Error('Hosted Hook plan is invalid.');
-      if (Object.hasOwn(plan, 'inputRef')) {
-        const inputRef = managedHookPlanInputRef(plan);
-        if (inputRef) await readRef(inputRef);
-      }
       if (plan['messagesRef'] !== undefined)
         await readRef(
           assertManagedSessionDurableRef(
@@ -389,18 +379,6 @@ async function checkWorkspaceRestore(
         await readRef(
           assertManagedSessionDurableRef(part, 'Hook message part'),
         );
-    }
-    if (ref.kind === MANAGED_HOOK_INPUT_CHUNKS_KIND) {
-      const input = await readManagedHookInput(
-        readerWithVerified(resources, ref, bytes).read,
-        ref,
-      );
-      if (
-        !object(
-          JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(input)),
-        )
-      )
-        throw new Error('Hosted Hook input manifest is invalid.');
     }
   }
   const header = authority.sessionHeader;

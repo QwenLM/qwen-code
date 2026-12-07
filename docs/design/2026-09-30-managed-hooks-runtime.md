@@ -83,28 +83,10 @@ Only matching function plans store messages; large snapshots use immutable
 60 KiB parts. The full control envelope is bounded at 8 MiB and checked before
 network dispatch, without truncating messages or inventing an unknown outcome.
 Snapshots, plans and reference metadata also share the Session Store’s existing
-8 MiB transaction budget. Small Hook inputs remain inline in the plan; when the
-plan would exceed 60 KiB, it instead names the same `inputRef` as its occurrence
-marker. An input larger than 60 KiB uses a `managed-hook-input-chunks` manifest
-of ordered `managed-hook-input-part` references. Each immutable part is at
-most 60 KiB; the original UTF-8 bytes are reassembled before decoding. Hook
-inputs and function messages have separate typed manifests and parts, and share
-the existing aggregate budget with plan and record metadata. Admission reserves
-space for the complete resource closure; oversized occurrences become bounded
-stops before publication. The commit closes over each manifest and its parts;
-the Store rejects missing or mismatched references atomically. Legacy inline
-plans remain readable without changes to the Hook execution record version.
-
-Roll out the reference-aware Session Store and all Hosted Harness readers
-and writers (including cold Workspace recovery) before admitting Sessions
-that can publish referenced plans or chunked inputs. New readers support
-legacy inline plans, but older readers cannot recover the new resource
-layout and older Stores do not validate its complete reference closure.
-Do not mix versions for a Session or roll back its readers or Store once
-such resources have been committed. Drain or isolate old Sessions during
-the rollout. This layout uses the existing resource and journal storage
-schema; it introduces no SQL migration of its own. Apply all required
-database migrations for the target service build before enabling traffic.
+8 MiB transaction budget. Snapshot admission reserves 256 KiB for the plan, input,
+chunk manifest and record closure; oversized snapshots become bounded stops before
+publication. The commit includes the entire snapshot reference
+closure; the Store rejects a missing manifest or part atomically.
 
 The manifest is an explicit deployment catalog. It does not import the Harness
 host's ambient user/project settings or arbitrary client callbacks. Source

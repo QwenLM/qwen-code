@@ -76,8 +76,6 @@ import {
   HOSTED_TOOL_INPUT_ORDER,
   hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
-  readHostedHookInput,
-  readHostedHookPlan,
   recordedToolHookFields,
   type HostedHookSession,
 } from './hosted-hook-session.js';
@@ -1425,7 +1423,15 @@ async function hostedSkillResponse(
       record.eventName !== HookEventName.PreToolUse
     )
       throw new HostedHookRecoveryRequiredError();
-    const plan = await readHostedHookPlan(session, record);
+    const plan = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(
+        await session.resources.read(record.planRef),
+      ),
+    ) as {
+      input: Record<string, unknown>;
+      refusedInputDigest?: unknown;
+      toolInputOrder?: unknown;
+    };
     // A Skill's PreToolUse runs on the model's input in either order, but a
     // plan from an unknown order is no evidence of what it decided.
     if (
@@ -1458,16 +1464,21 @@ async function hostedSkillResponse(
       )
         throw new HostedHookRecoveryRequiredError();
     } else {
-      // Only a referenced plan proves that its restored input is the marker's
-      // original input. Legacy inline plans still require a separate read.
-      const original = isDeepStrictEqual(plan.inputRef, record.inputRef)
-        ? plan.input
-        : await readHostedHookInput(session, record.inputRef);
+      const original = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(
+          await session.resources.read(record.inputRef),
+        ),
+      ) as {
+        tool_name?: string;
+        tool_use_id?: string;
+        prompt_id?: string;
+        tool_input?: unknown;
+      };
       if (
-        original['tool_name'] !== 'skill' ||
-        original['tool_use_id'] !== callId ||
+        original.tool_name !== 'skill' ||
+        original.tool_use_id !== callId ||
         original.prompt_id !== promptId ||
-        !isDeepStrictEqual(original['tool_input'], args)
+        !isDeepStrictEqual(original.tool_input, args)
       )
         throw new HostedHookRecoveryRequiredError();
     }

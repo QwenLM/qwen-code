@@ -12,7 +12,6 @@ import {
 } from './managed-harness-checkpoint.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 import { encodeChildLaunchEnvelope } from './managed-child-operations.js';
-import { collectNestedResourceRefs } from './http-managed-session-store.js';
 
 const ref = (kind: string, id = kind): ManagedSessionDurableRef => ({
   resourceId: id,
@@ -22,59 +21,6 @@ const ref = (kind: string, id = kind): ManagedSessionDurableRef => ({
   digest: 'a'.repeat(64),
 });
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
-
-it.each([managedSessionNestedResourceRefs, collectNestedResourceRefs])(
-  'closes over the typed Hook input without following opaque user refs',
-  (collect) => {
-    const first = {
-      ...ref('managed-hook-input-part', 'first'),
-      byteLength: 60 * 1024,
-    };
-    const second = ref('managed-hook-input-part', 'second');
-    const manifest = ref('managed-hook-input-chunks');
-    const plan = ref('managed-hook-plan');
-    const messages = ref('managed-hook-messages');
-    const direct = ref('managed-hook-input');
-    const opaque = ref('user-data');
-    expect(
-      collect(plan, json({ inputRef: manifest, messagesRef: messages })),
-    ).toEqual([messages, manifest]);
-    expect(collect(plan, json({ inputRef: direct }))).toEqual([direct]);
-    expect(collect(plan, json({ input: { inputRef: opaque } }))).toEqual([]);
-    expect(collect(manifest, json({ parts: [first, second] }))).toEqual([
-      first,
-      second,
-    ]);
-    expect(() => collect(plan, json({ input: {}, inputRef: manifest }))).toThrow();
-    expect(() => collect(plan, json({ inputRef: messages }))).toThrow();
-    expect(() => collect(manifest, json({ parts: [first, opaque] }))).toThrow();
-    expect(() =>
-      collect(manifest, json({ parts: Array(137).fill(first) })),
-    ).toThrow();
-    expect(() =>
-      collect(
-        manifest,
-        json({
-          parts: Array(138).fill({ ...first, byteLength: 60_787 }),
-        }),
-      ),
-    ).toThrow();
-    expect(() =>
-      collect(
-        manifest,
-        json({
-          parts: [
-            { ...first, byteLength: 1 },
-            { ...first, byteLength: 1 },
-          ],
-        }),
-      ),
-    ).toThrow();
-    expect(() =>
-      collect(manifest, json({ parts: [first, { ...second, schemaVersion: 2 }] })),
-    ).toThrow();
-  },
-);
 
 it('takes only declared definition edges, ignoring arbitrary nested data', () => {
   const instructionsRef = ref('managed-agent-instructions');

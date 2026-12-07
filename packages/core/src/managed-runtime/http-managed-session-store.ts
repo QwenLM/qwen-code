@@ -87,13 +87,6 @@ import {
   managedMessageChunkParts,
 } from './managed-message-chunks.js';
 import {
-  MANAGED_HOOK_INPUT_CHUNKS_KIND,
-  MANAGED_HOOK_INPUT_PART_BYTES,
-  MANAGED_HOOK_INPUT_PART_KIND,
-  managedHookInputChunkParts,
-  managedHookPlanInputRef,
-} from './managed-hook-input-chunks.js';
-import {
   HOSTED_TOOL_RESULT_RESOURCE_LIMITS,
   type DurableToolResultResourceStore,
 } from './resource-tool-result-store.js';
@@ -126,16 +119,15 @@ const MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
 const MAX_NATIVE_SNAPSHOT_PAGE_BYTES = 16 * 1024 * 1024;
 
 export function managedSessionInlineResourceBytes(kind: string): number {
-  if (kind === 'managed-checkpoint')
+  if (
+    kind === 'managed-checkpoint' ||
+    kind === 'managed-hook-plan' ||
+    kind === 'managed-hook-input'
+  )
     return MANAGED_SESSION_LIMITS.maxEventBytes;
   if (kind === 'managed-input') return MAX_ATTACHMENT_INPUT_BYTES;
   if (kind === 'managed-agent-skills') return 2 * 1024 * 1024;
   if (kind === 'hosted-model-request') return HOSTED_MODEL_REQUEST_BYTES;
-  if (
-    kind === MANAGED_HOOK_INPUT_PART_KIND ||
-    kind === MANAGED_HOOK_INPUT_CHUNKS_KIND
-  )
-    return MANAGED_HOOK_INPUT_PART_BYTES;
   return HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes;
 }
 
@@ -4514,9 +4506,6 @@ export function collectNestedResourceRefs(
   if (ref.kind === MANAGED_MESSAGE_CHUNKS_KIND) {
     return managedMessageChunkParts(ref.kind, bytes);
   }
-  if (ref.kind === MANAGED_HOOK_INPUT_CHUNKS_KIND) {
-    return managedHookInputChunkParts(ref, bytes);
-  }
   if (ref.kind === 'managed-tool-outcome-chunks') {
     const manifest = asRecord(
       JSON.parse(bytes.toString('utf8')),
@@ -4615,16 +4604,8 @@ export function collectNestedResourceRefs(
       bytes.toString('utf8'),
       MANAGED_SESSION_LIMITS.maxEventBytes,
     );
-    if (ref.kind === 'managed-hook-plan') {
-      const plan = asRecord(record, 'Hook plan');
-      const inputRef = Object.hasOwn(plan, 'inputRef')
-        ? managedHookPlanInputRef(plan)
-        : undefined;
-      return [
-        ...collectRefs([plan['messagesRef']]),
-        ...(inputRef ? [inputRef] : []),
-      ];
-    }
+    if (ref.kind === 'managed-hook-plan')
+      return collectRefs([(record as { messagesRef?: unknown }).messagesRef]);
     if (ref.kind === 'managed-hook-message-chunks')
       return collectRefs((record as { parts: unknown[] }).parts);
     if (ref.kind === 'managed-config_install') {
@@ -4686,7 +4667,6 @@ function isReferenceContainer(kind: string): boolean {
       'managed-action-options',
       'managed-hook-plan',
       'managed-hook-message-chunks',
-      MANAGED_HOOK_INPUT_CHUNKS_KIND,
       MANAGED_MESSAGE_CHUNKS_KIND,
       'managed-tool-outcome-chunks',
       // Phase 3b: a draining Harness commits a manifest it never staged in

@@ -1189,10 +1189,8 @@ describe('Hosted Harness no-tool session', () => {
     undefined,
     'managed-hook-message-chunks',
     'managed-hook-message-part',
-    'managed-hook-input-chunks',
-    'managed-hook-input-part',
   ])(
-    'restores the saved Hook pin and verifies its input and message closure (missing: %s)',
+    'restores the saved Hook pin and verifies its message closure (missing: %s)',
     async (missingKind) => {
       const { server, authorize, catalog, requests } = await hookApp();
       Object.assign(catalog, {
@@ -1221,7 +1219,7 @@ describe('Hosted Harness no-tool session', () => {
       const operation = {
         operationId: randomUUID(),
         event: 'Notification',
-        input: { message: 'x'.repeat(70 * 1024), notification_type: 'test' },
+        input: { message: 'ready', notification_type: 'test' },
       };
       await authorize(
         supertest(server).post(`/session/${SESSION_ID}/hooks/operations`),
@@ -1265,17 +1263,9 @@ describe('Hosted Harness no-tool session', () => {
         const refused = await headers(
           supertest(replacement).post(`/session/${SESSION_ID}/load`),
         ).send({ managedSessionStore: store() });
-        if (missingKind === 'managed-hook-input-chunks') {
-          // The manifest is directly named by the execution record, so a
-          // missing manifest fails authority open before Workspace verification.
-          expect(refused.status).toBe(503);
-          expect(refused.body.code).toBe('managed_session_open_failed');
-        } else {
-          // Nested parts are verified during the cold Workspace load.
-          expect(refused.status).toBe(409);
-          expect(refused.body.code).toBe('hosted_turn_recovery_required');
-          expect(refused.body.reason).toBe('restore_verification_failed');
-        }
+        expect(refused.status).toBe(409);
+        expect(refused.body.code).toBe('hosted_turn_recovery_required');
+        expect(refused.body.reason).toBe('restore_verification_failed');
         damaged.mockRestore();
       }
       const reads = new Map<string, { kind: string; count: number }>();
@@ -1300,26 +1290,13 @@ describe('Hosted Harness no-tool session', () => {
       ).send({ managedSessionStore: store() });
       counted.mockRestore();
       expect(loaded.status).toBe(200);
-      // The load verifies every Hook record, input part, result and message
-      // part once, however many revisions name it. Directly referenced plans
-      // and input manifests are read again to walk their resource closure.
+      // The load verified every Hook record, input, result and message part
+      // once, however many revisions name it. A plan is read again to walk
+      // its message snapshot.
       expect(reads.size).toBeGreaterThan(10);
-      expect([...reads.values()].map(({ kind }) => kind)).toEqual(
-        expect.arrayContaining([
-          'managed-hook-input-chunks',
-          'managed-hook-input-part',
-          'managed-hook-message-chunks',
-          'managed-hook-message-part',
-        ]),
-      );
       expect(
         [...reads.values()].filter(
-          ({ kind, count }) =>
-            count !==
-            (kind === 'managed-hook-plan' ||
-            kind === 'managed-hook-input-chunks'
-              ? 2
-              : 1),
+          ({ kind, count }) => count !== (kind === 'managed-hook-plan' ? 2 : 1),
         ),
       ).toEqual([]);
       const restored = (request: supertest.Test) =>

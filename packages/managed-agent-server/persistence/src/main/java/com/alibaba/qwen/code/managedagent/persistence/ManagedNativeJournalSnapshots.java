@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHostedRecoveryRecords;
-import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHookInputChunks;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
@@ -481,27 +480,6 @@ public class ManagedNativeJournalSnapshots {
                 JsonNode body = decode(resource.bytes(), JsonNode.class);
                 if (ManagedHostedRecoveryRecords.KINDS.contains(resource.kind()) || "managed-action-options".equals(resource.kind())) {
                     pending.addAll(ManagedHostedRecoveryRecords.references(body));
-                } else if ("managed-hook-plan".equals(resource.kind())) {
-                    try {
-                        JsonNode inputRef = ManagedHookInputChunks.planInputRef(body);
-                        if (inputRef != null) {
-                            pending.add(inputRef);
-                        }
-                        if (body.hasNonNull("messagesRef")) {
-                            pending.add(body.get("messagesRef"));
-                        }
-                    } catch (ManagedExtensionRecords.InvalidRecordException error) {
-                        throw corrupt();
-                    }
-                } else if (ManagedHookInputChunks.CHUNKS.equals(resource.kind())) {
-                    require(resource.schemaVersion() == 1 && resource.byteLength() > 0
-                            && resource.byteLength() <= ManagedHookInputChunks.PART_BYTES,
-                            "managed_session_snapshot_corrupt");
-                    try {
-                        pending.addAll(ManagedHookInputChunks.parts(body));
-                    } catch (ManagedExtensionRecords.InvalidRecordException error) {
-                        throw corrupt();
-                    }
                 } else {
                     collectReferences(body, pending, 0);
                 }
@@ -513,8 +491,6 @@ public class ManagedNativeJournalSnapshots {
         return kind.equals("managed-checkpoint") || kind.equals("managed-checkpoint-history")
                 || kind.equals("managed-message-chunks") || kind.equals("managed-tool-result-manifest")
                 || kind.equals("managed-tool-result-page") || kind.equals("managed-action-options")
-                || kind.equals("managed-hook-plan") || kind.equals("managed-hook-message-chunks")
-                || kind.equals(ManagedHookInputChunks.CHUNKS)
                 || ManagedHostedRecoveryRecords.KINDS.contains(kind)
                 || ManagedExtensionRecords.DOMAINS.stream().anyMatch(domain -> kind.equals("managed-" + domain));
     }

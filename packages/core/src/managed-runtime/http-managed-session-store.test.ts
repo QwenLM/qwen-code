@@ -13,7 +13,6 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openManagedSession } from './managed-session-assembly.js';
 import { ManagedHookActivationController } from './managed-hook-activation.js';
-import { readManagedHookInput } from './managed-hook-input-chunks.js';
 import { enableManagedSessionDiagnostics } from './managed-session-diagnostics.js';
 import { enableManagedExecutionDiagnostics } from './managed-execution-diagnostics.js';
 import {
@@ -7758,12 +7757,6 @@ describe('HTTP Managed Session store', () => {
       [{ role: 'user', content: 'small snapshot' }],
       [{ role: 'user', content: '😀'.repeat(40_000) }],
     ];
-    const largeInput = Buffer.from(
-      JSON.stringify({
-        userObject: orphanRef,
-        tool_response: '😀'.repeat(20_000),
-      }),
-    );
     for (const [index, messages] of messageCases.entries()) {
       const bytes = Buffer.from(JSON.stringify(messages));
       const parts: ManagedSessionDurableRef[] = [];
@@ -7780,27 +7773,11 @@ describe('HTTP Managed Session store', () => {
         parts.length ? 'managed-hook-message-chunks' : 'managed-hook-messages',
         parts.length ? Buffer.from(JSON.stringify({ parts })) : bytes,
       );
-      const inputParts: ManagedSessionDurableRef[] = [];
-      let inputRef = catalogRef;
-      if (index === 1) {
-        for (let offset = 0; offset < largeInput.length; offset += 60 * 1024) {
-          inputParts.push(
-            await first.resources.publish(
-              'managed-hook-input-part',
-              largeInput.subarray(offset, offset + 60 * 1024),
-            ),
-          );
-        }
-        inputRef = await first.resources.publish(
-          'managed-hook-input-chunks',
-          Buffer.from(JSON.stringify({ parts: inputParts })),
-        );
-      }
       const planRef = await first.resources.publish(
         'managed-hook-plan',
         Buffer.from(
           JSON.stringify({
-            ...(index === 1 ? { inputRef } : { input: { userObject: orphanRef } }),
+            input: { userObject: orphanRef },
             messagesRef,
           }),
         ),
@@ -7811,7 +7788,7 @@ describe('HTTP Managed Session store', () => {
         hookExecutionId: executionId,
         occurrenceId: executionId,
         planRef,
-        inputRef,
+        inputRef: catalogRef,
         onceKey: null,
         run: { ...hookTemplates.hook_execution.run, effectId: executionId },
       });
@@ -7823,8 +7800,6 @@ describe('HTTP Managed Session store', () => {
           planRef.resourceId,
           messagesRef.resourceId,
           ...parts.map((ref) => ref.resourceId),
-          inputRef.resourceId,
-          ...inputParts.map((ref) => ref.resourceId),
         ]),
       );
       expect(uploaded.map((ref) => ref.resourceId)).not.toContain(
@@ -7887,22 +7862,6 @@ describe('HTTP Managed Session store', () => {
         expect(await snapshot.resources.read(part)).toEqual(
           await first.resources.read(part),
         );
-      if (index === 1) {
-        expect(
-          await readManagedHookInput(
-            (ref) => snapshot.resources.read(ref),
-            inputRef,
-          ),
-        ).toEqual(largeInput);
-        expect(() =>
-          readOnlyManagedSessionSnapshot({
-            ...snapshotInput,
-            resources: snapshotInput.resources.filter(
-              ({ ref }) => ref.resourceId !== inputParts[1].resourceId,
-            ),
-          }),
-        ).toThrow('snapshot resource is missing.');
-      }
       expect(() =>
         readOnlyManagedSessionSnapshot({
           ...snapshotInput,
@@ -7955,13 +7914,6 @@ describe('HTTP Managed Session store', () => {
         );
       }
       expect(JSON.parse(bytes.toString('utf8'))).toEqual(messages);
-      if (index === 1)
-        expect(
-          await readManagedHookInput(
-            (ref) => restored.resources.read(ref),
-            execution.inputRef,
-          ),
-        ).toEqual(largeInput);
     }
     await expect(restored.resources.read(orphanRef)).rejects.toMatchObject({
       status: 404,
@@ -11448,4 +11400,26 @@ describe('collectNestedResourceRefs', () => {
     const nested = collectNestedResourceRefs(manifestRef, manifest);
     expect(nested).toEqual([pageRef]);
   });
+});
+
+it('allows up to 1 MiB inline for managed-hook-plan and managed-hook-input without OSS', async () => {
+  const stores = createHttpManagedSessionStores({
+    baseUrl: 'http://127.0.0.1:1',
+    sessionKey: {
+      tenantId: 'tenant-1',
+      workspaceId: 'workspace-1',
+      sessionId: 'session-1',
+    },
+    writerId: 'writer-1',
+  });
+  for (const kind of ['managed-hook-plan', 'managed-hook-input']) {
+    const ref = await stores.resourceStore.publish(
+      kind,
+      Buffer.alloc(70 * 1024, 0x61),
+    );
+    expect(ref.byteLength).toBe(70 * 1024);
+    await expect(
+      stores.resourceStore.publish(kind, Buffer.alloc(1024 * 1024 + 1, 0x61)),
+    ).rejects.toThrow(/inline limit/);
+  }
 });
