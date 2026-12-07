@@ -3948,9 +3948,11 @@ export class DaemonClient {
 
   /**
    * Search user/assistant message content across a workspace's persisted
-   * sessions via `GET /workspace/:id/sessions/search`. Returns one summary +
-   * snippet per matching session, most recently modified first. Requires a
-   * daemon new enough to serve the route — older daemons answer 404.
+   * sessions via `GET /workspaces/:workspace/sessions/search`. Returns one
+   * summary + snippet per matching session, most recently modified first.
+   * Requires a daemon new enough to serve the route — older daemons answer
+   * 404. Uses the workspace-qualified route so an untrusted primary workspace
+   * is rejected exactly like the workspace session list.
    */
   async searchWorkspaceSessions(
     workspaceCwd: string,
@@ -3962,8 +3964,8 @@ export class DaemonClient {
       query.set('maxResults', String(options.maxResults));
     }
     return await this.jsonRequest<DaemonSessionSearchResult>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions/search?${query.toString()}`,
-      'GET /workspace/sessions/search',
+      `/workspaces/${urlEncode(workspaceCwd)}/sessions/search?${query.toString()}`,
+      'GET /workspaces/:workspace/sessions/search',
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
   }
