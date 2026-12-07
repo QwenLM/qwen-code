@@ -571,6 +571,13 @@ export interface SessionServiceOptions {
   onWarning?: (message: string) => void;
   runtimeBaseDir?: string;
   worktreeRoot?: string;
+  /**
+   * Controls whether the internal `SessionTranscriptReader` may read or write
+   * the cross-process persisted transcript index cache. Defaults to `true`;
+   * `createWorkspaceRuntimeSessionService` derives it from `runtime.trusted`
+   * so untrusted daemon workspaces fail closed.
+   */
+  allowPersistedIndexCache?: boolean;
 }
 
 /**
@@ -1020,6 +1027,9 @@ export class SessionService {
       cwd,
       undefined,
       options.runtimeBaseDir,
+      options.allowPersistedIndexCache !== undefined
+        ? { allowPersistedIndexCache: options.allowPersistedIndexCache }
+        : undefined,
     );
   }
 
