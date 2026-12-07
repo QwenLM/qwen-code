@@ -426,6 +426,7 @@ export function EmbeddedApp() {
   const [sessionCursor, setSessionCursor] = useState<string>();
   const [sessionListLoading, setSessionListLoading] = useState(false);
   const [sessionListError, setSessionListError] = useState<string>();
+  const [sessionSearchError, setSessionSearchError] = useState<string>();
   const [switchingSessionId, setSwitchingSessionId] = useState<string>();
   const [creatingSession, setCreatingSession] = useState(false);
   const [editingMessage, setEditingMessage] = useState<EditingMessage>();
@@ -709,6 +710,7 @@ export function EmbeddedApp() {
           query,
           { maxResults: 50, signal },
         );
+        setSessionSearchError(undefined);
         return result.results.filter((match) =>
           isVisibleSession(match.session),
         );
@@ -726,9 +728,10 @@ export function EmbeddedApp() {
           error instanceof DaemonHttpError &&
           (error.status === 404 || error.status === 501)
         ) {
+          setSessionSearchError(undefined);
           return [];
         }
-        setSessionListError(
+        setSessionSearchError(
           error instanceof Error ? error.message : t('session.searchFailed'),
         );
         return [];
@@ -740,6 +743,7 @@ export function EmbeddedApp() {
   const openSessionHistory = useCallback(() => {
     setSessionHistoryOpen(true);
     setSessionSearchQuery('');
+    setSessionSearchError(undefined);
     void loadSessionHistory();
   }, [loadSessionHistory]);
 
@@ -1371,8 +1375,11 @@ export function EmbeddedApp() {
           searchQuery={sessionSearchQuery}
           loading={sessionListLoading}
           hasMore={Boolean(sessionCursor)}
-          error={sessionListError}
-          onSearchChange={setSessionSearchQuery}
+          error={sessionListError ?? sessionSearchError}
+          onSearchChange={(query) => {
+            setSessionSearchQuery(query);
+            setSessionSearchError(undefined);
+          }}
           onClose={closeSessionHistory}
           onSearchTranscripts={searchSessionTranscripts}
           onLoadMore={() => void loadSessionHistory(sessionCursor)}

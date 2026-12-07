@@ -2026,6 +2026,177 @@ describe('EmbeddedApp host wiring', () => {
     ).toBeNull();
   });
 
+  async function typeSearchQuery(container: HTMLElement, value: string) {
+    const input = container.querySelector(
+      '.qwen-session-search',
+    ) as HTMLInputElement;
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    await act(async () => {
+      valueSetter?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+  }
+
+  function searchAlert(container: HTMLElement): Element | null {
+    return container.querySelector('#qwen-session-history [role="alert"]');
+  }
+
+  it('keeps a legacy daemon silent instead of surfacing a search error', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions.mockRejectedValue(
+      new sdkMocks.DaemonHttpError(404),
+    );
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await typeSearchQuery(container, 'chat');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(searchAlert(container)).toBeNull();
+    expect(
+      container.querySelector('[data-session-id="vscode-1"]'),
+    ).not.toBeNull();
+  });
+
+  it('surfaces a non-legacy search failure as a search error', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions.mockRejectedValue(
+      new sdkMocks.DaemonHttpError(500),
+    );
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await typeSearchQuery(container, 'chat');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const alert = searchAlert(container);
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('HTTP 500');
+    expect(
+      container.querySelector('[data-session-id="vscode-1"]'),
+    ).not.toBeNull();
+  });
+
+  it('clears a search error once a later search succeeds', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions
+      .mockRejectedValueOnce(new sdkMocks.DaemonHttpError(500))
+      .mockResolvedValueOnce({ results: [] });
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await typeSearchQuery(container, 'needle');
+      expect(searchAlert(container)).not.toBeNull();
+
+      await typeSearchQuery(container, 'needle again');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(searchAlert(container)).toBeNull();
+  });
+
+  it('clears a search error when the query is emptied', async () => {
+    sdkMocks.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'vscode-1',
+          sourceType: 'vscode',
+          displayName: 'VS Code chat',
+          workspaceCwd: '/workspace',
+        },
+      ],
+    });
+    sdkMocks.searchWorkspaceSessions.mockRejectedValue(
+      new sdkMocks.DaemonHttpError(500),
+    );
+    await renderApp();
+    const { container } = mounted[mounted.length - 1];
+    await act(async () => {
+      (
+        container.querySelector(
+          'button[aria-haspopup="dialog"]',
+        ) as HTMLButtonElement
+      ).click();
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await typeSearchQuery(container, 'needle');
+      expect(searchAlert(container)).not.toBeNull();
+
+      await typeSearchQuery(container, '');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(searchAlert(container)).toBeNull();
+  });
+
   it('loads past a filtered page and retains the cursor after a failed request', async () => {
     sdkMocks.listWorkspaceSessionsPage
       .mockResolvedValueOnce({
