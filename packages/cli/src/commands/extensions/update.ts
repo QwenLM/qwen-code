@@ -69,6 +69,18 @@ export async function handleUpdate(args: UpdateArgs) {
         extension,
         extensionManager,
       );
+      if (
+        extension.versionSlot &&
+        updateState === ExtensionUpdateState.NOT_UPDATABLE
+      ) {
+        writeStdoutLine(
+          t(
+            'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.',
+            { name: args.name },
+          ),
+        );
+        return;
+      }
       if (updateState !== ExtensionUpdateState.UPDATE_AVAILABLE) {
         writeStdoutLine(
           t('Extension "{{name}}" is already up to date.', { name: args.name }),

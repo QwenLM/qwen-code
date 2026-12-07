@@ -31,6 +31,7 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   ExtensionUpdateState: {
     UPDATE_AVAILABLE: 'update available',
     UP_TO_DATE: 'up to date',
+    NOT_UPDATABLE: 'not updatable',
     ERROR: 'error',
   },
 }));
@@ -119,6 +120,25 @@ describe('handleUpdate', () => {
 
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Extension "test-extension" is already up to date.',
+      );
+    });
+
+    it('guides users to switch versions instead of reporting a workspace slot as up to date', async () => {
+      mockGetLoadedExtensions.mockReturnValueOnce([
+        {
+          name: 'test-extension',
+          versionSlot: '1.0.0',
+          installMetadata: { type: 'npm', source: 'test-extension' },
+        },
+      ]);
+      mockCheckForExtensionUpdate.mockResolvedValueOnce(
+        ExtensionUpdateState.NOT_UPDATABLE,
+      );
+
+      await handleUpdate({ name: 'test-extension' });
+
+      expect(mockWriteStdoutLine).toHaveBeenCalledExactlyOnceWith(
+        'Install a new version of "test-extension" with --scope workspace to switch this workspace to it.',
       );
     });
 
