@@ -215,7 +215,15 @@ daemon: install Node 22, `gh`, the Docker CLI (client only), and an OpenSSH
 client. The shipped `qwen-ephemeral-runner.service` unit carries
 `Requires=docker.service` and `After=docker.service` for the same-host
 deployment, so `systemctl enable --now` on a control machine fails because
-`docker.service` does not exist — run the manager directly there.
+`docker.service` does not exist — run the manager directly there. That direct
+run still needs `GH_TOKEN`, which only the systemd unit's `EnvironmentFile`
+loads automatically, so source the credentials file first:
+
+```sh
+set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
+node scripts/ci/ephemeral-runner/manager.mjs /etc/qwen-ephemeral-runner/config.json
+```
+
 macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
 
 Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
@@ -318,6 +326,10 @@ after installing that exact source.
 Upgrading: `stallAlertRetries`, the earlier retry-count threshold, is no longer
 read. A config that still carries it has no effect and falls back to the
 1800 s default, so set `stallAlertSeconds` explicitly if you had tuned it.
+Upgrading in place also moved the flock target from `manager.lock` to a
+dedicated `manager.lock.flock`, so a still-running pre-upgrade manager holds a
+lock the new manager cannot see. Stop the old manager and let its drain finish
+before starting the new version.
 
 ## Install and operate
 
