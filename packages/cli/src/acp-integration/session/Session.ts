@@ -20118,6 +20118,8 @@ export class Session implements SessionContext {
             executionStartedAt = performance.now();
             try {
               const execute = async () => {
+                if (!codeModeContext)
+                  invocation.setOriginalShellCommand?.(originalShellCommand);
                 lifecycleExecuted = true;
                 executionStartedAt = performance.now();
                 publishToolLifecycle(

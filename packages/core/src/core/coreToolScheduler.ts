@@ -6924,6 +6924,15 @@ export class CoreToolScheduler {
         }
       };
 
+      const { originalShellCommand } =
+        scheduledCall.request as SchedulerToolCallRequestInfo;
+      if (
+        originalShellCommand !== undefined &&
+        scheduledCall.request.source !== 'code_mode'
+      ) {
+        invocation.setOriginalShellCommand?.(originalShellCommand);
+      }
+
       if (invocation instanceof ShellToolInvocation) {
         const setPidCallback = (pid: number) => {
           this.toolCalls = this.toolCalls.map((tc) =>
@@ -6984,11 +6993,7 @@ export class CoreToolScheduler {
                 setPromoteAbortControllerCallback,
                 canPromoteForegroundShell,
                 undefined,
-                {
-                  originalCommand: (
-                    scheduledCall.request as SchedulerToolCallRequestInfo
-                  ).originalShellCommand,
-                },
+                { originalCommand: originalShellCommand },
               );
             };
             return scheduledCall.request.name === ToolNames.EXEC
