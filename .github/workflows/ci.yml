@@ -929,7 +929,6 @@ jobs:
     timeout-minutes: 60
     outputs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
-      web_shell_smoke: '${{ steps.ci_profile.outputs.web_shell_smoke }}'
     permissions:
       contents: 'read'
       checks: 'write'
