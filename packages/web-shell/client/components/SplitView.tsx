@@ -1020,6 +1020,10 @@ export function SplitView({
                     // tab's panes) for the same session, so the attachments don't
                     // collide on one client identity.
                     clientId={`split-pane:${instanceId}:${sessionId}`}
+                    // Pane subscribers sort below the main view's `main` id, so
+                    // on a budget overrun the pane is demoted first, not the
+                    // session the user is actually typing in.
+                    subscriberId={`pane:${sessionId}`}
                     historyPageSize={historyPageSize}
                     subagentTranscriptMode="summary"
                     maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}

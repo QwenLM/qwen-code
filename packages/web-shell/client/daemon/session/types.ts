@@ -254,6 +254,14 @@ export interface DaemonSessionProviderProps {
   /** Stable client identity to reuse for session-scoped daemon requests. */
   clientId?: string;
   /**
+   * Stable identity of THIS view across reconnects, for the SDK's same-
+   * session live-stream slot priority (e.g. `main` for the primary
+   * session view, `pane:<sessionId>` for a split pane). The lower id
+   * keeps the slot, so two views of one session cannot trade their
+   * streams on every reconnect.
+   */
+  subscriberId?: string;
+  /**
    * Creator attribution forwarded on workspace session load/resume. The
    * daemon applies it only when the restored session has no persisted source,
    * so a host (e.g. the VS Code companion) reclaims its pre-attribution
