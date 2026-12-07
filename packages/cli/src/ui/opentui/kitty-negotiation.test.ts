@@ -61,15 +61,31 @@ describe('probeKittyKeyboardSupport', () => {
     expect(stdout.writes).toContain('\x1b[?u');
   });
 
-  it('waits 1000ms by default, matching kittyProtocolDetector', async () => {
+  it.each([500, 999])(
+    'waits 1000ms by default, matching kittyProtocolDetector (reply at %ims)',
+    async (replyAtMs) => {
+      vi.useFakeTimers();
+      try {
+        const stdin = makeStdin();
+        const stdout = makeStdout();
+        const probe = probeKittyKeyboardSupport({ stdin, stdout });
+        await vi.advanceTimersByTimeAsync(replyAtMs);
+        stdin.emit('data', Buffer.from('\x1b[?1u'));
+        await expect(probe).resolves.toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('gives up after the 1000ms default', async () => {
     vi.useFakeTimers();
     try {
       const stdin = makeStdin();
       const stdout = makeStdout();
       const probe = probeKittyKeyboardSupport({ stdin, stdout });
-      await vi.advanceTimersByTimeAsync(500);
-      stdin.emit('data', Buffer.from('\x1b[?1u'));
-      await expect(probe).resolves.toBe(true);
+      await vi.advanceTimersByTimeAsync(1001);
+      await expect(probe).resolves.toBe(false);
     } finally {
       vi.useRealTimers();
     }
