@@ -138,21 +138,24 @@ describe('mcp list command', () => {
     );
   });
 
-  it('passes explicit untrusted workspace state to the extension manager', async () => {
-    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
-    mockedIsWorkspaceTrusted.mockReturnValue({
-      isTrusted: false,
-      source: 'file',
-    });
+  it.each([false, undefined])(
+    'does not resolve extension settings without explicit trust (%s)',
+    async (isTrusted) => {
+      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+      mockedIsWorkspaceTrusted.mockReturnValue({
+        isTrusted,
+        source: isTrusted === false ? 'file' : undefined,
+      });
 
-    await listMcpServers();
+      await listMcpServers();
 
-    expect(MockedExtensionManager).toHaveBeenCalledWith(
-      expect.objectContaining({
-        isWorkspaceTrusted: false,
-      }),
-    );
-  });
+      expect(MockedExtensionManager).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isWorkspaceTrusted: false,
+        }),
+      );
+    },
+  );
 
   it('should display different server types with connected status', async () => {
     mockedLoadSettings.mockReturnValue({
