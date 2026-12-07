@@ -839,4 +839,63 @@ describe('indexAutofixPrWatches and helpers', () => {
       }),
     ).toMatchObject({ kind: 'open', entry: { watch: activeCloneA } });
   });
+
+  it('pins the cwd-equality fallback of unavailable-row owner matching for root-less watch lists', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    // Root-less lists are a reachable daemon shape (`indexAutofixPrWatches`
+    // handles `list.root` absence). With no clone root on either side, owner
+    // identity falls back to comparing the elected entry's workspace cwd
+    // against the session's own cwd — a branch the rooted cases never reach.
+    const activeA = watch({ session: 'S' });
+    const activeB = watch({ session: 'S' });
+    const rootlessA = { available: true, watches: [activeA] };
+    const rootlessB = { available: true, watches: [activeB] };
+    const index = indexAutofixPrWatches(
+      new Map([
+        ['', rootlessA],
+        ['b', rootlessB],
+      ]),
+      new Map([
+        ['', '/ws/a'],
+        ['b', '/ws/b'],
+      ]),
+    );
+    const elected = [...index.values()][0]!;
+    expect(elected.workspaceCwd).toBe('/ws/a');
+    expect(elected.listRoot).toBeUndefined();
+
+    // Same cwd as the elected entry: this unavailable row IS that owner, so the
+    // jump is hidden via cwd equality.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/a',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: rootlessA,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toBeNull();
+
+    // Different cwd, even though this session owns an active watch in its OWN
+    // root-less list: the elected owner lives in another cwd, so the jump stays.
+    // This is the load-bearing direction — dropping the cwd-equality fallback
+    // would let the ownEntry-active branch below hide it instead.
+    expect(
+      resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'S',
+        sessionWorkspaceCwd: '/ws/b',
+        sessionUnavailable: true,
+        watchIndex: index,
+        sessionWatchList: rootlessB,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+      }),
+    ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
+  });
 });
