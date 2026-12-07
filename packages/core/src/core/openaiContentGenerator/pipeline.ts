@@ -43,7 +43,10 @@ import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js
 import {
   clampReasoningEffort,
   getGptReasoningCapabilities,
+  isPositiveReasoningBudget,
   isReasoningEffortPlaceholder,
+  normalizeMandatoryReasoning,
+  reasoningEffortsForCapability,
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
 } from '../reasoning-effort.js';
@@ -196,10 +199,6 @@ function profileReasoning(
   }
 }
 
-function isPositiveReasoningBudget(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0;
-}
-
 function resolveProfilelessEffort(
   capabilities: ResolvedReasoning,
   requested: unknown,
@@ -282,25 +281,16 @@ function restoreReasoningDefaults(
     const fallback = asObject(value);
     if (current && fallback) {
       if (field === 'reasoning') {
+        const nextCurrent = normalizeMandatoryReasoning(
+          current,
+          reasoningEffortsForCapability(capabilities),
+        );
         if (hasNestedMaxTokens) {
           // OpenRouter rejects or ignores mixed `effort` + `max_tokens`;
-          // keep an explicit positive budget without injecting a tier.
+          // the surviving budget wins over both tiers.
           const { effort: _effort, ...fallbackSiblings } = fallback;
-          request[field] = { ...fallbackSiblings, ...current };
+          request[field] = { ...fallbackSiblings, ...nextCurrent };
         } else {
-          const nextCurrent = { ...current };
-          if (
-            'effort' in nextCurrent &&
-            isReasoningEffortPlaceholder(nextCurrent['effort'])
-          ) {
-            delete nextCurrent['effort'];
-          }
-          if (
-            'max_tokens' in nextCurrent &&
-            !isPositiveReasoningBudget(nextCurrent['max_tokens'])
-          ) {
-            delete nextCurrent['max_tokens'];
-          }
           if ('effort' in fallback && !('effort' in nextCurrent)) {
             restored = true;
           }
@@ -718,7 +708,7 @@ export class ContentGenerationPipeline {
   client: OpenAI;
   private contentGeneratorConfig: ContentGeneratorConfig;
   private readonly requiredThinkingModels = new Set<string>();
-  private reasoningDefaultWarned = false;
+  private readonly reasoningRewriteWarnedModels = new Set<string>();
   // Resolved once (config field > env > default) so the env read + any
   // invalid-value warning happen per pipeline, not per streaming request.
   private readonly streamIdleTimeoutMs: number;
@@ -1901,8 +1891,10 @@ export class ContentGenerationPipeline {
       const typed = providerRequest as unknown as Record<string, unknown>;
       const isOpenRouter = isOpenRouterHostname(this.contentGeneratorConfig);
       let shouldRestoreReasoning = false;
+      let strippedDisable = false;
       if (typed['enable_thinking'] === false) {
         delete typed['enable_thinking'];
+        strippedDisable = true;
       }
       // `reasoning_effort: 'none'` is the tiered family's canonical disable
       // shape (the provider canonicalizes the extra_body escape hatch into
@@ -1910,6 +1902,7 @@ export class ContentGenerationPipeline {
       if (typed['reasoning_effort'] === 'none') {
         delete typed['reasoning_effort'];
         shouldRestoreReasoning = true;
+        strippedDisable = true;
       }
       const thinking = asObject(typed['thinking']);
       if (thinking?.['type'] === 'disabled') {
@@ -1917,6 +1910,7 @@ export class ContentGenerationPipeline {
         delete remaining['type'];
         if (Object.keys(remaining).length > 0) typed['thinking'] = remaining;
         else delete typed['thinking'];
+        strippedDisable = true;
       }
       const chatTemplateKwargs = typed['chat_template_kwargs'] as
         | Record<string, unknown>
@@ -1929,6 +1923,7 @@ export class ContentGenerationPipeline {
         } else {
           delete typed['chat_template_kwargs'];
         }
+        strippedDisable = true;
       }
       if (
         request.config?.thinkingConfig?.includeThoughts !== false &&
@@ -1940,40 +1935,31 @@ export class ContentGenerationPipeline {
           reasoning?.['enabled'] === false ||
           reasoning?.['effort'] === 'none';
         if (hasDisabledReasoning) {
-          const remaining = { ...reasoning };
-          delete remaining['enabled'];
-          if (
-            'effort' in remaining &&
-            (remaining['effort'] === 'none' ||
-              isReasoningEffortPlaceholder(remaining['effort']))
-          ) {
-            delete remaining['effort'];
-          }
-          if (
-            'max_tokens' in remaining &&
-            !isPositiveReasoningBudget(remaining['max_tokens'])
-          ) {
-            delete remaining['max_tokens'];
-          }
+          const remaining = normalizeMandatoryReasoning(
+            reasoning ?? {},
+            reasoningEffortsForCapability(reasoningCapabilities),
+          );
           if (Object.keys(remaining).length > 0) {
             typed['reasoning'] = remaining;
           } else {
             delete typed['reasoning'];
           }
           shouldRestoreReasoning = true;
+          strippedDisable = true;
         }
       }
-      if (
-        shouldRestoreReasoning &&
-        request.config?.thinkingConfig?.includeThoughts !== false &&
-        effectiveReasoning
-      ) {
-        this.restoreMandatoryReasoningDefaults(
-          typed,
-          effectiveReasoning,
-          reasoningCapabilities,
-          isOpenRouter,
-        );
+      if (request.config?.thinkingConfig?.includeThoughts !== false) {
+        if (shouldRestoreReasoning && effectiveReasoning) {
+          restoreReasoningDefaults(
+            typed,
+            effectiveReasoning,
+            reasoningCapabilities,
+            isOpenRouter,
+          );
+        }
+        if (strippedDisable) {
+          this.warnMandatoryReasoningRewrite(typed);
+        }
       }
     }
 
@@ -2242,23 +2228,24 @@ export class ContentGenerationPipeline {
         ...configSamplingParams,
         ...this.contentGeneratorConfig.extra_body,
       }['reasoning_effort'];
-      const preservedReasoning =
+      // Both the OpenRouter sibling-preservation path and the GPT default path
+      // spread the same computed defaults under the raw sampling params, so
+      // resolve them at most once per request.
+      const needsReasoningDefaults =
         configSamplingParams['reasoning'] === undefined &&
-        this.hasExplicitOpenRouterEffort(request.model)
-          ? this.buildReasoningConfig(request)
-          : {};
+        (this.hasExplicitOpenRouterEffort(request.model) ||
+          (getGptReasoningCapabilities(
+            request.model || this.contentGeneratorConfig.model,
+          ) &&
+            (isReasoningEffortPlaceholder(
+              configSamplingParams['reasoning_effort'],
+            ) ||
+              isReasoningEffortPlaceholder(rawEffort))));
       const samplingParams = {
-        ...preservedReasoning,
-        ...(getGptReasoningCapabilities(
-          request.model || this.contentGeneratorConfig.model,
-        ) &&
-        configSamplingParams['reasoning'] === undefined &&
-        (isReasoningEffortPlaceholder(
-          configSamplingParams['reasoning_effort'],
-        ) ||
-          isReasoningEffortPlaceholder(rawEffort))
-          ? { ...this.buildReasoningConfig(request), ...configSamplingParams }
-          : configSamplingParams),
+        ...(needsReasoningDefaults
+          ? this.buildReasoningConfig(request)
+          : undefined),
+        ...configSamplingParams,
       };
       const requestMaxTokens = request.config?.maxOutputTokens;
       const maxTokens =
@@ -2306,26 +2293,25 @@ export class ContentGenerationPipeline {
     return params;
   }
 
-  private restoreMandatoryReasoningDefaults(
+  /** Reports a stripped disable shape once per wire model, naming what ships. */
+  private warnMandatoryReasoningRewrite(
     request: Record<string, unknown>,
-    reasoning: Exclude<ContentGeneratorConfig['reasoning'], false | undefined>,
-    capabilities: ResolvedReasoning | undefined,
-    isOpenRouter: boolean,
   ): void {
-    if (
-      restoreReasoningDefaults(
-        request,
-        reasoning,
-        capabilities,
-        isOpenRouter,
-      ) &&
-      !this.reasoningDefaultWarned
-    ) {
-      debugLogger.warn(
-        "reasoning disable shape replaced with this model's mandatory default tier",
-      );
-      this.reasoningDefaultWarned = true;
-    }
+    const model = String(request['model'] ?? this.contentGeneratorConfig.model);
+    if (this.reasoningRewriteWarnedModels.has(model)) return;
+    this.reasoningRewriteWarnedModels.add(model);
+    const nested = asObject(request['reasoning']);
+    const effort = nested?.['effort'] ?? request['reasoning_effort'];
+    const budget = nested?.['max_tokens'];
+    const outcome =
+      typeof effort === 'string' && effort
+        ? `reasoning effort '${effort}'`
+        : isPositiveReasoningBudget(budget)
+          ? `a reasoning budget of ${String(budget)} tokens`
+          : "the model's mandatory reasoning default";
+    debugLogger.warn(
+      `reasoning disable shape removed for ${model}: request uses ${outcome}`,
+    );
   }
 
   private hasExplicitOpenRouterEffort(model?: string): boolean {
@@ -2373,7 +2359,15 @@ export class ContentGenerationPipeline {
     }
 
     if (this.hasExplicitOpenRouterEffort(request.model)) {
+      const flatEffort = {
+        ...this.contentGeneratorConfig.samplingParams,
+        ...this.contentGeneratorConfig.extra_body,
+      }['reasoning_effort'];
+      // Only a resolved capability knows which siblings this route accepts;
+      // a flat disable must not ship reasoning data that contradicts it.
       if (
+        (!resolved && !getGptReasoningCapabilities(model)) ||
+        flatEffort === 'none' ||
         getBuiltinDeepSeekReasoning({ ...this.contentGeneratorConfig, model })
       )
         return {};

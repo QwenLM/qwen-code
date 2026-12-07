@@ -148,6 +148,46 @@ export function isReasoningEffortPlaceholder(value: unknown): boolean {
   return value == null || value === '';
 }
 
+/** A reasoning budget only counts when it is a finite positive number. */
+export function isPositiveReasoningBudget(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Clean a nested `reasoning` payload for a thinking-mandatory route: disable
+ * signals and unusable values go, and a positive budget wins over a tier
+ * because OpenRouter rejects the pair. Shared by the request pipeline and the
+ * CLI display projection so the two cannot drift apart.
+ */
+export function normalizeMandatoryReasoning(
+  reasoning: Record<string, unknown>,
+  efforts?: readonly ReasoningEffort[],
+): Record<string, unknown> {
+  const next = { ...reasoning };
+  delete next['enabled'];
+  if ('max_tokens' in next && !isPositiveReasoningBudget(next['max_tokens'])) {
+    delete next['max_tokens'];
+  }
+  if ('effort' in next) {
+    const effort = next['effort'];
+    if (
+      isPositiveReasoningBudget(next['max_tokens']) ||
+      effort === 'none' ||
+      isReasoningEffortPlaceholder(effort)
+    ) {
+      delete next['effort'];
+    } else if (
+      efforts?.length &&
+      typeof effort === 'string' &&
+      REASONING_EFFORT_TIERS.includes(effort as ReasoningEffort) &&
+      !efforts.includes(effort as ReasoningEffort)
+    ) {
+      next['effort'] = clampReasoningEffort(effort as ReasoningEffort, efforts);
+    }
+  }
+  return next;
+}
+
 /**
  * Normalize free-form user input to a canonical tier. Accepts separators and a
  * few common aliases (`x-high`, `extra-high`, `maximum`). Returns `undefined`

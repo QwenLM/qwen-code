@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { normalizeReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  isPositiveReasoningBudget,
+  normalizeMandatoryReasoning,
+  normalizeReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
   resolveModelPreferenceReasoning,
   type ModelPreference,
@@ -281,27 +285,31 @@ export function getGptReasoningOverrideState(
     nestedObject?.enabled === false ||
     nestedObject?.effort === REASONING_EFFORT_NONE;
   if (thinkingMandatory && isOpenRouterHost && isNestedDisable) {
-    if (hasExplicitNestedEffort) {
-      return {
-        enabled: true,
-        ...(effort ? { effort } : {}),
-        useDefaultEffort: effort === undefined,
-        blocksTierChange: true,
-      };
-    }
-    if (hasPositiveMaxTokens) {
-      return {
-        enabled: true,
-        useDefaultEffort: true,
-        blocksTierChange: true,
-      };
-    }
+    // Same reconciliation the pipeline applies to the wire: a real flat tier
+    // wins, then the cleaned nested payload (budget beats tier).
     if (!removedFlatNone && !isReasoningEffortPlaceholder(flat)) {
       const flatEffort = efforts.find((tier) => tier === flat);
       return {
         enabled: flat !== REASONING_EFFORT_NONE,
         ...(flatEffort ? { effort: flatEffort } : {}),
         useDefaultEffort: flatEffort === undefined,
+        blocksTierChange: true,
+      };
+    }
+    const cleaned = normalizeMandatoryReasoning(nestedObject ?? {}, efforts);
+    const cleanedEffort = efforts.find((tier) => tier === cleaned['effort']);
+    if (cleanedEffort) {
+      return {
+        enabled: true,
+        effort: cleanedEffort,
+        useDefaultEffort: false,
+        blocksTierChange: true,
+      };
+    }
+    if (isPositiveReasoningBudget(cleaned['max_tokens'])) {
+      return {
+        enabled: true,
+        useDefaultEffort: true,
         blocksTierChange: true,
       };
     }

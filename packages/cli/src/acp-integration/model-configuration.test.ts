@@ -1869,4 +1869,79 @@ describe('external reasoning controls', () => {
       blocksTierChange: true,
     });
   });
+
+  it.each([
+    {
+      name: 'a real flat tier beside a nested budget',
+      samplingParams: {
+        reasoning: { enabled: false, max_tokens: 8192 },
+        reasoning_effort: 'low',
+      },
+      expectedOverride: {
+        enabled: true,
+        effort: 'low',
+        useDefaultEffort: false,
+        blocksTierChange: true,
+      },
+      expectedDisplay: { effort: 'low' },
+    },
+    {
+      name: 'an out-of-ladder nested effort clamped onto the ladder',
+      samplingParams: { reasoning: { enabled: false, effort: 'medium' } },
+      expectedOverride: {
+        enabled: true,
+        effort: 'high',
+        useDefaultEffort: false,
+        blocksTierChange: true,
+      },
+      expectedDisplay: { effort: 'high' },
+    },
+    {
+      name: 'a nested budget winning over a surviving nested tier',
+      samplingParams: {
+        reasoning: { enabled: false, effort: 'low', max_tokens: 8192 },
+      },
+      expectedOverride: {
+        enabled: true,
+        useDefaultEffort: true,
+        blocksTierChange: true,
+      },
+      expectedDisplay: {},
+    },
+    {
+      name: 'a placeholder nested effort beside a budget after a flat disable',
+      samplingParams: {
+        reasoning_effort: 'none',
+        reasoning: { effort: '', max_tokens: 8192 },
+      },
+      expectedOverride: {
+        enabled: true,
+        useDefaultEffort: true,
+        blocksTierChange: true,
+      },
+      expectedDisplay: {},
+    },
+  ])(
+    'matches the wire for mandatory OpenRouter K3 with $name',
+    ({ samplingParams, expectedOverride, expectedDisplay }) => {
+      const generation = {
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://openrouter.ai/api/v1',
+        model: 'kimi-k3',
+        samplingParams,
+      } as unknown as ContentGeneratorConfig;
+      const resolved = resolveReasoningCapabilities(generation, undefined);
+      expect(getGptReasoningOverrideState(generation, resolved)).toEqual(
+        expectedOverride,
+      );
+      const config = {
+        getModel: () => generation.model,
+        getContentGeneratorConfig: () => generation,
+        getResolvedModelConfig: () => undefined,
+      } as unknown as Config;
+      expect(getReasoningForDisplay(config, generation)).toEqual(
+        expectedDisplay,
+      );
+    },
+  );
 });

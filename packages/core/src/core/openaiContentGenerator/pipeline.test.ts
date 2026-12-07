@@ -3404,7 +3404,7 @@ describe('ContentGenerationPipeline', () => {
       { reasoning: { enabled: false } },
       { reasoning_effort: 'none' },
     ] as const)(
-      'warns once per pipeline when replacing mandatory disable %j with the default tier',
+      'warns once per wire model when replacing mandatory disable %j with the default tier',
       async (samplingParams) => {
         mockPipelineWarn.mockClear();
         routeThrough(DefaultOpenAICompatibleProvider);
@@ -3419,12 +3419,67 @@ describe('ContentGenerationPipeline', () => {
         await executeOk(userRequest('kimi-k3'), 'second');
         expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
         expect(mockPipelineWarn).toHaveBeenCalledWith(
-          "reasoning disable shape replaced with this model's mandatory default tier",
+          "reasoning disable shape removed for kimi-k3: request uses reasoning effort 'max'",
         );
       },
     );
 
-    it('does not warn about default tier replacement when an explicit nested effort or max_tokens budget survives', async () => {
+    it('warns again for a different wire model on the same pipeline', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        'kimi-k3',
+      );
+      await executeOk(userRequest('kimi-k3.1-pro'), 'other-model');
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(2);
+      expect(mockPipelineWarn).toHaveBeenLastCalledWith(
+        "reasoning disable shape removed for kimi-k3.1-pro: request uses reasoning effort 'max'",
+      );
+    });
+
+    it('warns when a mandatory OpenRouter route strips a disable without a resolved capability', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        'gpt-6-astra',
+      );
+      expectFields(wire, { reasoning: undefined });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        "reasoning disable shape removed for gpt-6-astra: request uses the model's mandatory reasoning default",
+      );
+    });
+
+    it('stays silent about a stripped disable when the request opts out of thinking', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      mockCliConfig = {
+        getResolvedModelConfig: vi.fn().mockReturnValue(undefined),
+      } as unknown as Config;
+      mockConfig = { ...mockConfig, cliConfig: mockCliConfig };
+      pipelineWith({
+        model: 'kimi-k3',
+        baseUrl: OPENROUTER_URL,
+        samplingParams: { reasoning: { enabled: false } },
+      });
+      await executeOk(
+        userRequest('kimi-k3', { thinkingConfig: { includeThoughts: false } }),
+        'opt-out',
+      );
+      expect(mockPipelineWarn).not.toHaveBeenCalled();
+    });
+
+    it('names the surviving budget in the strip warning instead of a replaced tier', async () => {
       mockPipelineWarn.mockClear();
       routeThrough(DefaultOpenAICompatibleProvider);
       const budgetWire = await executeWithCapability(
@@ -3440,6 +3495,15 @@ describe('ContentGenerationPipeline', () => {
         reasoning: { budget_tokens: 4096, max_tokens: 8192 },
         reasoning_effort: undefined,
       });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        'reasoning disable shape removed for kimi-k3: request uses a reasoning budget of 8192 tokens',
+      );
+    });
+
+    it('names the surviving nested tier in the strip warning', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
       const effortWire = await executeWithCapability(
         undefined,
         {
@@ -3453,7 +3517,128 @@ describe('ContentGenerationPipeline', () => {
         reasoning: { effort: 'low', budget_tokens: 4096 },
         reasoning_effort: undefined,
       });
-      expect(mockPipelineWarn).not.toHaveBeenCalled();
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        "reasoning disable shape removed for kimi-k3: request uses reasoning effort 'low'",
+      );
+    });
+
+    it('keeps a positive budget over a surviving nested tier on mandatory OpenRouter K3', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning: { enabled: false, effort: 'low', max_tokens: 8192 },
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('strips a placeholder nested effort next to a positive budget after a flat disable', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning_effort: 'none',
+            reasoning: { effort: '', max_tokens: 8192 },
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('clamps an out-of-ladder surviving nested effort onto the mandatory ladder', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, effort: 'medium' } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'high' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('keeps a user thinking budget when a mandatory DeepSeek default is merged back', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          profile: 'deepseek-openai',
+          defaultEffort: 'high',
+          canDisable: false,
+        },
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            thinking: { type: 'disabled', budget_tokens: 2048 },
+            reasoning_effort: 'none',
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        thinking: { type: 'enabled', budget_tokens: 2048 },
+        reasoning_effort: 'high',
+      });
+    });
+
+    it.each(['none', 'low'] as const)(
+      'does not preserve reasoning siblings on an unknown OpenRouter route with flat %s',
+      async (flat) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            reasoning: { budget_tokens: 8192 },
+            extra_body: { reasoning_effort: flat },
+          },
+          'some-unknown-model',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: flat,
+        });
+      },
+    );
+
+    it('does not preserve reasoning siblings beside a flat disable on a capable OpenRouter route', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['low', 'high', 'max'],
+          defaultEffort: 'high',
+          disableField: 'reasoning_effort',
+        },
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 8192 },
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'capability-probe',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'none',
+      });
     });
 
     it('lets a real flat tier win while keeping nested budget data', async () => {
