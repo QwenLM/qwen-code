@@ -9,6 +9,7 @@ use runtime::{resolve_workspace, stop_runtime_handle, DesktopRuntime};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -951,32 +952,54 @@ fn check_updates_silently(app: AppHandle) {
 }
 
 async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
+    let app = app.clone();
+    check_update_feeds(&UPDATE_FEED_URLS, |endpoint| {
+        let app = app.clone();
+        let endpoint = endpoint.to_string();
+        async move {
+            let endpoint = Url::parse(&endpoint)
+                .map_err(|error| format!("Invalid updater endpoint {endpoint}: {error}"))?;
+            app.updater_builder()
+                .timeout(UPDATE_CHECK_TIMEOUT)
+                .endpoints(vec![endpoint])
+                .map_err(|error| format!("Failed to configure updater: {error}"))?
+                .build()
+                .map_err(|error| format!("Failed to initialize updater: {error}"))?
+                .check()
+                .await
+                .map_err(|error| error.to_string())
+        }
+    })
+    .await
+}
+
+async fn check_update_feeds<T, F, Fut>(
+    endpoints: &[&str],
+    mut check: F,
+) -> Result<Option<T>, String>
+where
+    F: FnMut(&str) -> Fut,
+    Fut: Future<Output = Result<Option<T>, String>>,
+{
     let mut successful_check = false;
     let mut errors = Vec::new();
     // Tauri stops at the first valid manifest, even when that feed has no
     // update. Check each feed independently so a stale mirror cannot mask a
     // newer GitHub release.
-    for endpoint in UPDATE_FEED_URLS {
-        let endpoint = Url::parse(endpoint)
-            .map_err(|error| format!("Invalid updater endpoint {endpoint}: {error}"))?;
-        let result = app.updater_builder()
-            .timeout(UPDATE_CHECK_TIMEOUT)
-            .endpoints(vec![endpoint])
-            .map_err(|error| format!("Failed to configure updater: {error}"))?
-            .build()
-            .map_err(|error| format!("Failed to initialize updater: {error}"))?
-            .check()
-            .await;
-        match result {
+    for endpoint in endpoints {
+        match check(endpoint).await {
             Ok(Some(update)) => return Ok(Some(update)),
             Ok(None) => successful_check = true,
-            Err(error) => errors.push(error.to_string()),
+            Err(error) => errors.push(error),
         }
     }
     if successful_check {
         return Ok(None);
     }
-    Err(format!("Failed to check for updates: {}", errors.join("; ")))
+    Err(format!(
+        "Failed to check for updates: {}",
+        errors.join("; ")
+    ))
 }
 
 fn is_safe_external_url(url: &Url) -> bool {
@@ -1012,17 +1035,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "macos")]
     use super::{
-        cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
-        FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
-    };
-    use super::{
-        bootstrap_workspace, classify_failure, default_workspace_override_dir,
+        bootstrap_workspace, check_update_feeds, classify_failure, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
         updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure, BOOTSTRAP_URL,
         DESKTOP_DOWNLOAD_URL,
+    };
+    #[cfg(target_os = "macos")]
+    use super::{
+        cancel_pending_fullscreen_hide, should_restore_main_window, take_pending_fullscreen_hide,
+        FULLSCREEN_HIDE_GENERATION, FULLSCREEN_HIDE_PENDING,
     };
     use std::ffi::{OsStr, OsString};
     use std::fs;
@@ -1031,6 +1054,63 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use url::Url;
+
+    #[test]
+    fn updater_continues_after_a_stale_feed() {
+        let mut checked = Vec::new();
+        let result: Result<Option<&str>, String> =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                checked.push(endpoint.to_string());
+                std::future::ready(match endpoint {
+                    "oss" => Ok(None),
+                    "github" => Ok(Some("0.29.5")),
+                    _ => unreachable!(),
+                })
+            }));
+
+        assert_eq!(result, Ok(Some("0.29.5")));
+        assert_eq!(checked, ["oss", "github"]);
+    }
+
+    #[test]
+    fn updater_returns_current_when_another_feed_answers() {
+        let result: Result<Option<&str>, String> =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                std::future::ready(match endpoint {
+                    "oss" => Err("OSS unavailable".to_string()),
+                    "github" => Ok(None),
+                    _ => unreachable!(),
+                })
+            }));
+
+        assert_eq!(result, Ok(None));
+    }
+
+    #[test]
+    fn updater_stops_at_the_first_feed_with_an_update() {
+        let mut checked = Vec::new();
+        let result =
+            tauri::async_runtime::block_on(check_update_feeds(&["oss", "github"], |endpoint| {
+                checked.push(endpoint.to_string());
+                std::future::ready::<Result<Option<&str>, String>>(Ok(Some("0.29.5")))
+            }));
+
+        assert_eq!(result, Ok(Some("0.29.5")));
+        assert_eq!(checked, ["oss"]);
+    }
+
+    #[test]
+    fn updater_surfaces_errors_when_every_feed_fails() {
+        let result = tauri::async_runtime::block_on(check_update_feeds::<(), _, _>(
+            &["oss", "github"],
+            |endpoint| std::future::ready(Err(format!("{endpoint} unavailable"))),
+        ));
+
+        assert_eq!(
+            result,
+            Err("Failed to check for updates: oss unavailable; github unavailable".to_string())
+        );
+    }
 
     #[test]
     fn bootstrap_prefers_the_workspace_being_started() {
