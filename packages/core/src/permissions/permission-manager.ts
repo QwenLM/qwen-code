@@ -1533,26 +1533,21 @@ export class PermissionManager {
   }
 
   /**
-   * Remove a persistent rule matching the given raw string from the
-   * specified type. Removes the first match from the active list; for
-   * `allow` rules stashed while in AUTO mode, drains all matching persistent
-   * stashed copies so exiting AUTO mode cannot resurrect a removed rule.
+   * Remove all persistent rules matching the given raw string from the
+   * specified type. Drains every matching entry from the active list and,
+   * for `allow` rules stashed while in AUTO mode, from the persistent stash
+   * so exiting AUTO mode cannot resurrect a removed rule.
    *
-   * @returns true if a rule was removed, false if no matching rule was found.
+   * @returns true if at least one rule was removed, false if no matching rule was found.
    */
   removePersistentRule(raw: string, type: RuleType): boolean {
-    if (removeFirstByRaw(this.persistentRules[type], raw)) {
-      return true;
-    }
+    let removed = removeAllByRaw(this.persistentRules[type], raw);
     if (type === 'allow' && this.strippedAllowRules) {
-      const before = this.strippedAllowRules.persistent.length;
-      this.strippedAllowRules.persistent =
-        this.strippedAllowRules.persistent.filter(
-          (r) => !matchesRuleRaw(r, raw),
-        );
-      return this.strippedAllowRules.persistent.length !== before;
+      if (removeAllByRaw(this.strippedAllowRules.persistent, raw)) {
+        removed = true;
+      }
     }
-    return false;
+    return removed;
   }
 
   // ---------------------------------------------------------------------------
@@ -1728,11 +1723,16 @@ function matchesRuleRaw(rule: PermissionRule, raw: string): boolean {
   return rule.raw === raw;
 }
 
-function removeFirstByRaw(rules: PermissionRule[], raw: string): boolean {
-  const idx = rules.findIndex((r) => matchesRuleRaw(r, raw));
-  if (idx === -1) {
+function removeAllByRaw(rules: PermissionRule[], raw: string): boolean {
+  let writeIdx = 0;
+  for (let readIdx = 0; readIdx < rules.length; readIdx++) {
+    if (!matchesRuleRaw(rules[readIdx], raw)) {
+      rules[writeIdx++] = rules[readIdx];
+    }
+  }
+  if (writeIdx === rules.length) {
     return false;
   }
-  rules.splice(idx, 1);
+  rules.length = writeIdx;
   return true;
 }

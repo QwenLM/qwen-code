@@ -3388,21 +3388,28 @@ describe('PermissionManager.removePersistentRule', () => {
     expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
   });
 
-  it('removes only the first of two identical raw rules', async () => {
+  it('drains all identical active raw rules in a single removal', async () => {
     // Seeding through `getPermissionsAllow()` bypasses `addPersistentRule`'s
-    // raw dedupe, so duplicate entries in settings can arrive twice.
+    // raw dedupe (for example when `permissions.allow` and legacy
+    // `tools.allowed` both list the same rule), so duplicate active copies
+    // must all be drained when the rule is removed.
     const pm = makePm({
-      permissionsAllow: ['Agent(review)', 'Agent(review)'],
+      permissionsAllow: [
+        'Bash(python:*)',
+        'Bash(python:*)',
+        'Agent(review)',
+        'Agent(review)',
+      ],
     });
-    expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(2);
+    expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(4);
 
-    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
-    // The surviving copy still auto-approves.
-    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
-    expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(1);
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(true);
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
 
     expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
     expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
+    expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(0);
   });
 
   it('purges a persistent allow rule stashed by AUTO mode so restoreDangerousRules does not resurrect it', async () => {
