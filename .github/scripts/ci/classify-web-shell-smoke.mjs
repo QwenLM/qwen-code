@@ -60,6 +60,18 @@ function matchesWebShellSmoke(file) {
   );
 }
 
+// `gh api pulls/{pr}/files` reports one of these `status` values. `renamed`
+// is handled separately (its previous_filename matters); the rest are plain
+// changes that safely classify a non-matching filename as a skip.
+const WEB_SHELL_SMOKE_PLAIN_STATUSES = new Set([
+  'added',
+  'removed',
+  'modified',
+  'copied',
+  'changed',
+  'unchanged',
+]);
+
 function entryTriggersWebShellSmoke(entry) {
   if (typeof entry === 'string') return matchesWebShellSmoke(entry);
   const filename = entry?.filename;
@@ -69,7 +81,9 @@ function entryTriggersWebShellSmoke(entry) {
     if (!entry.previous_filename) return true;
     return matchesWebShellSmoke(entry.previous_filename);
   }
-  return false;
+  // A missing or unrecognized status is not producer output, so fail open
+  // instead of letting a malformed entry classify as a skip.
+  return !WEB_SHELL_SMOKE_PLAIN_STATUSES.has(entry.status);
 }
 
 export function classifyChangedFiles(files) {

@@ -115,6 +115,25 @@ describe('classify-web-shell-smoke', () => {
     );
   });
 
+  it('fails open on a non-matching filename with a missing or unrecognized status', () => {
+    assert.equal(
+      classifyChangedFiles([{ filename: 'packages/core/src/new.ts' }]),
+      'true',
+    );
+    assert.equal(
+      classifyChangedFiles([
+        { filename: 'packages/core/src/new.ts', status: 'unrecognized' },
+      ]),
+      'true',
+    );
+    assert.equal(
+      classifyChangedFiles([
+        { filename: 'packages/core/src/new.ts', status: '' },
+      ]),
+      'true',
+    );
+  });
+
   it('runs as a CLI against a JSONL changed-files listing and fails open without input', () => {
     const dir = mkdtempSync(join(tmpdir(), 'classify-web-shell-smoke-'));
     try {
