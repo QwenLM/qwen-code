@@ -10440,8 +10440,16 @@ fn default_threads() -> usize {
 
 const PR_CMD_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_PR_CMD_LINE_BYTES: usize = 4 * 1024 * 1024;
+// Mirror of `PR_COMMAND_MAX_LENGTH` in `packages/core/src/services/pr-command-scanner.ts`
+// (consumed by `session-pr-backfill.ts`); update together and rebuild binaries if raised.
 const PR_COMMAND_MAX_UTF16_LEN: usize = 16 * 1024;
-const PR_CMD_TAIL_OVERLAP: usize = 10;
+const PR_REVIEW_MARKER: &[u8] = b"/review";
+const PR_VERIFY_MARKER: &[u8] = b"/verify-pr";
+const PR_CMD_TAIL_OVERLAP: usize = if PR_REVIEW_MARKER.len() > PR_VERIFY_MARKER.len() {
+    PR_REVIEW_MARKER.len()
+} else {
+    PR_VERIFY_MARKER.len()
+};
 
 enum PrCommandFileResult {
     Ok { idx: usize, prompts: Vec<String> },
@@ -10451,8 +10459,8 @@ enum PrCommandFileResult {
 
 #[inline]
 fn contains_pr_command_marker(haystack: &[u8]) -> bool {
-    contains_bytes_anchored(haystack, b"/review", 1)
-        || contains_bytes_anchored(haystack, b"/verify-pr", 1)
+    contains_bytes_anchored(haystack, PR_REVIEW_MARKER, 1)
+        || contains_bytes_anchored(haystack, PR_VERIFY_MARKER, 1)
 }
 
 fn parse_json_is_js_truthy(p: &mut JsonParser<'_>, depth: usize) -> Result<bool, ()> {
@@ -10878,13 +10886,8 @@ fn scan_one_pr_command_file(
                 overlap_tail.clear();
                 line_buf.clear();
                 line_has_marker = false;
-                let rem = &chunk[last_nl + 1..];
-                if rem.len() > MAX_PR_CMD_LINE_BYTES {
-                    discarding_long_line = true;
-                    overlap_tail.extend_from_slice(&rem[rem.len() - PR_CMD_TAIL_OVERLAP..]);
-                } else {
-                    line_buf.extend_from_slice(rem);
-                }
+                // `rem.len() <= PR_CMD_READ_BUF_SIZE (64 KiB) < MAX_PR_CMD_LINE_BYTES (4 MiB)`.
+                line_buf.extend_from_slice(&chunk[last_nl + 1..]);
                 continue;
             }
         }
@@ -11613,7 +11616,10 @@ mod tests {
             PrCommandFileResult::Fallback { idx: 1 },
             PrCommandFileResult::Ok {
                 idx: 2,
-                prompts: vec!["/review 19321".to_string(), "/verify-pr #42".to_string()],
+                prompts: vec![
+                    "/review 19321".to_string(),
+                    "/verify-pr #42 \"quoted\" \\path\nline2".to_string(),
+                ],
             },
         ];
         for res in &fixtures {
@@ -11632,33 +11638,58 @@ mod tests {
         );
         assert_eq!(
             recorder.flushed_frames[2],
-            "{\"type\":\"file\",\"idx\":2,\"status\":\"ok\",\"prompts\":[\"/review 19321\",\"/verify-pr #42\"]}\n"
+            "{\"type\":\"file\",\"idx\":2,\"status\":\"ok\",\"prompts\":[\"/review 19321\",\"/verify-pr #42 \\\"quoted\\\" \\\\path\\nline2\"]}\n"
         );
     }
 
     #[test]
     fn extract_pr_command_prompt_handles_user_system_falsy_fn_resp_and_guards() {
-        // system slash_command invocation
+        // system slash_command invocation + negative subtype/phase guards
         assert_eq!(
             extract_pr_command_prompt(
                 br#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","rawCommand":"/review 123"}}"#
             ),
             Ok(Some("/review 123".to_string()))
         );
-        // user parts[0] with BOM leading whitespace and falsy functionResponse
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"system","subtype":"other","systemPayload":{"phase":"invocation","rawCommand":"/review 123"}}"#
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"result","rawCommand":"/review 123"}}"#
+            ),
+            Ok(None)
+        );
+        // user parts[0] with BOM leading whitespace and all JS-falsy / JS-truthy functionResponse variants
         assert_eq!(
             extract_pr_command_prompt(
                 "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"\u{feff} /verify-pr 99\",\"functionResponse\":null},{\"text\":\"/review 888\"}]}}".as_bytes()
             ),
             Ok(Some("\u{feff} /verify-pr 99".to_string()))
         );
-        // truthy functionResponse is skipped
-        assert_eq!(
-            extract_pr_command_prompt(
-                br#"{"type":"user","message":{"parts":[{"text":"/review 123","functionResponse":{"id":"1"}}]}}"#
-            ),
-            Ok(None)
-        );
+        for falsy in ["null", "false", "0", "-0", "\"\""] {
+            let line = format!(
+                "{{\"type\":\"user\",\"message\":{{\"parts\":[{{\"functionResponse\":{falsy},\"text\":\"/review 555\"}}]}}}}"
+            );
+            assert_eq!(
+                extract_pr_command_prompt(line.as_bytes()),
+                Ok(Some("/review 555".to_string())),
+                "falsy functionResponse={falsy} must keep prompt"
+            );
+        }
+        for truthy in ["true", "1", "\"x\"", "[]", "{\"id\":\"1\"}"] {
+            let line = format!(
+                "{{\"type\":\"user\",\"message\":{{\"parts\":[{{\"functionResponse\":{truthy},\"text\":\"/review 555\"}}]}}}}"
+            );
+            assert_eq!(
+                extract_pr_command_prompt(line.as_bytes()),
+                Ok(None),
+                "truthy functionResponse={truthy} must drop prompt"
+            );
+        }
         // assistant / tool prose quoting /review is skipped
         assert_eq!(
             extract_pr_command_prompt(
@@ -11678,13 +11709,20 @@ mod tests {
             ),
             Ok(None)
         );
-        // duplicate top-level key triggers fail-closed fallback
-        assert_eq!(
-            extract_pr_command_prompt(
-                br#"{"type":"assistant","type":"user","message":{"parts":[{"text":"/review 123"}]}}"#
-            ),
-            Err(())
-        );
+        // duplicate top-level & nested keys (including last-occurrence non-matching type) escalate to fallback
+        for dup_line in [
+            r#"{"type":"assistant","type":"user","message":{"parts":[{"text":"/review 123"}]}}"#,
+            r#"{"type":"user","message":{"parts":[{"text":"/review 7","text":null}]}}"#,
+            r#"{"type":"user","message":{"parts":[{"text":"/review 7"}],"parts":null}}"#,
+            r#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","rawCommand":"/review 7","rawCommand":null}}"#,
+            r#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","phase":null,"rawCommand":"/review 7"}}"#,
+        ] {
+            assert_eq!(
+                extract_pr_command_prompt(dup_line.as_bytes()),
+                Err(()),
+                "duplicate key line must escalate to fallback: {dup_line}"
+            );
+        }
         // message.parts object with "0" key escalates to fail-closed fallback (JS parts?.[0])
         assert_eq!(
             extract_pr_command_prompt(
@@ -11717,5 +11755,33 @@ mod tests {
             ),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn scan_one_pr_command_file_flushes_unterminated_eof_record() {
+        let tmp = std::env::temp_dir().join(format!(
+            "qwen-pr-cmd-eof-test-{}.jsonl",
+            std::process::id()
+        ));
+        let content = concat!(
+            "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/review 4001\"}]}}\n",
+            "{\"type\":\"system\",\"subtype\":\"slash_command\",\"systemPayload\":{\"phase\":\"invocation\",\"rawCommand\":\"/verify-pr 4002\"}}"
+        );
+        fs::write(&tmp, content).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
+        let mut line_buf = Vec::new();
+        let res = scan_one_pr_command_file(0, tmp.to_str().unwrap(), &stop, &mut read_buf, &mut line_buf);
+        let _ = fs::remove_file(&tmp);
+        match res {
+            PrCommandFileResult::Ok { idx, prompts } => {
+                assert_eq!(idx, 0);
+                assert_eq!(
+                    prompts,
+                    vec!["/review 4001".to_string(), "/verify-pr 4002".to_string()]
+                );
+            }
+            _ => panic!("expected Ok with unterminated EOF record"),
+        }
     }
 }

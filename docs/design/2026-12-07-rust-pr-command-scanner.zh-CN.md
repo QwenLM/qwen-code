@@ -47,7 +47,7 @@
 - **`scanPrCommandsWithRust(filePaths)`：**
   - 响应专属开关 `QWEN_DISABLE_RUST_PR_COMMAND_SCAN` 与全局开关 `QWEN_DISABLE_RUST_SESSION_SCAN`。
   - 对路径去重，跳过包含 `\n` 或 `\r` 的路径（交由流式 JS 兜底）。
-  - 使用 `StringDecoder('utf8')` 严格按 `\n` 拆分 `child.stdout`，避免使用 `readline.createInterface` 在新版 Node.js 上把提示词内原始 `U+2028` / `U+2029` 误拆成多行。
+  - 以 O(n) 方式对原始 UTF-8 `Buffer` 分块严格按 `0x0A`（`\n`）拆帧并施加真正的 `64 MiB` 字节上限（`MAX_STDOUT_LINE_BYTES`），替代 `readline.createInterface`，确保提示词内原始 `U+2028` / `U+2029` 不会误拆 NDJSON 帧、跨块多字节 UTF-8 完整解码，且 ASCII 与多字节帧共享同一字节上限。
   - 复用 `session-scanner.ts` 共享的 30 秒静默 watchdog（`createSessionScanInactivityWatchdog` 与 `MAX_EMPTY_STDOUT_LINES = 1024`），在协议中止与超时路径输出辅助程序 `stderr` 诊断日志，强制严格单调帧状态机（`header` → 唯一且不越界的 `file` → `done`）、永久错误（`ENOENT`/`EACCES`/`ENOEXEC`/`EPERM` 或退出码 `2`/`126`/`127`）与瞬态错误区分退役，以及协议中止/超时后竞态 `close(2)` 不误退役保护。
 - **`extractPrCommandPromptsStreaming(filePath)`：**
   - 以与 Rust 等价的安全口径打开常规非软链文件（`lstat` + `O_NOFOLLOW | O_NONBLOCK` + `fstat` dev/ino 校验），按 `256 KiB` `Buffer` 分块流式读取，维护精确 10 字节跨块重叠尾部、块级快跳与对齐 V8 `buffer.constants.MAX_STRING_LENGTH`（约 512 MiB）的单行上限。
@@ -56,7 +56,7 @@
 ### 3. 路由接入（`packages/cli/src/serve/routes/session-pr-backfill.ts`）
 
 - 将 `collectCommandPrNumbers(raw)` 重构为 `collectCommandPrNumbersFromPrompts(prompts)`，`parsePrCommand`、mention 累积与 URL 表单提取逻辑零改动。
-- 在 `backfillWorkspaceSessionPrs` 中先收集活跃与归档会话条目，对全部非实时转录一次性调用 `scanPrCommandsWithRust`；`status === 'ok'` 直接消费 Rust 提取的提示串，`status === 'skip'` 视作空数组，`fallback` 或 Rust 返回 `null` 时按单文件调用 `extractPrCommandPromptsStreaming`。
+- 在 `backfillWorkspaceSessionPrs` 中先收集活跃与归档会话条目，共用 `pr-command-scanner.ts` 导出的 `PR_COMMAND_MAX_LENGTH`，对全部非实时转录一次性调用 `scanPrCommandsWithRust`；`status === 'ok'` 直接消费 Rust 提取的提示串，`status === 'skip'` 记调试日志并视作空数组，`fallback` 或 Rust 返回 `null` 时按单文件调用 `extractPrCommandPromptsStreaming`。
 - 彻底移除整文件 `fs.readFile(..., 'utf8')`。
 
 ## 实测性能与一致性

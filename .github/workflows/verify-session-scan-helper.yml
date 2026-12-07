@@ -510,11 +510,11 @@ jobs:
               const fifoLed = runHelper(rebuilt, ["aggregate-token-ledger", path.join(chats, `${id7}.jsonl`), "--since", "2026-12-01"], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(JSON.parse(fifoLed.trim()).status, "fallback", "aggregate-token-ledger must return fallback on FIFO without blocking");
 
-              // scan-pr-commands parity: system/user extraction, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, symlink/FIFO skip, and --threads 4 parity
+              // scan-pr-commands parity: system/user extraction, JSON escaping, falsy/truthy functionResponse, trailing-comma rejection, duplicate-key & parts-object fallback, unterminated EOF, symlink/FIFO skip, and --threads 4 parity
               const prCmdFile = path.join(tmp, "pr-cmd.jsonl");
               fs.writeFileSync(prCmdFile, [
                 JSON.stringify({ type: "system", subtype: "slash_command", systemPayload: { phase: "invocation", rawCommand: "/review 19321" } }),
-                JSON.stringify({ type: "user", message: { parts: [{ text: "/verify-pr #42", functionResponse: null }, { text: "/review 999" }] } }),
+                JSON.stringify({ type: "user", message: { parts: [{ text: "/verify-pr #42 \"quoted\" \\path\nline2", functionResponse: null }, { text: "/review 999" }] } }),
                 JSON.stringify({ type: "user", message: { parts: [{ text: "/review 888", functionResponse: { id: "1" } }] } }),
                 JSON.stringify({ type: "assistant", message: { parts: [{ text: "/review 777" }] } }),
                 "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/review 666\"}]},}",
@@ -529,7 +529,9 @@ jobs:
                 fs.writeFileSync(ef, `${JSON.stringify({ type: "user", message: { parts: [{ text: `/review ${500 + k}` }] } })}\n`);
                 prExtraFiles.push(ef);
               }
-              const prStdin = `${[prCmdFile, prDupFile, prPartsObjFile, path.join(chats, `${id6}.jsonl`), path.join(chats, `${id7}.jsonl`), ...prExtraFiles].join("\n")}\n`;
+              const prEofFile = path.join(tmp, "pr-eof.jsonl");
+              fs.writeFileSync(prEofFile, `${JSON.stringify({ type: "user", message: { parts: [{ text: "/review 4001" }] } })}\n${JSON.stringify({ type: "system", subtype: "slash_command", systemPayload: { phase: "invocation", rawCommand: "/verify-pr 4002" } })}`);
+              const prStdin = `${[prCmdFile, prDupFile, prPartsObjFile, path.join(chats, `${id6}.jsonl`), path.join(chats, `${id7}.jsonl`), ...prExtraFiles, prEofFile].join("\n")}\n`;
               const prCommitted = runHelper(committed, ["scan-pr-commands", "--files-stdin", "--threads", "1"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               const prRebuilt = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "1"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               assert.equal(prCommitted, prRebuilt, "committed and rebuilt scan-pr-commands --threads 1 outputs differ");
@@ -546,13 +548,19 @@ jobs:
                 return byIdx;
               };
               const prByIdx = parsePrFrames(prCommitted);
-              assert.equal(prByIdx.size, 9);
+              assert.deepEqual([...prByIdx.keys()].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
               assert.equal(prByIdx.get(0)?.status, "ok");
-              assert.deepEqual(prByIdx.get(0)?.prompts, ["/review 19321", "/verify-pr #42"]);
+              assert.deepEqual(prByIdx.get(0)?.prompts, ["/review 19321", "/verify-pr #42 \"quoted\" \\path\nline2"]);
               assert.equal(prByIdx.get(1)?.status, "fallback", "duplicate key must escalate to fallback");
               assert.equal(prByIdx.get(2)?.status, "fallback", "object-shaped message.parts must escalate to fallback");
               assert.equal(prByIdx.get(3)?.status, "skip", "symlink transcript must be skipped");
               assert.equal(prByIdx.get(4)?.status, "skip", "FIFO transcript must be skipped without blocking");
+              for (let k = 0; k < 4; k++) {
+                assert.equal(prByIdx.get(5 + k)?.status, "ok");
+                assert.deepEqual(prByIdx.get(5 + k)?.prompts, [`/review ${500 + k}`]);
+              }
+              assert.equal(prByIdx.get(9)?.status, "ok");
+              assert.deepEqual(prByIdx.get(9)?.prompts, ["/review 4001", "/verify-pr 4002"]);
               const prCommitted4 = runHelper(committed, ["scan-pr-commands", "--files-stdin", "--threads", "4"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               const prRebuilt4 = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "4"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               assert.deepEqual(parsePrFrames(prCommitted4), prByIdx, "committed scan-pr-commands --threads 4 diverges from --threads 1");

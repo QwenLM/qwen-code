@@ -8,9 +8,11 @@ import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import type { Application, RequestHandler } from 'express';
 import {
+  PR_COMMAND_MAX_LENGTH,
   extractPrCommandPromptsStreaming,
   scanPrCommandsWithRust,
 } from '@qwen-code/qwen-code-core/services/pr-command-scanner.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   SESSION_PR_LIST_LIMIT,
   canonicalSessionPrUrl,
@@ -269,14 +271,7 @@ const REPO_FLAG_PATTERN = new RegExp(
 const REPO_VALUE_PATTERN = /--repo(?:[ \t]*=[ \t]*|[ \t]+)["']?[^\s"']+/g;
 const REPO_FORM_PATTERN = /--repo(?:[ \t]*=[ \t]*|[ \t]+)["']?([^\s"']+)/;
 
-/**
- * Longest prompt the grammar scans. The lazy URL alternative in
- * `PR_COMMAND_PATTERN` backtracks quadratically past this size, and the live
- * hook runs the match on the synchronous prefix of every admitted prompt.
- * 16 KiB matches `MID_TURN_MESSAGE_MAX_LENGTH` and leaves room above the
- * 2048-char `SESSION_PR_URL_MAX_LENGTH` for flags.
- */
-const PR_COMMAND_MAX_LENGTH = 16 * 1024;
+const debugLogger = createDebugLogger('SESSION_PR_BACKFILL');
 
 // The URL form names the repo it reviewed; it is repo-gated once gh's page
 // key is known (see backfillWorkspaceSessionPrs) rather than here.
@@ -567,6 +562,9 @@ export async function backfillWorkspaceSessionPrs(
       if (rustOutcome?.status === 'ok') {
         prompts = rustOutcome.prompts;
       } else if (rustOutcome?.status === 'skip') {
+        debugLogger.debug(
+          `PR backfill skipped non-regular or unreadable transcript: ${entry.transcriptPath}`,
+        );
         prompts = [];
       } else {
         prompts = await extractPrCommandPromptsStreaming(entry.transcriptPath);

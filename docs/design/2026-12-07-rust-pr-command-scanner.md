@@ -47,7 +47,7 @@ Added `scan-pr-commands --files-stdin [--threads N]` to `packages/core/vendor/se
 - **`scanPrCommandsWithRust(filePaths)`:**
   - Respects `QWEN_DISABLE_RUST_PR_COMMAND_SCAN` and global `QWEN_DISABLE_RUST_SESSION_SCAN`.
   - Deduplicates paths and skips any path containing `\n` or `\r` (leaving them for streaming JS fallback).
-  - Splits `child.stdout` strictly on `\n` via `StringDecoder('utf8')` instead of `readline.createInterface` so raw `U+2028` / `U+2029` characters inside prompts never split NDJSON frames on newer Node.js versions.
+  - Splits raw UTF-8 `Buffer` chunks on `0x0A` (`\n`) in O(n) with a true `64 MiB` byte cap (`MAX_STDOUT_LINE_BYTES`) instead of `readline.createInterface`, so raw `U+2028` / `U+2029` never bisect NDJSON frames, multi-byte UTF-8 split across chunks decodes intact, and ASCII/multi-byte frames share the same byte ceiling.
   - Reuses the shared 30 s inactivity watchdog (`createSessionScanInactivityWatchdog` / `MAX_EMPTY_STDOUT_LINES = 1024` in `session-scanner.ts`), logs helper `stderr` on protocol aborts and timeouts, enforces strict monotonic frame ordering (`header` → unique in-range `file` → `done`), permanent (`ENOENT`/`EACCES`/`ENOEXEC`/`EPERM` or exit `2`/`126`/`127`) vs transient error retirement, and raced `close(2)` non-retirement after protocol abort or timeout.
 - **`extractPrCommandPromptsStreaming(filePath)`:**
   - Opens regular non-symlink files safely (`lstat` + `O_NOFOLLOW | O_NONBLOCK` + `fstat` dev/ino match) and streams `256 KiB` `Buffer` chunks with exact 10-byte cross-chunk tail-overlap tracking, chunk-level fast skipping, and a per-line cap matching V8's `buffer.constants.MAX_STRING_LENGTH` (~512 MiB).
@@ -56,7 +56,7 @@ Added `scan-pr-commands --files-stdin [--threads N]` to `packages/core/vendor/se
 ### 3. Route Integration (`packages/cli/src/serve/routes/session-pr-backfill.ts`)
 
 - Refactors `collectCommandPrNumbers(raw)` into `collectCommandPrNumbersFromPrompts(prompts)` without altering `parsePrCommand`, mention accumulation, or URL form collection.
-- In `backfillWorkspaceSessionPrs`, collects active and archived session entries first, invokes `scanPrCommandsWithRust` once per workspace for all non-live transcripts, consumes `status === 'ok'` prompts directly, treats `status === 'skip'` as `[]`, and falls back per-file to `extractPrCommandPromptsStreaming` on `fallback` or when Rust returns `null`.
+- In `backfillWorkspaceSessionPrs`, collects active and archived session entries first, shares `PR_COMMAND_MAX_LENGTH` from `pr-command-scanner.ts`, invokes `scanPrCommandsWithRust` once per workspace for all non-live transcripts, consumes `status === 'ok'` prompts directly, treats `status === 'skip'` as `[]` (logging the skipped path at debug), and falls back per-file to `extractPrCommandPromptsStreaming` on `fallback` or when Rust returns `null`.
 - Removes whole-file `fs.readFile(..., 'utf8')` entirely.
 
 ## Measured Performance & Parity

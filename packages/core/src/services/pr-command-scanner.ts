@@ -6,9 +6,7 @@
 
 import { constants as bufferConstants } from 'node:buffer';
 import { spawn } from 'node:child_process';
-import { constants as fsConstants } from 'node:fs';
-import * as fs from 'node:fs/promises';
-import { StringDecoder } from 'node:string_decoder';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
@@ -17,11 +15,16 @@ import {
   resolveSessionScanner,
 } from './session-scanner.js';
 
-const MAX_STDOUT_LINE_CHARS = 64 * 1024 * 1024;
-const PR_COMMAND_MAX_LENGTH = 16 * 1024;
+const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
+/**
+ * Longest prompt scanned for `/review` or `/verify-pr` commands (UTF-16 code
+ * units). Consumed by `session-pr-backfill.ts` and mirrored by
+ * `PR_COMMAND_MAX_UTF16_LEN` in `qwen-session-scan.rs`.
+ */
+export const PR_COMMAND_MAX_LENGTH = 16 * 1024;
 const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr)/;
 
-const STREAM_CHUNK_BYTES = 256 * 1024;
+export const STREAM_CHUNK_BYTES = 256 * 1024;
 // Match V8's string ceiling (~512 MiB) per individual line so any single line
 // that `fs.readFile(..., 'utf8')` could decode is also decoded here, while
 // multi-hundred-MB files made of normal lines still run in O(chunk) memory.
@@ -274,35 +277,61 @@ export async function scanPrCommandsWithRust(
         failProtocol('unknown frame type');
       };
 
-      // Split strictly on `\n` rather than `readline.createInterface` so raw
-      // U+2028 / U+2029 inside user prompts cannot bisect an NDJSON frame on
-      // newer Node versions.
-      const decoder = new StringDecoder('utf8');
-      let stdoutBuf = '';
-      child.stdout?.on('data', (chunk: Buffer | string) => {
+      // Split raw UTF-8 Buffer chunks strictly on 0x0A (`\n`) rather than
+      // `readline.createInterface` so raw U+2028 / U+2029 cannot bisect a
+      // frame, multi-byte UTF-8 split across chunks decodes intact, frame
+      // assembly stays O(n), and `MAX_STDOUT_LINE_BYTES` enforces a true byte
+      // ceiling across ASCII and multi-byte text alike.
+      let pendingLineChunks: Buffer[] = [];
+      let pendingLineBytes = 0;
+      child.stdout?.on('data', (rawChunk: Buffer | string) => {
         if (settled || protocolError) return;
-        stdoutBuf += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+        const chunk = Buffer.isBuffer(rawChunk)
+          ? rawChunk
+          : Buffer.from(rawChunk, 'utf8');
         let start = 0;
-        let nl = stdoutBuf.indexOf('\n', start);
+        let nl = chunk.indexOf(0x0a, start);
         while (nl !== -1) {
-          handleLine(stdoutBuf.slice(start, nl));
+          const seg = chunk.subarray(start, nl);
+          if (pendingLineChunks.length === 0) {
+            if (seg.length > MAX_STDOUT_LINE_BYTES) {
+              failProtocol('stdout frame exceeded byte cap');
+              return;
+            }
+            handleLine(seg.toString('utf8'));
+          } else {
+            const totalBytes = pendingLineBytes + seg.length;
+            if (totalBytes > MAX_STDOUT_LINE_BYTES) {
+              failProtocol('stdout frame exceeded byte cap');
+              return;
+            }
+            pendingLineChunks.push(Buffer.from(seg));
+            const full = Buffer.concat(pendingLineChunks, totalBytes);
+            pendingLineChunks = [];
+            pendingLineBytes = 0;
+            handleLine(full.toString('utf8'));
+          }
           if (settled || protocolError) return;
           start = nl + 1;
-          nl = stdoutBuf.indexOf('\n', start);
+          nl = chunk.indexOf(0x0a, start);
         }
-        if (start > 0) {
-          stdoutBuf = stdoutBuf.slice(start);
-        }
-        if (stdoutBuf.length > MAX_STDOUT_LINE_CHARS) {
-          failProtocol('unterminated stdout frame exceeded cap');
+        if (start < chunk.length) {
+          const rem = chunk.subarray(start);
+          if (pendingLineBytes + rem.length > MAX_STDOUT_LINE_BYTES) {
+            failProtocol('unterminated stdout frame exceeded byte cap');
+            return;
+          }
+          pendingLineChunks.push(Buffer.from(rem));
+          pendingLineBytes += rem.length;
         }
       });
       child.stdout?.on('end', () => {
         if (settled || protocolError) return;
-        stdoutBuf += decoder.end();
-        if (stdoutBuf.length > 0) {
-          handleLine(stdoutBuf);
-          stdoutBuf = '';
+        if (pendingLineBytes > 0) {
+          const full = Buffer.concat(pendingLineChunks, pendingLineBytes);
+          pendingLineChunks = [];
+          pendingLineBytes = 0;
+          handleLine(full.toString('utf8'));
         }
       });
 
@@ -434,6 +463,9 @@ export async function extractPrCommandPromptsStreaming(
     return [];
   }
   if (lmeta.isSymbolicLink() || !lmeta.isFile()) {
+    debugLogger.debug(
+      `Skipped non-regular or symlinked PR command transcript: ${filePath}`,
+    );
     return [];
   }
 
@@ -613,6 +645,6 @@ export async function extractPrCommandPromptsStreaming(
   } catch {
     return [];
   } finally {
-    await handle.close();
+    await handle.close().catch(() => {});
   }
 }
