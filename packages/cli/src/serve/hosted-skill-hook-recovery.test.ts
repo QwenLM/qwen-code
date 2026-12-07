@@ -20,6 +20,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   HOSTED_TOOL_INPUT_ORDER,
+  hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
   HostedHookSession,
   type HostedToolInputOrder,
@@ -400,5 +401,113 @@ it('blocks recovery while the original PreToolUse result is uncommitted', async 
   expect((await session.sink.project()).map((entry) => entry.type)).toEqual([
     'assistant',
   ]);
+  expect(hookControl).toHaveBeenCalledTimes(controls);
+});
+
+it('recovers a committed Skill PreToolUse decision whose input was chunked past 60 KiB', async () => {
+  const catalogWithCommand = new HostedSkillCatalog(
+    [
+      {
+        name: 'review',
+        description: 'Review code.',
+        body: 'Original secret body.',
+      },
+    ],
+    [
+      {
+        name: 'deploy',
+        description: 'Deploy release.',
+        prompt: 'Deploy $ARGUMENTS',
+        extensionId: 'ext',
+        modelInvocable: true,
+      },
+    ],
+  );
+  output = {
+    hookSpecificOutput: {
+      hookEventName: HookEventName.PreToolUse,
+      permissionDecision: 'allow',
+      updatedInput: { skill: 'review' },
+    },
+  };
+  const largeArgs = { skill: 'deploy', args: '大参数内容-'.repeat(7000) };
+  expect(Buffer.byteLength(JSON.stringify(largeArgs))).toBeGreaterThan(
+    64 * 1024,
+  );
+  await session.sink.write({
+    uuid: randomUUID(),
+    parentUuid: null,
+    sessionId: session.authority.sessionHeader.sessionKey.sessionId,
+    timestamp: new Date().toISOString(),
+    type: 'assistant',
+    cwd: root,
+    version: 'test',
+    daemonPromptId: 'prompt-chunked',
+    model: 'model',
+    message: {
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id: 'call-chunked',
+            name: 'skill',
+            args: largeArgs,
+          },
+        },
+      ],
+    },
+  });
+  const hooks = new HostedHookSession(options, session, pin, broker);
+  await hooks.fire(
+    HookEventName.PreToolUse,
+    'prompt-chunked:call-chunked',
+    {
+      tool_name: 'skill',
+      tool_input: largeArgs,
+      tool_use_id: 'call-chunked',
+      permission_mode: 'default',
+      prompt_id: 'prompt-chunked',
+    },
+    new AbortController().signal,
+    undefined,
+    undefined,
+    HOSTED_TOOL_INPUT_ORDER,
+  );
+  const markerRecord = session.authority.extensionRecord(
+    'hook_execution',
+    hostedHookOccurrenceId(
+      HookEventName.PreToolUse,
+      'prompt-chunked:call-chunked',
+    ),
+  )!.record as { inputRef: { kind: string } };
+  expect(markerRecord.inputRef.kind).toBe('managed-hook-input-chunks');
+  const controls = hookControl.mock.calls.length;
+  const sessionKey = session.authority.sessionHeader.sessionKey;
+  await session.close();
+  session = await openManagedSession({
+    runtimeBaseDir: root,
+    cwd: root,
+    transcriptPath: path.join(root, 'session.jsonl'),
+    sessionId: sessionKey.sessionId,
+    sessionKey,
+    version: 'test',
+    workerId: 'reopened',
+    activationLeaseDurationMs: 60_000,
+  });
+  const answered = await answerResumedTurnCalls({
+    session,
+    sessionId: sessionKey.sessionId,
+    cwd: root,
+    promptId: 'prompt-chunked',
+    skills: catalogWithCommand,
+    hooks: new HostedHookSession(options, session, pin, broker),
+  });
+  expect(answered).toBe(1);
+  const history = await session.sink.project();
+  expect(
+    history.at(-1)?.message?.parts?.[0].functionResponse?.response,
+  ).toEqual({
+    output: catalogWithCommand.response({ skill: 'review' }),
+  });
   expect(hookControl).toHaveBeenCalledTimes(controls);
 });

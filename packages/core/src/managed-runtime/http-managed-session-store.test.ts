@@ -7878,6 +7878,71 @@ describe('HTTP Managed Session store', () => {
         }),
       ).toThrow('snapshot resource enumeration conflicts.');
     }
+    const inputCases = [
+      { tool_name: 'skill', tool_response: { output: 'small input' } },
+      { tool_name: 'skill', tool_response: { output: '😀'.repeat(20_000) } },
+    ];
+    for (const [index, hookInput] of inputCases.entries()) {
+      const bytes = Buffer.from(JSON.stringify(hookInput));
+      const parts: ManagedSessionDurableRef[] = [];
+      if (bytes.length > 60 * 1024) {
+        for (let offset = 0; offset < bytes.length; offset += 60 * 1024)
+          parts.push(
+            await first.resources.publish(
+              'managed-hook-input-part',
+              bytes.subarray(offset, offset + 60 * 1024),
+            ),
+          );
+      }
+      const inputRef = await first.resources.publish(
+        parts.length ? 'managed-hook-input-chunks' : 'managed-hook-input',
+        parts.length ? Buffer.from(JSON.stringify({ parts })) : bytes,
+      );
+      const planRef = await first.resources.publish(
+        'managed-hook-plan',
+        Buffer.from(JSON.stringify({ inputRef })),
+      );
+      const executionId = `inputs-${index}`;
+      const opening: HookExecution = {
+        ...hookTemplates.hook_execution,
+        hookExecutionId: executionId,
+        occurrenceId: executionId,
+        planRef,
+        inputRef,
+        onceKey: null,
+        run: { ...hookTemplates.hook_execution.run, effectId: executionId },
+      };
+      await commitHook(executionId, 'hook_execution', opening);
+      const uploaded = server.commits.at(-1)!['resources'] as Array<{
+        resourceId: string;
+      }>;
+      expect(uploaded.map((ref) => ref.resourceId)).toEqual(
+        expect.arrayContaining([
+          planRef.resourceId,
+          inputRef.resourceId,
+          ...parts.map((ref) => ref.resourceId),
+        ]),
+      );
+      // A subsequent revision after staging release still closes over committed parts.
+      await commitHook(`${executionId}:running`, 'hook_execution', {
+        ...opening,
+        run: {
+          ...opening.run,
+          state: 'running',
+          execution: 'dispatch_started',
+        },
+      });
+      const secondUploaded = server.commits.at(-1)!['resources'] as Array<{
+        resourceId: string;
+      }>;
+      expect(secondUploaded.map((ref) => ref.resourceId)).toEqual(
+        expect.arrayContaining([
+          planRef.resourceId,
+          inputRef.resourceId,
+          ...parts.map((ref) => ref.resourceId),
+        ]),
+      );
+    }
     const views = first.authority.taskViews();
     expect(views).toHaveLength(1);
     await first.close();
@@ -7916,6 +7981,27 @@ describe('HTTP Managed Session store', () => {
         );
       }
       expect(JSON.parse(bytes.toString('utf8'))).toEqual(messages);
+    }
+    for (const [index, hookInput] of inputCases.entries()) {
+      const execution = restored.authority.extensionRecord(
+        'hook_execution',
+        `inputs-${index}`,
+      )!.record as HookExecution;
+      const plan = JSON.parse(
+        (await restored.resources.read(execution.planRef)).toString(),
+      ) as { inputRef: ManagedSessionDurableRef };
+      let bytes = await restored.resources.read(plan.inputRef);
+      if (plan.inputRef.kind === 'managed-hook-input-chunks') {
+        const manifest = JSON.parse(bytes.toString()) as {
+          parts: ManagedSessionDurableRef[];
+        };
+        bytes = Buffer.concat(
+          await Promise.all(
+            manifest.parts.map((ref) => restored.resources.read(ref)),
+          ),
+        );
+      }
+      expect(JSON.parse(bytes.toString('utf8'))).toEqual(hookInput);
     }
     await expect(restored.resources.read(orphanRef)).rejects.toMatchObject({
       status: 404,

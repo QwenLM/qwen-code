@@ -8525,6 +8525,7 @@ it.each<{
                           HookEventName.PermissionRequest,
                         ]
                       : []),
+                    ...(cancelledSizePlan ? [HookEventName.PreToolUse] : []),
                     HookEventName.PostToolBatch,
                   ]),
                 ].flatMap((eventName) => {
@@ -8541,23 +8542,27 @@ it.each<{
                     onceKey: null,
                     config: { type: 'command' as 'command' | 'function' },
                   };
+                  if (bounded && event === HookEventName.PermissionRequest)
+                    return [{ ...hook, hookId: `${eventName}:metadata` }, hook];
                   if (
                     cancelledSizePlan &&
-                    eventName === HookEventName.PermissionRequest
+                    (eventName === HookEventName.PreToolUse ||
+                      eventName === HookEventName.PermissionRequest)
                   ) {
-                    return [
-                      hook,
-                      {
-                        ...hook,
-                        hookId: `${eventName}:oversized`,
-                        matcher: calls[1].name,
-                        config: { type: 'function' as const },
+                    const oversized = {
+                      ...hook,
+                      hookId: `${eventName}:oversized-plan`,
+                      matcher: calls[1].name,
+                      config: {
+                        type: 'command' as const,
+                        name: 'x'.repeat(61 * 1024),
                       },
-                    ];
+                    };
+                    return eventName === HookEventName.PreToolUse
+                      ? [oversized]
+                      : [hook, oversized];
                   }
-                  return bounded && event === HookEventName.PermissionRequest
-                    ? [{ ...hook, hookId: `${eventName}:metadata` }, hook]
-                    : [hook];
+                  return [hook];
                 }),
               },
             }
@@ -8799,9 +8804,11 @@ it.each<{
       );
     else
       expect(responses[1].functionResponse?.response?.['error']).toContain(
-        cancelledSizePlan || unstartedSibling
-          ? 'PermissionRequest Hook denied the call.'
-          : 'not executed',
+        cancelledSizePlan
+          ? 'Hook data exceeds the 60 KiB'
+          : unstartedSibling
+            ? 'PermissionRequest Hook denied the call.'
+            : 'not executed',
       );
     if (bounded) {
       for (const [kind, bytes] of publish!.mock.calls)
@@ -9931,12 +9938,185 @@ it('preserves a bounded Shell failure without an error field in after and batch 
   expect(broker.execute).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])(
+  'loads a > 60 KiB Skill with chunked PostToolUse/PostToolBatch inputs and recovers (matching hook: %s)',
+  async (matchingHook) => {
+    const remote = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:1',
+      sessionKey: session.authority.sessionHeader.sessionKey,
+      writerId: 'test',
+    });
+    const publish = session.resources.publish.bind(session.resources);
+    const publishedKinds: string[] = [];
+    vi.spyOn(session.resources, 'publish').mockImplementation(
+      async (kind, bytes) => {
+        publishedKinds.push(kind);
+        await remote.resourceStore.publish(kind, bytes);
+        return publish(kind, bytes);
+      },
+    );
+    const largeSkillBody = `# Large Skill\n\n${'中文和English混合指令内容。'.repeat(2200)}`;
+    expect(Buffer.byteLength(largeSkillBody, 'utf8')).toBeGreaterThan(
+      64 * 1024,
+    );
+    const skills = new HostedSkillCatalog([
+      {
+        name: 'large-skill',
+        description: 'Large skill exceeding 60 KiB.',
+        body: largeSkillBody,
+      },
+    ]);
+    const pin = {
+      catalogId: 'large-skill-hooks',
+      catalogRevision: 1,
+      definitionDigest: 'b'.repeat(64),
+    };
+    const seenExecuteInputs: Array<{
+      hookId: string;
+      input: Record<string, unknown>;
+    }> = [];
+    const control = vi.fn<HostedWorkspaceBroker['hookControl']>(
+      async (operation) => {
+        if (operation.kind === 'hook-execute') {
+          seenExecuteInputs.push({
+            hookId: operation.hookId,
+            input: operation.input as unknown as Record<string, unknown>,
+          });
+        }
+        return {
+          operationId: operation.operationId,
+          state: 'settled',
+          ...(operation.kind === 'hook-catalog'
+            ? {
+                catalog: {
+                  ...pin,
+                  hooks: matchingHook
+                    ? [
+                        {
+                          hookId: 'post-use',
+                          eventName: HookEventName.PostToolUse,
+                          sequential: false,
+                          async: false,
+                          onceKey: null,
+                          failClosed: true,
+                          config: { type: 'command' as const },
+                        },
+                        {
+                          hookId: 'post-batch',
+                          eventName: HookEventName.PostToolBatch,
+                          sequential: false,
+                          async: false,
+                          onceKey: null,
+                          failClosed: true,
+                          config: { type: 'command' as const },
+                        },
+                      ]
+                    : [],
+                },
+              }
+            : { result: { success: true, outcome: 'success', duration: 0 } }),
+        };
+      },
+    );
+    const hookBroker = {
+      ...broker,
+      runtimeSessionId: 'prompt',
+      runtime: {
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      },
+      hookControl: control,
+    } as unknown as HostedWorkspaceBroker;
+    const createHooks = () =>
+      new HostedHookSession(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+        session,
+        pin,
+        hookBroker,
+      );
+    const skillCall = {
+      ...calls[0],
+      name: 'skill',
+      args: { skill: 'large-skill' },
+    };
+    const skillParts = [
+      {
+        functionCall: {
+          id: skillCall.callId,
+          name: skillCall.name,
+          args: skillCall.args,
+        },
+      },
+    ];
+    turn = createTurn(false, { mode: 'yolo' }, createHooks(), skills);
+    const responses = await turn.execute(
+      [skillCall],
+      skillParts,
+      'model',
+      new AbortController().signal,
+    );
+    expect(turn.hookStopReason).toBeUndefined();
+    expect(responses[0].functionResponse?.response?.['output']).toBe(
+      skills.response({ skill: 'large-skill' }),
+    );
+    expect(publishedKinds).toContain('managed-hook-input-chunks');
+    expect(publishedKinds).toContain('managed-hook-input-part');
+    if (matchingHook) {
+      expect(seenExecuteInputs.map((entry) => entry.hookId)).toEqual([
+        'post-use',
+        'post-batch',
+      ]);
+      expect(seenExecuteInputs[0].input['tool_response']).toEqual({
+        output: skills.response({ skill: 'large-skill' }),
+      });
+      expect(
+        (
+          seenExecuteInputs[1].input['tool_calls'] as Array<
+            Record<string, unknown>
+          >
+        )[0]['tool_response'],
+      ).toEqual({
+        output: skills.response({ skill: 'large-skill' }),
+      });
+    } else {
+      expect(seenExecuteInputs).toEqual([]);
+    }
+    const controlCallsBeforeRestore = control.mock.calls.length;
+    const key = session.authority.sessionHeader.sessionKey;
+    await turn.close();
+    await session.close();
+    session = await openManagedSession({
+      runtimeBaseDir: root,
+      cwd: root,
+      transcriptPath: path.join(root, 'transcript.jsonl'),
+      sessionId: key.sessionId,
+      sessionKey: key,
+      version: 'test',
+      workerId: 'reopened-worker',
+      activationLeaseDurationMs: 60000,
+    });
+    harness = createManagedHarnessHandle(session);
+    await harness.ensureRunnable();
+    const restored = createTurn(false, { mode: 'yolo' }, createHooks(), skills);
+    turn = restored;
+    const resumed = await restored.resumeHookResults(
+      responses,
+      'model',
+      new AbortController().signal,
+    );
+    expect(resumed).toEqual(responses);
+    expect(restored.hookStopReason).toBeUndefined();
+    expect(control).toHaveBeenCalledTimes(controlCallsBeforeRestore);
+  },
+);
+
 it.each([
   [false, 0],
   [true, 0],
   [true, 8 * 1024 * 1024 + 1],
 ] as const)(
-  'stops oversized Hook data and recovers physical receipts (matching hook: %s, snapshot bytes: %s)',
+  'chunks > 60 KiB batch Hook inputs and still stops > 8 MiB snapshots (matching hook: %s, snapshot bytes: %s)',
   async (matchingHook, snapshotBytes) => {
     const remote = createHttpManagedSessionStores({
       baseUrl: 'http://127.0.0.1:1',
@@ -10030,7 +10210,9 @@ it.each([
       'model',
       new AbortController().signal,
     );
-    expect(turn.hookStopReason).toContain('60 KiB');
+    const expectStopped = snapshotBytes > 0;
+    if (expectStopped) expect(turn.hookStopReason).toContain('60 KiB');
+    else expect(turn.hookStopReason).toBeUndefined();
     const saved = await checkpoint();
     const history = await session.sink.project();
     const responses = history
@@ -10068,20 +10250,25 @@ it.each([
         new AbortController().signal,
       ),
     ).toEqual(responses);
-    expect(restored.hookStopReason).toContain('60 KiB');
+    if (expectStopped) expect(restored.hookStopReason).toContain('60 KiB');
+    else expect(restored.hookStopReason).toBeUndefined();
     expect(saved.tools!.items).toEqual(
       batchCalls.map(() =>
         expect.objectContaining({ state: 'settled', consumed: false }),
       ),
     );
     await restored.finish();
-    expect((await checkpoint()).continuation.phase).toBe('turn_settled');
+    expect((await checkpoint()).continuation.phase).toBe(
+      expectStopped ? 'turn_settled' : 'results_ready',
+    );
     expect((await checkpoint()).tools!.items).toEqual(saved.tools!.items);
     expect(await session.sink.project()).toEqual(history);
     expect(broker.execute).toHaveBeenCalledTimes(batchCalls.length);
-    expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual([
-      'hook-catalog',
-    ]);
+    expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual(
+      !expectStopped && matchingHook
+        ? ['hook-catalog', 'hook-execute']
+        : ['hook-catalog'],
+    );
   },
 );
 

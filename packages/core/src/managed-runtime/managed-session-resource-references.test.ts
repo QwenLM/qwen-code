@@ -237,3 +237,22 @@ it('retains MCP grant catalog refs on definition and launch edges', () => {
     [skillsRef, bundleRef, contributionsRef, catalogRef],
   );
 });
+
+it('walks declared Hook plan edges and chunked Hook inputs while ignoring inline user data', () => {
+  const messages = ref('managed-hook-message-chunks');
+  const inputChunks = ref('managed-hook-input-chunks');
+  const inputPart = ref('managed-hook-input-part');
+  expect(
+    managedSessionNestedResourceRefs(
+      ref('managed-hook-plan'),
+      json({
+        messagesRef: messages,
+        inputRef: inputChunks,
+        input: { userObject: ref('not-a-dependency') },
+      }),
+    ),
+  ).toEqual([messages, inputChunks]);
+  expect(
+    managedSessionNestedResourceRefs(inputChunks, json({ parts: [inputPart] })),
+  ).toEqual([inputPart]);
+});

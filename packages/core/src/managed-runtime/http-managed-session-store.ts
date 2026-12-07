@@ -4592,7 +4592,8 @@ export function collectNestedResourceRefs(
     ref.kind === 'managed-definition' ||
     ref.kind === 'managed-action-options' ||
     ref.kind === 'managed-hook-plan' ||
-    ref.kind === 'managed-hook-message-chunks'
+    ref.kind === 'managed-hook-message-chunks' ||
+    ref.kind === 'managed-hook-input-chunks'
   ) {
     // A config_install record names its own bundle, root snapshot and the
     // stage/enable acknowledgements (managed-session-resource-references.ts),
@@ -4605,8 +4606,14 @@ export function collectNestedResourceRefs(
       MANAGED_SESSION_LIMITS.maxEventBytes,
     );
     if (ref.kind === 'managed-hook-plan')
-      return collectRefs([(record as { messagesRef?: unknown }).messagesRef]);
-    if (ref.kind === 'managed-hook-message-chunks')
+      return collectRefs([
+        (record as { messagesRef?: unknown }).messagesRef,
+        (record as { inputRef?: unknown }).inputRef,
+      ]);
+    if (
+      ref.kind === 'managed-hook-message-chunks' ||
+      ref.kind === 'managed-hook-input-chunks'
+    )
       return collectRefs((record as { parts: unknown[] }).parts);
     if (ref.kind === 'managed-config_install') {
       // Exclude previousRecordRef: it belongs to the predecessor's own
@@ -4667,6 +4674,7 @@ function isReferenceContainer(kind: string): boolean {
       'managed-action-options',
       'managed-hook-plan',
       'managed-hook-message-chunks',
+      'managed-hook-input-chunks',
       MANAGED_MESSAGE_CHUNKS_KIND,
       'managed-tool-outcome-chunks',
       // Phase 3b: a draining Harness commits a manifest it never staged in
