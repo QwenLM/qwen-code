@@ -659,11 +659,10 @@ export async function clearWorkspaceExtensionSettings(
   extensionId: string,
   options: ExtensionSettingsPathOptions,
 ): Promise<void> {
-  const sensitiveSettings =
-    extensionConfig.settings?.filter((setting) => setting.sensitive) ?? [];
-  if (sensitiveSettings.length === 0) {
-    return;
-  }
+  // Clear the dedicated version/workspace secret namespace rather than only
+  // the sensitive keys the current manifest declares: a linked extension can
+  // drop a sensitive declaration after its secret was stored, and cleanup
+  // must still remove that secret on uninstall or prune.
   const serviceName = getKeychainStorageName(
     extensionConfig.name,
     extensionId,
@@ -671,13 +670,5 @@ export async function clearWorkspaceExtensionSettings(
     options,
   );
   const keychain = new HybridTokenStorage(serviceName);
-  if (!(await keychain.isAvailable())) {
-    return;
-  }
-  const storedKeys = new Set(await keychain.listSecrets());
-  for (const { envVar } of sensitiveSettings) {
-    if (storedKeys.has(envVar)) {
-      await keychain.deleteSecret(envVar);
-    }
-  }
+  await clearKeychainSettings(keychain);
 }

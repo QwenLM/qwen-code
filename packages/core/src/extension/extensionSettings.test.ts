@@ -154,6 +154,21 @@ describe('extensionSettings', () => {
     expect(stored.size).toBe(0);
   });
 
+  it('clears workspace secrets whose sensitive declarations were removed from the manifest', async () => {
+    // A linked extension stored a workspace secret under a sensitive setting,
+    // then changed its manifest to drop that sensitive declaration. Cleanup
+    // must still clear the version/workspace secret namespace on uninstall or
+    // prune, independent of the current manifest's declarations.
+    await workspaceKeychain().setSecret('VAR1', 'workspace-secret');
+    const changedConfig = extConfig([setting(1)]);
+
+    await clearWorkspaceExtensionSettings(changedConfig, ID, {
+      workspaceDir: tempWorkspaceDir,
+    });
+
+    expect(await workspaceKeychain().getSecret('VAR1')).toBeNull();
+  });
+
   it('retains answered workspace settings when another install prompt is skipped', async () => {
     const config = extConfig([setting(1), setting(2)]);
     const options = {
