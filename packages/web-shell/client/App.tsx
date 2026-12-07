@@ -7671,13 +7671,35 @@ export function App({
       sourcePreview = false,
       silentUnavailable = false,
     ) => {
+      const openInHost = onWorkspaceFileOpen;
       if (
-        onWorkspaceFileOpen &&
+        openInHost &&
         file.workspacePath &&
         file.text === undefined &&
         file.data === undefined
       ) {
-        onWorkspaceFileOpen(file.workspacePath);
+        const workspacePath = file.workspacePath;
+        const handOff = () => openInHost(workspacePath);
+        const statActions = artifactWorkspaceActionsRef.current;
+        if (artifactWorkspaceCwdRef.current !== workspaceCwd || !statActions) {
+          handOff();
+          return;
+        }
+        // The host opens this path blindly; run the same file guard the
+        // in-app preview uses, so a directory or a deleted file never reaches
+        // it (#10585 R3-14).
+        const owner = sessionOwnerGuard.capture();
+        void statActions
+          .stat(workspacePath)
+          .then((stat) => {
+            if (!owner.isCurrent() || stat.type !== 'file') return;
+            handOff();
+          })
+          .catch((error: unknown) => {
+            if (!owner.isCurrent()) return;
+            if (!silentUnavailable)
+              pushToast('error', formatError(error, t('files.previewFailed')));
+          });
         return;
       }
       const open = (resolvedFile: AttachmentPreviewRequest) => {
@@ -29747,7 +29769,7 @@ export function App({
                       markdown/tool-headers/thinking the same way the single-
                       session chat does (todo contexts stay chat-only — they
                       belong to the outer session, not the panes). */}
-                  <WebShellCustomizationProvider value={customization}>
+                  <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={!activePanel && !artifactPanelFullscreen}>
                       <SplitView
                         showResponseTokensPerSecond={showResponseTokensPerSecond}
