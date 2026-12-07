@@ -588,6 +588,47 @@ describe('ExtensionStore', () => {
     expect((await store.readSnapshot()).extensions[id]).toBeUndefined();
   });
 
+  it('returns committed slots for detached-workspace cleanup when a later removal fails', async () => {
+    const first = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
+    const second = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+    const firstDirectory = store.resolveVersionedDirectory(
+      first.name,
+      first.versionSlot,
+    );
+    const secondDirectory = store.resolveVersionedDirectory(
+      second.name,
+      second.versionSlot,
+    );
+    await fsp.mkdir(firstDirectory, { recursive: true });
+    await fsp.mkdir(secondDirectory, { recursive: true });
+    await store.ensureInitialized([first, second]);
+    await store.setWorkspaceActivation(first, workspace, 'enabled');
+    await store.clearWorkspaceActivation(first, workspace);
+
+    renameFault.inspect = (src) =>
+      src === secondDirectory
+        ? Object.assign(new Error('locked'), { code: 'EACCES' })
+        : undefined;
+    try {
+      const result = await store.pruneUnusedVersions();
+      expect(result.pruned.map((item) => item.id)).toEqual([first.id]);
+      expect(result.pruned[0]?.detachedWorkspaces).toEqual([workspace]);
+      expect(result.warnings).toEqual([
+        { code: 'extension_prune_failed', error: 'locked' },
+      ]);
+    } finally {
+      renameFault.inspect = undefined;
+    }
+
+    const snapshot = await store.readSnapshot();
+    expect(snapshot.extensions[first.id]).toBeUndefined();
+    expect(snapshot.extensions[second.id]?.versionSlot).toBe(second.versionSlot);
+    expect(fs.existsSync(firstDirectory)).toBe(false);
+    expect(fs.existsSync(secondDirectory)).toBe(true);
+  });
+
   it('never adopts a discovered version slot as globally active', async () => {
     const identity = {
       id: 'e5'.repeat(32),

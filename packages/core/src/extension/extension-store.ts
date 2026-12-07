@@ -2152,43 +2152,59 @@ export class ExtensionStore {
         committedSnapshot = targetSnapshot;
         if (detachedWorkspaceEnv) await cleanPrivateData(detachedWorkspaceEnv);
       }
-      for (const { id, name, directory } of pruned) {
-        let deleteCredential: (() => Promise<void>) | undefined;
+      const committedPruned: PrunedExtensionVersion[] = [];
+      let pruneError: unknown;
+      for (const item of pruned) {
+        const { id, name, directory } = item;
         try {
-          if (
-            await this.pathExists(
-              path.join(directory, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
-            )
-          ) {
-            deleteCredential =
-              await prepareStoredGitCredentialDeletion(directory);
+          let deleteCredential: (() => Promise<void>) | undefined;
+          try {
+            if (
+              await this.pathExists(
+                path.join(directory, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+              )
+            ) {
+              deleteCredential =
+                await prepareStoredGitCredentialDeletion(directory);
+            }
+          } catch (error) {
+            warnings.push({
+              code: 'extension_credential_cleanup_failed',
+              error: error instanceof Error ? error.message : String(error),
+            });
           }
+          committedSnapshot = await this.artifactCommitOperation({
+            operation: 'uninstall',
+            identity: { id, name },
+            destinationDirectory: directory,
+          })();
+          try {
+            await deleteCredential?.();
+          } catch (error) {
+            warnings.push({
+              code: 'extension_credential_cleanup_failed',
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
+          await cleanPrivateData(this.agentPluginDataRoot(id));
+          committedPruned.push(item);
         } catch (error) {
+          pruneError = error;
           warnings.push({
-            code: 'extension_credential_cleanup_failed',
+            code: 'extension_prune_failed',
             error: error instanceof Error ? error.message : String(error),
           });
         }
-        committedSnapshot = await this.artifactCommitOperation({
-          operation: 'uninstall',
-          identity: { id, name },
-          destinationDirectory: directory,
-        })();
-        try {
-          await deleteCredential?.();
-        } catch (error) {
-          warnings.push({
-            code: 'extension_credential_cleanup_failed',
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-        await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
-        await cleanPrivateData(this.agentPluginDataRoot(id));
+      }
+
+      if (committedPruned.length === 0 && pruned.length > 0) {
+        throw pruneError;
       }
 
       return {
         snapshot: committedSnapshot,
-        pruned,
+        pruned: committedPruned,
         removedWorkspaceRefs,
         ...(warnings.length ? { warnings } : {}),
       };
