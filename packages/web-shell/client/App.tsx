@@ -25030,10 +25030,12 @@ export function App({
     const onViewShortcut = (e: KeyboardEvent) => {
       if (e.repeat || e.isComposing) return;
       // The listener is window-wide but this App instance owns only its
-      // own tree: a key pressed in another mounted shell (or outside
-      // every shell in a shadow-rooted host) must not run this handler.
+      // own tree and its own portal root: a key pressed in another
+      // mounted shell (or outside every shell in a shadow-rooted host)
+      // must not run this handler, while one of this shell's portalled
+      // popovers holding focus must keep the chords alive.
       const scope = appRootRef.current;
-      if (!scope || !eventFromShellScope(scope, e)) return;
+      if (!scope || !eventFromShellScope(scope, e, portalRoot)) return;
       // Option+Shift+1..9 has no modifier key, so it runs before the
       // Cmd/Ctrl gate below and is exempt from it.
       if (isOverviewCheckboxChord(e) && shellHotkeyTargetsClear(e)) {

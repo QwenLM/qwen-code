@@ -37,18 +37,41 @@ export function isOverviewCheckboxChord(e: KeyboardEvent): boolean {
  * App registers one capture listener per instance on window, so without
  * this gate a chord pressed in one shell would run every mounted shell's
  * handler: the key is attributed to the shell whose tree the innermost
- * event target sits in, or — when nothing inside any shell is focused
- * (the document body, the document itself, or no element target at all) —
- * to the top-level shells, keeping the chord alive before the first
+ * event target sits in (a nested shadow root inside the shell counts —
+ * the artifact file tree and plugin panels), to the shell whose own
+ * portal root holds focus (Radix popovers and menus portal into it and
+ * move focus there), or — when nothing inside any shell is focused (the
+ * document body, the document itself, or no element target at all) — to
+ * the top-level shells, keeping the chord alive before the first
  * in-shell focus.
  */
-export function eventFromShellScope(scope: Element, e: KeyboardEvent): boolean {
+export function eventFromShellScope(
+  scope: Element,
+  e: KeyboardEvent,
+  portalRoot?: Element | null,
+): boolean {
   // composedPath[0] is the innermost target (a shadow-retargeted event
   // reports its host as `target` at window); the fallback covers engines
-  // that do not implement composedPath.
+  // that do not implement composedPath. The path, not `contains`, decides
+  // tree membership: `Node.contains` does not cross the shadow boundaries
+  // of a nested root, but the composed path includes `scope` for every
+  // node inside it, shadow included.
+  const path = e.composedPath();
   const target =
-    (e.composedPath()[0] as Node | null | undefined) ??
+    (path[0] as Node | null | undefined) ??
     (e.target as Node | null | undefined);
+  if (path.includes(scope)) return true;
+  // The shell's own portal root is a sibling of its tree, not part of it:
+  // it is created per App instance, so accepting it cannot admit another
+  // shell's popovers.
+  if (
+    portalRoot instanceof Node &&
+    target instanceof Node &&
+    portalRoot !== scope &&
+    portalRoot.contains(target)
+  ) {
+    return true;
+  }
   if (target instanceof Node) {
     if (scope.contains(target)) return true;
     // A Node target outside this tree belongs to another shell (or to no
@@ -231,15 +254,33 @@ function resolveDigitStage(shift: boolean, scope: Element): DigitStage | null {
       scope,
     );
     if (panel) {
-      const group = panel.querySelector('[role="radiogroup"]');
-      // Direct button children — the `:scope > button` equivalent without
-      // a scoped selector (jsdom's scoped-selector matching is unreliable).
-      const options = group
-        ? Array.from(group.children).filter(
-            (child): child is HTMLElement => child instanceof HTMLButtonElement,
-          )
-        : [];
+      // The options by their own mark, not the container's role: the
+      // container switches between "radiogroup" and "group" with the
+      // allow-always menu, and the primary option nests in its split
+      // wrapper, so only the mark survives every shape. The portalled
+      // dropdown items carry the mark too but render outside the panel,
+      // so the panel scope keeps them out.
+      const options = Array.from(
+        panel.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-permission-option]',
+        ),
+      );
       return { kind: 'approval', options };
+    }
+    // The AskUserQuestion card is the same class of blocking decision as
+    // the approval card: without a stage of its own a digit press
+    // navigates behind it (the Pinned row) or falls through into its own
+    // digit handler and commits an answer. Keyed off the option mark — a
+    // multi-select question renders its container as role="group", so a
+    // radiogroup selector would find no options there.
+    const askPanel = scope.querySelector('[data-web-shell-ask-panel]');
+    if (askPanel) {
+      const options = Array.from(
+        askPanel.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-ask-option]',
+        ),
+      );
+      if (options.length) return { kind: 'approval', options };
     }
   }
 
@@ -511,10 +552,16 @@ export function pressSelectedRowsSplit(
     '[data-web-shell-session-table-viewport]',
   );
   if (!isVisible(viewport)) return false;
+  // The panel renders the button present-but-disabled when the selection
+  // cannot be opened in split (a standalone row, more rows than the pane
+  // limit); a consumed key that clicks nothing is worse than leaving it
+  // to the browser, so ineligible buttons keep the chord unconsumed.
+  const button = scope.querySelector<HTMLButtonElement>(
+    '[data-web-shell-session-split-button]',
+  );
+  if (!isEligible(button)) return false;
   consume(e);
-  scope
-    .querySelector<HTMLElement>('[data-web-shell-session-split-button]')
-    ?.click();
+  button.click();
   return true;
 }
 

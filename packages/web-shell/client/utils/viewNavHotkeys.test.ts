@@ -194,6 +194,12 @@ function makeApprovalPanels(
     pane?: number;
     buttons?: number | null;
     disabled?: number[];
+    // The option container's role: "radiogroup" (the plain card) or
+    // "group" (the allow-always shape).
+    groupRole?: 'radiogroup' | 'group';
+    // 1-based option positions wrapped in a plain div (the allow-always
+    // primary option's split wrapper).
+    nested?: number[];
   }>,
   panes: Element[] = [],
   parent?: Element,
@@ -203,12 +209,19 @@ function makeApprovalPanels(
     panel.setAttribute('data-web-shell-permission-panel', '');
     if (spec.buttons != null) {
       const group = document.createElement('div');
-      group.setAttribute('role', 'radiogroup');
+      group.setAttribute('role', spec.groupRole ?? 'radiogroup');
       for (let i = 0; i < spec.buttons; i++) {
         const option = document.createElement('button');
+        option.setAttribute('data-web-shell-permission-option', '');
         // 1-based positions, as on the card.
         if (spec.disabled?.includes(i + 1)) option.disabled = true;
-        group.appendChild(option);
+        if (spec.nested?.includes(i + 1)) {
+          const wrapper = document.createElement('div');
+          wrapper.appendChild(option);
+          group.appendChild(wrapper);
+        } else {
+          group.appendChild(option);
+        }
       }
       panel.appendChild(group);
     }
@@ -321,6 +334,24 @@ function makeEligibleButton(
   setWidth(el, opts.visible === false ? 0 : 200);
   document.body.appendChild(el);
   return el;
+}
+
+// The AskUserQuestion card: a marked panel with marked options (the
+// single-select radiogroup shape).
+function makeAskPanel(options: number, parent?: Element): Element {
+  const panel = document.createElement('div');
+  panel.setAttribute('data-web-shell-ask-panel', '');
+  const group = document.createElement('div');
+  group.setAttribute('role', 'radiogroup');
+  for (let i = 0; i < options; i++) {
+    const option = document.createElement('button');
+    option.setAttribute('data-web-shell-ask-option', '');
+    group.appendChild(option);
+  }
+  panel.appendChild(group);
+  setWidth(panel, 800);
+  (parent ?? document.body).appendChild(panel);
+  return panel;
 }
 
 describe('modifierDigit / isOverviewCheckboxChord', () => {
@@ -796,6 +827,24 @@ describe('pressNavigationDigit (Cmd/Ctrl+1..9)', () => {
       expect(clicks).toBe(0);
     });
 
+    it('finds the options by their mark across the allow-always group shape', () => {
+      // The standard card renders its container as role="group" and nests
+      // the primary option in its split wrapper, so the container's role
+      // and the child position cannot select it — only the mark can.
+      const [panel] = makeApprovalPanels([
+        { visible: true, buttons: 2, groupRole: 'group', nested: [1] },
+      ]);
+      const options =
+        panel.querySelectorAll('[data-web-shell-permission-option]');
+      const first = press({ code: 'Digit1', key: '1', metaKey: true });
+      expect(pressNavigationDigit(first)).toBe(true);
+      expect(first.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(options[0]);
+      const second = press({ code: 'Digit2', key: '2', ctrlKey: true });
+      expect(pressNavigationDigit(second)).toBe(true);
+      expect(document.activeElement).toBe(options[1]);
+    });
+
     it('marks the focused option for the ring and clears it on blur', () => {
       const panes = makePanes(2);
       const [panel] = makeApprovalPanels(
@@ -978,6 +1027,59 @@ describe('pressNavigationDigit (Cmd/Ctrl+1..9)', () => {
       expect(pressNavigationDigit(shifted)).toBe(true);
       expect(document.activeElement).toBe(paneComposer(panes[1]));
       expect(panel).not.toContain(document.activeElement);
+    });
+  });
+
+  describe('AskUserQuestion cards (without Shift)', () => {
+    it('is a digit stage: focuses the option without clicking behind it', () => {
+      // Without its own stage a digit press navigates behind the
+      // question (a pinned row) or falls through into the card's own
+      // digit handler and commits an answer.
+      const { rowClicks } = makePinned({
+        label: 'Pinned',
+        expanded: true,
+        rows: 6,
+      });
+      const panel = makeAskPanel(2);
+      const options = panel.querySelectorAll('[data-web-shell-ask-option]');
+      const first = press({ code: 'Digit1', key: '1', metaKey: true });
+      expect(pressNavigationDigit(first)).toBe(true);
+      expect(first.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(options[0]);
+      expect(rowClicks).toEqual([]);
+      const second = press({ code: 'Digit2', key: '2', ctrlKey: true });
+      expect(pressNavigationDigit(second)).toBe(true);
+      expect(document.activeElement).toBe(options[1]);
+      expect(rowClicks).toEqual([]);
+    });
+
+    it('claims the key past its last option, without clicking behind it', () => {
+      const { rowClicks } = makePinned({
+        label: 'Pinned',
+        expanded: true,
+        rows: 6,
+      });
+      const panel = makeAskPanel(1);
+      const event = press({ code: 'Digit2', key: '2', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      expect(rowClicks).toEqual([]);
+      expect(document.activeElement).not.toBe(
+        panel.querySelector('[data-web-shell-ask-option]'),
+      );
+    });
+
+    it('falls through to the pinned section when it has no options', () => {
+      const { rowClicks } = makePinned({
+        label: 'Pinned',
+        expanded: true,
+        rows: 6,
+      });
+      makeAskPanel(0);
+      const event = press({ code: 'Digit1', key: '1', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      expect(rowClicks).toEqual([1]);
     });
   });
 
@@ -1695,5 +1797,69 @@ describe('shell scoping (multi-shell and ShadowRoot hosts)', () => {
     expect(
       shadow.querySelectorAll('[data-web-shell-nav-preview]'),
     ).toHaveLength(0);
+  });
+
+  it('attributes a key from a nested shadow root under the scope', () => {
+    // A nested shadow root (the artifact file tree, the plugin panels)
+    // hides its contents from Node.contains, so the gate must read the
+    // composed path — live only while the event is dispatching, which is
+    // also when the window listener runs in the app.
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shell = host.attachShadow({ mode: 'open' });
+    const scope = document.createElement('div');
+    shell.appendChild(scope);
+    const nestedHost = document.createElement('div');
+    scope.appendChild(nestedHost);
+    const nested = nestedHost.attachShadow({ mode: 'open' });
+    const button = document.createElement('button');
+    nested.appendChild(button);
+    let inside: boolean | null = null;
+    const onWindow = (e: KeyboardEvent): void => {
+      inside = eventFromShellScope(scope, e);
+    };
+    window.addEventListener('keydown', onWindow, true);
+    button.dispatchEvent(
+      press({
+        code: 'Digit1',
+        key: '1',
+        metaKey: true,
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    window.removeEventListener('keydown', onWindow, true);
+    expect(inside).toBe(true);
+    // A bare keydown (nothing focused) still stays rejected: the shell
+    // is shadow-rooted, so only the composed path admits it.
+    const bare = press({ code: 'Digit1', key: '1', metaKey: true });
+    window.dispatchEvent(bare);
+    expect(eventFromShellScope(scope, bare)).toBe(false);
+  });
+
+  it('admits focus inside the shell own portal root, not another shell\'s', () => {
+    // Radix popovers portal into the App's portal root — a sibling of
+    // the shell's tree, so containment alone cannot attribute a key
+    // pressed there. Each App instance passes its own root, so
+    // accepting it cannot admit another shell's popovers.
+    const shellA = document.createElement('div');
+    const shellB = document.createElement('div');
+    document.body.append(shellA, shellB);
+    const portalA = document.createElement('div');
+    const portalB = document.createElement('div');
+    document.body.append(portalA, portalB);
+    const popoverA = document.createElement('button');
+    portalA.appendChild(popoverA);
+    const popoverB = document.createElement('button');
+    portalB.appendChild(popoverB);
+    const inA = new KeyboardEvent('keydown', { cancelable: true });
+    popoverA.dispatchEvent(inA);
+    expect(eventFromShellScope(shellA, inA, portalA)).toBe(true);
+    expect(eventFromShellScope(shellB, inA, portalB)).toBe(false);
+    expect(eventFromShellScope(shellA, inA)).toBe(false);
+    const inB = new KeyboardEvent('keydown', { cancelable: true });
+    popoverB.dispatchEvent(inB);
+    expect(eventFromShellScope(shellB, inB, portalB)).toBe(true);
+    expect(eventFromShellScope(shellA, inB, portalA)).toBe(false);
   });
 });
