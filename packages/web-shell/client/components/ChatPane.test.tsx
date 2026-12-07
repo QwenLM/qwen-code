@@ -35,6 +35,11 @@ import {
   type WebShellComposerToolbarRenderInfo,
   type WebShellCustomization,
 } from '../customization';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+} from './autofixPr/AutofixPrContext';
+import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -5802,6 +5807,132 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         });
         expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
         expect(enqueuePrompt).toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe('header SessionDetailsTooltip autofix action', () => {
+    it('dispatches in-session --in-place --watch using paneWorkspaceCwd fallback when sessionSummary omits workspaceCwd, and stays read-only for standalone sessions', async () => {
+      vi.useFakeTimers();
+      try {
+        const startInSession = vi.fn().mockResolvedValue(undefined);
+        const startInNewSession = vi.fn().mockResolvedValue(undefined);
+        const lists = new Map([['', { available: true, watches: [] }]]);
+        const autofixCtx: AutofixPrContextValue = {
+          watchIndex: indexAutofixPrWatches(
+            lists,
+            new Map([['', '/work/second']]),
+          ),
+          lists,
+          error: null,
+          loaded: true,
+          reload: vi.fn().mockResolvedValue(undefined),
+          getWatchListForWorkspace: (cwd) =>
+            cwd === '/work/second' ? lists.get('') : undefined,
+          canStartInWorkspace: (cwd) => cwd === '/work/second',
+          startInNewSession,
+          startInSession,
+          openWatch: vi.fn().mockResolvedValue(undefined),
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+
+        act(() => {
+          root!.render(
+            <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+              <I18nProvider language="en">
+                <AutofixPrContext.Provider value={autofixCtx}>
+                  <ChatPane
+                    title="Header PR"
+                    workspaceCwd="/work/second"
+                    sessionSummary={{
+                      sessionId: 'pane-sess-1',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      prs: [
+                        {
+                          number: 77,
+                          url: 'https://github.com/o/r/pull/77',
+                          state: 'open',
+                        },
+                      ],
+                    }}
+                  />
+                </AutofixPrContext.Provider>
+              </I18nProvider>
+            </WebShellCustomizationProvider>,
+          );
+        });
+
+        const anchor = container.querySelector<HTMLElement>(
+          '[data-slot="popover-anchor"]',
+        )!;
+        act(() => {
+          anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          vi.advanceTimersByTime(300);
+        });
+
+        const btn = document.querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-pr-action"]',
+        );
+        expect(btn?.textContent).toBe('Autofix');
+        await act(async () => {
+          btn!.click();
+          await Promise.resolve();
+        });
+        expect(startInSession).toHaveBeenCalledWith({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          sessionId: 'pane-sess-1',
+          workspaceCwd: '/work/second',
+        });
+        expect(startInNewSession).not.toHaveBeenCalled();
+
+        // Standalone panes keep SessionDetailsTooltip read-only and do not leak
+        // paneWorkspaceCwd into the session details.
+        connectionState.sessionContext = { kind: 'standalone' };
+        act(() => {
+          root!.render(
+            <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+              <I18nProvider language="en">
+                <AutofixPrContext.Provider value={autofixCtx}>
+                  <ChatPane
+                    title="Standalone PR"
+                    workspaceCwd="/internal/conversations"
+                    sessionSummary={{
+                      sessionId: 'pane-standalone-1',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      prs: [
+                        {
+                          number: 77,
+                          url: 'https://github.com/o/r/pull/77',
+                          state: 'open',
+                        },
+                      ],
+                    }}
+                  />
+                </AutofixPrContext.Provider>
+              </I18nProvider>
+            </WebShellCustomizationProvider>,
+          );
+        });
+        const standaloneAnchor = container.querySelector<HTMLElement>(
+          '[data-slot="popover-anchor"]',
+        )!;
+        act(() => {
+          standaloneAnchor.dispatchEvent(
+            new Event('pointerover', { bubbles: true }),
+          );
+          vi.advanceTimersByTime(300);
+        });
+        expect(
+          document.querySelector('[data-testid="autofix-pr-action"]'),
+        ).toBeNull();
+        expect(
+          document.querySelector('[role="dialog"]')?.textContent,
+        ).not.toContain('/internal/conversations');
+      } finally {
+        vi.useRealTimers();
       }
     });
   });

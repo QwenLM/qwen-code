@@ -13,6 +13,7 @@ import type {
   ToolResultDisplay,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { restorableAskUserQuestionCallIds } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import type { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
@@ -26,7 +27,10 @@ import {
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  USER_CANCEL_ABORT_REASON,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   createSchedulerExecutor,
   type AgentLoopDuplicateState,
@@ -158,6 +162,8 @@ export async function runAcpToolBatch(
     /** The loop call of the round that requested `requests`. */
     loop: Pick<SharedLoopRound, 'runBatch'>;
     signal: AbortSignal;
+    /** Session owns lifecycle interruption versus explicit user cancellation. */
+    preserveInterruptedQuestion?: (sessionClosed: boolean) => boolean;
     duplicates: AgentLoopDuplicateState;
     onFullTurnModel?: (model: string) => boolean;
     onShellMovable?: (
@@ -173,6 +179,19 @@ export async function runAcpToolBatch(
   const { config } = host.ctx;
   const batchCallIds = new Set(options.requests.map(({ callId }) => callId));
   const { signal } = options;
+  let questionDeclined = false;
+  let questionSessionClosed = false;
+  const preservedQuestionCallIds = (results: AgentLoopToolResult[]) =>
+    !questionDeclined &&
+    options.preserveInterruptedQuestion?.(questionSessionClosed) === true &&
+    results.some((result) => result.status === 'cancelled')
+      ? restorableAskUserQuestionCallIds({
+          role: 'model',
+          parts: options.requests.map(({ callId, name, args }) => ({
+            functionCall: { id: callId, name, args },
+          })),
+        })
+      : undefined;
   const managed = config.getSessionExecutionEngine?.() === 'managed';
   // Tools run under their own signal, so a cancelled permission request can
   // stop the rest of the batch without cancelling the turn.
@@ -362,6 +381,22 @@ export async function runAcpToolBatch(
       return;
     }
     if (outcome === ToolConfirmationOutcome.Cancel) {
+      // Retain the user's decision before later awaits can race application exit.
+      const cancelReason =
+        output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+      if (
+        details.type === 'ask_user_question' &&
+        cancelReason === 'session_closed'
+      ) {
+        questionSessionClosed = true;
+      }
+      if (
+        details.type === 'ask_user_question' &&
+        cancelReason !== 'timeout' &&
+        cancelReason !== 'session_closed'
+      ) {
+        questionDeclined = true;
+      }
       stopBatch();
       await cancel(
         state,
@@ -736,6 +771,7 @@ export async function runAcpToolBatch(
         false,
         false,
       );
+      const preserved = preservedQuestionCallIds(completed);
       const kept = completed.map((result, index) => {
         const { request, response, status, executionRequest } = result;
         const { responseParts } = budgeted[index];
@@ -743,20 +779,22 @@ export async function runAcpToolBatch(
         if (call && states.get(request.callId)?.runtimeSettled) {
           settle({ ...call, status, response: { ...response, responseParts } });
         }
-        config.getChatRecordingService()?.recordToolResult(
-          responseParts,
-          {
-            callId: result.request.callId,
-            status,
-            resultDisplay: response.resultDisplay,
-            persistedOutputFiles: response.persistedOutputFiles,
-            artifacts: response.artifacts,
-            error: response.error,
-            errorType: response.errorType,
-            executionStatus: response.executionStatus,
-          },
-          goalToolResultProvenance(executionRequest, responseParts),
-        );
+        if (!preserved?.has(request.callId)) {
+          config.getChatRecordingService()?.recordToolResult(
+            responseParts,
+            {
+              callId: result.request.callId,
+              status,
+              resultDisplay: response.resultDisplay,
+              persistedOutputFiles: response.persistedOutputFiles,
+              artifacts: response.artifacts,
+              error: response.error,
+              errorType: response.errorType,
+              executionStatus: response.executionStatus,
+            },
+            goalToolResultProvenance(executionRequest, responseParts),
+          );
+        }
         return { ...result, response: { ...response, responseParts } };
       });
       drainCompletedUpdates = true;
@@ -777,6 +815,10 @@ export async function runAcpToolBatch(
       await Promise.all(approvals);
     }
     await emissions;
+    const preserved = preservedQuestionCallIds([...results.values()]);
+    for (const response of batch.responses ?? []) {
+      if (!preserved?.has(response.callId)) response.record?.();
+    }
     return {
       parts: batch.parts,
       stop: batch.stop,

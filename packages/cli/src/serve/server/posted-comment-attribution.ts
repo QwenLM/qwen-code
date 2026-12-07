@@ -12,10 +12,10 @@
  * gives the channel one account identity for every local session, so the
  * comment's `user.login` cannot distinguish them. The only per-session,
  * marker-free evidence is the session transcript: a shell tool result that
- * CREATED a comment carries the command and the returned comment id/URL.
+ * CREATED a comment pairs the command with the returned comment id/URL.
  *
  * This module extracts the set of comment identifiers a session posted from
- * its transcript `tool_result` entries. Only creations attribute; reads and
+ * its transcript tool calls and results. Only creations attribute; reads and
  * lists do not, so a session that merely inspected a comment still receives
  * the event. Identifiers are canonical: `ic:<id>` for conversation (issue)
  * comments, `rc:<id>` for inline pull-request review comments.
@@ -850,53 +850,101 @@ function leadingJsonObject(text: string): string | undefined {
   return undefined;
 }
 
-/**
- * Extract posted comment identifiers from one parsed transcript entry.
- * Returns an empty array for anything that is not a shell creation result.
- * Never throws on malformed input.
- */
-export function extractPostedCommentIds(entry: unknown): string[] {
-  if (entry === null || typeof entry !== 'object') return [];
-  const record = entry as Record<string, unknown>;
-  if (record['type'] !== 'tool_result') return [];
-  const message = record['message'];
-  if (message === null || typeof message !== 'object') return [];
-  const parts = (message as Record<string, unknown>)['parts'];
-  if (!Array.isArray(parts)) return [];
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
 
+function transcriptParts(entry: unknown, type: string): readonly unknown[] {
+  const record = asRecord(entry);
+  if (record?.['type'] !== type) return [];
+  const parts = asRecord(record['message'])?.['parts'];
+  return Array.isArray(parts) ? parts : [];
+}
+
+function indexShellCalls(entry: unknown, commands: Map<string, string>): void {
+  for (const part of transcriptParts(entry, 'assistant')) {
+    const call = asRecord(asRecord(part)?.['functionCall']);
+    const id = call?.['id'];
+    const name = call?.['name'];
+    if (typeof id !== 'string' || id === '' || typeof name !== 'string')
+      continue;
+    const args = asRecord(call?.['args']);
+    const target = name === 'tool_call' ? args?.['name'] : name;
+    const shellArgs =
+      name === 'tool_call' ? asRecord(args?.['arguments']) : args;
+    const command = shellArgs?.['command'];
+    if (
+      typeof target === 'string' &&
+      SHELL_TOOL_NAMES.has(target) &&
+      typeof command === 'string'
+    ) {
+      commands.set(id, command);
+    } else {
+      commands.delete(id);
+    }
+  }
+}
+
+/** Extract posted comment IDs, consuming pending calls when their results arrive. */
+export function extractPostedCommentIds(
+  entry: unknown,
+  commands?: Map<string, string>,
+): string[] {
   const ids = new Set<string>();
-  for (const part of parts) {
-    if (part === null || typeof part !== 'object') continue;
-    const functionResponse = (part as Record<string, unknown>)[
-      'functionResponse'
-    ];
-    if (functionResponse === null || typeof functionResponse !== 'object') {
+  for (const part of transcriptParts(entry, 'tool_result')) {
+    const fr = asRecord(asRecord(part)?.['functionResponse']);
+    const name = fr?.['name'];
+    const id = fr?.['id'];
+    const linkedCommand =
+      typeof id === 'string' ? commands?.get(id) : undefined;
+    if (typeof id === 'string') commands?.delete(id);
+    if (
+      typeof name !== 'string' ||
+      (!SHELL_TOOL_NAMES.has(name) &&
+        !(name === 'tool_call' && linkedCommand !== undefined))
+    ) {
       continue;
     }
-    const fr = functionResponse as Record<string, unknown>;
-    const name = fr['name'];
-    if (typeof name !== 'string' || !SHELL_TOOL_NAMES.has(name)) continue;
-    const response = fr['response'];
-    if (response === null || typeof response !== 'object') continue;
-    const output = (response as Record<string, unknown>)['output'];
-    const commandPrefix = 'Command: ';
-    if (typeof output !== 'string' || !output.startsWith(commandPrefix)) {
-      continue;
-    }
+    const rawOutput = asRecord(fr?.['response'])?.['output'];
+    if (typeof rawOutput !== 'string') continue;
 
-    // The shell tool echoes "Command: <cmd>\nDirectory: ...\nOutput (stdout
-    // and stderr combined): <result>\nExecution Error: ...". Recorded
-    // transcripts keep the earlier "Output:" / "Error:" labels.
+    // A rewritten command is JSON-encoded on one line, so it cannot imitate
+    // a header even when it contains newlines. Legacy results carry a verbatim
+    // command, which may also differ from the original recorded arguments.
+    const executedPrefix = 'Executed Command: ';
+    const legacyPrefix = 'Command: ';
+    const legacy = rawOutput.startsWith(legacyPrefix);
+    let output = rawOutput;
+    let commandText = linkedCommand;
+    if (output.startsWith(executedPrefix)) {
+      const lineEnd = output.indexOf('\n');
+      if (lineEnd === -1) continue;
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(output.slice(executedPrefix.length, lineEnd));
+      } catch {
+        continue;
+      }
+      if (typeof decoded !== 'string') continue;
+      commandText = decoded;
+      output = output.slice(lineEnd + 1);
+    }
     const headerPattern =
-      /\nDirectory: [^\n]*(?:\n(?!Directory: |Output(?: \(stdout and stderr combined\))?: )[^\n]*)*\n(Output(?: \(stdout and stderr combined\))?): /g;
+      /(?:^|\n)Directory: [^\n]*(?:\n(?!Directory: |Output(?: \(stdout and stderr combined\))?: )[^\n]*)*\n(Output(?: \(stdout and stderr combined\))?): /g;
     const header = headerPattern.exec(output);
     const outputPattern = /\n(Output(?: \(stdout and stderr combined\))?): /g;
-    const boundary = header ?? outputPattern.exec(output);
+    const boundary = legacy ? (header ?? outputPattern.exec(output)) : header;
     if (!boundary) continue;
+    if (legacy) {
+      commandText = output.slice(legacyPrefix.length, boundary.index);
+    } else if (boundary.index !== 0) {
+      continue;
+    }
+    if (commandText === undefined) continue;
 
-    const command = stripHeredocBodies(
-      output.slice(commandPrefix.length, boundary.index),
-    );
+    const command = stripHeredocBodies(commandText);
     if (command === undefined) continue;
     const segment = creationSegment(command);
     if (!segment) continue;
@@ -992,6 +1040,7 @@ interface TranscriptScanCache {
   /** Bytes consumed up to (and including) the last complete newline. */
   offset: number;
   ids: Set<string>;
+  pendingShellCommands: Map<string, string>;
 }
 
 const scanCache = new Map<string, TranscriptScanCache>();
@@ -1058,9 +1107,11 @@ export async function postedCommentIdsForTranscript(
 
   let offset = 0;
   let ids = new Set<string>();
+  let pendingShellCommands = new Map<string, string>();
   if (cached && stats.size > cached.size) {
     offset = cached.offset;
     ids = new Set(cached.ids);
+    pendingShellCommands = new Map(cached.pendingShellCommands);
   }
 
   let text: string;
@@ -1083,7 +1134,9 @@ export async function postedCommentIdsForTranscript(
     } catch {
       continue;
     }
-    for (const id of extractPostedCommentIds(entry)) ids.add(id);
+    indexShellCalls(entry, pendingShellCommands);
+    for (const id of extractPostedCommentIds(entry, pendingShellCommands))
+      ids.add(id);
   }
 
   if (
@@ -1098,6 +1151,7 @@ export async function postedCommentIdsForTranscript(
     mtimeMs: stats.mtimeMs,
     offset: offset + consumedBytes,
     ids,
+    pendingShellCommands,
   });
   return ids;
 }

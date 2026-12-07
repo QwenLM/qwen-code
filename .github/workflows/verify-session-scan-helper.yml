@@ -8,8 +8,16 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
       - 'packages/core/src/services/session-search-scanner.test.ts'
+      - 'packages/core/src/services/session-artifact-scanner.ts'
+      - 'packages/core/src/services/session-artifact-scanner.test.ts'
+      - 'packages/core/src/services/usage-scanner.ts'
+      - 'packages/core/src/services/usage-scanner.test.ts'
+      - 'packages/core/src/services/tokenUsageService.ts'
+      - 'packages/core/src/services/usageHistoryService.ts'
   push:
     branches:
       - 'main'
@@ -19,8 +27,16 @@ on:
       - 'scripts/build_session_scan.mjs'
       - 'packages/core/src/services/session-scanner.ts'
       - 'packages/core/src/services/session-scanner.test.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.ts'
+      - 'packages/core/src/services/session-transcript-prefix-hash.test.ts'
       - 'packages/core/src/services/session-search-scanner.ts'
       - 'packages/core/src/services/session-search-scanner.test.ts'
+      - 'packages/core/src/services/session-artifact-scanner.ts'
+      - 'packages/core/src/services/session-artifact-scanner.test.ts'
+      - 'packages/core/src/services/usage-scanner.ts'
+      - 'packages/core/src/services/usage-scanner.test.ts'
+      - 'packages/core/src/services/tokenUsageService.ts'
+      - 'packages/core/src/services/usageHistoryService.ts'
   workflow_dispatch:
 
 permissions:
@@ -35,10 +51,20 @@ jobs:
         include:
           - target: 'x64-linux'
             runner: 'ubuntu-24.04'
+            rust_target: ''
+            exec_prefix: ''
           - target: 'arm64-linux'
             runner: 'ubuntu-24.04-arm'
+            rust_target: ''
+            exec_prefix: ''
+          - target: 'riscv64-linux'
+            runner: 'ubuntu-24.04'
+            rust_target: 'riscv64gc-unknown-linux-musl'
+            exec_prefix: 'qemu-riscv64'
           - target: 'arm64-darwin'
             runner: 'macos-15'
+            rust_target: ''
+            exec_prefix: ''
     runs-on: '${{ matrix.runner }}'
     timeout-minutes: 10
     steps:
@@ -51,6 +77,18 @@ jobs:
 
       - uses: 'dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4' # stable
 
+      - name: 'Install cross-compilation Rust target'
+        if: "${{ matrix.rust_target != '' }}"
+        env:
+          RUST_TARGET: '${{ matrix.rust_target }}'
+        run: 'rustup target add "${RUST_TARGET}"'
+
+      - name: 'Install QEMU user-mode emulator'
+        if: "${{ matrix.exec_prefix != '' }}"
+        run: |-
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-user
+
       - name: 'Rebuild helper from committed Rust source'
         env:
           TARGET: '${{ matrix.target }}'
@@ -58,6 +96,23 @@ jobs:
           rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
           node scripts/build_session_scan.mjs "${TARGET}" "${rebuilt}"
           file "${rebuilt}"
+
+      - name: 'Typecheck Windows (not(unix)) fallback branch'
+        if: "${{ matrix.target == 'x64-linux' }}"
+        run: |-
+          rustup target add x86_64-pc-windows-msvc
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings \
+            --target x86_64-pc-windows-msvc --emit=metadata \
+            -o "${RUNNER_TEMP}/qwen-session-scan-win-check.rmeta" \
+            packages/core/vendor/session-scan/src/qwen-session-scan.rs
+
+      - name: 'Run Rust unit tests'
+        if: "${{ matrix.target == 'x64-linux' }}"
+        run: |-
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
+            -o "${RUNNER_TEMP}/qwen-session-scan-tests" \
+            packages/core/vendor/session-scan/src/qwen-session-scan.rs
+          "${RUNNER_TEMP}/qwen-session-scan-tests"
 
       - name: 'Upload rebuilt helper artifact'
         if: 'always()'
@@ -70,6 +125,7 @@ jobs:
       - name: 'Verify committed binary matches source digest and rebuilt behavior'
         env:
           TARGET: '${{ matrix.target }}'
+          EXEC_PREFIX: '${{ matrix.exec_prefix }}'
         run: |-
           committed="packages/core/vendor/session-scan/${TARGET}/qwen-session-scan"
           rebuilt="${RUNNER_TEMP}/qwen-session-scan-${TARGET}"
@@ -84,13 +140,19 @@ jobs:
 
             const committed = process.argv[1];
             const rebuilt = process.argv[2];
+            const execPrefix = process.env.EXEC_PREFIX || "";
+            const helperTimeout = execPrefix ? 30000 : 10000;
+            const runHelper = (bin, args, opts = {}) =>
+              execPrefix
+                ? execFileSync(execPrefix, [bin, ...args], opts)
+                : execFileSync(bin, args, opts);
             const srcPath = "packages/core/vendor/session-scan/src/qwen-session-scan.rs";
             const expectedSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
 
-            const rebuiltSha = execFileSync(rebuilt, ["--source-sha256"], { encoding: "utf8" }).trim();
+            const rebuiltSha = runHelper(rebuilt, ["--source-sha256"], { encoding: "utf8", timeout: helperTimeout }).trim();
             assert.equal(rebuiltSha, expectedSha, "rebuilt binary source sha256 mismatch");
 
-            const committedSha = execFileSync(committed, ["--source-sha256"], { encoding: "utf8" }).trim();
+            const committedSha = runHelper(committed, ["--source-sha256"], { encoding: "utf8", timeout: helperTimeout }).trim();
             assert.equal(
               committedSha,
               expectedSha,
@@ -131,8 +193,8 @@ jobs:
               const id5 = "11111111-1111-4111-8111-111111111105";
               write(id5, JSON.stringify({ type: "user", cwd: tmp, sessionId: id5, timestamp: "2026-12-03T00:00:00.000Z", message: { role: "user", parts: [{ text: "surrogate" }] } }) + "\n" + `{"type":"system","subtype":"custom_title","cwd":${JSON.stringify(tmp)},"sessionId":"${id5}","timestamp":"2026-12-03T00:00:01.000Z","systemPayload":{"customTitle":"bad\\uD800title","titleSource":"manual"}}\n`);
 
-              const outCommitted = execFileSync(committed, ["scan-catalog", chats], { encoding: "utf8", timeout: 10000 });
-              const outRebuilt = execFileSync(rebuilt, ["scan-catalog", chats], { encoding: "utf8", timeout: 10000 });
+              const outCommitted = runHelper(committed, ["scan-catalog", chats], { encoding: "utf8", timeout: helperTimeout });
+              const outRebuilt = runHelper(rebuilt, ["scan-catalog", chats], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(outCommitted, outRebuilt, "committed and rebuilt scan-catalog outputs differ");
 
               const parsed = JSON.parse(outCommitted);
@@ -144,8 +206,8 @@ jobs:
               assert.equal(byName.get(`${id4}.jsonl`)?.titleSidecar, undefined, "FIFO .title.json must not block");
               assert.equal(byName.get(`${id5}.jsonl`)?.status, "fallback", "tail lone surrogate must escalate to fallback");
 
-              const idsCommitted = execFileSync(committed, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
-              const idsRebuilt = execFileSync(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: 10000 });
+              const idsCommitted = runHelper(committed, ["scan-project-ids", chats], { encoding: "utf8", timeout: helperTimeout });
+              const idsRebuilt = runHelper(rebuilt, ["scan-project-ids", chats], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(idsCommitted, idsRebuilt, "committed and rebuilt scan-project-ids outputs differ");
 
               // prune-transcript parity: CRLF/LF framing, provenance, hook_lifecycle, malformed dropped key, slice, line_too_large, symlink refusal
@@ -155,8 +217,8 @@ jobs:
               const l3 = "{\"uuid\":\"u3\",\"toolCallResult\":NaN}";
               fs.writeFileSync(ptFile, l1 + "\r\n" + l2 + "\n" + l3 + "\n");
 
-              const ptCommitted = execFileSync(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
-              const ptRebuilt = execFileSync(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: 10000 });
+              const ptCommitted = runHelper(committed, ["prune-transcript", ptFile], { encoding: "utf8", timeout: helperTimeout });
+              const ptRebuilt = runHelper(rebuilt, ["prune-transcript", ptFile], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(ptCommitted, ptRebuilt, "committed and rebuilt prune-transcript outputs differ");
 
               const ptLines = ptCommitted.trimEnd().split("\n");
@@ -187,8 +249,8 @@ jobs:
 
               const sliceStart = Buffer.byteLength(l1 + "\r\n");
               const sliceLen = Buffer.byteLength(l2 + "\n");
-              const sliceOut = execFileSync(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
-              const sliceCommitted = execFileSync(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: 10000 });
+              const sliceOut = runHelper(rebuilt, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: helperTimeout });
+              const sliceCommitted = runHelper(committed, ["prune-transcript", ptFile, "--start-offset", String(sliceStart), "--end-offset", String(sliceStart + sliceLen)], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(sliceOut, sliceCommitted, "rebuilt and committed slice outputs differ");
               const sliceLines = sliceOut.trimEnd().split("\n");
               assert.equal(sliceLines.length, 2);
@@ -204,8 +266,8 @@ jobs:
               const noNlFile = path.join(tmp, "no-nl.jsonl");
               const noNlContent = l1 + "\n" + l2;
               fs.writeFileSync(noNlFile, noNlContent);
-              const noNlRebuilt = execFileSync(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
-              const noNlCommitted = execFileSync(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: 10000 });
+              const noNlRebuilt = runHelper(rebuilt, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: helperTimeout });
+              const noNlCommitted = runHelper(committed, ["prune-transcript", noNlFile], { encoding: "utf8", timeout: helperTimeout });
               assert.equal(noNlRebuilt, noNlCommitted, "rebuilt and committed no-trailing-newline outputs differ");
               const noNlLines = noNlRebuilt.trimEnd().split("\n");
               assert.equal(noNlLines.length, 3);
@@ -222,16 +284,71 @@ jobs:
               }
               fs.writeFileSync(mtFile, mtLines.join("\n") + "\n");
               assert.ok(fs.statSync(mtFile).size > 1024 * 1024, "multi-threaded fixture must exceed 1 MiB");
-              const mtRebuilt1 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-              const mtRebuilt4 = execFileSync(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
-              const mtCommitted4 = execFileSync(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt1 = runHelper(rebuilt, ["prune-transcript", mtFile, "--threads", "1"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtRebuilt4 = runHelper(rebuilt, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtCommitted4 = runHelper(committed, ["prune-transcript", mtFile, "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
               assert.equal(mtRebuilt4, mtRebuilt1, "rebuilt multi-threaded output must match --threads 1 byte-for-byte");
               assert.equal(mtRebuilt4, mtCommitted4, "rebuilt and committed multi-threaded outputs differ");
+
+              // Single-pass --emit-hash (1T vs 4T vs OpenSSL) + verify-prefix (chunkRoot, single-bit tamper, sha256 upgrade)
+              const mtHash1 = runHelper(rebuilt, ["prune-transcript", mtFile, "--emit-hash", "--chunk-size", "131072", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtHash4 = runHelper(rebuilt, ["prune-transcript", mtFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              const mtHashCommitted = runHelper(committed, ["prune-transcript", mtFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 });
+              assert.equal(mtHash4, mtHash1, "rebuilt --emit-hash multi-threaded output must match --threads 1");
+              assert.equal(mtHash4, mtHashCommitted, "rebuilt and committed --emit-hash outputs differ");
+              const mtHashLines = mtHash4.trimEnd().split("\n");
+              const mtHashTrailer = mtHashLines.pop();
+              assert.ok(mtHashTrailer.startsWith("#hash\t"), "missing #hash trailer");
+              assert.equal(mtHashLines.join("\n") + "\n", mtRebuilt4, "--emit-hash pruned lines must match legacy output");
+              const mtHashMeta = JSON.parse(mtHashTrailer.slice("#hash\t".length));
+              assert.equal(mtHashMeta.snapshotStable, true, "--emit-hash must report snapshotStable: true on unmodified file");
+              const mtBytes = fs.readFileSync(mtFile);
+              const mtExpectedSha = crypto.createHash("sha256").update(mtBytes).digest("hex");
+              assert.equal(mtHashMeta.sha256, mtExpectedSha, "--emit-hash sha256 must match OpenSSL");
+              const vpRebuilt = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
+              const vpCommitted = JSON.parse(runHelper(committed, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.equal(vpRebuilt.matched, true, "rebuilt verify-prefix must match untouched file");
+              assert.equal(vpCommitted.matched, true, "committed verify-prefix must match untouched file");
+              const vpUpgrade1 = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout }));
+              const vpUpgrade4 = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-sha256", mtExpectedSha, "--require-trailing-newline", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(vpUpgrade4, vpUpgrade1, "parallel verify-prefix --expected-sha256 must match --threads 1");
+              assert.equal(vpUpgrade4.matched, true, "verify-prefix --expected-sha256 must match");
+              assert.equal(vpUpgrade4.chunkRoot, mtHashMeta.chunkRoot, "upgrade chunkRoot must match --emit-hash");
+              assert.ok(mtBytes.length > 131072 * 8 + 7, "mtFile must span >8 chunks");
+              const mtTampered = Buffer.from(mtBytes);
+              mtTampered[131072 * 8 + 7] ^= 0x01;
+              const mtTamperedFile = path.join(tmp, "mt-tampered.jsonl");
+              fs.writeFileSync(mtTamperedFile, mtTampered);
+              const vpTampered = JSON.parse(runHelper(rebuilt, ["verify-prefix", mtTamperedFile, "--prefix-size", String(mtBytes.length), "--chunk-size", "131072", "--expected-chunk-root", mtHashMeta.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout }));
+              assert.equal(vpTampered.matched, false, "single-bit tamper must fail verify-prefix");
+
+              // Negative witness for --require-trailing-newline (R1-2)
+              const mtNoNl = mtBytes.subarray(0, mtBytes.length - 1);
+              const mtNoNlFile = path.join(tmp, "mt-no-nl.jsonl");
+              fs.writeFileSync(mtNoNlFile, mtNoNl);
+              const mtNoNlHash = JSON.parse(runHelper(rebuilt, ["prune-transcript", mtNoNlFile, "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n").pop().slice("#hash\t".length));
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtNoNlFile, "--prefix-size", String(mtNoNl.length), "--chunk-size", "131072", "--expected-chunk-root", mtNoNlHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, false, "--require-trailing-newline must reject non-newline prefix");
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtNoNlFile, "--prefix-size", String(mtNoNl.length), "--chunk-size", "131072", "--expected-chunk-root", mtNoNlHash.chunkRoot], { encoding: "utf8", timeout: helperTimeout })).matched, true, "without --require-trailing-newline non-newline prefix must still match");
+
+              // Production shape prefix_size < file_len with tail-tamper control (R1-3)
+              const shortPrefixEnd = mtBytes.indexOf(0x0a, 512 * 1024) + 1;
+              assert.ok(shortPrefixEnd > 512 * 1024 && shortPrefixEnd < mtBytes.length - 1024, "shortPrefixEnd must lie strictly before EOF");
+              const shortHash = JSON.parse(runHelper(rebuilt, ["prune-transcript", mtFile, "--start-offset", "0", "--end-offset", String(shortPrefixEnd), "--emit-hash", "--chunk-size", "131072", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n").pop().slice("#hash\t".length));
+              const mtTailMut = Buffer.from(mtBytes);
+              mtTailMut[shortPrefixEnd + 10] ^= 0x01;
+              const mtTailMutFile = path.join(tmp, "mt-tail-mut.jsonl");
+              fs.writeFileSync(mtTailMutFile, mtTailMut);
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtTailMutFile, "--prefix-size", String(shortPrefixEnd), "--chunk-size", "131072", "--expected-chunk-root", shortHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, true, "tamper strictly past prefix_size must still match");
+              const mtInsideMut = Buffer.from(mtBytes);
+              mtInsideMut[shortPrefixEnd - 10] ^= 0x01;
+              const mtInsideMutFile = path.join(tmp, "mt-inside-mut.jsonl");
+              fs.writeFileSync(mtInsideMutFile, mtInsideMut);
+              assert.equal(JSON.parse(runHelper(rebuilt, ["verify-prefix", mtInsideMutFile, "--prefix-size", String(shortPrefixEnd), "--chunk-size", "131072", "--expected-chunk-root", shortHash.chunkRoot, "--require-trailing-newline"], { encoding: "utf8", timeout: helperTimeout })).matched, false, "tamper inside prefix_size must fail");
 
               for (const binPath of [rebuilt, committed]) {
                 let overflowCode = 0;
                 try {
-                  execFileSync(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: 10000 });
+                  runHelper(binPath, ["prune-transcript", ptFile, "--max-line-bytes", "32"], { stdio: "pipe", timeout: helperTimeout });
                 } catch (e) {
                   overflowCode = e.status;
                   assert.equal(JSON.parse(String(e.stderr)).code, "line_too_large");
@@ -242,7 +359,7 @@ jobs:
                 if (!fs.existsSync(symPt)) fs.symlinkSync(ptFile, symPt);
                 let symFailed = false;
                 try {
-                  execFileSync(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: 10000 });
+                  runHelper(binPath, ["prune-transcript", symPt], { stdio: "pipe", timeout: helperTimeout });
                 } catch {
                   symFailed = true;
                 }
@@ -257,8 +374,8 @@ jobs:
               const id7 = "11111111-1111-4111-8111-111111111107";
               execFileSync("mkfifo", [path.join(chats, `${id7}.jsonl`)]);
 
-              const searchCommitted = execFileSync(committed, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
-              const searchRebuilt = execFileSync(rebuilt, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: 10000 });
+              const searchCommitted = runHelper(committed, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: helperTimeout });
+              const searchRebuilt = runHelper(rebuilt, ["search-sessions", chats, "--query-stdin", "--max-files", "20"], { input: "hello 🚀", encoding: "utf8", timeout: helperTimeout });
               assert.equal(searchCommitted, searchRebuilt, "committed and rebuilt search-sessions outputs differ");
               const searchEvents = searchCommitted.trim().split("\n").map((line) => JSON.parse(line));
               assert.equal(searchEvents[0]?.type, "header");
@@ -275,9 +392,117 @@ jobs:
                 fs.writeFileSync(tp, JSON.stringify({ type: "user", cwd: tmp, sessionId: tid, timestamp: "2026-12-04T00:00:00.000Z", message: { role: "user", parts: [{ text: "tie-token" }] } }) + "\n");
                 fs.utimesSync(tp, tieTime, tieTime);
               }
-              const tieOut = execFileSync(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: 10000 });
+              const tieOut = runHelper(committed, ["search-sessions", tieDir, "--query-stdin", "--max-files", "1"], { input: "tie-token", encoding: "utf8", timeout: helperTimeout });
               const tieMatches = tieOut.trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "match").map((e) => e.name);
               assert.deepEqual(tieMatches, ["00000001-1111-4111-8111-111111111111.jsonl"], "search-sessions must break equal-mtime ties by filename asc");
+
+              // scan-artifacts parity: multi-file batch, active-chain filtering, snapshot subtype, malformed/symlink/FIFO fallback, and line/retained budgets
+              const artDir = path.join(tmp, "art-chats");
+              fs.mkdirSync(artDir);
+              const artId1 = "22222222-2222-4222-8222-222222222201";
+              const artPath1 = path.join(artDir, `${artId1}.jsonl`);
+              fs.writeFileSync(artPath1, [
+                JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:00.000Z", version: "0.29.5", type: "user", message: { role: "user", parts: [{ text: "hi" }] } }),
+                JSON.stringify({ uuid: "a-old", parentUuid: "u1", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:01.000Z", version: "0.29.5", type: "assistant" }),
+                JSON.stringify({ uuid: "art-old", parentUuid: "a-old", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:02.000Z", version: "0.29.5", type: "system", subtype: "session_artifact_event", systemPayload: { v: 2, sessionId: artId1, sequence: 1, recordedAt: "2026-12-07T00:00:02.000Z", changes: [] } }),
+                JSON.stringify({ uuid: "a-cur", parentUuid: "u1", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:03.000Z", version: "0.29.5", type: "assistant" }),
+                JSON.stringify({ uuid: "art-cur", parentUuid: "a-cur", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:04.000Z", version: "0.29.5", type: "system", subtype: "session_artifact_event", systemPayload: { v: 2, sessionId: artId1, sequence: 2, recordedAt: "2026-12-07T00:00:04.000Z", changes: [] } }),
+                JSON.stringify({ uuid: "art-snap", parentUuid: "art-cur", sessionId: artId1, cwd: tmp, timestamp: "2026-12-07T00:00:05.000Z", version: "0.29.5", type: "system", subtype: "session_artifact_snapshot", systemPayload: { v: 2, sessionId: artId1, sequence: 3, recordedAt: "2026-12-07T00:00:05.000Z", artifacts: [], tombstonedIds: [], stickyEphemeralIds: [] } }),
+              ].join("\n") + "\n");
+              const artId2 = "22222222-2222-4222-8222-222222222202";
+              const artPath2 = path.join(artDir, `${artId2}.jsonl`);
+              fs.writeFileSync(artPath2, "{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"" + artId2 + "\",\"type\":\"user\"}{\"uuid\":\"u2\"}\n");
+              const artSym = path.join(artDir, "sym.jsonl");
+              fs.symlinkSync(artPath1, artSym);
+              const artFifo = path.join(artDir, "fifo.jsonl");
+              execFileSync("mkfifo", [artFifo]);
+              const artReqLines = [
+                { key: "k1", path: artPath1, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size },
+                { key: "k2", path: artPath2, expectedSessionId: artId2, expectedSize: fs.statSync(artPath2).size },
+                { key: "ksym", path: artSym, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size },
+                { key: "kfifo", path: artFifo, expectedSessionId: artId1, expectedSize: 0 },
+              ].map((r) => JSON.stringify(r)).join("\n") + "\n";
+              const parseArtBatch = (raw) => {
+                const evs = raw.trim().split("\n").map((l) => JSON.parse(l));
+                assert.equal(evs[0]?.type, "header");
+                assert.equal(evs[evs.length - 1]?.type, "done");
+                return new Map(evs.filter((e) => e.type === "result").map((e) => [e.key, e]));
+              };
+              const artCommittedMap = parseArtBatch(runHelper(committed, ["scan-artifacts", "-"], { input: artReqLines, encoding: "utf8", timeout: helperTimeout }));
+              const artRebuiltMap = parseArtBatch(runHelper(rebuilt, ["scan-artifacts", "-"], { input: artReqLines, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(artCommittedMap, artRebuiltMap, "committed and rebuilt scan-artifacts outputs differ");
+              assert.equal(artCommittedMap.get("k1")?.status, "ok");
+              assert.deepEqual(artCommittedMap.get("k1")?.artifactRecords.map((r) => r.uuid), ["art-cur", "art-snap"]);
+              assert.equal(artCommittedMap.get("k2")?.status, "fallback", "glued JSON must fallback");
+              assert.equal(artCommittedMap.get("ksym")?.status, "fallback", "symlink must fallback");
+              assert.equal(artCommittedMap.get("kfifo")?.status, "fallback", "FIFO must fallback");
+
+              const budgetReq = JSON.stringify({ key: "kb", path: artPath1, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size }) + "\n";
+              const lineBudgetC = parseArtBatch(runHelper(committed, ["scan-artifacts", "-", "--max-line-bytes", "64"], { input: budgetReq, encoding: "utf8", timeout: helperTimeout }));
+              const lineBudgetR = parseArtBatch(runHelper(rebuilt, ["scan-artifacts", "-", "--max-line-bytes", "64"], { input: budgetReq, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(lineBudgetC, lineBudgetR, "scan-artifacts --max-line-bytes outputs differ");
+              assert.equal(lineBudgetC.get("kb")?.status, "line_too_large");
+
+              const retBudgetC = parseArtBatch(runHelper(committed, ["scan-artifacts", "-", "--max-retained-bytes", "512"], { input: budgetReq, encoding: "utf8", timeout: helperTimeout }));
+              const retBudgetR = parseArtBatch(runHelper(rebuilt, ["scan-artifacts", "-", "--max-retained-bytes", "512"], { input: budgetReq, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(retBudgetC, retBudgetR, "scan-artifacts --max-retained-bytes outputs differ");
+              assert.equal(retBudgetC.get("kb")?.status, "retained_too_large");
+
+              // summarize-usage parity: telemetry counters, afterMs post-run filtering, symlink/FIFO skip
+              const usageFile = path.join(tmp, "usage-session.jsonl");
+              const uSid = "99999999-9999-4999-8999-999999999901";
+              const afterMs = Date.parse("2026-12-04T00:05:00.000Z");
+              fs.writeFileSync(usageFile, [
+                JSON.stringify({ type: "user", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:00:00.000Z" }),
+                JSON.stringify({ type: "system", subtype: "ui_telemetry", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:01:00.000Z", systemPayload: { uiEvent: { "event.name": "qwen-code.api_response", "event.timestamp": "2026-12-04T00:01:00.000Z", execution_id: "e1", model: "qwen-max", duration_ms: 120, input_token_count: 100, output_token_count: 40, cached_content_token_count: 10, thoughts_token_count: 5, total_token_count: 145 } } }),
+                JSON.stringify({ type: "system", subtype: "ui_telemetry", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:05:00.000Z", systemPayload: { uiEvent: { "event.name": "qwen-code.tool_call", "event.timestamp": "2026-12-04T00:05:00.000Z", function_name: "edit", duration_ms: 10, success: true } } }),
+                JSON.stringify({ type: "system", subtype: "ui_telemetry", cwd: tmp, sessionId: uSid, timestamp: "2026-12-04T00:06:00.000Z", systemPayload: { uiEvent: { "event.name": "qwen-code.api_response", "event.timestamp": "2026-12-04T00:06:00.000Z", execution_id: "e2", model: "qwen-max", duration_ms: 80, input_token_count: 50, output_token_count: 20, cached_content_token_count: 0, thoughts_token_count: 0, total_token_count: 70 } } }),
+              ].join("\n") + "\n");
+              const usageStdin = `${usageFile}\t${afterMs}\n${path.join(chats, `${id6}.jsonl`)}\n${path.join(chats, `${id7}.jsonl`)}\n`;
+              const usageCommitted = runHelper(committed, ["summarize-usage", "--files-stdin", "--threads", "1"], { input: usageStdin, encoding: "utf8", timeout: helperTimeout });
+              const usageRebuilt = runHelper(rebuilt, ["summarize-usage", "--files-stdin", "--threads", "1"], { input: usageStdin, encoding: "utf8", timeout: helperTimeout });
+              assert.equal(usageCommitted, usageRebuilt, "committed and rebuilt summarize-usage outputs differ");
+              const usageEvents = usageCommitted.trim().split("\n").map((l) => JSON.parse(l));
+              assert.equal(usageEvents[0]?.type, "header");
+              assert.equal(usageEvents[usageEvents.length - 1]?.type, "done");
+              const uByIdx = new Map(usageEvents.filter((e) => e.type === "file").map((e) => [e.idx, e]));
+              assert.equal(uByIdx.get(0)?.status, "ok");
+              assert.equal(uByIdx.get(0)?.tools?.[0], 0, "post-run tool at >= afterMs must be skipped");
+              assert.equal(uByIdx.get(0)?.postRunApiEvents?.length, 1);
+              assert.equal(uByIdx.get(1)?.status, "skip", "symlink transcript must be skipped");
+              assert.equal(uByIdx.get(2)?.status, "skip", "FIFO transcript must be skipped without blocking");
+
+              // aggregate-token-ledger parity: auth normalization, non-object skip, invalid object dropped, FIFO non-blocking fallback, schema version pin, >1 MiB multi-threaded parity
+              const tsSchemaSrc = fs.readFileSync("packages/core/src/services/tokenUsageService.ts", "utf8");
+              const rsSchemaSrc = fs.readFileSync("packages/core/vendor/session-scan/src/qwen-session-scan.rs", "utf8");
+              const tsSchemaMatch = tsSchemaSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
+              const rsSchemaMatch = rsSchemaSrc.match(/const LEDGER_SCHEMA_VERSION:\s*f64\s*=\s*(\d+)\.0;/);
+              assert.ok(tsSchemaMatch && rsSchemaMatch, "SCHEMA_VERSION / LEDGER_SCHEMA_VERSION constants must exist");
+              assert.equal(Number(rsSchemaMatch[1]), Number(tsSchemaMatch[1]), "LEDGER_SCHEMA_VERSION in Rust must match SCHEMA_VERSION in tokenUsageService.ts");
+
+              const ledgerFile = path.join(tmp, "token-usage-2026-12.jsonl");
+              const ledgerLines = [];
+              for (let i = 0; i < 4500; i += 1) {
+                ledgerLines.push(JSON.stringify({ schemaVersion: 1, id: `r-${i}`, executionId: `e-${i}`, timestamp: "2026-12-04T10:00:00.000Z", localDate: "2026-12-04", localMonth: "2026-12", sessionId: "s1", model: "qwen-max", authType: i % 2 === 0 ? "openai" : "anthropic", source: "main", inputTokens: 100, outputTokens: 20, cachedTokens: 0, thoughtsTokens: 10, totalTokens: 130, apiDurationMs: 5 }));
+              }
+              ledgerLines.push("{}");
+              ledgerLines.push("12345");
+              ledgerLines.push("null");
+              ledgerLines.push("{\"schemaVersion\":1,\"id\":\"truncated");
+              fs.writeFileSync(ledgerFile, ledgerLines.join("\n") + "\n");
+              assert.ok(fs.statSync(ledgerFile).size > 1024 * 1024, "ledger fixture must exceed 1 MiB for parallel chunking");
+              const led1 = runHelper(rebuilt, ["aggregate-token-ledger", ledgerFile, "--since", "2026-12-01", "--threads", "1"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 32 * 1024 * 1024 });
+              const led4 = runHelper(rebuilt, ["aggregate-token-ledger", ledgerFile, "--since", "2026-12-01", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 32 * 1024 * 1024 });
+              const ledCommitted = runHelper(committed, ["aggregate-token-ledger", ledgerFile, "--since", "2026-12-01", "--threads", "4"], { encoding: "utf8", timeout: helperTimeout, maxBuffer: 32 * 1024 * 1024 });
+              assert.equal(led4, led1, "aggregate-token-ledger --threads 4 must match --threads 1 byte-for-byte");
+              assert.equal(led4, ledCommitted, "committed and rebuilt aggregate-token-ledger outputs differ");
+              const ledParsed = JSON.parse(led4);
+              assert.equal(ledParsed.status, "ok");
+              assert.equal(ledParsed.validCount, 4500);
+              assert.equal(ledParsed.dropped, 1);
+
+              const fifoLed = runHelper(rebuilt, ["aggregate-token-ledger", path.join(chats, `${id7}.jsonl`), "--since", "2026-12-01"], { encoding: "utf8", timeout: helperTimeout });
+              assert.equal(JSON.parse(fifoLed.trim()).status, "fallback", "aggregate-token-ledger must return fallback on FIFO without blocking");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }

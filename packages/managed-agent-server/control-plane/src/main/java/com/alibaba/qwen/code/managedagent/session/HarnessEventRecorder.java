@@ -28,6 +28,7 @@ final class HarnessEventRecorder {
     private final Runnable beforeWrite;
     private final List<HarnessEvent> batch = new ArrayList<>();
     private int batchBytes;
+    private long acceptedThrough;
     private boolean flushFirstVisibleText = true;
 
     HarnessEventRecorder(AgentStateStore store, HarnessEventProjector projector,
@@ -51,6 +52,7 @@ final class HarnessEventRecorder {
                 && !turn.promptId().equals(source.promptId())) {
             return false;
         }
+        acceptedThrough = source.id();
         if ("message_retracted".equals(source.type())) {
             // A restarted model attempt retracts the prefix the failed
             // one published (#13319). Flush the pending batch first:
@@ -108,6 +110,11 @@ final class HarnessEventRecorder {
 
     boolean isEmpty() {
         return batch.isEmpty();
+    }
+
+    /** The last source event accepted for the Turn; once flushed, the Turn's cursor has reached it. */
+    long acceptedThrough() {
+        return acceptedThrough;
     }
 
     private void record(List<HarnessEvent> events) {
