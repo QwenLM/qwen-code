@@ -62,6 +62,17 @@ const OPEN_SAFE_FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
 ))]
 const OPEN_SAFE_FLAGS: i32 = 0;
 
+// Platform-specific O_NONBLOCK without O_NOFOLLOW (for ledger reads that follow symlinks
+// like fs.createReadStream while refusing to block on FIFOs).
+#[cfg(target_os = "linux")]
+const OPEN_NONBLOCK_FLAGS: i32 = 0x800;
+
+#[cfg(target_os = "macos")]
+const OPEN_NONBLOCK_FLAGS: i32 = 0x0004;
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const OPEN_NONBLOCK_FLAGS: i32 = 0;
+
 // ---------- Platform file opening & metadata identity ----------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,11 +211,16 @@ fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> io::Result<usi
 struct JsonParser<'a> {
     b: &'a [u8],
     i: usize,
+    hit_depth_limit: bool,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Self { b, i: 0 }
+        Self {
+            b,
+            i: 0,
+            hit_depth_limit: false,
+        }
     }
 
     #[inline(always)]
@@ -454,6 +470,7 @@ impl<'a> JsonParser<'a> {
     /// Strictly validates and skips any JSON value without heap allocation.
     fn skip_value(&mut self, depth: usize) -> Result<(), ()> {
         if depth > 256 {
+            self.hit_depth_limit = true;
             return Err(());
         }
         self.skip_ws();
@@ -527,6 +544,32 @@ impl<'a> JsonParser<'a> {
             }
             Some(b'-' | b'0'..=b'9') => self.skip_number(),
             _ => Err(()),
+        }
+    }
+
+    fn parse_number_f64(&mut self) -> Result<f64, ()> {
+        self.skip_ws();
+        let start = self.i;
+        self.skip_number()?;
+        let s = std::str::from_utf8(&self.b[start..self.i]).map_err(|_| ())?;
+        let v = s.parse::<f64>().map_err(|_| ())?;
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            Err(())
+        }
+    }
+
+    fn parse_bool(&mut self) -> Result<bool, ()> {
+        self.skip_ws();
+        if self.b[self.i..].starts_with(b"true") {
+            self.i += 4;
+            Ok(true)
+        } else if self.b[self.i..].starts_with(b"false") {
+            self.i += 5;
+            Ok(false)
+        } else {
+            Err(())
         }
     }
 
@@ -866,7 +909,11 @@ fn extract_title_fields_from_line(line: &[u8]) -> Result<Option<(String, Option<
             i += 1;
             continue;
         }
-        let mut p = JsonParser { b: line, i };
+        let mut p = JsonParser {
+            b: line,
+            i,
+            hit_depth_limit: false,
+        };
         let Ok(token) = p.parse_string() else {
             i += 1;
             continue;
@@ -6131,6 +6178,2731 @@ fn cmd_search_sessions(
     Ok(())
 }
 
+// ---------- Usage replay & token ledger aggregation ----------
+
+const MAX_USAGE_LINE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LEDGER_LINE_BYTES: usize = 16 * 1024 * 1024;
+const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
+const MAX_TRACKED_EXECUTION_IDS: usize = 10_000;
+const MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS: usize = 10_000;
+#[cfg(unix)]
+const TOKEN_LEDGER_PARALLEL_MIN_BYTES: u64 = 1024 * 1024;
+
+#[inline]
+fn contains_bytes_anchored(hay: &[u8], needle: &[u8], anchor_idx: usize) -> bool {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if hay.len() < nlen {
+        return false;
+    }
+    let anchor = needle[anchor_idx];
+    let tail_after = nlen - 1 - anchor_idx;
+    let mut pos = anchor_idx;
+    let limit = hay.len() - tail_after;
+    while pos < limit {
+        match hay[pos..limit].iter().position(|&b| b == anchor) {
+            Some(rel) => {
+                let start = pos + rel - anchor_idx;
+                if &hay[start..start + nlen] == needle {
+                    return true;
+                }
+                pos = pos + rel + 1;
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+#[inline]
+fn has_unicode_line_sep(bytes: &[u8]) -> bool {
+    let mut pos = 0usize;
+    let len = bytes.len();
+    while pos + 2 < len {
+        match bytes[pos..len - 2].iter().position(|&b| b == 0xE2) {
+            Some(rel) => {
+                let idx = pos + rel;
+                if bytes[idx + 1] == 0x80 && (bytes[idx + 2] == 0xA8 || bytes[idx + 2] == 0xA9) {
+                    return true;
+                }
+                pos = idx + 1;
+            }
+            None => return false,
+        }
+    }
+    false
+}
+
+fn write_json_f64<W: Write>(w: &mut W, v: f64) -> io::Result<()> {
+    if v == 0.0 {
+        return w.write_all(b"0");
+    }
+    if v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0 {
+        write!(w, "{}", v as i64)
+    } else {
+        write!(w, "{}", v)
+    }
+}
+
+fn parse_ascii_digits(b: &[u8]) -> Option<i64> {
+    if b.is_empty() {
+        return None;
+    }
+    let mut val = 0i64;
+    for &c in b {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        val = val * 10 + (c - b'0') as i64;
+    }
+    Some(val)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Strictly parses RFC-3339 / ES ISO-8601 timestamps matching
+/// `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)` for years 1970..=9999.
+/// Anything outside this grammar returns `None` so callers fall back to V8 `Date.parse`.
+fn parse_strict_iso8601_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 {
+        return None;
+    }
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let year = parse_ascii_digits(&b[0..4])?;
+    let month = parse_ascii_digits(&b[5..7])?;
+    let day = parse_ascii_digits(&b[8..10])?;
+    let hour = parse_ascii_digits(&b[11..13])?;
+    let minute = parse_ascii_digits(&b[14..16])?;
+    let second = parse_ascii_digits(&b[17..19])?;
+
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+
+    let mut idx = 19usize;
+    let ms: i64 = if idx < b.len() && b[idx] == b'.' {
+        idx += 1;
+        let frac_start = idx;
+        while idx < b.len() && b[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let frac_len = idx - frac_start;
+        match frac_len {
+            1 => parse_ascii_digits(&b[frac_start..idx])? * 100,
+            2 => parse_ascii_digits(&b[frac_start..idx])? * 10,
+            3 => parse_ascii_digits(&b[frac_start..idx])?,
+            _ => return None,
+        }
+    } else {
+        0
+    };
+
+    if idx >= b.len() {
+        return None;
+    }
+    let tz_offset_ms: i64 = if b[idx] == b'Z' {
+        if idx + 1 != b.len() {
+            return None;
+        }
+        0
+    } else if b[idx] == b'+' || b[idx] == b'-' {
+        let sign = if b[idx] == b'+' { 1i64 } else { -1i64 };
+        if idx + 6 != b.len() || b[idx + 3] != b':' {
+            return None;
+        }
+        let off_h = parse_ascii_digits(&b[idx + 1..idx + 3])?;
+        let off_m = parse_ascii_digits(&b[idx + 4..idx + 6])?;
+        if !(0..=23).contains(&off_h) || !(0..=59).contains(&off_m) {
+            return None;
+        }
+        sign * ((off_h * 60 + off_m) * 60_000)
+    } else {
+        return None;
+    };
+
+    // Howard Hinnant civil-from-days inverse (UTC days since 1970-01-01).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    let utc_ms = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1_000 + ms;
+    Some(utc_ms - tz_offset_ms)
+}
+
+fn is_js_object_prototype_prop(name: &str) -> bool {
+    matches!(
+        name,
+        "__proto__"
+            | "constructor"
+            | "hasOwnProperty"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+            | "toLocaleString"
+            | "toString"
+            | "valueOf"
+            | "__defineGetter__"
+            | "__defineSetter__"
+            | "__lookupGetter__"
+            | "__lookupSetter__"
+    )
+}
+
+/// Verifies a non-telemetry JSON object line in a single SWAR-accelerated pass
+/// without building a DOM, rejecting glued objects (`}{`), `"forkedFrom"`,
+/// escaped top-level keys, escaped `subtype` values, duplicate top-level
+/// `"timestamp"`, or nested `"timestamp"` occurring before the top-level one.
+fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
+    if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
+        return Err(());
+    }
+    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
+        return Err(());
+    }
+    let len = trimmed.len();
+    let mut i = 1usize;
+    let mut brace_depth: usize = 1;
+    let mut bracket_depth: usize = 0;
+    let mut expect_key = true;
+    let mut top_timestamp: Option<String> = None;
+
+    while i < len {
+        let c = trimmed[i];
+        if c == b'"' {
+            let token_start = i;
+            let str_start = i + 1;
+            i += 1;
+            let mut has_escape = false;
+            let mut closed = false;
+            while i < len {
+                i = find_quote_or_backslash(trimmed, i);
+                if i >= len {
+                    break;
+                }
+                if trimmed[i] == b'"' {
+                    closed = true;
+                    break;
+                }
+                has_escape = true;
+                i += 2;
+            }
+            if !closed {
+                return Err(());
+            }
+            let str_end = i;
+            i += 1;
+
+            if brace_depth == 1 && bracket_depth == 0 && expect_key {
+                expect_key = false;
+                if has_escape {
+                    return Err(());
+                }
+                let key = &trimmed[str_start..str_end];
+                if key == b"timestamp" {
+                    if top_timestamp.is_some() {
+                        return Err(());
+                    }
+                    if contains_bytes_anchored(&trimmed[..token_start], b"\"timestamp\"", 3) {
+                        return Err(());
+                    }
+                    let mut p = JsonParser {
+                        b: trimmed,
+                        i,
+                        hit_depth_limit: false,
+                    };
+                    p.expect_byte(b':')?;
+                    p.skip_ws();
+                    if p.peek() != Some(b'"') {
+                        return Err(());
+                    }
+                    let val = p.parse_string()?;
+                    top_timestamp = Some(val);
+                    i = p.i;
+                    continue;
+                } else if key == b"subtype" {
+                    let mut p = JsonParser {
+                        b: trimmed,
+                        i,
+                        hit_depth_limit: false,
+                    };
+                    p.expect_byte(b':')?;
+                    p.skip_ws();
+                    if p.peek() == Some(b'"') {
+                        let val_start = p.i;
+                        p.skip_string()?;
+                        if trimmed[val_start..p.i].contains(&b'\\') {
+                            return Err(());
+                        }
+                        i = p.i;
+                        continue;
+                    }
+                }
+            }
+            continue;
+        }
+        match c {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth -= 1;
+                i += 1;
+                if brace_depth == 0 {
+                    if bracket_depth != 0 || i != len {
+                        return Err(());
+                    }
+                    if top_timestamp.is_none()
+                        && contains_bytes_anchored(trimmed, b"\"timestamp\"", 3)
+                    {
+                        return Err(());
+                    }
+                    return Ok(top_timestamp);
+                }
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                if bracket_depth == 0 {
+                    return Err(());
+                }
+                bracket_depth -= 1;
+                i += 1;
+            }
+            b',' if brace_depth == 1 && bracket_depth == 0 => {
+                expect_key = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Err(())
+}
+
+struct UsageHeader {
+    session_id: String,
+    cwd: String,
+    timestamp: Option<String>,
+}
+
+fn parse_usage_header_line(trimmed: &[u8]) -> Result<Option<UsageHeader>, ()> {
+    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
+        return Err(());
+    }
+    let mut p = JsonParser::new(trimmed);
+    p.expect_byte(b'{')?;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        p.ensure_eof()?;
+        return Ok(None);
+    }
+    let mut session_id: Option<String> = None;
+    let mut seen_session_id = false;
+    let mut cwd: Option<String> = None;
+    let mut seen_cwd = false;
+    let mut timestamp: Option<String> = None;
+    let mut seen_timestamp = false;
+
+    loop {
+        p.skip_ws();
+        let key_start = p.i;
+        let key = p.parse_key()?;
+        let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        match key.as_str() {
+            "forkedFrom" => return Err(()),
+            "sessionId" => {
+                if seen_session_id || key_escaped {
+                    return Err(());
+                }
+                seen_session_id = true;
+                if p.peek() == Some(b'"') {
+                    session_id = Some(p.parse_string()?);
+                } else if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                    session_id = None;
+                } else {
+                    return Err(());
+                }
+            }
+            "cwd" => {
+                if seen_cwd || key_escaped {
+                    return Err(());
+                }
+                seen_cwd = true;
+                if p.peek() == Some(b'"') {
+                    cwd = Some(p.parse_string()?);
+                } else {
+                    return Err(());
+                }
+            }
+            "timestamp" => {
+                if seen_timestamp || key_escaped {
+                    return Err(());
+                }
+                seen_timestamp = true;
+                if p.peek() == Some(b'"') {
+                    timestamp = Some(p.parse_string()?);
+                } else if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                    timestamp = None;
+                } else {
+                    return Err(());
+                }
+            }
+            _ => p.skip_value(1)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    p.ensure_eof()?;
+
+    match session_id {
+        Some(sid) if !sid.is_empty() => {
+            let cwd_str = cwd.ok_or(())?;
+            Ok(Some(UsageHeader {
+                session_id: sid,
+                cwd: cwd_str,
+                timestamp,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+#[derive(Default)]
+struct UsageModelCounters {
+    requests: f64,
+    errors: f64,
+    input_tokens: f64,
+    output_tokens: f64,
+    cached_tokens: f64,
+    thoughts_tokens: f64,
+    total_tokens: f64,
+    total_latency_ms: f64,
+    error_latency_ms: f64,
+}
+
+#[derive(Default)]
+struct UsageToolCounters {
+    count: f64,
+    success: f64,
+    fail: f64,
+    total_duration_ms: f64,
+}
+
+struct PostRunApiEvent {
+    is_error: bool,
+    execution_id: String,
+    effective_time: i64,
+    model: String,
+    duration_ms: f64,
+    input_tokens: f64,
+    output_tokens: f64,
+    cached_tokens: f64,
+    thoughts_tokens: f64,
+    total_tokens: f64,
+}
+
+const MAX_POST_RUN_API_EVENTS: usize = 20_000;
+
+#[derive(Default)]
+struct FileUsageAccum {
+    has_events: bool,
+    has_unreadable_time: bool,
+    max_observed_time: Option<i64>,
+    first_event_time: Option<i64>,
+    latest_event_time: Option<i64>,
+    model_order: Vec<String>,
+    models: BTreeMap<String, UsageModelCounters>,
+    tool_total_calls: f64,
+    tool_total_success: f64,
+    tool_total_fail: f64,
+    tool_order: Vec<String>,
+    tools_by_name: BTreeMap<String, UsageToolCounters>,
+    lines_added: f64,
+    lines_removed: f64,
+    exec_ids_overflowed: bool,
+    request_execution_ids: HashSet<String>,
+    successful_request_execution_ids: HashSet<String>,
+    post_run_api_events: Vec<PostRunApiEvent>,
+}
+
+impl FileUsageAccum {
+    fn observe_time(&mut self, t: i64) {
+        self.max_observed_time = Some(match self.max_observed_time {
+            Some(prev) => prev.max(t),
+            None => t,
+        });
+    }
+
+    fn record_execution_id(&mut self, id: Option<&str>, successful: bool) {
+        let Some(id_str) = id else { return };
+        if id_str.is_empty() || self.exec_ids_overflowed {
+            return;
+        }
+        if !self.request_execution_ids.contains(id_str)
+            && self.request_execution_ids.len() >= MAX_TRACKED_EXECUTION_IDS
+        {
+            self.exec_ids_overflowed = true;
+            self.request_execution_ids.clear();
+            self.successful_request_execution_ids.clear();
+            return;
+        }
+        self.request_execution_ids.insert(id_str.to_string());
+        if successful {
+            if !self.successful_request_execution_ids.contains(id_str)
+                && self.successful_request_execution_ids.len() >= MAX_TRACKED_EXECUTION_IDS
+            {
+                self.exec_ids_overflowed = true;
+                self.request_execution_ids.clear();
+                self.successful_request_execution_ids.clear();
+                return;
+            }
+            self.successful_request_execution_ids
+                .insert(id_str.to_string());
+        }
+    }
+
+    fn all_counters_finite(&self) -> bool {
+        if !(self.tool_total_calls.is_finite()
+            && self.tool_total_success.is_finite()
+            && self.tool_total_fail.is_finite()
+            && self.lines_added.is_finite()
+            && self.lines_removed.is_finite())
+        {
+            return false;
+        }
+        for m in self.models.values() {
+            if !(m.requests.is_finite()
+                && m.errors.is_finite()
+                && m.input_tokens.is_finite()
+                && m.output_tokens.is_finite()
+                && m.cached_tokens.is_finite()
+                && m.thoughts_tokens.is_finite()
+                && m.total_tokens.is_finite()
+                && m.total_latency_ms.is_finite()
+                && m.error_latency_ms.is_finite())
+            {
+                return false;
+            }
+        }
+        for t in self.tools_by_name.values() {
+            if !(t.count.is_finite()
+                && t.success.is_finite()
+                && t.fail.is_finite()
+                && t.total_duration_ms.is_finite())
+            {
+                return false;
+            }
+        }
+        for ev in &self.post_run_api_events {
+            if !(ev.duration_ms.is_finite()
+                && ev.input_tokens.is_finite()
+                && ev.output_tokens.is_finite()
+                && ev.cached_tokens.is_finite()
+                && ev.thoughts_tokens.is_finite()
+                && ev.total_tokens.is_finite())
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct ParsedUiTelemetryEvent {
+    event_name: Option<String>,
+    event_timestamp: Option<String>,
+    execution_id: Option<String>,
+    model: Option<String>,
+    duration_ms: Option<f64>,
+    input_token_count: Option<f64>,
+    output_token_count: Option<f64>,
+    cached_content_token_count: Option<f64>,
+    thoughts_token_count: Option<f64>,
+    total_token_count: Option<f64>,
+    function_name: Option<String>,
+    success: Option<bool>,
+    model_added_lines: Option<f64>,
+    model_removed_lines: Option<f64>,
+}
+
+fn parse_tool_metadata_lines(p: &mut JsonParser<'_>) -> Result<(Option<f64>, Option<f64>), ()> {
+    p.skip_ws();
+    if p.b[p.i..].starts_with(b"null") {
+        p.i += 4;
+        return Ok((None, None));
+    }
+    if p.peek() != Some(b'{') {
+        p.skip_value(3)?;
+        return Ok((None, None));
+    }
+    p.i += 1;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok((None, None));
+    }
+    let mut added: Option<f64> = None;
+    let mut seen_added = false;
+    let mut removed: Option<f64> = None;
+    let mut seen_removed = false;
+    loop {
+        let key = p.parse_key()?;
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        match key.as_str() {
+            "model_added_lines" => {
+                if seen_added {
+                    return Err(());
+                }
+                seen_added = true;
+                if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    added = Some(p.parse_number_f64()?);
+                }
+            }
+            "model_removed_lines" => {
+                if seen_removed {
+                    return Err(());
+                }
+                seen_removed = true;
+                if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    removed = Some(p.parse_number_f64()?);
+                }
+            }
+            _ => p.skip_value(4)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((added, removed))
+}
+
+fn parse_ui_event_object(p: &mut JsonParser<'_>) -> Result<Option<ParsedUiTelemetryEvent>, ()> {
+    p.skip_ws();
+    if p.peek() != Some(b'{') {
+        p.skip_value(2)?;
+        return Ok(None);
+    }
+    p.i += 1;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        return Ok(Some(ParsedUiTelemetryEvent::default()));
+    }
+    let mut ev = ParsedUiTelemetryEvent::default();
+    let mut seen_mask: u32 = 0;
+
+    loop {
+        let key = p.parse_key()?;
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        let bit: u32 = match key.as_str() {
+            "event.name" => 1 << 0,
+            "event.timestamp" => 1 << 1,
+            "execution_id" => 1 << 2,
+            "model" => 1 << 3,
+            "duration_ms" => 1 << 4,
+            "input_token_count" => 1 << 5,
+            "output_token_count" => 1 << 6,
+            "cached_content_token_count" => 1 << 7,
+            "thoughts_token_count" => 1 << 8,
+            "total_token_count" => 1 << 9,
+            "function_name" => 1 << 10,
+            "success" => 1 << 11,
+            "metadata" => 1 << 12,
+            _ => 0,
+        };
+        if bit != 0 {
+            if (seen_mask & bit) != 0 {
+                return Err(());
+            }
+            seen_mask |= bit;
+        }
+
+        match key.as_str() {
+            "event.name" => {
+                if p.peek() == Some(b'"') {
+                    ev.event_name = Some(p.parse_string()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "event.timestamp" => {
+                if p.peek() == Some(b'"') {
+                    ev.event_timestamp = Some(p.parse_string()?);
+                } else if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    return Err(());
+                }
+            }
+            "execution_id" => {
+                if p.peek() == Some(b'"') {
+                    ev.execution_id = Some(p.parse_string()?);
+                } else if p.b[p.i..].starts_with(b"null") {
+                    p.i += 4;
+                } else {
+                    return Err(());
+                }
+            }
+            "model" => {
+                if p.peek() == Some(b'"') {
+                    ev.model = Some(p.parse_string()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "duration_ms" => {
+                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                    ev.duration_ms = Some(p.parse_number_f64()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "input_token_count" => {
+                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                    ev.input_token_count = Some(p.parse_number_f64()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "output_token_count" => {
+                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                    ev.output_token_count = Some(p.parse_number_f64()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "cached_content_token_count" => {
+                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                    ev.cached_content_token_count = Some(p.parse_number_f64()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "thoughts_token_count" => {
+                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                    ev.thoughts_token_count = Some(p.parse_number_f64()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "total_token_count" => {
+                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                    ev.total_token_count = Some(p.parse_number_f64()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "function_name" => {
+                if p.peek() == Some(b'"') {
+                    ev.function_name = Some(p.parse_string()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "success" => {
+                if matches!(p.peek(), Some(b't' | b'f')) {
+                    ev.success = Some(p.parse_bool()?);
+                } else {
+                    p.skip_value(3)?;
+                }
+            }
+            "metadata" => {
+                let (added, removed) = parse_tool_metadata_lines(p)?;
+                ev.model_added_lines = added;
+                ev.model_removed_lines = removed;
+            }
+            _ => p.skip_value(3)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok(Some(ev))
+}
+
+fn parse_usage_telemetry_line(
+    trimmed: &[u8],
+) -> Result<(Option<String>, Option<ParsedUiTelemetryEvent>), ()> {
+    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
+        return Err(());
+    }
+    let mut p = JsonParser::new(trimmed);
+    p.expect_byte(b'{')?;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        p.ensure_eof()?;
+        return Ok((None, None));
+    }
+
+    let mut rec_type: Option<String> = None;
+    let mut seen_type = false;
+    let mut subtype: Option<String> = None;
+    let mut seen_subtype = false;
+    let mut timestamp: Option<String> = None;
+    let mut seen_timestamp = false;
+    let mut ts_key_offset: usize = 0;
+    let mut ui_event: Option<ParsedUiTelemetryEvent> = None;
+    let mut seen_payload = false;
+
+    loop {
+        p.skip_ws();
+        let key_start = p.i;
+        let key = p.parse_key()?;
+        let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
+        p.expect_byte(b':')?;
+        p.skip_ws();
+        match key.as_str() {
+            "forkedFrom" => return Err(()),
+            "type" => {
+                if seen_type || key_escaped {
+                    return Err(());
+                }
+                seen_type = true;
+                if p.peek() == Some(b'"') {
+                    rec_type = Some(p.parse_string()?);
+                } else {
+                    p.skip_value(1)?;
+                }
+            }
+            "subtype" => {
+                if seen_subtype || key_escaped {
+                    return Err(());
+                }
+                seen_subtype = true;
+                if p.peek() == Some(b'"') {
+                    subtype = Some(p.parse_string()?);
+                } else {
+                    p.skip_value(1)?;
+                }
+            }
+            "timestamp" => {
+                if seen_timestamp || key_escaped {
+                    return Err(());
+                }
+                seen_timestamp = true;
+                ts_key_offset = key_start;
+                if p.peek() == Some(b'"') {
+                    timestamp = Some(p.parse_string()?);
+                } else {
+                    return Err(());
+                }
+            }
+            "systemPayload" => {
+                if seen_payload || key_escaped {
+                    return Err(());
+                }
+                seen_payload = true;
+                if p.peek() == Some(b'{') {
+                    p.i += 1;
+                    p.skip_ws();
+                    if p.peek() == Some(b'}') {
+                        p.i += 1;
+                    } else {
+                        let mut seen_ui_event = false;
+                        loop {
+                            let sk = p.parse_key()?;
+                            p.expect_byte(b':')?;
+                            p.skip_ws();
+                            if sk == "uiEvent" {
+                                if seen_ui_event {
+                                    return Err(());
+                                }
+                                seen_ui_event = true;
+                                ui_event = parse_ui_event_object(&mut p)?;
+                            } else {
+                                p.skip_value(2)?;
+                            }
+                            p.skip_ws();
+                            match p.peek() {
+                                Some(b',') => p.i += 1,
+                                Some(b'}') => {
+                                    p.i += 1;
+                                    break;
+                                }
+                                _ => return Err(()),
+                            }
+                        }
+                    }
+                } else {
+                    p.skip_value(1)?;
+                }
+            }
+            _ => p.skip_value(1)?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return Err(()),
+        }
+    }
+    p.ensure_eof()?;
+
+    if timestamp.is_some() {
+        if contains_bytes_anchored(&trimmed[..ts_key_offset], b"\"timestamp\"", 3) {
+            return Err(());
+        }
+    } else if contains_bytes_anchored(trimmed, b"\"timestamp\"", 3) {
+        return Err(());
+    }
+
+    if rec_type.as_deref() == Some("system") && subtype.as_deref() == Some("ui_telemetry") {
+        Ok((timestamp, ui_event))
+    } else {
+        Ok((timestamp, None))
+    }
+}
+
+enum UsageFileResult {
+    Ok {
+        idx: usize,
+        header: UsageHeader,
+        end_timestamp: Option<String>,
+        last_ts_fallback: Option<String>,
+        accum: FileUsageAccum,
+    },
+    Empty {
+        idx: usize,
+    },
+    Skip {
+        idx: usize,
+    },
+    Fallback {
+        idx: usize,
+    },
+}
+
+fn apply_ui_telemetry_event(
+    accum: &mut FileUsageAccum,
+    ev: ParsedUiTelemetryEvent,
+    row_time: Option<i64>,
+    after_ms: Option<i64>,
+) -> Result<(), ()> {
+    let event_name = ev.event_name.as_deref().unwrap_or("");
+    if matches!(
+        event_name,
+        "request_lifecycle" | "tool_lifecycle" | "hook_lifecycle"
+    ) {
+        return Ok(());
+    }
+
+    let event_time = match ev.event_timestamp.as_deref() {
+        Some("") | None => None,
+        Some(ts) => Some(parse_strict_iso8601_ms(ts).ok_or(())?),
+    };
+    let effective_time = event_time.or(row_time);
+    match effective_time {
+        Some(t) => accum.observe_time(t),
+        None => accum.has_unreadable_time = true,
+    }
+
+    match event_name {
+        "qwen-code.api_response" => {
+            let model = ev.model.ok_or(())?;
+            if is_js_object_prototype_prop(&model) {
+                return Err(());
+            }
+            let duration_ms = ev.duration_ms.ok_or(())?;
+            let input = ev.input_token_count.ok_or(())?;
+            let output = ev.output_token_count.ok_or(())?;
+            let cached = ev.cached_content_token_count.ok_or(())?;
+            let thoughts = ev.thoughts_token_count.ok_or(())?;
+            let total = ev.total_token_count.ok_or(())?;
+
+            if let (Some(after), Some(et), Some(eid)) =
+                (after_ms, effective_time, ev.execution_id.as_deref())
+            {
+                if !eid.is_empty() && et > after {
+                    if accum.post_run_api_events.len() >= MAX_POST_RUN_API_EVENTS {
+                        return Err(());
+                    }
+                    accum.post_run_api_events.push(PostRunApiEvent {
+                        is_error: false,
+                        execution_id: eid.to_string(),
+                        effective_time: et,
+                        model: model.clone(),
+                        duration_ms,
+                        input_tokens: input,
+                        output_tokens: output,
+                        cached_tokens: cached,
+                        thoughts_tokens: thoughts,
+                        total_tokens: total,
+                    });
+                }
+            }
+
+            accum.record_execution_id(ev.execution_id.as_deref(), true);
+            if !accum.models.contains_key(&model) {
+                accum.model_order.push(model.clone());
+            }
+            let m = accum.models.entry(model).or_default();
+            m.requests += 1.0;
+            m.total_latency_ms += duration_ms;
+            m.input_tokens += input;
+            m.output_tokens += output;
+            m.cached_tokens += cached;
+            m.thoughts_tokens += thoughts;
+            m.total_tokens += total;
+            accum.has_events = true;
+            if let Some(t) = effective_time {
+                accum.first_event_time = Some(accum.first_event_time.map_or(t, |p| p.min(t)));
+                accum.latest_event_time = Some(accum.latest_event_time.map_or(t, |p| p.max(t)));
+            }
+        }
+        "qwen-code.api_error" => {
+            let model = ev.model.ok_or(())?;
+            if is_js_object_prototype_prop(&model) {
+                return Err(());
+            }
+            let duration_ms = ev.duration_ms.ok_or(())?;
+
+            if let (Some(after), Some(et), Some(eid)) =
+                (after_ms, effective_time, ev.execution_id.as_deref())
+            {
+                if !eid.is_empty() && et > after {
+                    if accum.post_run_api_events.len() >= MAX_POST_RUN_API_EVENTS {
+                        return Err(());
+                    }
+                    accum.post_run_api_events.push(PostRunApiEvent {
+                        is_error: true,
+                        execution_id: eid.to_string(),
+                        effective_time: et,
+                        model: model.clone(),
+                        duration_ms,
+                        input_tokens: 0.0,
+                        output_tokens: 0.0,
+                        cached_tokens: 0.0,
+                        thoughts_tokens: 0.0,
+                        total_tokens: 0.0,
+                    });
+                }
+            }
+
+            accum.record_execution_id(ev.execution_id.as_deref(), false);
+            if !accum.models.contains_key(&model) {
+                accum.model_order.push(model.clone());
+            }
+            let m = accum.models.entry(model).or_default();
+            m.requests += 1.0;
+            m.errors += 1.0;
+            m.total_latency_ms += duration_ms;
+            m.error_latency_ms += duration_ms;
+            accum.has_events = true;
+            if let Some(t) = effective_time {
+                accum.first_event_time = Some(accum.first_event_time.map_or(t, |p| p.min(t)));
+                accum.latest_event_time = Some(accum.latest_event_time.map_or(t, |p| p.max(t)));
+            }
+        }
+        "qwen-code.tool_call" => {
+            if let (Some(after), Some(et)) = (after_ms, effective_time) {
+                if et >= after {
+                    return Ok(());
+                }
+            }
+            let fn_name = ev.function_name.ok_or(())?;
+            if is_js_object_prototype_prop(&fn_name) {
+                return Err(());
+            }
+            let duration_ms = ev.duration_ms.ok_or(())?;
+            let success = ev.success.ok_or(())?;
+
+            accum.tool_total_calls += 1.0;
+            if success {
+                accum.tool_total_success += 1.0;
+            } else {
+                accum.tool_total_fail += 1.0;
+            }
+            if !accum.tools_by_name.contains_key(&fn_name) {
+                accum.tool_order.push(fn_name.clone());
+            }
+            let tstats = accum.tools_by_name.entry(fn_name).or_default();
+            tstats.count += 1.0;
+            tstats.total_duration_ms += duration_ms;
+            if success {
+                tstats.success += 1.0;
+            } else {
+                tstats.fail += 1.0;
+            }
+            if let Some(added) = ev.model_added_lines {
+                accum.lines_added += added;
+            }
+            if let Some(removed) = ev.model_removed_lines {
+                accum.lines_removed += removed;
+            }
+            accum.has_events = true;
+            if let Some(t) = effective_time {
+                accum.first_event_time = Some(accum.first_event_time.map_or(t, |p| p.min(t)));
+                accum.latest_event_time = Some(accum.latest_event_time.map_or(t, |p| p.max(t)));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+struct UsageWorkerScratch {
+    read_buf: Vec<u8>,
+    line_buf: Vec<u8>,
+}
+
+impl UsageWorkerScratch {
+    fn new() -> Self {
+        Self {
+            read_buf: vec![0u8; USAGE_READ_BUF_SIZE],
+            line_buf: Vec::with_capacity(64 * 1024),
+        }
+    }
+}
+
+fn scan_one_usage_file(
+    idx: usize,
+    path_str: &str,
+    after_ms: Option<i64>,
+    stop: &AtomicBool,
+    scratch: &mut UsageWorkerScratch,
+) -> UsageFileResult {
+    let mut file = match open_regular_nofollow(Path::new(path_str)) {
+        SafeOpen::Opened(f, _) => f,
+        SafeOpen::Skip => return UsageFileResult::Skip { idx },
+        SafeOpen::Fallback => return UsageFileResult::Fallback { idx },
+    };
+
+    let mut header: Option<UsageHeader> = None;
+    let mut accum = FileUsageAccum::default();
+    let mut last_line_ts: Option<String> = None;
+    let mut last_ts_fallback: Option<String> = None;
+    let mut pending_cr = false;
+    scratch.line_buf.clear();
+
+    let process_line = |line_bytes: &[u8],
+                        header: &mut Option<UsageHeader>,
+                        accum: &mut FileUsageAccum,
+                        last_line_ts: &mut Option<String>,
+                        last_ts_fallback: &mut Option<String>|
+     -> Result<bool, ()> {
+        if has_unicode_line_sep(line_bytes) {
+            return Err(());
+        }
+        let Some(trimmed) = trim_js_line_bytes(line_bytes) else {
+            return Ok(true);
+        };
+
+        let is_first = header.is_none();
+        if is_first {
+            match parse_usage_header_line(trimmed)? {
+                Some(h) => *header = Some(h),
+                None => return Ok(false),
+            }
+        }
+
+        let has_telemetry = contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3);
+        let (ts_opt, ui_ev_opt) = if has_telemetry {
+            parse_usage_telemetry_line(trimmed)?
+        } else {
+            (scan_non_telemetry_usage_line(trimmed)?, None)
+        };
+
+        let row_time = match ts_opt.as_deref() {
+            Some(ts) => Some(parse_strict_iso8601_ms(ts).ok_or(())?),
+            None => None,
+        };
+        match row_time {
+            Some(t) => {
+                accum.observe_time(t);
+                *last_ts_fallback = ts_opt.clone();
+            }
+            None => {
+                accum.has_unreadable_time = true;
+            }
+        }
+        *last_line_ts = ts_opt;
+
+        if let Some(ev) = ui_ev_opt {
+            apply_ui_telemetry_event(accum, ev, row_time, after_ms)?;
+        }
+        Ok(true)
+    };
+
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return UsageFileResult::Fallback { idx };
+        }
+        let n = match file.read(&mut scratch.read_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return UsageFileResult::Fallback { idx },
+        };
+
+        let mut i = 0usize;
+        if pending_cr {
+            pending_cr = false;
+            if scratch.read_buf[0] == b'\n' {
+                i = 1;
+            }
+        }
+
+        while i < n {
+            let seg_start = i;
+            i = find_line_break(&scratch.read_buf[..n], i);
+            let term = if i < n { Some(scratch.read_buf[i]) } else { None };
+            let seg = &scratch.read_buf[seg_start..i];
+            if scratch.line_buf.len() + seg.len() > MAX_USAGE_LINE_BYTES {
+                return UsageFileResult::Fallback { idx };
+            }
+            if let Some(t) = term {
+                let line_slice = if scratch.line_buf.is_empty() {
+                    seg
+                } else {
+                    scratch.line_buf.extend_from_slice(seg);
+                    scratch.line_buf.as_slice()
+                };
+                match process_line(
+                    line_slice,
+                    &mut header,
+                    &mut accum,
+                    &mut last_line_ts,
+                    &mut last_ts_fallback,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => return UsageFileResult::Empty { idx },
+                    Err(()) => return UsageFileResult::Fallback { idx },
+                }
+                scratch.line_buf.clear();
+
+                let mut delim_len = 1usize;
+                if t == b'\r' {
+                    if i + 1 < n {
+                        if scratch.read_buf[i + 1] == b'\n' {
+                            delim_len = 2;
+                        }
+                    } else {
+                        pending_cr = true;
+                    }
+                }
+                i += delim_len;
+            } else {
+                scratch.line_buf.extend_from_slice(seg);
+            }
+        }
+    }
+
+    if !scratch.line_buf.is_empty() {
+        match process_line(
+            &scratch.line_buf,
+            &mut header,
+            &mut accum,
+            &mut last_line_ts,
+            &mut last_ts_fallback,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return UsageFileResult::Empty { idx },
+            Err(()) => return UsageFileResult::Fallback { idx },
+        }
+    }
+
+    match header {
+        Some(h) => {
+            if !accum.all_counters_finite() {
+                return UsageFileResult::Fallback { idx };
+            }
+            UsageFileResult::Ok {
+                idx,
+                header: h,
+                end_timestamp: last_line_ts,
+                last_ts_fallback,
+                accum,
+            }
+        }
+        None => UsageFileResult::Empty { idx },
+    }
+}
+
+fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Result<()> {
+    match res {
+        UsageFileResult::Empty { idx } => {
+            write!(w, "{{\"type\":\"file\",\"idx\":{},\"status\":\"empty\"}}\n", idx)
+        }
+        UsageFileResult::Skip { idx } => {
+            write!(w, "{{\"type\":\"file\",\"idx\":{},\"status\":\"skip\"}}\n", idx)
+        }
+        UsageFileResult::Fallback { idx } => {
+            write!(
+                w,
+                "{{\"type\":\"file\",\"idx\":{},\"status\":\"fallback\"}}\n",
+                idx
+            )
+        }
+        UsageFileResult::Ok {
+            idx,
+            header,
+            end_timestamp,
+            last_ts_fallback,
+            accum,
+        } => {
+            write!(
+                w,
+                "{{\"type\":\"file\",\"idx\":{},\"status\":\"ok\",\"sessionId\":",
+                idx
+            )?;
+            write_json_str(w, &header.session_id)?;
+            w.write_all(b",\"cwd\":")?;
+            write_json_str(w, &header.cwd)?;
+            w.write_all(b",\"headerTimestamp\":")?;
+            match &header.timestamp {
+                Some(ts) => write_json_str(w, ts)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"endTimestamp\":")?;
+            match end_timestamp {
+                Some(ts) => write_json_str(w, ts)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"lastTsFallback\":")?;
+            match last_ts_fallback {
+                Some(ts) => write_json_str(w, ts)?,
+                None => w.write_all(b"null")?,
+            }
+            write!(
+                w,
+                ",\"hasEvents\":{},\"hasUnreadableTime\":{}",
+                accum.has_events, accum.has_unreadable_time
+            )?;
+            w.write_all(b",\"maxObservedTime\":")?;
+            match accum.max_observed_time {
+                Some(t) => write!(w, "{}", t)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"firstEventTime\":")?;
+            match accum.first_event_time {
+                Some(t) => write!(w, "{}", t)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"latestEventTime\":")?;
+            match accum.latest_event_time {
+                Some(t) => write!(w, "{}", t)?,
+                None => w.write_all(b"null")?,
+            }
+            w.write_all(b",\"models\":[")?;
+            for (mi, name) in accum.model_order.iter().enumerate() {
+                let m = &accum.models[name];
+                if mi > 0 {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"[")?;
+                write_json_str(w, name)?;
+                w.write_all(b",[")?;
+                write_json_f64(w, m.requests)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.errors)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.input_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.output_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.cached_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.thoughts_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.total_tokens)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.total_latency_ms)?;
+                w.write_all(b",")?;
+                write_json_f64(w, m.error_latency_ms)?;
+                w.write_all(b"]]")?;
+            }
+            w.write_all(b"],\"tools\":[")?;
+            write_json_f64(w, accum.tool_total_calls)?;
+            w.write_all(b",")?;
+            write_json_f64(w, accum.tool_total_success)?;
+            w.write_all(b",")?;
+            write_json_f64(w, accum.tool_total_fail)?;
+            w.write_all(b",[")?;
+            for (ti, name) in accum.tool_order.iter().enumerate() {
+                let t = &accum.tools_by_name[name];
+                if ti > 0 {
+                    w.write_all(b",")?;
+                }
+                w.write_all(b"[")?;
+                write_json_str(w, name)?;
+                w.write_all(b",[")?;
+                write_json_f64(w, t.count)?;
+                w.write_all(b",")?;
+                write_json_f64(w, t.success)?;
+                w.write_all(b",")?;
+                write_json_f64(w, t.fail)?;
+                w.write_all(b",")?;
+                write_json_f64(w, t.total_duration_ms)?;
+                w.write_all(b"]]")?;
+            }
+            w.write_all(b"]],\"files\":[")?;
+            write_json_f64(w, accum.lines_added)?;
+            w.write_all(b",")?;
+            write_json_f64(w, accum.lines_removed)?;
+            w.write_all(b"]")?;
+
+            if !accum.exec_ids_overflowed && !accum.request_execution_ids.is_empty() {
+                let mut ids: Vec<&str> = accum
+                    .request_execution_ids
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect();
+                ids.sort_unstable();
+                w.write_all(b",\"requestExecutionIds\":[")?;
+                for (ii, id) in ids.iter().enumerate() {
+                    if ii > 0 {
+                        w.write_all(b",")?;
+                    }
+                    write_json_str(w, id)?;
+                }
+                w.write_all(b"]")?;
+            }
+            if !accum.exec_ids_overflowed && !accum.successful_request_execution_ids.is_empty() {
+                let mut ids: Vec<&str> = accum
+                    .successful_request_execution_ids
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect();
+                ids.sort_unstable();
+                w.write_all(b",\"successfulRequestExecutionIds\":[")?;
+                for (ii, id) in ids.iter().enumerate() {
+                    if ii > 0 {
+                        w.write_all(b",")?;
+                    }
+                    write_json_str(w, id)?;
+                }
+                w.write_all(b"]")?;
+            }
+            if !accum.post_run_api_events.is_empty() {
+                w.write_all(b",\"postRunApiEvents\":[")?;
+                for (ei, ev) in accum.post_run_api_events.iter().enumerate() {
+                    if ei > 0 {
+                        w.write_all(b",")?;
+                    }
+                    write!(w, "[{},", if ev.is_error { 1 } else { 0 })?;
+                    write_json_str(w, &ev.execution_id)?;
+                    write!(w, ",{},", ev.effective_time)?;
+                    write_json_str(w, &ev.model)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.duration_ms)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.input_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.output_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.cached_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.thoughts_tokens)?;
+                    w.write_all(b",")?;
+                    write_json_f64(w, ev.total_tokens)?;
+                    w.write_all(b"]")?;
+                }
+                w.write_all(b"]")?;
+            }
+            w.write_all(b"}\n")
+        }
+    }
+}
+
+fn emit_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Result<()> {
+    write_usage_file_result(w, res)?;
+    w.flush()
+}
+
+fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
+    if !files_stdin {
+        eprintln!("summarize-usage requires --files-stdin");
+        std::process::exit(2);
+    }
+    let mut stdin_buf = String::new();
+    io::stdin().read_to_string(&mut stdin_buf)?;
+    let mut inputs: Vec<(&str, Option<i64>)> = Vec::new();
+    for line in stdin_buf
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+    {
+        match line.split_once('\t') {
+            Some((p, after_str)) => {
+                let Ok(after_val) = after_str.parse::<i64>() else {
+                    eprintln!("invalid afterMs on stdin: {}", after_str);
+                    std::process::exit(2);
+                };
+                inputs.push((p, Some(after_val)));
+            }
+            None => inputs.push((line, None)),
+        }
+    }
+
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    {
+        let mut guard = out.lock().unwrap();
+        if let Err(e) = guard
+            .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
+            .and_then(|()| guard.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+
+    let total = inputs.len();
+    let next_idx = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
+    let worker_count = threads.max(1).min(total.max(1));
+
+    thread::scope(|s| {
+        for _ in 0..worker_count {
+            let inputs_ref = &inputs;
+            let next_ref = &next_idx;
+            let stop_ref = &stop;
+            let out_ref = &out;
+            let err_ref = &write_error;
+            s.spawn(move || {
+                let mut scratch = UsageWorkerScratch::new();
+                loop {
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    let (path_str, after_ms) = inputs_ref[idx];
+                    let res = scan_one_usage_file(idx, path_str, after_ms, stop_ref, &mut scratch);
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut guard = out_ref.lock().unwrap();
+                    if let Err(e) = emit_usage_file_result(&mut *guard, &res) {
+                        stop_ref.store(true, Ordering::Relaxed);
+                        if e.kind() != io::ErrorKind::BrokenPipe {
+                            let mut eg = err_ref.lock().unwrap();
+                            if eg.is_none() {
+                                *eg = Some(e);
+                            }
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(err) = write_error.into_inner().unwrap() {
+        return Err(err);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut guard = out.lock().unwrap();
+    if let Err(e) = guard
+        .write_all(b"{\"type\":\"done\"}\n")
+        .and_then(|()| guard.flush())
+    {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+// ---------- Token usage monthly ledger aggregation ----------
+
+// Must stay aligned with `SCHEMA_VERSION` in `packages/core/src/services/tokenUsageService.ts`.
+const LEDGER_SCHEMA_VERSION: f64 = 1.0;
+
+struct LedgerParsedRow {
+    execution_id: Option<String>,
+    local_date: String,
+    session_id: String,
+    model: String,
+    auth_type: String,
+    input_tokens: f64,
+    output_tokens: f64,
+    cached_tokens: f64,
+    thoughts_tokens: f64,
+    total_tokens: f64,
+    api_duration_ms: f64,
+    #[cfg(unix)]
+    needs_sequential_resum: bool,
+}
+
+#[derive(Default)]
+struct LedgerBucket {
+    requests: f64,
+    input_tokens: f64,
+    output_tokens: f64,
+    cached_tokens: f64,
+    thoughts_tokens: f64,
+    total_tokens: f64,
+    api_duration_ms: f64,
+    session_ids: HashSet<String>,
+    has_unidentified: bool,
+    unidentified_session_ids: HashSet<String>,
+}
+
+#[derive(Default)]
+struct LedgerDayEntry {
+    model_order: Vec<String>,
+    models: BTreeMap<String, LedgerBucket>,
+}
+
+#[derive(Default)]
+struct LedgerChunkAccum {
+    dropped: usize,
+    valid_count: usize,
+    #[cfg(unix)]
+    needs_sequential_resum: bool,
+    incomplete_evidence: bool,
+    day_order: Vec<String>,
+    days: BTreeMap<String, LedgerDayEntry>,
+    execution_records: Vec<String>,
+    latest_day: Option<String>,
+    latest_day_count: usize,
+    latest_day_records: Option<Vec<String>>,
+    latest_day_unflushed: usize,
+}
+
+#[cfg(unix)]
+#[inline]
+fn is_exact_non_neg_safe_int(v: f64) -> bool {
+    v >= 0.0 && v.fract() == 0.0 && v <= 9_007_199_254_740_991.0
+}
+
+fn output_includes_thoughts(auth_type: &str) -> bool {
+    matches!(
+        auth_type,
+        "openai" | "openai-responses" | "qwen-oauth" | "qwen-subscription"
+    )
+}
+
+fn normalized_output_tokens(rec: &LedgerParsedRow) -> f64 {
+    if output_includes_thoughts(&rec.auth_type) {
+        rec.output_tokens
+    } else {
+        rec.output_tokens + rec.thoughts_tokens
+    }
+}
+
+struct SharedLedgerBudgets {
+    valid_count: AtomicUsize,
+    day_counts: Mutex<BTreeMap<String, usize>>,
+}
+
+impl SharedLedgerBudgets {
+    fn new() -> Self {
+        Self {
+            valid_count: AtomicUsize::new(0),
+            day_counts: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn flush_day_count(&self, day: &str, delta: usize) -> usize {
+        let mut map = self.day_counts.lock().unwrap();
+        let entry = map.entry(day.to_string()).or_insert(0);
+        *entry += delta;
+        *entry
+    }
+}
+
+impl LedgerChunkAccum {
+    fn add_record(
+        &mut self,
+        rec: LedgerParsedRow,
+        raw_trimmed: &[u8],
+        shared: &SharedLedgerBudgets,
+    ) {
+        self.valid_count += 1;
+        #[cfg(unix)]
+        if rec.needs_sequential_resum {
+            self.needs_sequential_resum = true;
+        }
+
+        if !self.days.contains_key(&rec.local_date) {
+            self.day_order.push(rec.local_date.clone());
+        }
+        let day_entry = self.days.entry(rec.local_date.clone()).or_default();
+        if !day_entry.models.contains_key(&rec.model) {
+            day_entry.model_order.push(rec.model.clone());
+        }
+        let bucket = day_entry.models.entry(rec.model.clone()).or_default();
+        let norm_out = normalized_output_tokens(&rec);
+        bucket.requests += 1.0;
+        bucket.input_tokens += rec.input_tokens;
+        bucket.output_tokens += norm_out;
+        bucket.cached_tokens += rec.cached_tokens;
+        bucket.thoughts_tokens += rec.thoughts_tokens;
+        let component_total = rec.input_tokens + norm_out;
+        bucket.total_tokens += if component_total != 0.0 {
+            component_total
+        } else {
+            rec.total_tokens
+        };
+        bucket.api_duration_ms += rec.api_duration_ms;
+
+        if !rec.session_id.is_empty() {
+            bucket.session_ids.insert(rec.session_id.clone());
+        }
+        let has_exec_id = rec
+            .execution_id
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        if !has_exec_id {
+            bucket.has_unidentified = true;
+            if !rec.session_id.is_empty() {
+                bucket
+                    .unidentified_session_ids
+                    .insert(rec.session_id.clone());
+            }
+        }
+
+        let mut raw_owned: Option<String> = None;
+
+        // Latest-day evidence retention (up to MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS).
+        let is_newer_day = match self.latest_day.as_deref() {
+            None => true,
+            Some(prev) => rec.local_date.as_str() > prev,
+        };
+        if is_newer_day {
+            if let (Some(prev_day), true) = (
+                self.latest_day.as_deref(),
+                self.latest_day_unflushed > 0,
+            ) {
+                shared.flush_day_count(prev_day, self.latest_day_unflushed);
+            }
+            self.latest_day = Some(rec.local_date.clone());
+            self.latest_day_count = 1;
+            self.latest_day_unflushed = 1;
+            let raw_str = std::str::from_utf8(raw_trimmed).unwrap().to_string();
+            raw_owned = Some(raw_str.clone());
+            self.latest_day_records = Some(vec![raw_str]);
+        } else if self.latest_day.as_deref() == Some(rec.local_date.as_str()) {
+            self.latest_day_count += 1;
+            self.latest_day_unflushed += 1;
+            if self.latest_day_records.is_some() {
+                let mut exceeded =
+                    self.latest_day_count > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS;
+                if !exceeded && self.latest_day_unflushed >= 256 {
+                    let global_day =
+                        shared.flush_day_count(&rec.local_date, self.latest_day_unflushed);
+                    self.latest_day_unflushed = 0;
+                    if global_day > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+                        exceeded = true;
+                    }
+                }
+                if exceeded {
+                    self.latest_day_records = None;
+                } else if let Some(ref mut rows) = self.latest_day_records {
+                    let raw_str = std::str::from_utf8(raw_trimmed).unwrap().to_string();
+                    raw_owned = Some(raw_str.clone());
+                    rows.push(raw_str);
+                }
+            }
+        }
+
+        // Shared execution-evidence budget across all chunks so parallel runs
+        // drop retained records as soon as the global 10,000 cap is crossed.
+        let global_valid = shared.valid_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if global_valid > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+            if !self.incomplete_evidence {
+                self.incomplete_evidence = true;
+                self.execution_records.clear();
+                self.execution_records.shrink_to_fit();
+            }
+        } else if !self.incomplete_evidence && has_exec_id {
+            let raw_str = match raw_owned {
+                Some(s) => s,
+                None => std::str::from_utf8(raw_trimmed).unwrap().to_string(),
+            };
+            self.execution_records.push(raw_str);
+        }
+    }
+
+    #[cfg(unix)]
+    fn merge_from(&mut self, mut other: LedgerChunkAccum) {
+        self.dropped += other.dropped;
+        if other.needs_sequential_resum {
+            self.needs_sequential_resum = true;
+        }
+        let combined_valid = self.valid_count + other.valid_count;
+        for day in other.day_order {
+            let Some(mut src_day) = other.days.remove(&day) else {
+                continue;
+            };
+            if !self.days.contains_key(&day) {
+                self.day_order.push(day.clone());
+            }
+            let dst_day = self.days.entry(day).or_default();
+            for model in src_day.model_order {
+                let Some(src) = src_day.models.remove(&model) else {
+                    continue;
+                };
+                if !dst_day.models.contains_key(&model) {
+                    dst_day.model_order.push(model.clone());
+                }
+                let dst = dst_day.models.entry(model).or_default();
+                dst.requests += src.requests;
+                dst.input_tokens += src.input_tokens;
+                dst.output_tokens += src.output_tokens;
+                dst.cached_tokens += src.cached_tokens;
+                dst.thoughts_tokens += src.thoughts_tokens;
+                dst.total_tokens += src.total_tokens;
+                dst.api_duration_ms += src.api_duration_ms;
+                for sid in src.session_ids {
+                    dst.session_ids.insert(sid);
+                }
+                if src.has_unidentified {
+                    dst.has_unidentified = true;
+                }
+                for sid in src.unidentified_session_ids {
+                    dst.unidentified_session_ids.insert(sid);
+                }
+            }
+        }
+
+        if let Some(other_day) = other.latest_day {
+            match self.latest_day.as_deref() {
+                None => {
+                    self.latest_day = Some(other_day);
+                    self.latest_day_count = other.latest_day_count;
+                    self.latest_day_records = other.latest_day_records;
+                }
+                Some(self_day) if other_day.as_str() > self_day => {
+                    self.latest_day = Some(other_day);
+                    self.latest_day_count = other.latest_day_count;
+                    self.latest_day_records = other.latest_day_records;
+                }
+                Some(self_day) if other_day.as_str() == self_day => {
+                    self.latest_day_count += other.latest_day_count;
+                    if self.latest_day_count > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS {
+                        self.latest_day_records = None;
+                    } else if let (Some(dst_rows), Some(src_rows)) =
+                        (&mut self.latest_day_records, other.latest_day_records)
+                    {
+                        dst_rows.extend(src_rows);
+                    } else {
+                        self.latest_day_records = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        self.valid_count = combined_valid;
+        if self.incomplete_evidence
+            || other.incomplete_evidence
+            || combined_valid > MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS
+        {
+            self.incomplete_evidence = true;
+            self.execution_records.clear();
+        } else {
+            self.execution_records.extend(other.execution_records);
+        }
+    }
+}
+
+/// Returns true if a trimmed line starting with `{` closes its first top-level
+/// object before the end of the line (indicating glued objects `}{` or trailing tokens).
+fn has_trailing_after_first_object(trimmed: &[u8]) -> bool {
+    if trimmed.is_empty() || trimmed[0] != b'{' {
+        return false;
+    }
+    let len = trimmed.len();
+    let mut i = 1usize;
+    let mut depth = 1usize;
+    while i < len {
+        let c = trimmed[i];
+        if c == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                i = find_quote_or_backslash(trimmed, i);
+                if i >= len {
+                    break;
+                }
+                if trimmed[i] == b'"' {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                i += 2;
+            }
+            if !closed {
+                return false;
+            }
+            continue;
+        }
+        if c == b'{' {
+            depth += 1;
+        } else if c == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1 < len;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+enum LedgerLineOutcome {
+    Valid(LedgerParsedRow),
+    BeforeSince,
+    InvalidRecord,
+    SyntaxError,
+    Fallback,
+}
+
+fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
+    if trimmed.len() > MAX_LEDGER_LINE_BYTES {
+        return LedgerLineOutcome::Fallback;
+    }
+    let mut p = JsonParser::new(trimmed);
+    p.skip_ws();
+    if p.peek() != Some(b'{') {
+        if p.skip_value(0).is_ok() {
+            if p.ensure_eof().is_ok() {
+                // Matches `jsonl.parseLineTolerant`, which drops non-object JSON
+                // primitives/arrays before `isTokenUsageRecord` counts `dropped`.
+                return LedgerLineOutcome::SyntaxError;
+            }
+            return LedgerLineOutcome::Fallback;
+        }
+        // JS `recoverObjectsFromLine` recovers balanced top-level `{...}`
+        // fragments starting at any `{` on the line; fall back whenever `{`,
+        // `\u` escapes, or a JSON parser depth limit appear so we never silently
+        // drop a recoverable row.
+        if p.hit_depth_limit
+            || contains_bytes_anchored(trimmed, b"{", 0)
+            || contains_bytes_anchored(trimmed, b"\\u", 0)
+        {
+            return LedgerLineOutcome::Fallback;
+        }
+        return LedgerLineOutcome::SyntaxError;
+    }
+
+    p.i += 1;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        p.i += 1;
+        if p.ensure_eof().is_ok() {
+            return LedgerLineOutcome::InvalidRecord;
+        }
+        return LedgerLineOutcome::Fallback;
+    }
+
+    let mut seen_mask: u32 = 0;
+    let mut invalid = false;
+    let mut schema_version: Option<i64> = None;
+    let mut has_id = false;
+    let mut execution_id: Option<String> = None;
+    let mut has_timestamp = false;
+    let mut local_date: Option<String> = None;
+    let mut has_local_month = false;
+    let mut session_id: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut auth_type: Option<String> = None;
+    let mut has_source = false;
+    let mut input_tokens: Option<f64> = None;
+    let mut output_tokens: Option<f64> = None;
+    let mut cached_tokens: Option<f64> = None;
+    let mut thoughts_tokens: Option<f64> = None;
+    let mut total_tokens: Option<f64> = None;
+    let mut api_duration_ms: Option<f64> = None;
+
+    let parse_res: Result<(), ()> = (|| {
+        loop {
+            let key = p.parse_key()?;
+            p.expect_byte(b':')?;
+            p.skip_ws();
+            let bit: u32 = match key.as_str() {
+                "schemaVersion" => 1 << 0,
+                "id" => 1 << 1,
+                "executionId" => 1 << 2,
+                "timestamp" => 1 << 3,
+                "localDate" => 1 << 4,
+                "localMonth" => 1 << 5,
+                "sessionId" => 1 << 6,
+                "model" => 1 << 7,
+                "authType" => 1 << 8,
+                "source" => 1 << 9,
+                "inputTokens" => 1 << 10,
+                "outputTokens" => 1 << 11,
+                "cachedTokens" => 1 << 12,
+                "thoughtsTokens" => 1 << 13,
+                "totalTokens" => 1 << 14,
+                "apiDurationMs" => 1 << 15,
+                _ => 0,
+            };
+            if bit != 0 {
+                if (seen_mask & bit) != 0 {
+                    // Duplicate critical key — delegate to JS.
+                    return Err(());
+                }
+                seen_mask |= bit;
+            }
+            match key.as_str() {
+                "schemaVersion" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        let v = p.parse_number_f64()?;
+                        if v.fract() == 0.0 && v >= 1.0 && v <= LEDGER_SCHEMA_VERSION {
+                            schema_version = Some(v as i64);
+                        } else if v.fract() == 0.0 && v > LEDGER_SCHEMA_VERSION {
+                            // Future schema version bump — fall back to TS rather than dropping.
+                            return Err(());
+                        } else {
+                            invalid = true;
+                        }
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "id" => {
+                    if p.peek() == Some(b'"') {
+                        p.skip_string()?;
+                        has_id = true;
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "executionId" => {
+                    if p.peek() == Some(b'"') {
+                        execution_id = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "timestamp" => {
+                    if p.peek() == Some(b'"') {
+                        p.skip_string()?;
+                        has_timestamp = true;
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "localDate" => {
+                    if p.peek() == Some(b'"') {
+                        local_date = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "localMonth" => {
+                    if p.peek() == Some(b'"') {
+                        p.skip_string()?;
+                        has_local_month = true;
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "sessionId" => {
+                    if p.peek() == Some(b'"') {
+                        session_id = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "model" => {
+                    if p.peek() == Some(b'"') {
+                        model = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "authType" => {
+                    if p.peek() == Some(b'"') {
+                        auth_type = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "source" => {
+                    if p.peek() == Some(b'"') {
+                        p.skip_string()?;
+                        has_source = true;
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "inputTokens" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        input_tokens = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "outputTokens" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        output_tokens = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "cachedTokens" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        cached_tokens = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "thoughtsTokens" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        thoughts_tokens = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "totalTokens" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        total_tokens = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                "apiDurationMs" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        api_duration_ms = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(1)?;
+                        invalid = true;
+                    }
+                }
+                _ => p.skip_value(1)?,
+            }
+            p.skip_ws();
+            match p.peek() {
+                Some(b',') => p.i += 1,
+                Some(b'}') => {
+                    p.i += 1;
+                    break;
+                }
+                _ => return Err(()),
+            }
+        }
+        Ok(())
+    })();
+
+    if parse_res.is_err() {
+        if p.hit_depth_limit
+            || std::str::from_utf8(trimmed).is_err()
+            || has_trailing_after_first_object(trimmed)
+            || contains_bytes_anchored(trimmed, b"\\u", 0)
+            || has_duplicate_or_valid_tail(trimmed)
+        {
+            return LedgerLineOutcome::Fallback;
+        }
+        return LedgerLineOutcome::SyntaxError;
+    }
+
+    if p.ensure_eof().is_err() {
+        return LedgerLineOutcome::Fallback;
+    }
+
+    if invalid || !has_id || !has_timestamp || !has_local_month || !has_source {
+        return LedgerLineOutcome::InvalidRecord;
+    }
+
+    let (
+        Some(_sv),
+        Some(local_date),
+        Some(session_id),
+        Some(model),
+        Some(auth_type),
+        Some(input_tokens),
+        Some(output_tokens),
+        Some(cached_tokens),
+        Some(thoughts_tokens),
+        Some(total_tokens),
+        Some(api_duration_ms),
+    ) = (
+        schema_version,
+        local_date,
+        session_id,
+        model,
+        auth_type,
+        input_tokens,
+        output_tokens,
+        cached_tokens,
+        thoughts_tokens,
+        total_tokens,
+        api_duration_ms,
+    )
+    else {
+        return LedgerLineOutcome::InvalidRecord;
+    };
+
+    if std::str::from_utf8(trimmed).is_err() {
+        return LedgerLineOutcome::Fallback;
+    }
+
+    if !local_date.is_ascii() {
+        return LedgerLineOutcome::Fallback;
+    }
+    if !since.is_empty() && local_date.as_str() < since {
+        return LedgerLineOutcome::BeforeSince;
+    }
+
+    #[cfg(unix)]
+    let needs_sequential_resum = !(is_exact_non_neg_safe_int(input_tokens)
+        && is_exact_non_neg_safe_int(output_tokens)
+        && is_exact_non_neg_safe_int(cached_tokens)
+        && is_exact_non_neg_safe_int(thoughts_tokens)
+        && is_exact_non_neg_safe_int(total_tokens)
+        && is_exact_non_neg_safe_int(api_duration_ms));
+
+    LedgerLineOutcome::Valid(LedgerParsedRow {
+        execution_id,
+        local_date,
+        session_id,
+        model,
+        auth_type,
+        input_tokens,
+        output_tokens,
+        cached_tokens,
+        thoughts_tokens,
+        total_tokens,
+        api_duration_ms,
+        #[cfg(unix)]
+        needs_sequential_resum,
+    })
+}
+
+/// Checks whether a line that failed object parsing is actually syntactically
+/// valid JSON (e.g. failed only because of a duplicate key, future schemaVersion,
+/// or parser depth limit) so we fall back to JS rather than dropping it as a
+/// syntax error.
+fn has_duplicate_or_valid_tail(trimmed: &[u8]) -> bool {
+    let mut p = JsonParser::new(trimmed);
+    p.skip_value(0).is_ok() || p.hit_depth_limit
+}
+
+fn process_ledger_line(
+    line_bytes: &[u8],
+    since: &str,
+    accum: &mut LedgerChunkAccum,
+    shared: &SharedLedgerBudgets,
+    fallback_flag: &AtomicBool,
+) -> bool {
+    if has_unicode_line_sep(line_bytes) {
+        fallback_flag.store(true, Ordering::Relaxed);
+        return false;
+    }
+    let Some(trimmed) = trim_js_line_bytes(line_bytes) else {
+        return true;
+    };
+    match parse_token_usage_line(trimmed, since) {
+        LedgerLineOutcome::Valid(rec) => {
+            accum.add_record(rec, trimmed, shared);
+            true
+        }
+        LedgerLineOutcome::BeforeSince | LedgerLineOutcome::SyntaxError => true,
+        LedgerLineOutcome::InvalidRecord => {
+            accum.dropped += 1;
+            true
+        }
+        LedgerLineOutcome::Fallback => {
+            fallback_flag.store(true, Ordering::Relaxed);
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
+fn scan_ledger_chunk_unix(
+    file: &File,
+    start: u64,
+    end: u64,
+    since: &str,
+    shared: &SharedLedgerBudgets,
+    fallback_flag: &AtomicBool,
+) -> io::Result<LedgerChunkAccum> {
+    let mut accum = LedgerChunkAccum::default();
+    let mut buf = vec![0u8; USAGE_READ_BUF_SIZE];
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut pos = start;
+    let mut pending_cr = false;
+
+    while pos < end {
+        if fallback_flag.load(Ordering::Relaxed) {
+            return Ok(accum);
+        }
+        let to_read = (end - pos).min(buf.len() as u64) as usize;
+        let n = pread_at_unix(file, pos, &mut buf[..to_read])?;
+        if n == 0 {
+            break;
+        }
+        pos += n as u64;
+
+        let mut i = 0usize;
+        if pending_cr {
+            pending_cr = false;
+            if buf[0] == b'\n' {
+                i = 1;
+            }
+        }
+        while i < n {
+            let seg_start = i;
+            i = find_line_break(&buf[..n], i);
+            let term = if i < n { Some(buf[i]) } else { None };
+            let seg = &buf[seg_start..i];
+            if line_buf.len() + seg.len() > MAX_LEDGER_LINE_BYTES {
+                fallback_flag.store(true, Ordering::Relaxed);
+                return Ok(accum);
+            }
+            if let Some(t) = term {
+                let slice = if line_buf.is_empty() {
+                    seg
+                } else {
+                    line_buf.extend_from_slice(seg);
+                    line_buf.as_slice()
+                };
+                if !process_ledger_line(slice, since, &mut accum, shared, fallback_flag) {
+                    return Ok(accum);
+                }
+                line_buf.clear();
+                let mut delim_len = 1usize;
+                if t == b'\r' {
+                    if i + 1 < n {
+                        if buf[i + 1] == b'\n' {
+                            delim_len = 2;
+                        }
+                    } else {
+                        pending_cr = true;
+                    }
+                }
+                i += delim_len;
+            } else {
+                line_buf.extend_from_slice(seg);
+            }
+        }
+    }
+    if !line_buf.is_empty() && !fallback_flag.load(Ordering::Relaxed) {
+        let _ = process_ledger_line(&line_buf, since, &mut accum, shared, fallback_flag);
+    }
+    Ok(accum)
+}
+
+fn scan_ledger_streaming(
+    file: &mut File,
+    since: &str,
+    shared: &SharedLedgerBudgets,
+    fallback_flag: &AtomicBool,
+) -> io::Result<LedgerChunkAccum> {
+    let mut accum = LedgerChunkAccum::default();
+    let mut buf = vec![0u8; USAGE_READ_BUF_SIZE];
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut pending_cr = false;
+
+    loop {
+        if fallback_flag.load(Ordering::Relaxed) {
+            return Ok(accum);
+        }
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let mut i = 0usize;
+        if pending_cr {
+            pending_cr = false;
+            if buf[0] == b'\n' {
+                i = 1;
+            }
+        }
+        while i < n {
+            let seg_start = i;
+            i = find_line_break(&buf[..n], i);
+            let term = if i < n { Some(buf[i]) } else { None };
+            let seg = &buf[seg_start..i];
+            if line_buf.len() + seg.len() > MAX_LEDGER_LINE_BYTES {
+                fallback_flag.store(true, Ordering::Relaxed);
+                return Ok(accum);
+            }
+            if let Some(t) = term {
+                let slice = if line_buf.is_empty() {
+                    seg
+                } else {
+                    line_buf.extend_from_slice(seg);
+                    line_buf.as_slice()
+                };
+                if !process_ledger_line(slice, since, &mut accum, shared, fallback_flag) {
+                    return Ok(accum);
+                }
+                line_buf.clear();
+                let mut delim_len = 1usize;
+                if t == b'\r' {
+                    if i + 1 < n {
+                        if buf[i + 1] == b'\n' {
+                            delim_len = 2;
+                        }
+                    } else {
+                        pending_cr = true;
+                    }
+                }
+                i += delim_len;
+            } else {
+                line_buf.extend_from_slice(seg);
+            }
+        }
+    }
+    if !line_buf.is_empty() && !fallback_flag.load(Ordering::Relaxed) {
+        let _ = process_ledger_line(&line_buf, since, &mut accum, shared, fallback_flag);
+    }
+    Ok(accum)
+}
+
+fn open_nonblock_following_symlinks(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(OPEN_NONBLOCK_FLAGS)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        File::open(path)
+    }
+}
+
+fn cmd_aggregate_token_ledger(
+    file_path: &str,
+    since: &str,
+    threads: usize,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(64 * 1024, io::stdout());
+    if !since.is_ascii() {
+        out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
+        out.flush()?;
+        return Ok(());
+    }
+
+    let mut file = open_nonblock_following_symlinks(Path::new(file_path))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
+        out.flush()?;
+        return Ok(());
+    }
+    let file_size = meta.len();
+    let fallback_flag = AtomicBool::new(false);
+
+    let accum = if file_size == 0 {
+        LedgerChunkAccum::default()
+    } else {
+        #[cfg(unix)]
+        let parallel_accum: Option<io::Result<LedgerChunkAccum>> =
+            if file_size >= TOKEN_LEDGER_PARALLEL_MIN_BYTES && threads > 1 {
+                let worker_count = threads.clamp(2, 16);
+                let mut bounds = vec![0u64];
+                let step = file_size / (worker_count as u64);
+                for k in 1..worker_count {
+                    let target_pos = (k as u64) * step;
+                    if target_pos <= *bounds.last().unwrap() {
+                        continue;
+                    }
+                    if let Some(next_nl) = find_next_newline_at(&file, target_pos, file_size)? {
+                        if next_nl < file_size && next_nl > *bounds.last().unwrap() {
+                            bounds.push(next_nl);
+                        }
+                    }
+                }
+                bounds.push(file_size);
+                if bounds.len() > 2 {
+                    let chunk_count = bounds.len() - 1;
+                    let shared = SharedLedgerBudgets::new();
+                    let mut results: Vec<Option<io::Result<LedgerChunkAccum>>> =
+                        (0..chunk_count).map(|_| None).collect();
+                    let results_mutex: Vec<Mutex<Option<io::Result<LedgerChunkAccum>>>> =
+                        results.drain(..).map(Mutex::new).collect();
+                    thread::scope(|s| {
+                        for ci in 0..chunk_count {
+                            let f_ref = &file;
+                            let start = bounds[ci];
+                            let end = bounds[ci + 1];
+                            let sh_ref = &shared;
+                            let fb_ref = &fallback_flag;
+                            let slot = &results_mutex[ci];
+                            s.spawn(move || {
+                                let r = scan_ledger_chunk_unix(
+                                    f_ref, start, end, since, sh_ref, fb_ref,
+                                );
+                                *slot.lock().unwrap() = Some(r);
+                            });
+                        }
+                    });
+                    let mut merged = LedgerChunkAccum::default();
+                    let mut io_err: Option<io::Error> = None;
+                    for slot in results_mutex {
+                        match slot.into_inner().unwrap() {
+                            Some(Ok(part)) => merged.merge_from(part),
+                            Some(Err(e)) => {
+                                if io_err.is_none() {
+                                    io_err = Some(e);
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    let bucket_left_safe_int = merged.days.values().any(|day_entry| {
+                        day_entry.models.values().any(|b| {
+                            !(is_exact_non_neg_safe_int(b.requests)
+                                && is_exact_non_neg_safe_int(b.input_tokens)
+                                && is_exact_non_neg_safe_int(b.output_tokens)
+                                && is_exact_non_neg_safe_int(b.cached_tokens)
+                                && is_exact_non_neg_safe_int(b.thoughts_tokens)
+                                && is_exact_non_neg_safe_int(b.total_tokens)
+                                && is_exact_non_neg_safe_int(b.api_duration_ms))
+                        })
+                    });
+                    match io_err {
+                        Some(e) => Some(Err(e)),
+                        None if (merged.needs_sequential_resum || bucket_left_safe_int)
+                            && !fallback_flag.load(Ordering::Relaxed) =>
+                        {
+                            // Re-sum sequentially whenever any input is negative/fractional/>2^53-1
+                            // or any merged sum leaves [0, 2^53-1], guaranteeing exact left-to-right
+                            // IEEE-754 parity with single-threaded JS regardless of core count.
+                            file.seek(SeekFrom::Start(0))?;
+                            let seq_shared = SharedLedgerBudgets::new();
+                            Some(scan_ledger_streaming(
+                                &mut file,
+                                since,
+                                &seq_shared,
+                                &fallback_flag,
+                            ))
+                        }
+                        None => Some(Ok(merged)),
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+        #[cfg(not(unix))]
+        let parallel_accum: Option<io::Result<LedgerChunkAccum>> = {
+            let _ = threads;
+            None
+        };
+
+        match parallel_accum {
+            Some(res) => res?,
+            None => {
+                let seq_shared = SharedLedgerBudgets::new();
+                scan_ledger_streaming(&mut file, since, &seq_shared, &fallback_flag)?
+            }
+        }
+    };
+
+    let has_non_finite_bucket = accum.days.values().any(|day_entry| {
+        day_entry.models.values().any(|b| {
+            !(b.requests.is_finite()
+                && b.input_tokens.is_finite()
+                && b.output_tokens.is_finite()
+                && b.cached_tokens.is_finite()
+                && b.thoughts_tokens.is_finite()
+                && b.total_tokens.is_finite()
+                && b.api_duration_ms.is_finite())
+        })
+    });
+    if fallback_flag.load(Ordering::Relaxed) || has_non_finite_bucket {
+        out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
+        out.flush()?;
+        return Ok(());
+    }
+
+    write!(
+        out,
+        "{{\"version\":1,\"status\":\"ok\",\"dropped\":{},\"validCount\":{},\"incompleteEvidence\":{},\"days\":[",
+        accum.dropped, accum.valid_count, accum.incomplete_evidence
+    )?;
+    for (di, day) in accum.day_order.iter().enumerate() {
+        let day_entry = &accum.days[day];
+        if di > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"[")?;
+        write_json_str(&mut out, day)?;
+        out.write_all(b",[")?;
+        for (mi, model) in day_entry.model_order.iter().enumerate() {
+            let b = &day_entry.models[model];
+            if mi > 0 {
+                out.write_all(b",")?;
+            }
+            out.write_all(b"[")?;
+            write_json_str(&mut out, model)?;
+            out.write_all(b",[")?;
+            write_json_f64(&mut out, b.requests)?;
+            out.write_all(b",")?;
+            write_json_f64(&mut out, b.input_tokens)?;
+            out.write_all(b",")?;
+            write_json_f64(&mut out, b.output_tokens)?;
+            out.write_all(b",")?;
+            write_json_f64(&mut out, b.cached_tokens)?;
+            out.write_all(b",")?;
+            write_json_f64(&mut out, b.thoughts_tokens)?;
+            out.write_all(b",")?;
+            write_json_f64(&mut out, b.total_tokens)?;
+            out.write_all(b",")?;
+            write_json_f64(&mut out, b.api_duration_ms)?;
+            out.write_all(b"],[")?;
+            let mut sids: Vec<&str> = b.session_ids.iter().map(|s| s.as_str()).collect();
+            sids.sort_unstable();
+            for (si, sid) in sids.iter().enumerate() {
+                if si > 0 {
+                    out.write_all(b",")?;
+                }
+                write_json_str(&mut out, sid)?;
+            }
+            if b.has_unidentified {
+                out.write_all(b"],[")?;
+                let mut usids: Vec<&str> = b
+                    .unidentified_session_ids
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect();
+                usids.sort_unstable();
+                for (ui, sid) in usids.iter().enumerate() {
+                    if ui > 0 {
+                        out.write_all(b",")?;
+                    }
+                    write_json_str(&mut out, sid)?;
+                }
+                out.write_all(b"]]")?;
+            } else {
+                out.write_all(b"],null]")?;
+            }
+        }
+        out.write_all(b"]]")?;
+    }
+    out.write_all(b"],\"executionRecords\":[")?;
+    if !accum.incomplete_evidence {
+        for (ri, raw_rec) in accum.execution_records.iter().enumerate() {
+            if ri > 0 {
+                out.write_all(b",")?;
+            }
+            out.write_all(raw_rec.as_bytes())?;
+        }
+    }
+    out.write_all(b"],\"latestDay\":")?;
+    match &accum.latest_day {
+        Some(day) => write_json_str(&mut out, day)?,
+        None => out.write_all(b"null")?,
+    }
+    out.write_all(b",\"latestDayRecords\":")?;
+    match &accum.latest_day_records {
+        Some(rows) => {
+            out.write_all(b"[")?;
+            for (ri, raw_rec) in rows.iter().enumerate() {
+                if ri > 0 {
+                    out.write_all(b",")?;
+                }
+                out.write_all(raw_rec.as_bytes())?;
+            }
+            out.write_all(b"]")?;
+        }
+        None => out.write_all(b"null")?,
+    }
+    out.write_all(b"}\n")?;
+    out.flush()?;
+    Ok(())
+}
+
 fn default_threads() -> usize {
     thread::available_parallelism()
         .map(|n| n.get().clamp(2, 16))
@@ -6143,13 +8915,12 @@ fn main() {
         println!("{}", SOURCE_SHA256);
         return;
     }
-    if args.len() < 3 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|--source-sha256> [path] [options]");
+    if args.len() < 2 {
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|summarize-usage|aggregate-token-ledger|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
     let subcmd = args[1].as_str();
-    let target = args[2].as_str();
     let mut threads = default_threads();
     let mut max_files = DEFAULT_MAX_FILES;
     let mut cursor_mtime: Option<f64> = None;
@@ -6158,6 +8929,8 @@ fn main() {
     let mut end_offset: u64 = u64::MAX;
     let mut max_line_bytes: usize = DEFAULT_MAX_LINE_BYTES;
     let mut query_stdin = false;
+    let mut files_stdin = false;
+    let mut since_date = String::new();
     let mut emit_hash = false;
     let mut chunk_size: u64 = DEFAULT_PREFIX_CHUNK_SIZE;
     let mut has_chunk_size = false;
@@ -6168,6 +8941,39 @@ fn main() {
     let mut expected_sha256: Option<String> = None;
     let mut require_trailing_newline = false;
 
+    if subcmd == "summarize-usage" {
+        let mut i = 2usize;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--files-stdin" => {
+                    files_stdin = true;
+                }
+                "--threads" => {
+                    i += 1;
+                    if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                        threads = v.clamp(1, 32);
+                    }
+                }
+                _ => {
+                    eprintln!("unknown option: {}", args[i]);
+                    std::process::exit(2);
+                }
+            }
+            i += 1;
+        }
+        if let Err(e) = cmd_summarize_usage(threads, files_stdin) {
+            eprintln!("qwen-session-scan: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if args.len() < 3 {
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|summarize-usage|aggregate-token-ledger|--source-sha256> [path] [options]");
+        std::process::exit(2);
+    }
+
+    let target = args[2].as_str();
     let mut i = 3usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -6210,6 +9016,15 @@ fn main() {
             }
             "--query-stdin" => {
                 query_stdin = true;
+            }
+            "--since" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    since_date = v.clone();
+                } else {
+                    eprintln!("missing value for --since");
+                    std::process::exit(2);
+                }
             }
             "--emit-hash" => {
                 emit_hash = true;
@@ -6357,6 +9172,7 @@ fn main() {
         }
         "scan-project-ids" => cmd_scan_project_ids(target, threads, max_files),
         "search-sessions" => cmd_search_sessions(target, threads, max_files, query_stdin),
+        "aggregate-token-ledger" => cmd_aggregate_token_ledger(target, &since_date, threads),
         "verify-prefix" => {
             let psize = match prefix_size {
                 Some(v) => v,
@@ -6402,5 +9218,82 @@ fn main() {
     if let Err(e) = res {
         eprintln!("qwen-session-scan: {}", e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct RecordingWriter {
+        buf: Vec<u8>,
+        flushed_frames: Vec<String>,
+    }
+
+    impl RecordingWriter {
+        fn new() -> Self {
+            Self {
+                buf: Vec::new(),
+                flushed_frames: Vec::new(),
+            }
+        }
+    }
+
+    impl Write for RecordingWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed_frames
+                .push(String::from_utf8(std::mem::take(&mut self.buf)).unwrap());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn emit_usage_file_result_flushes_every_frame() {
+        let mut recorder = RecordingWriter::new();
+        let mut buffered = BufWriter::with_capacity(64 * 1024, &mut recorder);
+        let fixtures = [
+            UsageFileResult::Empty { idx: 0 },
+            UsageFileResult::Skip { idx: 1 },
+            UsageFileResult::Fallback { idx: 2 },
+            UsageFileResult::Ok {
+                idx: 3,
+                header: UsageHeader {
+                    session_id: "s1".to_string(),
+                    cwd: "/proj".to_string(),
+                    timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+                },
+                end_timestamp: Some("2026-12-01T10:01:00.000Z".to_string()),
+                last_ts_fallback: Some("2026-12-01T10:01:00.000Z".to_string()),
+                accum: FileUsageAccum::default(),
+            },
+        ];
+
+        for res in &fixtures {
+            emit_usage_file_result(&mut buffered, res).unwrap();
+        }
+        drop(buffered);
+
+        assert_eq!(recorder.flushed_frames.len(), fixtures.len());
+        assert_eq!(
+            recorder.flushed_frames[0],
+            "{\"type\":\"file\",\"idx\":0,\"status\":\"empty\"}\n"
+        );
+        assert_eq!(
+            recorder.flushed_frames[1],
+            "{\"type\":\"file\",\"idx\":1,\"status\":\"skip\"}\n"
+        );
+        assert_eq!(
+            recorder.flushed_frames[2],
+            "{\"type\":\"file\",\"idx\":2,\"status\":\"fallback\"}\n"
+        );
+        assert!(
+            recorder.flushed_frames[3].starts_with("{\"type\":\"file\",\"idx\":3,\"status\":\"ok\"")
+                && recorder.flushed_frames[3].ends_with('\n')
+        );
     }
 }
