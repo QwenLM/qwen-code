@@ -1204,22 +1204,74 @@ function testLinuxInstallerSmokeArguments() {
   }
 }
 
+function rpmOverlayFloors() {
+  const workflow = fs.readFileSync(
+    path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
+    'utf8',
+  );
+  const pairs = [];
+  for (const [, name, body] of workflow.matchAll(
+    /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
+  )) {
+    const field = (key) =>
+      body.match(new RegExp(`^ {12}${key}: '([^']*)'[ \\t]*$`, 'm'))?.[1];
+    if (field('rpm') !== 'true') continue;
+    const overlay = field('tauri_config');
+    assert.ok(
+      overlay,
+      `${name} builds an rpm but declares no tauri_config overlay`,
+    );
+    const glibcFloor = field('glibc_floor');
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const declaredFloor = config.bundle.linux.rpm.depends
+      .flatMap((dep) => {
+        const symbol = dep.match(
+          /^libc\.so\.6\(GLIBC_(\d+\.\d+(?:\.\d+)?)\)\(64bit\)$/,
+        )?.[1];
+        return symbol ? [symbol] : [];
+      })
+      .sort((left, right) =>
+        left.localeCompare(right, undefined, { numeric: true }),
+      )
+      .at(-1);
+    assert.equal(
+      declaredFloor,
+      glibcFloor,
+      `${overlay} must declare the same glibc floor as the release matrix`,
+    );
+    pairs.push([overlay, glibcFloor]);
+  }
+  assert.ok(
+    pairs.length >= 2,
+    'the release matrix must declare the rpm overlay legs',
+  );
+  return pairs;
+}
+
 function testRpmDependencyVerification() {
   const installer = '/tmp/qwen-code.rpm';
   const runWith =
-    ({ arch = 'x86_64', requires, files }) =>
+    ({ arch = 'x86_64', dependencies, files }) =>
     (command, args) => {
       assert.equal(command, 'rpm');
       if (args[0] === '-qpl') return `${files.join('\n')}\n`;
-      if (args[1] === '--qf') return `${arch}\n`;
-      if (args[1] === '--requires') return `${requires.join('\n')}\n`;
-      throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      if (args[1] !== '--qf') {
+        throw new Error(`Unexpected rpm arguments: ${args.join(' ')}`);
+      }
+      if (args[2] === '%{ARCH}\n') return `${arch}\n`;
+      assert.equal(
+        args[2],
+        '[%{REQUIRENAME}\t%{REQUIREFLAGS:depflags}\t%{REQUIREVERSION}\n]',
+      );
+      return `${dependencies.map((name) => `${name}\t\t`).join('\n')}\n`;
     };
   const valid = {
-    requires: [
+    dependencies: [
       'libwebkit2gtk-4.1.so.0()(64bit)',
-      'glibc >= 2.39',
-      'GLIBC_2.34()(64bit)',
+      'libc.so.6(GLIBC_2.39)(64bit)',
+      'rpmlib(FileDigests)',
     ],
     files: [
       '/usr/bin/qwen-code-desktop',
@@ -1230,20 +1282,66 @@ function testRpmDependencyVerification() {
   verifyRpmDependencies(installer, '2.39', runWith(valid));
   verifyRpmDependencies(installer, '2.43', runWith(valid));
 
+  // The two overlays are the actual fix; drive the verifier with each leg's
+  // real depends list so reverting one fails here, not in the release build.
+  // The leg → overlay → floor binding comes from the release matrix, not a
+  // hand-copied table, so a root bump that forgets one side fails here too.
+  for (const [overlay, expectGlibc] of rpmOverlayFloors()) {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    verifyRpmDependencies(
+      installer,
+      expectGlibc,
+      runWith({
+        dependencies: [
+          ...config.bundle.linux.rpm.depends,
+          'rpmlib(FileDigests)',
+        ],
+        files: valid.files,
+      }),
+    );
+  }
+
   for (const [overrides, message] of [
     [{ arch: 'noarch' }, /native architecture/],
     [
       {
         ...valid,
-        requires: ['glibc >= 2.39'],
+        dependencies: ['libc.so.6(GLIBC_2.39)(64bit)'],
       },
-      /must require libwebkit2gtk-4\.1\.so\.0/,
+      /must require libwebkit2gtk-4\.1\.so\.0\(\)\(64bit\)/,
     ],
     [
       {
         ...valid,
-        requires: valid.requires.filter(
-          (entry) => !entry.startsWith('GLIBC_') && !entry.startsWith('glibc'),
+        // The unqualified soname resolves on no architecture, and the
+        // versioned string Tauri stores verbatim resolves on none either.
+        dependencies: ['libwebkit2gtk-4.1.so.0', 'glibc >= 2.39'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0, glibc >= 2\.39/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: [...valid.dependencies, 'libwebkit2gtk-4.1.so.0'],
+      },
+      /requires names no package provides: libwebkit2gtk-4\.1\.so\.0/,
+    ],
+    [
+      {
+        ...valid,
+        // A symbol version without its `libc.so.6(...)` wrapper is provided by
+        // no package, even though the floor matcher below ignores it.
+        dependencies: [...valid.dependencies, 'GLIBC_2.43()(64bit)'],
+      },
+      /requires names no package provides: GLIBC_2\.43\(\)\(64bit\)/,
+    ],
+    [
+      {
+        ...valid,
+        dependencies: valid.dependencies.filter(
+          (name) => !name.startsWith('libc.so.6(GLIBC_'),
         ),
       },
       /must declare a glibc requirement/,
@@ -1261,7 +1359,7 @@ function testRpmDependencyVerification() {
     [
       {
         ...valid,
-        requires: [...valid.requires, 'glibc >= 2.43'],
+        dependencies: [...valid.dependencies, 'libc.so.6(GLIBC_2.43)(64bit)'],
       },
       /no newer than 2\.39/,
     ],

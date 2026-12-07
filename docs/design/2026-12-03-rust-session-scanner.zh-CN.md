@@ -25,7 +25,7 @@
 - 与 TypeScript 现有实现保持 **100% 行为与安全等价**：`O_NOFOLLOW` 拒绝软链、常规文件校验、TOCTOU `size/mtime/ctime` 二次 `stat` 校验、managed 会话回退、`}{` 粘连 JSONL 回退、游标排序（`mtime desc, name asc`）、项目归属判定、标题/来源优先级以及 `AbortSignal` 取消语义。
 - **零第三方 Rust crate 依赖**（纯 Rust 标准库，Edition 2021），离线 `< 1 s` 完成编译且供应链面极小，对齐 `packages/core/vendor/landlock-run/` 先例。
 - 在缺失预编译二进制或不支持的平台上**零回归**：保留并同步修复 87% `memory_catalog_snapshot` fallback 缺陷的 JS 兜底轨。
-- 在非 macOS 平台上由非持久化目录监听（`fs.watch`）、在 macOS 上由基于 `stat` 的目录指纹盯住工作区 `chats/` 目录时，将 `PersistedSessionListCache` 有效期从 `2_000 ms` 延长至 `30_000 ms`；监听/指纹不可用、超过 `5,000` 文件指纹上限或报错时 fail-closed 自动回退到 `2_000 ms`。
+- 在非 macOS 平台上由非持久化目录监听（`fs.watch`）、在 macOS 上由基于异步 `stat` 的目录指纹盯住工作区 `chats/` 目录时，将 `PersistedSessionListCache` 有效期从 `2_000 ms` 延长至 `30_000 ms`；监听/指纹不可用、超过 `50,000` 文件指纹上限或报错时 fail-closed 自动回退到 `2_000 ms`。
 
 ## 非目标
 
@@ -36,17 +36,17 @@
 
 ## 总体设计
 
-### 1. JS 快路径修复（`readCatalogTranscript`）
+### 1. JS 快路径修复（`readCatalogTranscript` / `readCatalogHeadWindow`）
 
-在 `packages/core/src/services/sessionService.ts` 中，当 `!headComplete && records.length < MAX_PROMPT_SCAN_LINES` 时，只要目录列表所需的全部头部元数据已齐备，即保留单次打开快路径：
+在 `packages/core/src/services/sessionService.ts`（`readCatalogTranscript` / `hasSufficientCatalogHead`）与 `packages/core/src/services/session-scanner.ts`（`readCatalogHeadWindow`）中，当 `!headComplete && records.length < MAX_PROMPT_SCAN_LINES` 时，只要目录列表所需的全部头部元数据已齐备，即保留单次打开快路径：
 
 - `records.length > 0`，且
 - `this.extractFirstPromptFromRecords(records) !== ''`（已拿到首条非空用户提问），且
 - `this.extractCreationMetadataFromRecords(records).sourceType !== undefined`（已拿到非空 `session_source.sourceType`）。
 
-理由：`records[0]` 已提供 `sessionId`/`cwd`/`timestamp`/`gitBranch`；仓库内置子会话创建流程会在首条用户提问之前写入 `parent_session`（注：若非标准记录在首条提问与 `session_source` 之后的 `> 64 KiB` 快照后面才延迟写入 `parent_session`，则超出此快路径前提）；`extractCreationMetadataFromRecords` 只取第一条 `parent_session` 与第一条 `session_source`；`extractFirstPromptFromRecords` 只取首条非空用户提问；`custom_title` 本就会从尾部（再头部）扫描；且 `forCatalog: true` 不计算 `goalObjective`。上述条件满足后，继续读到第 10 行不会改变任何目录输出字段。
+理由：`records[0]` 已提供 `sessionId`/`cwd`/`timestamp`/`gitBranch`；仓库内置子会话创建流程会在首条用户提问之前写入 `parent_session`（注：当首条用户提问与非空 `session_source` 均已出现在首 `64 KiB` 窗口内时，快路径会在 `64 KiB` 处提前结束，因此仅在窗口内已有 `session_source` 后又于 `> 64 KiB` 快照之后延迟写入 `parent_session` 的非标准记录仍超出 `64 KiB` 提前完成前提；而当首 `64 KiB` 尚未同时解析出 `prompt` 与非空 `session_source` 时，有界续读会一直扫描到满 `MAX_PROMPT_SCAN_LINES` 行或 EOF，直至 `MAX_CATALOG_HEAD_BYTES` 上限，从而保留快照之后出现的 `parent_session` 与 `session_source`）；`extractCreationMetadataFromRecords` 只取第一条 `parent_session` 与第一条 `session_source`；`extractFirstPromptFromRecords` 只取首条非空用户提问；`custom_title` 本就会从尾部（再首 `64 KiB` 头部窗口）扫描；且 `forCatalog: true` 不计算 `goalObjective`。
 
-若第 0 行超过 `64 KiB`、前 `64 KiB` 内未出现用户提问、不完整头部缺少非空 `sourceType`，或存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
+当首 `64 KiB` 窗口已解析出至少 1 条合法记录（`records.length > 0`）、完整行不足 `MAX_PROMPT_SCAN_LINES`（`10`）行且尚未同时拿到非空提问与非空 `sourceType` 时（例如缺少 `session_source`、前 10 行含大型 `attribution_snapshot` 或 `memory_catalog_snapshot` 的普通会话），`packages/core/src/services/session-scanner.ts` 中的 `readCatalogHeadWindow` 会在已打开的文件句柄上继续前向扫描，直至凑满 `MAX_PROMPT_SCAN_LINES` 行、到达 EOF 或触及 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）上限（文件 `<= 128 KiB` 时直接复用已在内存中的合并缓冲区，零额外磁盘读；更大文件按 `64 KiB` 分块并以原始换行字节切分）。若第 0 行超过 `64 KiB`、到达 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）仍未满 `MAX_PROMPT_SCAN_LINES` 行且未到 EOF，或任意扫描行存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
 
 ### 2. 纯标准库 Rust 助手（`packages/core/vendor/session-scan/`）
 
@@ -69,9 +69,9 @@
    - 每个文件的处理契约：
      - 拒绝符号链接与非常规文件（`lstat` + Unix `O_NOFOLLOW | O_NONBLOCK` + `fstat` `is_file()` + `dev/ino` 一致性校验）→ 返回 `status: "skip"`，确保 TS 不会通过旧路径重新打开符号链接。
      - 空文件 → `status: "skip"`。
-     - 读取头部 `64 KiB`（文件 `<= 128 KiB` 时整文件一次读完），严格校验最多 `10` 条单对象完整 JSON 行：
-       - 任何解析失败、尾随非空白字符（`}{` 粘连行）、缺少 `sessionId`/`cwd`，或首条为 managed 记录（`subtype == "managed_session_header_v1"` 或 `type == "system" && subtype == "session_execution_engine" && systemPayload.engine == "managed"`）→ 返回 `status: "fallback"`。
-       - 头部不完整（`size > 64 KiB` 且完整行 `< 10`）且未同时拿到非空提问与非空 `sourceType` → 返回 `status: "fallback"`。
+     - 读取头部 `64 KiB`（文件 `<= 128 KiB` 时整文件一次读完），严格校验最多 `MAX_PROMPT_SCAN_LINES`（`10`）条单对象完整 JSON 行：
+       - 任何解析失败、尾随非空白字符（`}{` 粘连行）、缺少 `sessionId`/`cwd`、第 0 行超过 `64 KiB`，或首条为 managed 记录（`subtype == "managed_session_header_v1"` 或 `type == "system" && subtype == "session_execution_engine" && systemPayload.engine == "managed"`）→ 返回 `status: "fallback"`。
+       - 头部不完整（`size > 64 KiB` 且首 `64 KiB` 完整行为 `1..9` 条）且未同时拿到非空提问与非空 `sourceType` → 在已打开 fd 上继续前向续读，直至满 `MAX_PROMPT_SCAN_LINES`（`10`）行、到达 EOF 或触及 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）上限（`head_title` 仍严格限定在首 `64 KiB` 窗口内以对齐 `readSessionTitleInfoFromFileSync`）；若到达 `MAX_CATALOG_HEAD_BYTES` 仍未满 `MAX_PROMPT_SCAN_LINES` 行且未到 EOF，或续读行未通过严格校验，则返回 `status: "fallback"`。
      - 当 `size > 128 KiB` 时读取尾部 `64 KiB + 1` 字节，保留前导 1 字节以区分首段是否为半行。
      - 对已打开 fd 执行二次 `fstat`（比对 `size`、纳秒级 `mtime` 及 Unix 纳秒级 `ctime`）；若读期间发生变化 → 返回 `status: "fallback"`。
      - 提取 `sessionId`、`cwd`、`startTime`、`gitBranch`、`parentSessionId`、`sourceType`、`sourceId`、`promptText`（严格对齐 `displayText` 与 `message.parts[].text` 优先级）、`customTitle`、`titleSource`，以及当 `promptText` 或 `customTitle` 缺失且 `.title.json` 存在时经 `open_regular_nofollow` 安全读取 sidecar（拒绝 FIFO 与软链）。缺失 `timestamp`、非字符串 `gitBranch` 或尾扫 `custom_title` 孤立 UTF-16 代理对均回退 `"fallback"`；0 字节 transcript 在 JS 返回 `null`、Rust 返回 `"skip"`，双轨 `catalogReadFallbacks` 均为 `0`。
@@ -101,8 +101,8 @@
 - 新增可选构造参数 `watchedTtlMs`（`session-list.ts` 中设为 `30_000 ms`）与 `lookup(scope, loader, { signal, watchDir })` 的 `watchDir` 参数。
 - 在非 macOS 平台上，于启动 `loader` **之前**挂载非持久化 `fs.watch(watchDir, { persistent: false })` 并搭配基于 `stat` 的目录指纹校验；在 macOS（`darwin`）上跳过 `fs.watch`，直接由基于 `stat` 的目录指纹承载 30s 扩展缓存，因为 libuv 在 macOS 上将全部目录 `fs.watch` 复用到单一共享的 FSEvents CFRunLoop 线程，且在 `FSWatcher.close()` 时于 JS 主线程同步调用 `uv_sem_wait()`，一旦 `fseventsd` 变慢或退化就会将多工作区 daemon 事件循环冻结数分钟：
   - 仅在相关文件名（`*.jsonl` 但排除 `*.ledger.jsonl`、`*.title.json`、`path.basename(watchDir)` 或 `filename === null`）触发事件时失效；已建好的缓存（`cache_hit`）忽略 `.ledger.jsonl`、`.prompt-time.json` 及原子写入的 `.artifacts.json` 等高频噪声，避免活跃回合抖动（在无原生 watcher 的 macOS 上，若扫描进行中的短窗口内发生目录时间戳变动，缓存会保守跳过本次快照写入并将并发请求合并到一次后续重扫，避免扫描中创建后删除的 ABA 短暂会话被钉进 `30 s` 缓存）。
-  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 执行一次快速目录项新鲜度检查（`statSync(watchDir)` + `readdirSync(watchDir)` 相关文件名集合核对；当目录时钟推进或处于 50 ms 粗粒度时钟窗口内时，直接逐项核对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
-  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找执行相关文件全量 `stat` 指纹复验（先在内存中统计相关文件名数量，超过 `5,000` 直接零 `lstatSync` fail-closed 退回 `2_000 ms`，同时保留目录 `(dev, ino)` 身份使超限目录被整体替换时仍可即时失效；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
+  - 距上次验证在 `ttlMs`（`2_000 ms`）内时，每次 `cache_hit` 在主线程之外执行单飞异步目录新鲜度校验（`fs.promises.stat(watchDir)` + `fs.promises.readdir(watchDir)` 相关文件名集合与数量核对；当目录时间戳稳定越过 50 ms 粗粒度时钟窗口且未推进时跳过逐文件 `lstat`；当目录时钟推进或尚未越过粗粒度时钟窗口时，以有界并发 `fs.promises.lstat` 比对相关文件的 `ino`/`size`/`mtimeMs`/`ctimeMs`，使 `.artifacts.json` 原子更新保持命中而 `.title.json` 原子替换即便伴随新建 `.ledger.jsonl` 也立即失效）。
+  - 超过 `ttlMs`（`2_000 ms`）且仍在 `watchedTtlMs`（`30_000 ms`）内时，下一次查找在主线程之外以有界并发执行相关文件全量 `lstat` 指纹复验（先在内存中统计相关文件名数量，超过 `50,000` 直接零 `lstat` fail-closed 退回 `2_000 ms`，同时保留目录 `(dev, ino)` 身份使超限目录被整体替换时仍可即时失效；否则比对 `ino`、`size`、`mtimeMs`、`ctimeMs`），在不打开/解析任何 transcript 的前提下捕获原地追加并在无变更时刷新 `lastVerifiedAt`。
   - 扫描前后的目录指纹比对（无原生 watcher 的 macOS 路径同时核对扫描起始目录 `(mtimeMs, ctimeMs)` 以拦截扫描中创建后立即删除的 ABA 短暂会话）、`single_flight` 合并前对在途扫描起始指纹、`stat_failed` 与目录身份的新鲜度校验（已确认的相关文件变更或 `stat_failed` 恢复可读时立即启动新扫描，而仅目录时间戳变化如扫描中原子更新 `.artifacts.json` 或同 inode 持续 `stat_failed` 时则合并安排一次当前扫描结束后的单次重扫）与 `slot.generation` 递增协同工作，既避免装入陈旧快照或加入陈旧扫描，也避免活跃工作区并发重扫风暴。
   - 行级 sidecar 元数据（`PersistedSidecarLoad`：`.artifacts.json`、`.pr.json`、`.goal.json`、`.worktree.json`、`.ledger.jsonl`）保留独立的 `PERSISTED_SIDECAR_TTL_MS = 2_000 ms` 短有效期，保证外部 sidecar 更新在 2 秒后即可刷新而无需重扫全部 transcript。
   - 在启用原生 `fs.watch` 的平台上，同一目录 `(dev, ino)` 内的普通文件变更（含外部新增/追加/重命名/删除、`.title.json` 替换、扫描中并发写入与显式 `invalidate()`）仅使缓存快照失效并复用当前 `fs.watch` 句柄以减少频繁开关抖动；当目录本身被替换或删除（inode 变化或 `ENOENT`）、`watchDir` 变更或省略、监听出错、LRU 淘汰、`cache.clear()` 或空闲超时（`watchedTtlMs`，仅在首次进入空闲态时启动且不被无后续 `lookup()` 的后台写入或重复 `invalidate()` 续期）时，可靠关闭并按需重新绑定或释放 watcher。
@@ -130,7 +130,7 @@
 1. **单元与契约测试：**
    - `packages/core/src/services/session-catalog-read.test.ts`：既有全部用例通过，新增回归用例验证第 4 行 52 KiB `memory_catalog_snapshot` 命中单次打开快路径（`catalogReadFallbacks === 0`）。
    - `packages/core/src/services/session-scanner.test.ts`：Rust 与 JS 逐项一致性测试，覆盖 CRLF、中文/emoji 代理对、`displayText: ""`、`memory_catalog_snapshot`、历史空串 `sourceType`、`}{` 粘连行、managed header/owner、软链 `O_NOFOLLOW` 跳过且不回退重开、TOCTOU 增长回退、`AbortSignal`、游标分页、缺失二进制回退以及 `listAllProjectSessionIds`。
-   - `packages/cli/src/serve/server/persisted-session-list-cache.test.ts`：既有自定义 watcher 契约测试在全平台通过（真实 `fs.watch` 空闲回收用例在 `darwin` 上通过 `it.skipIf(process.platform === 'darwin')` 跳过，空闲截止回收语义由假时钟测试全平台覆盖），并新增测试覆盖：`darwin` 纯目录指纹 30s 缓存与零 `fs.watch` 调用、非 `darwin` 默认挂载 `fs.watch`、无 watcher ABA 短暂会话拦截、超过 `5,000` 文件目录 `(dev, ino)` 身份保持与零 `lstatSync`、`stat_failed`（`EACCES` / 中途消失）重验与共享重试、扫描期原子 `.artifacts.json` 合并单次后续重扫及共享扫描完成后的 first-wins 取消语义、watcher 异常 fail-closed 以及过期/淘汰/清空时清理 watcher。
+   - `packages/cli/src/serve/server/persisted-session-list-cache.test.ts`：既有自定义 watcher 契约测试在全平台通过（真实 `fs.watch` 空闲回收用例在 `darwin` 上通过 `it.skipIf(process.platform === 'darwin')` 跳过，空闲截止回收语义由假时钟测试全平台覆盖），并新增测试覆盖：`darwin` 纯目录指纹 30s 缓存与零 `fs.watch` 调用、非 `darwin` 默认挂载 `fs.watch`、无 watcher ABA 短暂会话拦截、超过 `5,000` 文件零主线程同步 FS 异步保持缓存、超过 `50,000` 文件目录 `(dev, ino)` 身份保持与零 `lstat`、单飞异步重验与等待者中断隔离、粗粒度时钟同 tick 增删检出、`stat_failed`（`EACCES` / 中途消失）重验与共享重试、扫描期原子 `.artifacts.json` 合并单次后续重扫及共享扫描完成后的 first-wins 取消语义、watcher 异常 fail-closed 以及过期/淘汰/清空时清理 watcher。
 2. **本机真实数据对拍与性能验证：**
    - 在本机 1,435 会话的 `qwen-code/chats` 目录上运行编译后的 `SessionService.listSessions({ forCatalog: true, size: 10_000 })` 与 `listAllProjectSessionIds('active')`，对比 Rust 开启与关闭（`QWEN_DISABLE_RUST_SESSION_SCAN=1`），断言每一条返回记录与 ID **深度相等**并记录实测耗时改善。
 3. **仓库门禁：**

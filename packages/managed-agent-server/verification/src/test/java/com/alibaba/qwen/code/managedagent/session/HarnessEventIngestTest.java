@@ -53,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -68,6 +69,7 @@ class HarnessEventIngestTest {
     private ManagedAgentStore store;
     private JdbcTemplate jdbc;
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final ManagedSessionStore sessions = mock(ManagedSessionStore.class);
     private HarnessEventIngest ingest;
     private String sessionId;
     private TurnRecord turn;
@@ -101,7 +103,6 @@ class HarnessEventIngestTest {
         assertThat(turn.status()).isEqualTo("RUNNING");
         assertThat(turn.dispatchOwner()).isEqualTo(OWNER);
         assertLeasedFor60s(turn, before);
-        ManagedSessionStore sessions = mock(ManagedSessionStore.class);
         when(sessions.authenticateEventIngest(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyBoolean())).thenAnswer(ignored -> committed.get());
         ingest = new HarnessEventIngest(store, sessions, new HarnessEventProjector(), harness, properties);
@@ -127,6 +128,20 @@ class HarnessEventIngestTest {
         assertThat(settled.harnessLastEventId()).isEqualTo(4);
         assertThat(deltaTexts()).containsExactly("Hel", "lo");
         assertThat(sourceKeys()).allMatch(key -> key.startsWith(WRITER + ":" + EPOCH + ":"));
+    }
+
+    @Test
+    void readsTheTurnOnceForEachPushThatIsNotTerminal() {
+        ManagedAgentStore counted = spy(store);
+        ingest = new HarnessEventIngest(counted, sessions, new HarnessEventProjector(), harness, properties);
+
+        assertThat(ingest(0, 3, null, text(1, "a"), text(2, "b"), foreign(3)).cursor()).isEqualTo(3);
+        assertThat(ingest(3, 3, null).cursor()).isEqualTo(3);
+
+        verify(counted, times(2)).findTurn(TENANT, sessionId, turn.turnId());
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().harnessLastEventId())
+                .isEqualTo(3);
+        assertThat(deltaTexts()).containsExactly("a", "b");
     }
 
     @Test
