@@ -176,6 +176,7 @@ import type {
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
 import {
+  LEGACY_LOOP_REMOVED,
   resolveAgentLoopSwitch,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
@@ -11385,6 +11386,7 @@ export class Config {
   }
 
   isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
+    if (LEGACY_LOOP_REMOVED.has(surface)) return true;
     return resolveAgentLoopSwitch({
       env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
       setting: this.unifiedAgentLoopEnabled,

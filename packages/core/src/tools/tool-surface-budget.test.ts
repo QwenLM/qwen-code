@@ -266,11 +266,13 @@ describe('trimmed descriptions keep their load-bearing clauses (#12054)', () => 
       'edit',
       (c: Config) => new EditTool(c),
       [
-        'tool to examine the file',
-        'MUST be the exact literal text to replace',
-        'Include enough context to uniquely identify the target',
-        'NEVER escape `old_string` or `new_string`',
-        'The user has the ability to modify the `new_string` content',
+        'with read_file before replacing text',
+        'Use an absolute path',
+        'pass literal old and new text, preserving whitespace and indentation',
+        'include enough context for one exact match',
+        'No match is an error',
+        'Multiple matches are an error unless `replace_all` is true',
+        'The user may modify `new_string`. The response reports any such change.',
       ],
     ],
     [
