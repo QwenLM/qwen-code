@@ -41,6 +41,10 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     private static final TypeReference<Map<String, String>> HEADERS = new TypeReference<>() {
     };
     private static final String NOW = ManagedSchemaTime.SQL_NOW;
+    // MySQL may otherwise intersect this key with the delivery index, which locks the boot's other delivered items
+    // in an order that deadlocks concurrent replies.
+    private static final String UPDATE_BY_KEY = "UPDATE ma_harness_request"
+            + " /*! FORCE INDEX (uk_ma_harness_request_business_key) */";
     private final JdbcTemplate jdbc;
 
     private record LockedPlacement(Placement placement, Long reservedUntil, long now) {
@@ -186,7 +190,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     public void undeliver(String bootId, List<Request> requests) {
         for (Request request : requests) {
             // An unaddressed item goes back to every capable poller, not to this boot.
-            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL,"
+            jdbc.update(UPDATE_BY_KEY + " SET state = 'PENDING', delivered_at = NULL,"
                     + " holder_boot_id = CASE WHEN session_id IS NULL THEN NULL ELSE holder_boot_id END, gmt_modified = " + NOW
                     + " WHERE tenant_id = ? AND request_id = ? AND holder_boot_id = ? AND state = 'DELIVERED'",
                     request.tenantId(), request.requestId(), bootId);
@@ -195,7 +199,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
 
     @Override
     public boolean reply(String tenant, String requestId, String bootId, Reply reply) {
-        return jdbc.update("UPDATE ma_harness_request SET state = 'ANSWERED', reply_status = ?,"
+        return jdbc.update(UPDATE_BY_KEY + " SET state = 'ANSWERED', reply_status = ?,"
                 + " reply_headers_json = ?, reply_body = ?, gmt_modified = " + NOW
                 + " WHERE tenant_id = ? AND request_id = ? AND holder_boot_id = ? AND state = 'DELIVERED'"
                 + " AND deadline > " + NOW,
