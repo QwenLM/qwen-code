@@ -236,11 +236,31 @@ describe('getCliNodeExecutable', () => {
         (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
       ),
     ).toEqual([3_000, 3_000, 2_000, 3_000, 3_000]);
-    // A clipped probe still spent the last of the budget, so it is reported
-    // as exhaustion rather than "no Node found".
+    // Every candidate was visited; the clipped probe simply failed, so the
+    // warning must not claim the sweep was cut short.
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[0]).toContain('budget');
-    expect(warn.mock.calls[0]?.[0]).not.toContain('No system Node');
+    expect(warn.mock.calls[0]?.[0]).toContain('No system Node');
+    expect(warn.mock.calls[0]?.[0]).not.toContain('budget');
+  });
+
+  it('accepts a clipped PATH probe that answers within its shortened timeout', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/a/bin:/b/bin');
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSyncMock.mockImplementation((executable: string) => {
+      if (executable === '/b/bin/node') return 'v22.23.5\n';
+      // A slow wrapper overshoots its own 3000ms timeout.
+      now += 4_000;
+      throw new Error('ETIMEDOUT');
+    });
+
+    expect(getCliNodeExecutable()).toBe('/b/bin/node');
+    expect(
+      execFileSyncMock.mock.calls.map(
+        (call) => (call[2] as { timeout?: number } | undefined)?.timeout,
+      ),
+    ).toEqual([3_000, 2_000]);
   });
 
   it('does not probe the same file twice through merged-/usr PATH entries', () => {
@@ -265,6 +285,38 @@ describe('getCliNodeExecutable', () => {
     });
 
     expect(getCliNodeExecutable()).toBe(nvmNode);
+    // `/usr/bin/node` is the same file as `/bin/node`; only the first alias is
+    // probed, and the healthy NVM Node is still reached.
+    expect(execFileSyncMock.mock.calls.map((call) => call[0])).toEqual([
+      '/bin/node',
+      nvmNode,
+    ]);
+  });
+
+  it('still probes a budget-exempt fallback that aliases a skipped PATH entry', () => {
+    stubHost({ platform: 'linux', electron: '33.2.0' });
+    vi.stubEnv('PATH', '/a/bin:/b/bin:/bin');
+    stubFileSystem({
+      [HOST_EXEC_PATH]: HOST_EXEC_PATH,
+      '/a/bin/node': '/a/bin/node',
+      '/b/bin/node': '/b/bin/node',
+      // The third PATH entry is skipped by the budget, but it resolves to the
+      // same file as the `/usr/bin/node` fallback.
+      '/bin/node': '/usr/bin/node',
+      '/usr/bin/node': '/usr/bin/node',
+    });
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSyncMock.mockImplementation((executable: string) => {
+      if (executable === '/usr/bin/node') return 'v22.23.5\n';
+      now += 3_000;
+      throw new Error('ETIMEDOUT');
+    });
+
+    expect(getCliNodeExecutable()).toBe('/usr/bin/node');
+    expect(execFileSyncMock.mock.calls.map((call) => call[0])).toContain(
+      '/usr/bin/node',
+    );
   });
 
   it('probes at most once per extension host', () => {

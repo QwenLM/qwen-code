@@ -70,7 +70,6 @@ function resolveCliNodeExecutable(): string {
     if (probed.has(realPath)) {
       continue;
     }
-    probed.add(realPath);
 
     // The hard-coded fallbacks are trusted absolute paths, not PATH wrappers,
     // so they are always probed (each bounded by the per-probe timeout) even
@@ -87,11 +86,11 @@ function resolveCliNodeExecutable(): string {
         continue;
       }
       timeoutMs = Math.min(PROBE_TIMEOUT_MS, remaining);
-      // A probe clipped below a full timeout spends the last of the budget;
-      // report it as exhaustion rather than "no Node found".
-      if (timeoutMs < PROBE_TIMEOUT_MS) budgetExhausted = true;
     }
 
+    // Record only candidates that are actually probed: a budget-skipped PATH
+    // alias must not hide the budget-exempt fallback for the same file.
+    probed.add(realPath);
     const version = probeNodeVersion(candidate, timeoutMs);
     if (version && Number.parseInt(version, 10) >= MIN_NODE_MAJOR) {
       // Return the absolute path that was validated, not the raw candidate:
