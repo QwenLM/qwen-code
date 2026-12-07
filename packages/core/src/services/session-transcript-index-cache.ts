@@ -164,6 +164,7 @@ const STALE_TEMP_FILE_AGE_MS = 5 * 60 * 1000;
 const STALE_LOCK_FILE_AGE_MS = 30 * 1000;
 const LOCK_OWNER_GRACE_AGE_MS = 2 * 1000;
 const LOCK_ACQUIRE_TIMEOUT_MS = 250;
+const MAX_RECLAIM_GUARD_HOPS = 32;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
 const CACHE_SUBDIR = path.join('cache', 'transcript-index');
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -1578,8 +1579,13 @@ function buildPublishLockOwnerPayload(ownerId: string): string {
   return `${JSON.stringify(record)}\n`;
 }
 
+interface PublishLockHandle {
+  ino: number;
+  ownerId: string;
+}
+
 type InstallLockOutcome =
-  | { kind: 'installed'; ino: number }
+  | { kind: 'installed'; handle: PublishLockHandle }
   | { kind: 'exists' }
   | { kind: 'error' };
 
@@ -1608,7 +1614,7 @@ async function installPublishLockFile(
     fh = undefined;
     try {
       await fsp.link(tempPath, targetPath);
-      return { kind: 'installed', ino: st.ino };
+      return { kind: 'installed', handle: { ino: st.ino, ownerId } };
     } catch (linkError) {
       const code = (linkError as NodeJS.ErrnoException | undefined)?.code;
       if (code === 'EEXIST') return { kind: 'exists' };
@@ -1635,11 +1641,13 @@ function parsePublishLockOwner(
     return undefined;
   }
   const obj = parsed as Record<string, unknown>;
+  const ownerId = obj['ownerId'];
   const pid = obj['pid'];
   const procStart = obj['procStart'];
   const pidNs = obj['pidNs'];
   const host = obj['host'];
   if (
+    (ownerId !== undefined && !isNonEmptyString(ownerId)) ||
     typeof pid !== 'number' ||
     !Number.isInteger(pid) ||
     pid <= 0 ||
@@ -1650,37 +1658,50 @@ function parsePublishLockOwner(
   ) {
     return undefined;
   }
-  return { pid, procStart, pidNs, host };
+  return {
+    ...(ownerId !== undefined ? { ownerId } : {}),
+    pid,
+    procStart,
+    pidNs,
+    host,
+  };
+}
+
+interface PublishLockInspection {
+  reclaimable: boolean;
+  owner?: PublishLockOwnerRecord;
+  raw?: string;
 }
 
 /**
- * Decides whether an existing publish `.lock` file may be reclaimed.
- * Shared by both lock acquisition and cache-directory pruning so neither path
- * ever reclaims a lock owned by a still-running process on the same host and
- * PID namespace, even if that process paused longer than `STALE_LOCK_FILE_AGE_MS`.
+ * Inspects an existing `.lock` or `.reclaim.*` file and decides whether it may
+ * be reclaimed. Shared by lock acquisition, in-guard re-verification, and
+ * directory pruning so neither path ever reclaims a lock owned by a still-live
+ * process on the same host and PID namespace.
  */
-async function canReclaimPublishLock(
+async function inspectPublishLock(
   lockPath: string,
   st: fs.Stats,
   now: number,
-): Promise<boolean> {
+): Promise<PublishLockInspection> {
   const ageMs = now - st.mtimeMs;
-  if (ageMs < LOCK_OWNER_GRACE_AGE_MS) return false;
+  if (ageMs < LOCK_OWNER_GRACE_AGE_MS) return { reclaimable: false };
   let fh: fsp.FileHandle | undefined;
   let raw: string;
   try {
     fh = await fsp.open(lockPath, getOpenFlags('read'));
     const fstat = await fh.stat();
-    if (!fstat.isFile() || fstat.size > 4096) return false;
+    if (!fstat.isFile() || fstat.size > 4096) return { reclaimable: false };
     raw = await fh.readFile({ encoding: 'utf8' });
   } catch {
-    return false;
+    return { reclaimable: false };
   } finally {
     await fh?.close().catch(() => {});
   }
-  const owner = parsePublishLockOwner(raw.trim());
+  const trimmed = raw.trim();
+  const owner = parsePublishLockOwner(trimmed);
   if (!owner) {
-    return ageMs > STALE_LOCK_FILE_AGE_MS;
+    return { reclaimable: ageMs > STALE_LOCK_FILE_AGE_MS, raw: trimmed };
   }
   const localHost = os.hostname();
   const localPidNs = readPidNamespaceId();
@@ -1688,38 +1709,59 @@ async function canReclaimPublishLock(
     owner.host === localHost &&
     (owner.pidNs === null || localPidNs === null || owner.pidNs === localPidNs);
   if (sameNamespace) {
-    return !isSameProcess(owner.pid, owner.procStart);
+    return {
+      reclaimable: !isSameProcess(owner.pid, owner.procStart),
+      owner,
+      raw: trimmed,
+    };
   }
-  return ageMs > STALE_LOCK_FILE_AGE_MS;
+  return {
+    reclaimable: ageMs > STALE_LOCK_FILE_AGE_MS,
+    owner,
+    raw: trimmed,
+  };
 }
 
 type ReclaimLockOutcome = 'reclaimed' | 'contended' | 'changed' | 'error';
 
 /**
- * Reclaims a dead or expired `.lock` file under a per-stale-inode guard
- * (`<lockPath>.reclaim.<staleIno>`). Because the guard is installed atomically
- * via `installPublishLockFile` and the target inode is re-verified inside the
- * guard before `unlink`, two concurrent reclaimers can never both delete the
- * path and remove a newly acquired lock.
+ * Reclaims a dead or expired `.lock` file under an atomically installed guard
+ * keyed by the dead owner's unique `ownerId` (falling back to inode when no
+ * `ownerId` is present). Inside the guard, both inode and owner identity /
+ * liveness are re-verified before `unlink` so filesystem inode reuse can never
+ * delete a live owner's newly acquired lock.
  */
 async function tryReclaimPublishLock(
   lockPath: string,
   staleStat: fs.Stats,
-  now: number,
+  staleInfo: PublishLockInspection,
+  deadline: number,
 ): Promise<ReclaimLockOutcome> {
-  const baseGuardPath = `${lockPath}.reclaim.${staleStat.ino}`;
+  const targetKey = staleInfo.owner?.ownerId
+    ? encodeURIComponent(staleInfo.owner.ownerId)
+    : String(staleStat.ino);
+  const baseGuardPath = `${lockPath}.reclaim.${targetKey}`;
   let guardPath = baseGuardPath;
-  const deadPredecessors: Array<{ path: string; ino: number }> = [];
-  let heldGuardIno: number | null = null;
+  const seenGuardPaths = new Set<string>();
+  const deadPredecessors: Array<{
+    path: string;
+    ino: number;
+    ownerId?: string;
+  }> = [];
+  let heldGuard: PublishLockHandle | null = null;
 
-  for (let hop = 0; hop < 3; hop++) {
+  for (let hop = 0; hop < MAX_RECLAIM_GUARD_HOPS; hop++) {
+    if (Date.now() >= deadline || seenGuardPaths.has(guardPath)) {
+      return 'contended';
+    }
+    seenGuardPaths.add(guardPath);
     const installed = await installPublishLockFile(guardPath);
     if (installed.kind === 'installed') {
-      heldGuardIno = installed.ino;
+      heldGuard = installed.handle;
       break;
     }
     if (installed.kind === 'error') return 'error';
-    // Another reclaimer created `guardPath`. Only chain past it if its owner
+    // Another reclaimer created `guardPath`. Chain past it only when its owner
     // is confirmed dead; never unlink another reclaimer's guard unguarded.
     let guardSt: fs.Stats;
     try {
@@ -1729,14 +1771,22 @@ async function tryReclaimPublishLock(
       return code === 'ENOENT' ? 'changed' : 'error';
     }
     if (guardSt.isSymbolicLink() || !guardSt.isFile()) return 'error';
-    if (!(await canReclaimPublishLock(guardPath, guardSt, now))) {
+    const guardInfo = await inspectPublishLock(guardPath, guardSt, Date.now());
+    if (!guardInfo.reclaimable) {
       return 'contended';
     }
-    deadPredecessors.push({ path: guardPath, ino: guardSt.ino });
-    guardPath = `${baseGuardPath}.${guardSt.ino}`;
+    deadPredecessors.push({
+      path: guardPath,
+      ino: guardSt.ino,
+      ownerId: guardInfo.owner?.ownerId,
+    });
+    const nextKey = guardInfo.owner?.ownerId
+      ? encodeURIComponent(guardInfo.owner.ownerId)
+      : String(guardSt.ino);
+    guardPath = `${baseGuardPath}.${nextKey}`;
   }
 
-  if (heldGuardIno === null) return 'contended';
+  if (heldGuard === null) return 'contended';
 
   try {
     let current: fs.Stats;
@@ -1753,6 +1803,16 @@ async function tryReclaimPublishLock(
     ) {
       return 'changed';
     }
+    // Re-read and verify owner identity & liveness inside the guard so
+    // filesystem inode reuse cannot trick a slow reclaimer into unlinking a
+    // newer live holder's lock.
+    const fresh = await inspectPublishLock(lockPath, current, Date.now());
+    if (!fresh.reclaimable) return 'changed';
+    if (staleInfo.owner?.ownerId !== undefined) {
+      if (fresh.owner?.ownerId !== staleInfo.owner.ownerId) return 'changed';
+    } else if (fresh.raw !== staleInfo.raw) {
+      return 'changed';
+    }
     try {
       await fsp.unlink(lockPath);
     } catch (error) {
@@ -1760,19 +1820,26 @@ async function tryReclaimPublishLock(
       return code === 'ENOENT' ? 'changed' : 'error';
     }
     for (const dead of deadPredecessors) {
-      await releasePublishLock(dead.path, dead.ino);
+      await releasePublishLock(dead.path, {
+        ino: dead.ino,
+        ownerId: dead.ownerId,
+      });
     }
     return 'reclaimed';
   } finally {
-    await releasePublishLock(guardPath, heldGuardIno);
+    await releasePublishLock(guardPath, heldGuard);
   }
 }
 
-async function acquirePublishLock(lockPath: string): Promise<number | null> {
+export { tryReclaimPublishLock as tryReclaimPublishLockForTest };
+
+async function acquirePublishLock(
+  lockPath: string,
+): Promise<PublishLockHandle | null> {
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
   while (true) {
     const installed = await installPublishLockFile(lockPath, true);
-    if (installed.kind === 'installed') return installed.ino;
+    if (installed.kind === 'installed') return installed.handle;
     if (installed.kind === 'error') return null;
 
     if (Date.now() >= deadline) return null;
@@ -1787,8 +1854,14 @@ async function acquirePublishLock(lockPath: string): Promise<number | null> {
     }
     if (st.isSymbolicLink() || !st.isFile()) return null;
     const now = Date.now();
-    if (await canReclaimPublishLock(lockPath, st, now)) {
-      const reclaimed = await tryReclaimPublishLock(lockPath, st, now);
+    const lockInfo = await inspectPublishLock(lockPath, st, now);
+    if (lockInfo.reclaimable) {
+      const reclaimed = await tryReclaimPublishLock(
+        lockPath,
+        st,
+        lockInfo,
+        deadline,
+      );
       if (reclaimed === 'error') return null;
       if (reclaimed === 'reclaimed' || reclaimed === 'changed') {
         if (Date.now() >= deadline) return null;
@@ -1805,13 +1878,27 @@ async function acquirePublishLock(lockPath: string): Promise<number | null> {
 
 async function releasePublishLock(
   lockPath: string,
-  ownedIno: number,
+  owned: { ino: number; ownerId?: string },
 ): Promise<void> {
   try {
     const st = await fsp.lstat(lockPath);
-    if (!st.isSymbolicLink() && st.ino === ownedIno) {
-      await fsp.unlink(lockPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.ino !== owned.ino) {
+      return;
     }
+    if (owned.ownerId !== undefined) {
+      let fh: fsp.FileHandle | undefined;
+      try {
+        fh = await fsp.open(lockPath, getOpenFlags('read'));
+        const fstat = await fh.stat();
+        if (!fstat.isFile() || fstat.size > 4096) return;
+        const raw = await fh.readFile({ encoding: 'utf8' });
+        const owner = parsePublishLockOwner(raw.trim());
+        if (owner?.ownerId !== owned.ownerId) return;
+      } finally {
+        await fh?.close().catch(() => {});
+      }
+    }
+    await fsp.unlink(lockPath);
   } catch {
     // Already released or removed.
   }
@@ -1843,36 +1930,55 @@ async function prunePersistedIndexCacheDir(
         continue;
       }
       if (name.endsWith('.lock')) {
-        if (await canReclaimPublishLock(fullPath, st, now)) {
-          await tryReclaimPublishLock(fullPath, st, now);
+        const lockInfo = await inspectPublishLock(fullPath, st, now);
+        if (lockInfo.reclaimable) {
+          await tryReclaimPublishLock(
+            fullPath,
+            st,
+            lockInfo,
+            now + LOCK_ACQUIRE_TIMEOUT_MS,
+          );
         }
         continue;
       }
       const reclaimMarkerIdx = name.indexOf('.lock.reclaim.');
       if (reclaimMarkerIdx > 0) {
-        if (await canReclaimPublishLock(fullPath, st, now)) {
+        const guardInfo = await inspectPublishLock(fullPath, st, now);
+        if (guardInfo.reclaimable) {
           const parentLockPath = path.join(
             cacheDir,
             name.slice(0, reclaimMarkerIdx + '.lock'.length),
           );
-          const targetInoStr = name
+          const targetKey = name
             .slice(reclaimMarkerIdx + '.lock.reclaim.'.length)
             .split('.')[0];
           let parentStillMatches = false;
           try {
             const parentSt = await fsp.lstat(parentLockPath);
-            if (
-              !parentSt.isSymbolicLink() &&
-              parentSt.isFile() &&
-              String(parentSt.ino) === targetInoStr
-            ) {
-              parentStillMatches = true;
+            if (!parentSt.isSymbolicLink() && parentSt.isFile()) {
+              const parentInfo = await inspectPublishLock(
+                parentLockPath,
+                parentSt,
+                now,
+              );
+              const parentKey = parentInfo.owner?.ownerId
+                ? encodeURIComponent(parentInfo.owner.ownerId)
+                : String(parentSt.ino);
+              if (
+                parentKey === targetKey ||
+                String(parentSt.ino) === targetKey
+              ) {
+                parentStillMatches = true;
+              }
             }
           } catch {
             // Parent lock is gone; safe to remove orphaned guard.
           }
           if (!parentStillMatches) {
-            await releasePublishLock(fullPath, st.ino);
+            await releasePublishLock(fullPath, {
+              ino: st.ino,
+              ownerId: guardInfo.owner?.ownerId,
+            });
           }
         }
         continue;
@@ -1944,7 +2050,7 @@ export async function writePersistedTranscriptIndex(params: {
   const tmpPath = path.join(cacheDir, tmpName);
   const lockPath = `${targetPath}.lock`;
   let fh: fsp.FileHandle | undefined;
-  let lockIno: number | null = null;
+  let lockHandle: PublishLockHandle | null = null;
   try {
     fh = await fsp.open(tmpPath, getOpenFlags('createExclusive'), 0o600);
     await fh.writeFile(serialized, 'utf8');
@@ -1958,8 +2064,8 @@ export async function writePersistedTranscriptIndex(params: {
 
     // Serialize header inspection, live transcript stat, and atomic rename
     // across concurrent processes targeting the same cache entry.
-    lockIno = await acquirePublishLock(lockPath);
-    if (lockIno === null) {
+    lockHandle = await acquirePublishLock(lockPath);
+    if (lockHandle === null) {
       await fsp.unlink(tmpPath).catch(() => {});
       return false;
     }
@@ -2016,8 +2122,8 @@ export async function writePersistedTranscriptIndex(params: {
 
     await fsp.rename(tmpPath, targetPath);
     // Release the per-target lock before directory-wide pruning.
-    await releasePublishLock(lockPath, lockIno);
-    lockIno = null;
+    await releasePublishLock(lockPath, lockHandle);
+    lockHandle = null;
 
     await prunePersistedIndexCacheDir(
       cacheDir,
@@ -2039,8 +2145,8 @@ export async function writePersistedTranscriptIndex(params: {
     );
     return false;
   } finally {
-    if (lockIno !== null) {
-      await releasePublishLock(lockPath, lockIno);
+    if (lockHandle !== null) {
+      await releasePublishLock(lockPath, lockHandle);
     }
   }
 }

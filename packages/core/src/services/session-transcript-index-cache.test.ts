@@ -26,6 +26,7 @@ import {
   setPersistedTranscriptIndexCacheMinBytesForTest,
   setPersistedTranscriptIndexInsidePublishLockHookForTest,
   setPersistedTranscriptIndexLockWriteHookForTest,
+  tryReclaimPublishLockForTest,
   writePersistedTranscriptIndex,
   type PersistedIncrementalIndexState,
   type PersistedTranscriptIndex,
@@ -1127,8 +1128,8 @@ describe('session-transcript-index-cache', () => {
     setPersistedTranscriptIndexLockWriteHookForTest(undefined);
     setPersistedTranscriptIndexInsidePublishLockHookForTest(undefined);
 
-    // 5. Concurrent reclaim of a dead lock is serialized by a per-inode reclaim
-    // guard, and a crashed reclaimer's dead guard is recovered via chained hop.
+    // 5. Concurrent reclaim of a dead lock is serialized by a per-owner reclaim
+    // guard, and 4 consecutive crashed reclaimers recover cleanly in one pass.
     const file5 = path.join(tmpDir, 'lock-dead-reclaim.jsonl');
     const s5 = await createBackingFile(file5, 4111);
     const idx5 = makeSampleIndex(file5, {
@@ -1137,14 +1138,31 @@ describe('session-transcript-index-cache', () => {
       lastUpdated: s5.lastUpdated,
     });
     const lock5 = `${persistedTranscriptIndexCachePath(runtimeBaseDir, file5)}.lock`;
-    const deadPayload = `${JSON.stringify({ ownerId: 'dead-1', pid: 99999999, procStart: null, pidNs: null, host: os.hostname() })}\n`;
-    await fs.writeFile(lock5, deadPayload, 'utf8');
+    const makeDeadPayload = (ownerId: string) =>
+      `${JSON.stringify({ ownerId, pid: 99999999, procStart: null, pidNs: null, host: os.hostname() })}\n`;
+    await fs.writeFile(lock5, makeDeadPayload('dead-root'), 'utf8');
     await fs.utimes(lock5, oldTime, oldTime);
-    const deadIno = (await fs.lstat(lock5)).ino;
-    // Also plant a dead reclaim guard from a crashed earlier reclaimer.
-    const deadGuard = `${lock5}.reclaim.${deadIno}`;
-    await fs.writeFile(deadGuard, deadPayload, 'utf8');
-    await fs.utimes(deadGuard, oldTime, oldTime);
+    // Plant 4 consecutive dead reclaim guards (exceeding the former 3-hop cap).
+    const deadGuards = [
+      `${lock5}.reclaim.dead-root`,
+      `${lock5}.reclaim.dead-root.reclaimer-1`,
+      `${lock5}.reclaim.dead-root.reclaimer-2`,
+      `${lock5}.reclaim.dead-root.reclaimer-3`,
+    ];
+    const guardOwners = [
+      'reclaimer-1',
+      'reclaimer-2',
+      'reclaimer-3',
+      'reclaimer-4',
+    ];
+    for (let i = 0; i < deadGuards.length; i++) {
+      await fs.writeFile(
+        deadGuards[i]!,
+        makeDeadPayload(guardOwners[i]!),
+        'utf8',
+      );
+      await fs.utimes(deadGuards[i]!, oldTime, oldTime);
+    }
 
     let active5 = 0;
     let maxActive5 = 0;
@@ -1168,8 +1186,81 @@ describe('session-transcript-index-cache', () => {
     ]);
     expect(r5a || r5b).toBe(true);
     expect(maxActive5).toBe(1);
-    await expect(fs.stat(deadGuard)).rejects.toThrow();
+    for (const g of deadGuards) {
+      await expect(fs.stat(g)).rejects.toThrow();
+    }
     setPersistedTranscriptIndexInsidePublishLockHookForTest(undefined);
+
+    // 6. Real same-inode reuse: a slow reclaimer entering the guard must
+    // re-read ownerId & liveness and refuse to unlink a live owner's lock even
+    // when the OS inode matches the stale lock's inode.
+    const lock6 = path.join(
+      persistedTranscriptIndexCacheDir(runtimeBaseDir),
+      'inode-reuse.v2.json.lock',
+    );
+    const dead6Raw = makeDeadPayload('dead-old').trim();
+    await fs.writeFile(lock6, `${dead6Raw}\n`, 'utf8');
+    await fs.utimes(lock6, oldTime, oldTime);
+    const staleStat6 = await fs.lstat(lock6);
+    // Overwrite in place so the live owner occupies the EXACT same OS inode.
+    const live6Payload = `${JSON.stringify({ ownerId: 'live-new', pid: process.pid, procStart: null, pidNs: null, host: os.hostname() })}\n`;
+    await fs.writeFile(lock6, live6Payload, 'utf8');
+    await fs.utimes(lock6, oldTime, oldTime);
+    expect((await fs.lstat(lock6)).ino).toBe(staleStat6.ino);
+    expect(
+      await tryReclaimPublishLockForTest(
+        lock6,
+        staleStat6,
+        {
+          reclaimable: true,
+          owner: {
+            ownerId: 'dead-old',
+            pid: 99999999,
+            procStart: null,
+            pidNs: null,
+            host: os.hostname(),
+          },
+          raw: dead6Raw,
+        },
+        Date.now() + 250,
+      ),
+    ).toBe('changed');
+    expect(await fs.readFile(lock6, 'utf8')).toBe(live6Payload);
+
+    // Same-inode reuse with a legacy lock lacking ownerId: re-checking liveness
+    // inside the guard still refuses to unlink the live owner.
+    const legacyDeadRaw = JSON.stringify({
+      pid: 99999999,
+      procStart: null,
+      pidNs: null,
+      host: os.hostname(),
+    });
+    await fs.writeFile(lock6, `${legacyDeadRaw}\n`, 'utf8');
+    await fs.utimes(lock6, oldTime, oldTime);
+    const legacyStaleStat = await fs.lstat(lock6);
+    const legacyLivePayload = `${JSON.stringify({ pid: process.pid, procStart: null, pidNs: null, host: os.hostname() })}\n`;
+    await fs.writeFile(lock6, legacyLivePayload, 'utf8');
+    await fs.utimes(lock6, oldTime, oldTime);
+    expect((await fs.lstat(lock6)).ino).toBe(legacyStaleStat.ino);
+    expect(
+      await tryReclaimPublishLockForTest(
+        lock6,
+        legacyStaleStat,
+        {
+          reclaimable: true,
+          owner: {
+            pid: 99999999,
+            procStart: null,
+            pidNs: null,
+            host: os.hostname(),
+          },
+          raw: legacyDeadRaw,
+        },
+        Date.now() + 250,
+      ),
+    ).toBe('changed');
+    expect(await fs.readFile(lock6, 'utf8')).toBe(legacyLivePayload);
+    await fs.unlink(lock6);
   });
 
   it('honors QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE=1 and test disable switch on both write and read paths', async () => {
