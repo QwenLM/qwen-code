@@ -5,9 +5,12 @@
  */
 
 import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
+import type * as fsp from 'node:fs/promises';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollow,
+} from '../utils/no-follow-open.js';
 import {
   forEachPrunedTranscriptLine,
   getRustTranscriptIndexMinBytes,
@@ -22,8 +25,29 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
 export const PREFIX_HASH_CHUNK_BYTES = 256 * 1024;
 export const PREFIX_CHUNK_SIZE = 1024 * 1024;
+export const MAX_JS_MIDSTATE_DELTA_BYTES = 2 * 1024 * 1024;
+export const JS_MIDSTATE_DELTA_BASE_RATIO = 16;
 export const PREFIX_SHA256_HEX_LENGTH = 64;
 export const PREFIX_SHA256_PLACEHOLDER = '0'.repeat(PREFIX_SHA256_HEX_LENGTH);
+
+// Clamp pure-JS double hashing at min(rustMinBytes, 2 MiB) to mirror the
+// base-side preferMidstate boundary, and only pay the O(base) native OpenSSL
+// re-verify when the delta is large enough relative to the base
+// (deltaBytes * 16 >= baseBytes) that re-reading the base beats pure-JS
+// continuation.
+export function shouldAvoidPureJsMidstateDelta(
+  deltaBytes: number,
+  baseBytes: number,
+): boolean {
+  if (deltaBytes <= 0) return false;
+  const cap = Math.min(
+    getRustTranscriptIndexMinBytes(),
+    MAX_JS_MIDSTATE_DELTA_BYTES,
+  );
+  return (
+    deltaBytes >= cap && deltaBytes * JS_MIDSTATE_DELTA_BASE_RATIO >= baseBytes
+  );
+}
 
 export type SessionTranscriptIndexCacheAdmissionReason =
   | 'admitted'
@@ -534,13 +558,46 @@ export function buildVerifiedPrefixFromRustUpgrade(
   };
 }
 
-function isFileMissingError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === 'ENOENT'
-  );
+function closeReadOnlyHandleBestEffort(handle: fsp.FileHandle): Promise<void> {
+  // Ignore close errors on read-only handles so cleanup never masks the
+  // primary read result or refusal/abort error.
+  return handle.close().catch(() => {});
+}
+
+export async function openRegularTranscriptFile(
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<fsp.FileHandle | undefined> {
+  signal?.throwIfAborted();
+  let handle: fsp.FileHandle;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (
+      isUnverifiableIdentityError(error) ||
+      code === 'ELOOP' ||
+      code === 'ENOENT' ||
+      code === 'ENOTDIR' ||
+      code === 'EISDIR' ||
+      code === 'ENXIO'
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
+  try {
+    signal?.throwIfAborted();
+    const stats = await handle.stat();
+    if (!stats.isFile()) {
+      await closeReadOnlyHandleBestEffort(handle);
+      return undefined;
+    }
+    return handle;
+  } catch (error) {
+    await closeReadOnlyHandleBestEffort(handle);
+    throw error;
+  }
 }
 
 export async function verifyByteIsNewline(
@@ -550,69 +607,72 @@ export async function verifyByteIsNewline(
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (offset < 0) return false;
-  let handle: fsp.FileHandle;
-  try {
-    handle = await fsp.open(filePath, 'r');
-  } catch (error) {
-    if (isFileMissingError(error)) return false;
-    throw error;
-  }
+  const handle = await openRegularTranscriptFile(filePath, signal);
+  if (!handle) return false;
   try {
     signal?.throwIfAborted();
     const buffer = Buffer.allocUnsafe(1);
     const { bytesRead } = await handle.read(buffer, 0, 1, offset);
     return bytesRead === 1 && buffer[0] === 0x0a;
   } finally {
-    await handle.close();
+    await closeReadOnlyHandleBestEffort(handle);
   }
 }
 
-async function readNewlineTerminatedPrefix(
-  filePath: string,
-  prefixSize: number,
-  onChunk: (buffer: Buffer) => void,
-  signal?: AbortSignal,
-  afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>,
-): Promise<boolean> {
+// Empty ranges (endExclusive === startOffset) are treated as a zero-byte no-op
+// without opening the path (true unless requireTrailingNewline is set), matching
+// updateHashFromRange's contract; non-empty ranges enforce openRegularTranscriptFile.
+async function readRegularFileRange(params: {
+  filePath: string;
+  startOffset: number;
+  endExclusive: number;
+  requireTrailingNewline?: boolean;
+  onChunk: (buffer: Buffer) => void;
+  signal?: AbortSignal;
+  afterChunk?: (bytes: number, signal?: AbortSignal) => Promise<void>;
+}): Promise<boolean> {
+  const {
+    filePath,
+    startOffset,
+    endExclusive,
+    requireTrailingNewline = false,
+    onChunk,
+    signal,
+    afterChunk,
+  } = params;
   signal?.throwIfAborted();
-  let bytesHashed = 0;
+  if (startOffset < 0 || endExclusive < startOffset) return false;
+  if (endExclusive === startOffset) return !requireTrailingNewline;
+  const handle = await openRegularTranscriptFile(filePath, signal);
+  if (!handle) return false;
+
+  const expectedLength = endExclusive - startOffset;
+  const buf = Buffer.allocUnsafe(
+    Math.min(PREFIX_HASH_CHUNK_BYTES, expectedLength),
+  );
+  let position = startOffset;
+  let bytesReadTotal = 0;
   let lastByte = -1;
-  const stream = fs.createReadStream(filePath, {
-    start: 0,
-    end: prefixSize - 1,
-    highWaterMark: PREFIX_HASH_CHUNK_BYTES,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
   try {
-    for await (const chunk of stream) {
+    while (position < endExclusive) {
       signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (buffer.length > 0) {
-        onChunk(buffer);
-        bytesHashed += buffer.length;
-        lastByte = buffer[buffer.length - 1]!;
-      }
-      if (afterChunk) await afterChunk(buffer.length, signal);
+      const toRead = Math.min(buf.length, endExclusive - position);
+      const { bytesRead } = await handle.read(buf, 0, toRead, position);
+      signal?.throwIfAborted();
+      if (bytesRead === 0) break;
+      const slice = buf.subarray(0, bytesRead);
+      onChunk(slice);
+      position += bytesRead;
+      bytesReadTotal += bytesRead;
+      lastByte = slice[bytesRead - 1]!;
+      if (afterChunk) await afterChunk(bytesRead, signal);
     }
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (isFileMissingError(error)) return false;
-    throw error;
   } finally {
-    if (signal) signal.removeEventListener('abort', onAbort);
-    stream.destroy();
+    await closeReadOnlyHandleBestEffort(handle);
   }
-  return bytesHashed === prefixSize && lastByte === 0x0a;
+  if (bytesReadTotal !== expectedLength) return false;
+  if (requireTrailingNewline && lastByte !== 0x0a) return false;
+  return true;
 }
 
 export async function verifyPrefixSha256(
@@ -627,15 +687,17 @@ export async function verifyPrefixSha256(
     return undefined;
   }
   const hash = crypto.createHash('sha256');
-  const complete = await readNewlineTerminatedPrefix(
+  const complete = await readRegularFileRange({
     filePath,
-    prefixSize,
-    (buffer) => {
+    startOffset: 0,
+    endExclusive: prefixSize,
+    requireTrailingNewline: true,
+    onChunk: (buffer) => {
       hash.update(buffer);
     },
     signal,
     afterChunk,
-  );
+  });
   if (!complete || hash.copy().digest('hex') !== expectedSha256) {
     return undefined;
   }
@@ -657,16 +719,18 @@ async function verifyPrefixWithMidstateJs(
   }
   const linear = Sha256Incremental.create();
   const chunks = PrefixChunkAccumulator.create(PREFIX_CHUNK_SIZE);
-  const complete = await readNewlineTerminatedPrefix(
+  const complete = await readRegularFileRange({
     filePath,
-    prefixSize,
-    (buffer) => {
+    startOffset: 0,
+    endExclusive: prefixSize,
+    requireTrailingNewline: true,
+    onChunk: (buffer) => {
       linear.update(buffer);
       chunks.update(buffer);
     },
     signal,
     afterChunk,
-  );
+  });
   if (!complete || linear.digestHex() !== expectedSha256) {
     return undefined;
   }
@@ -814,43 +878,16 @@ export async function updateHashFromRange(
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (endExclusive <= startOffset) return true;
-  const expectedLength = endExclusive - startOffset;
-  let bytesHashed = 0;
-  const stream = fs.createReadStream(filePath, {
-    start: startOffset,
-    end: endExclusive - 1,
-    highWaterMark: PREFIX_HASH_CHUNK_BYTES,
+  return readRegularFileRange({
+    filePath,
+    startOffset,
+    endExclusive,
+    onChunk: (buffer) => {
+      hash.update(buffer);
+    },
+    signal,
+    afterChunk,
   });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
-  try {
-    for await (const chunk of stream) {
-      signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (buffer.length > 0) {
-        hash.update(buffer);
-        bytesHashed += buffer.length;
-      }
-      if (afterChunk) await afterChunk(buffer.length, signal);
-    }
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (isFileMissingError(error)) return false;
-    throw error;
-  } finally {
-    if (signal) signal.removeEventListener('abort', onAbort);
-    stream.destroy();
-  }
-  return bytesHashed === expectedLength;
 }
 
 export interface FinalizedPrefixHashState {
