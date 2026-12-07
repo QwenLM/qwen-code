@@ -289,11 +289,8 @@ export function createManager(config, dependencies = {}) {
   const flockPath = join(stateDir, 'manager.lock.flock');
   const slotPath = (slot) => join(stateDir, `slot-${slot}.json`);
   const log = (message) => console.log(`[${config.poolId}] ${message}`);
-  // Re-verify lock ownership wherever the manager is about to touch shared
-  // slot state, including mid-cycle. The settle-window check in start() is
-  // one-time, but a single cycle can run for hours while a runner executes a
-  // job, so a manager displaced during that window must stop before its next
-  // container-management or cleanup step, not merely before the next cycle.
+  // Check again at provisioning and monitoring boundaries: an external change
+  // to the lock can happen long after the initial acquisition check.
   const assertStillOwner = async () => {
     if (lockToken === null) return;
     let current = null;
@@ -874,8 +871,10 @@ export function createManager(config, dependencies = {}) {
       state ||
       (await listContainers(slot)).length ||
       (await listNetworks(slot)).length
-    )
+    ) {
+      await assertStillOwner();
       await cleanup(slot, state);
+    }
     if (stopping) return;
     const dockerRoot = (
       await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
@@ -887,6 +886,7 @@ export function createManager(config, dependencies = {}) {
       throw new Error(
         `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
       );
+    await assertStillOwner();
     state = {
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
       runnerName: uniqueRunnerName(slot),
@@ -912,6 +912,7 @@ export function createManager(config, dependencies = {}) {
         ),
       );
     } catch (error) {
+      await assertStillOwner();
       // A rejected JIT request ends the cycle, but cleanup can fail as well —
       // during a rate-limit storm that is the expected second failure. The
       // escaped error is what the retry loop reads its backoff ladder from, so
@@ -937,6 +938,7 @@ export function createManager(config, dependencies = {}) {
       throw error;
     }
     try {
+      await assertStillOwner();
       if (
         result?.runner?.name !== state.runnerName ||
         !Number.isSafeInteger(result.runner.id) ||
@@ -950,6 +952,7 @@ export function createManager(config, dependencies = {}) {
         throw new Error('GitHub returned no JIT configuration');
       const networkId = await createNetwork(slot, state.name);
       if (!networkId) throw new Error('Docker returned no network ID');
+      await assertStillOwner();
       state.networkId = networkId;
       await save(slot, state);
       const env = {
@@ -994,10 +997,12 @@ export function createManager(config, dependencies = {}) {
           { env },
         )
       ).trim();
+      await assertStillOwner();
       state.containerId = id;
       await save(slot, state);
       if (!id) throw new Error('Docker returned no container ID');
       if (!stopping) {
+        await assertStillOwner();
         await run('docker', ['start', id]);
         log(
           `slot ${slot}: started runner ${state.runnerName}, id ${state.runnerId}, container ${id}`,
@@ -1226,7 +1231,10 @@ export function createManager(config, dependencies = {}) {
       // A displaced manager must not clean up: the new owner takes over the
       // slot, so removing containers, networks or the registration here would
       // race the owner. Normal shutdown and error paths still clean up.
-      if (!lostOwnership) await cleanup(slot, state);
+      if (!lostOwnership) {
+        await assertStillOwner();
+        await cleanup(slot, state);
+      }
     }
     return { earlyExit };
   }
@@ -1363,9 +1371,7 @@ export function createManager(config, dependencies = {}) {
     const lock = await acquireLock();
     lockToken = lock.token;
     try {
-      // Re-verify ownership after the settle window: a contender that
-      // quarantined our token after we settled must make us exit before we
-      // touch shared slot state, otherwise two managers drive one pool.
+      // Confirm the published token before scanning or recovering the pool.
       let held = null;
       try {
         held = (await readFile(lockPath, 'utf8')).trim();

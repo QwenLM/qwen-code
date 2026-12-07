@@ -214,10 +214,8 @@ A control machine drives Docker entirely over SSH and therefore needs no Docker
 daemon: install Node 22, `gh`, the Docker CLI (client only), and an OpenSSH
 client. The shipped `qwen-ephemeral-runner.service` unit carries
 `Requires=docker.service` and `After=docker.service` for the same-host
-deployment, so `systemctl enable --now` on a control machine fails because
-`docker.service` does not exist — run the manager directly there. That direct
-run still needs `GH_TOKEN`, which only the systemd unit's `EnvironmentFile`
-loads automatically, so source the credentials file first:
+deployment. On a dedicated control machine without Docker, do not use that
+unit as-is. For a foreground smoke check, source the credentials file first:
 
 ```sh
 set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
@@ -225,6 +223,10 @@ node scripts/ci/ephemeral-runner/manager.mjs /etc/qwen-ephemeral-runner/config.j
 ```
 
 macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
+For a persistent pool, use a host-local supervisor rather than an interactive
+SSH session. On Linux, adapt the shipped unit by removing its Docker service
+dependencies; keep its credentials, restart and drain settings. On macOS,
+configure launchd to start and restart the manager and allow a SIGTERM drain.
 
 Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
 for the execution host with a `ControlPath` (`ControlMaster auto`,
@@ -326,15 +328,18 @@ after installing that exact source.
 Upgrading: `stallAlertRetries`, the earlier retry-count threshold, is no longer
 read. A config that still carries it has no effect and falls back to the
 1800 s default, so set `stallAlertSeconds` explicitly if you had tuned it.
-Upgrading in place also moved the flock target from `manager.lock` to a
-dedicated `manager.lock.flock`, so a still-running pre-upgrade manager holds a
-lock the new manager cannot see. Stop the old manager and let its drain finish
-before starting the new version.
+The flock target moved from `manager.lock` to `manager.lock.flock`. The two
+versions do not exclude each other. On both upgrade and rollback, stop the
+running manager and let its drain finish before starting the replacement.
 
 If startup reports that `manager.lock.reclaim` already exists, another
 manager is reclaiming a stale lock or was interrupted while doing so. Stop
 all managers using that state directory before removing the empty
 `manager.lock.reclaim` directory, then start one manager.
+If startup instead refuses a live PID in `manager.lock`, check that the PID
+belongs to the manager for this state directory. If it was reused by an
+unrelated process, stop all managers using the directory and disable their
+automatic restarts before removing the stale `manager.lock` file.
 
 ## Install and operate
 
@@ -359,8 +364,9 @@ sudo systemctl status qwen-ephemeral-runner.service
 sudo journalctl -u qwen-ephemeral-runner.service -f
 ```
 
-systemd restarts an unexpectedly exited manager after ten seconds, including a
-clean exit. An explicit `systemctl stop` leaves it stopped. This is process
+The supplied same-host systemd unit restarts an unexpectedly exited manager
+after ten seconds, including a clean exit. An explicit `systemctl stop`
+leaves it stopped. This is process
 supervision, not hang detection; inspect the journal and runner availability if
 slots are not replenishing.
 

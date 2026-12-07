@@ -3044,8 +3044,11 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
   t.mock.method(Date, 'now', () => clock.now);
   let inspectCount = 0;
   const inspectTimes = [];
+  const remoteDockerRoot = '/srv/docker data';
   const command = async (program, args, options) => {
     f.calls.push({ program, args, options });
+    if (program === 'docker' && args[0] === 'info')
+      return `${remoteDockerRoot}\n`;
     if (program === 'ssh') {
       return [
         'Filesystem     1024-blocks     Used Available Capacity Mounted on',
@@ -3096,7 +3099,7 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
     'remote ssh mode polls docker inspect until exit',
   );
   assert.ok(
-    inspectTimes.every((t, i) => i === 0 || t - inspectTimes[i - 1] >= 5000),
+    inspectTimes.every((t, i) => i === 0 || t - inspectTimes[i - 1] === 5000),
     'remote ssh mode polls docker inspect on a 5s cadence',
   );
 
@@ -3112,7 +3115,7 @@ test('remote ssh dockerHost polls inspect, checks remote disk, and isolates GH_T
     '--',
     'runner-ctl@hz15',
   ]);
-  assert.match(sshCall.args.at(-1), /^df -Pk -- '.*'$/);
+  assert.equal(sshCall.args.at(-1), `df -Pk -- '${remoteDockerRoot}'`);
   assert.equal(sshCall.options.env.SSH_AUTH_SOCK, '/tmp/test-ssh-agent.sock');
   assert.equal(sshCall.options.env.GH_TOKEN, undefined);
 
@@ -3395,7 +3398,7 @@ test('PID lockfile release does not delete a lock it no longer owns', async (t) 
   const running = manager.start();
   await waitStarted;
 
-  // A concurrent manager takes over the lock while this one is running.
+  // Simulate an external replacement of the token, not a normal lock claim.
   const foreign = '12345:foreign-token\n';
   await writeFile(join(f.config.stateDir, 'manager.lock'), foreign);
 
@@ -3428,7 +3431,7 @@ test("a displaced manager stops mid-cycle without cleaning up the new owner's sl
   });
 
   // Hold the manager at its container wait so its cycle is still running when
-  // a concurrent reclaimer displaces its token. The ownership re-check must
+  // an external change displaces its token. The ownership re-check must
   // stop the cycle before any cleanup, not merely before the next
   // replenishment.
   const baseCommand = f.command;
@@ -3449,7 +3452,7 @@ test("a displaced manager stops mid-cycle without cleaning up the new owner's sl
   const running = manager.start();
   await waitStarted;
 
-  // A concurrent reclaimer wins the rename race and publishes its own token.
+  // Fault injection: normal reclaim cannot replace a live manager's token.
   await writeFile(
     join(f.config.stateDir, 'manager.lock'),
     '99999999:foreign\n',
@@ -3492,6 +3495,40 @@ test("a displaced manager stops mid-cycle without cleaning up the new owner's sl
     'the displaced manager must not delete the new owner token on release',
   );
 });
+
+for (const stage of ['JIT registration', 'container creation']) {
+  test(`a displaced manager stops provisioning after ${stage}`, async (t) => {
+    const f = await fixture(t);
+    const previousPath = process.env.PATH;
+    process.env.PATH = join(f.config.stateDir, 'empty-bin');
+    t.after(() => {
+      process.env.PATH = previousPath;
+    });
+
+    const lockFile = join(f.config.stateDir, 'manager.lock');
+    let displacement = -1;
+    const manager = createManager(f.config, {
+      command: async (program, args, options) => {
+        const output = await f.command(program, args, options);
+        const shouldDisplace =
+          stage === 'JIT registration'
+            ? program === 'gh' &&
+              args.some((arg) => arg.endsWith('/generate-jitconfig'))
+            : program === 'docker' && args[0] === 'create';
+        if (shouldDisplace) {
+          await writeFile(lockFile, '99999999:foreign\n');
+          displacement = f.calls.length;
+        }
+        return output;
+      },
+    });
+
+    await assert.rejects(manager.start(), /Manager lock ownership lost/);
+    assert.ok(displacement > 0);
+    assert.deepEqual(f.calls.slice(displacement), []);
+    assert.equal(await readFile(lockFile, 'utf8'), '99999999:foreign\n');
+  });
+}
 
 test('flock lock and PID fallback exclude each other across protocols', async (t) => {
   const f = await fixture(t);
@@ -3567,7 +3604,7 @@ test('flock release settles when the flock child dies by signal', async (t) => {
   // advisory lock) so the test can signal it, then echoes stdin like cat.
   await writeFile(
     join(f.config.stateDir, 'flock'),
-    '#!/bin/sh\necho "$$" > "$2.pid"\nexec cat\n',
+    '#!/bin/sh\n[ "$1" = "-n" ] || exit 1\necho "$$" > "$2.pid"\nexec cat\n',
     { mode: 0o755 },
   );
   process.env.PATH = `${f.config.stateDir}:${previousPath}`;
@@ -3613,7 +3650,7 @@ test('flock release settles when the flock child dies by signal', async (t) => {
     ),
     new Promise((resolve) => setTimeout(() => resolve('timeout'), 2000)),
   ]);
-  assert.notEqual(outcome, 'timeout', 'release settles after a signal death');
+  assert.equal(outcome, 'settled', 'release settles after a signal death');
 });
 
 test('a flock manager cannot reclaim a PID token published during its startup window', async (t) => {
