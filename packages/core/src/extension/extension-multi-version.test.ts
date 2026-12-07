@@ -1038,6 +1038,94 @@ describe('single-store multi-version extensions', () => {
     }
   });
 
+  it('clears workspace-scoped sensitive keychain settings after switching and pruning, keeping user secrets', async () => {
+    const { root, sourcesDir, wsA, makeManager } = await setupHarness();
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const settings = [
+        {
+          name: 'API Token',
+          description: 'Secret token',
+          envVar: 'API_TOKEN',
+          sensitive: true,
+        },
+      ];
+      const srcV1 = await createLocalExtensionSource(
+        sourcesDir,
+        'secret-ext',
+        '1.0.0',
+        { settings },
+      );
+      const srcV2 = await createLocalExtensionSource(
+        sourcesDir,
+        'secret-ext',
+        '2.0.0',
+        { settings },
+      );
+      const manager = await makeManager(wsA);
+
+      const first = await installWorkspaceVersion(
+        manager,
+        wsA,
+        { type: 'local', source: srcV1 },
+        async () => 'secret-v1',
+      );
+      await updateSetting(
+        first.config,
+        first.id,
+        'API_TOKEN',
+        async () => 'user-value',
+        ExtensionSettingScope.USER,
+        manager.getExtensionSettingsPathOptions(first, wsA),
+      );
+      const firstOpts = manager.getExtensionSettingsPathOptions(first, wsA);
+      expect(
+        (
+          await getScopedEnvContents(
+            first.config,
+            first.id,
+            ExtensionSettingScope.WORKSPACE,
+            firstOpts,
+          )
+        )['API_TOKEN'],
+      ).toBe('secret-v1');
+
+      // Switching wsA to v2 displaces v1's slot; pruning then reclaims it.
+      const second = await installWorkspaceVersion(
+        manager,
+        wsA,
+        { type: 'local', source: srcV2 },
+        async () => 'secret-v2',
+      );
+      expect(second.id).not.toBe(first.id);
+      await manager.pruneUnusedVersions();
+
+      expect(
+        (
+          await getScopedEnvContents(
+            first.config,
+            first.id,
+            ExtensionSettingScope.WORKSPACE,
+            firstOpts,
+          )
+        )['API_TOKEN'],
+      ).toBeUndefined();
+      expect(
+        (
+          await getScopedEnvContents(
+            first.config,
+            first.id,
+            ExtensionSettingScope.USER,
+            firstOpts,
+          )
+        )['API_TOKEN'],
+      ).toBe('user-value');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('reuses one versioned slot for byte-identical hooked Claude plugins installed from different paths', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
       await setupHarness();

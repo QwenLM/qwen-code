@@ -977,15 +977,46 @@ export class ExtensionManager {
   ): Promise<PruneUnusedVersionsResult> {
     const endMutation = this.beginMutation('pruneUnusedVersions');
     try {
+      const configsById = new Map(
+        this.getAllLoadedExtensions().map((extension) => [
+          extension.id,
+          extension.config,
+        ]),
+      );
       const result = await this.extensionStore.pruneUnusedVersions(options);
       if (
         !options.dryRun &&
         (result.pruned.length > 0 || result.removedWorkspaceRefs > 0)
       ) {
+        const warnings = [...(result.warnings ?? [])];
         for (const item of result.pruned) {
+          const config = configsById.get(item.id);
+          const detachedWorkspaces = item.detachedWorkspaces ?? [];
+          if (config && detachedWorkspaces.length > 0) {
+            for (const workspaceDir of detachedWorkspaces) {
+              try {
+                await clearWorkspaceExtensionSettings(config, item.id, {
+                  workspaceDir,
+                  workspaceEnvFilePath:
+                    this.extensionStore.workspaceEnvFilePath(
+                      item.id,
+                      workspaceDir,
+                    ),
+                });
+              } catch (error) {
+                warnings.push({
+                  code: 'extension_private_data_cleanup_failed',
+                  error: getErrorMessage(error),
+                });
+              }
+            }
+          }
           this.dropCachedExtension(item.id);
         }
         this.applyStoreActivation(result.snapshot);
+        if (warnings.length > 0) {
+          return { ...result, warnings };
+        }
       }
       return result;
     } finally {

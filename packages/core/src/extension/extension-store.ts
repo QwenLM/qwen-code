@@ -53,6 +53,12 @@ export interface ExtensionPolicy {
   workspaceOverrides: Record<string, WorkspaceActivation>;
   skillWorkspaceOverrides?: Record<string, Record<string, boolean>>;
   legacyPathRules?: string[];
+  /**
+   * Workspaces that were switched away from this version slot and may still
+   * hold workspace-scoped keychain secrets. Reclaimed by `pruneUnusedVersions`
+   * so those secrets are not left orphaned after the slot is deleted.
+   */
+  detachedWorkspaces?: string[];
 }
 
 export interface ExtensionStoreSnapshot {
@@ -128,6 +134,8 @@ export interface PrunedExtensionVersion {
   name: string;
   versionSlot: string;
   directory: string;
+  /** Workspaces that still hold workspace-scoped keychain secrets for this slot. */
+  detachedWorkspaces?: string[];
 }
 
 export interface PruneUnusedVersionsOptions {
@@ -508,6 +516,31 @@ function setWorkspaceOverride(
   }
 }
 
+function addDetachedWorkspace(
+  policy: ExtensionPolicy,
+  workspacePath: string,
+): void {
+  if (!policy.detachedWorkspaces) {
+    policy.detachedWorkspaces = [];
+  }
+  if (!policy.detachedWorkspaces.includes(workspacePath)) {
+    policy.detachedWorkspaces.push(workspacePath);
+  }
+}
+
+function removeDetachedWorkspace(
+  policy: ExtensionPolicy,
+  workspacePath: string,
+): void {
+  if (!policy.detachedWorkspaces) return;
+  const index = policy.detachedWorkspaces.indexOf(workspacePath);
+  if (index === -1) return;
+  policy.detachedWorkspaces.splice(index, 1);
+  if (policy.detachedWorkspaces.length === 0) {
+    delete policy.detachedWorkspaces;
+  }
+}
+
 function assertPrimaryActivation(policy: ExtensionPolicy): void {
   if (policy.versionSlot) {
     throw new ExtensionConflictError(
@@ -706,7 +739,12 @@ function parseState(
           ))) &&
       (parsed.legacyPathRules === undefined ||
         (Array.isArray(parsed.legacyPathRules) &&
-          parsed.legacyPathRules.every((rule) => typeof rule === 'string')))
+          parsed.legacyPathRules.every((rule) => typeof rule === 'string'))) &&
+      (parsed.detachedWorkspaces === undefined ||
+        (Array.isArray(parsed.detachedWorkspaces) &&
+          parsed.detachedWorkspaces.every(
+            (workspace) => typeof workspace === 'string',
+          )))
     );
   };
   if (
@@ -1892,6 +1930,9 @@ export class ExtensionStore {
       return;
     }
     setWorkspaceOverride(policy, workspace, activation);
+    if (activation !== undefined) {
+      removeDetachedWorkspace(policy, workspace);
+    }
     if (activation === 'enabled' && !policy.declarationOnly) {
       const name = policy.name.toLowerCase();
       for (const sibling of Object.values(snapshot.extensions)) {
@@ -1901,6 +1942,7 @@ export class ExtensionStore {
           sibling.name.toLowerCase() === name
         ) {
           setWorkspaceOverride(sibling, workspace);
+          addDetachedWorkspace(sibling, workspace);
         }
       }
     }
@@ -2053,6 +2095,9 @@ export class ExtensionStore {
             name: policy.name,
             versionSlot: policy.versionSlot,
             directory,
+            ...(policy.detachedWorkspaces?.length
+              ? { detachedWorkspaces: [...policy.detachedWorkspaces] }
+              : {}),
           });
         }
       }
