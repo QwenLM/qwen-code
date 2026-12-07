@@ -567,4 +567,116 @@ describe('SessionHistoryDropdown transcript search', () => {
     });
     expect(container.querySelector('[data-session-id="s2"]')).toBeNull();
   });
+
+  it('keeps settled hits across a catalog refresh that preserves membership', async () => {
+    const onSearchTranscripts = vi.fn(async () => [
+      { session: makeSession('s2', 'Second'), snippet: 'hit here' },
+    ]);
+    const { container, render } = await renderSearch({
+      searchQuery: 'hit',
+      onSearchTranscripts,
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-session-id="s2"]')?.textContent,
+    ).toContain('hit here');
+
+    // A new array with the same ids (a rename or a same-membership refresh)
+    // must not blank the settled hit or schedule a redundant re-scan.
+    await render('hit', [
+      makeSession('s1', 'First'),
+      makeSession('s2', 'Second'),
+    ]);
+
+    expect(
+      container.querySelector('[data-session-id="s2"]')?.textContent,
+    ).toContain('hit here');
+    expect(onSearchTranscripts).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds the empty state while a scan is still pending', async () => {
+    const onSearchTranscripts = vi.fn(
+      () =>
+        new Promise<Array<{ session: DaemonSessionSummary; snippet: string }>>(
+          () => {},
+        ),
+    );
+    const { container } = await renderSearch({
+      searchQuery: 'needle',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain(t('session.emptyFiltered'));
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+  });
+
+  it('keeps a pinned session ahead of a newer unpinned match', async () => {
+    const onSearchTranscripts = vi.fn(async () => []);
+    const older = new Date();
+    older.setHours(10, 0, 0, 0);
+    const newer = new Date();
+    newer.setHours(11, 0, 0, 0);
+    const pinned: DaemonSessionSummary = {
+      ...makeSession('s1', 'needle one'),
+      createdAt: older.toISOString(),
+      updatedAt: older.toISOString(),
+      isPinned: true,
+    };
+    const unpinned: DaemonSessionSummary = {
+      ...makeSession('s2', 'needle two'),
+      createdAt: newer.toISOString(),
+      updatedAt: newer.toISOString(),
+    };
+    const { container } = await renderSearch({
+      searchQuery: 'needle',
+      onSearchTranscripts,
+      sessions: [unpinned, pinned],
+    });
+
+    const ids = Array.from(container.querySelectorAll('[data-session-id]')).map(
+      (row) => row.getAttribute('data-session-id'),
+    );
+    expect(ids.indexOf('s1')).toBeLessThan(ids.indexOf('s2'));
+  });
+});
+
+describe('SessionHistoryDropdown truncation notice', () => {
+  it('announces the truncation notice through a live region', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <SessionHistoryDropdown
+          t={t}
+          sessions={[makeSession('s1', 'First')]}
+          searchQuery=""
+          loading={false}
+          hasMore={false}
+          notice={t('session.historyIncomplete')}
+          onSearchChange={() => {}}
+          onSelect={() => {}}
+          onRename={async () => {}}
+          onDelete={async () => {}}
+          onLoadMore={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      await Promise.resolve();
+    });
+    mounted.push({ container, root });
+
+    const status = container.querySelector(
+      '#qwen-session-history [role="status"]',
+    );
+    expect(status?.textContent).toContain(t('session.historyIncomplete'));
+  });
 });

@@ -57,6 +57,19 @@ export function normalizeTranscriptQuery(query: string): string {
   return trimmed;
 }
 
+/**
+ * Stable catalog-membership key: renames and same-membership refreshes mint a
+ * new array but keep the same ids, so keying on the ids (rather than the array
+ * identity) lets settled transcript hits survive those commits. Sorted so the
+ * key is independent of row order.
+ */
+function sessionIdKey(sessions: readonly DaemonSessionSummary[]): string {
+  return sessions
+    .map((session) => session.sessionId)
+    .sort()
+    .join('\u0000');
+}
+
 function groupSessions(
   sessions: readonly DaemonSessionSummary[],
   t: ChromeStrings,
@@ -163,19 +176,25 @@ export function SessionHistoryDropdown({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
   const [transcriptSearch, setTranscriptSearch] = useState<{
     query: string;
-    sessions: readonly DaemonSessionSummary[];
+    sessionIds: string;
     matches: readonly DaemonSessionSearchMatch[];
-  }>({ query: '', sessions, matches: [] });
+  }>(() => ({
+    query: '',
+    sessionIds: sessionIdKey(sessions),
+    matches: [],
+  }));
+  const [scanning, setScanning] = useState(false);
 
   // Normalize at render scope and reset the settled hits before paint, so the
   // first committed render after a query or catalog change never pairs the new
   // key with the previous key's hits (mirrors `useSessionContentSearch`).
   const transcriptQuery = normalizeTranscriptQuery(searchQuery);
+  const sessionIds = sessionIdKey(sessions);
   if (
     transcriptSearch.query !== transcriptQuery ||
-    transcriptSearch.sessions !== sessions
+    transcriptSearch.sessionIds !== sessionIds
   ) {
-    setTranscriptSearch({ query: transcriptQuery, sessions, matches: [] });
+    setTranscriptSearch({ query: transcriptQuery, sessionIds, matches: [] });
   }
 
   useEffect(() => {
@@ -188,21 +207,28 @@ export function SessionHistoryDropdown({
     const controller = new AbortController();
     // Typing should not issue one daemon scan per keystroke.
     const timer = setTimeout(() => {
+      setScanning(true);
       onSearchTranscripts(transcriptQuery, controller.signal)
         .then((matches) => {
           if (!controller.signal.aborted) {
-            setTranscriptSearch({ query: transcriptQuery, sessions, matches });
+            setTranscriptSearch({
+              query: transcriptQuery,
+              sessionIds,
+              matches,
+            });
           }
+          setScanning(false);
         })
         .catch(() => {
           // Search is additive: a failed scan leaves display-name matches.
+          setScanning(false);
         });
     }, 250);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [onSearchTranscripts, transcriptQuery, sessions]);
+  }, [onSearchTranscripts, transcriptQuery, sessionIds]);
 
   useEffect(() => {
     searchRef.current?.focus();
@@ -275,6 +301,11 @@ export function SessionHistoryDropdown({
         ).values(),
       )
         .sort((a, b) => {
+          // The daemon's `organized` view lists pinned sessions first
+          // (`compareOrganizedSessions`), so keep that order under a query.
+          const byPinned =
+            Number(b.isPinned === true) - Number(a.isPinned === true);
+          if (byPinned !== 0) return byPinned;
           const aTime = Date.parse(a.updatedAt ?? a.createdAt ?? '') || 0;
           const bTime = Date.parse(b.updatedAt ?? b.createdAt ?? '') || 0;
           return bTime - aTime;
@@ -421,6 +452,7 @@ export function SessionHistoryDropdown({
 
         {notice && (
           <div
+            role="status"
             style={{
               padding: '6px 10px',
               borderBottom: '1px solid var(--vscode-panel-border)',
@@ -714,7 +746,7 @@ export function SessionHistoryDropdown({
             </div>
           ))}
 
-          {!loading && !hasMore && filtered.length === 0 && (
+          {!loading && !hasMore && !scanning && filtered.length === 0 && (
             <div
               style={{
                 padding: 20,
@@ -725,7 +757,7 @@ export function SessionHistoryDropdown({
               {searchQuery ? t('session.emptyFiltered') : t('session.empty')}
             </div>
           )}
-          {loading && (
+          {(loading || scanning) && (
             <div
               role="status"
               style={{
