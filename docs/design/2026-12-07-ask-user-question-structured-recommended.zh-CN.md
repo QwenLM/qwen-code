@@ -20,8 +20,8 @@
 
 - 在工具 schema、校验器、传输投影与 UI 渲染层为选项新增可选布尔字段 `recommended?: boolean`。
 - 更新 `core`、`hosted`、`harness` 工具提示词：引导模型设置 `recommended: true`（不再往 `label` 末尾拼接 `"(Recommended)"`），并使用用户语言撰写问题、标题、选项标签和说明。
-- 在 CLI（Ink 与 OpenTUI，覆盖全部 10 个语言包）、Web Shell（覆盖全部 5 个语言包：`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）、Channels（飞书、钉钉）、SDK Markdown 渲染器及 Harness CLI / ACP elicitation 中渲染推荐标记。
-- 端到端透传 `recommended`：涵盖 `acp-bridge`、`ChannelBase`、`sdk-typescript`、导出 transcript schema、`hosted-user-question.ts`、`ManagedUserQuestions.java`、OpenAPI（`ActionOption`、`WebShellActionOption`）以及重新生成的 Web Shell 托管 API 类型。
+- 在 CLI（Ink 与 OpenTUI，覆盖全部 10 个语言包）与 Web Shell（覆盖全部 5 个语言包：`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中渲染按语言本地化的推荐标记；在 Channels（飞书固定 `（推荐）`、钉钉固定 `(Recommended)`）、SDK Markdown 渲染器及 Harness CLI / ACP（回退权限文本与 elicitation）中渲染对应表面的固定推荐标记（渠道卡片与 Harness CLI 的全量 i18n 延后至 P1/P2）。
+- 端到端透传 `recommended`：涵盖 `acp-bridge`、`ChannelBase`、`sdk-typescript`（含 `DaemonPendingUserQuestion`）、导出 transcript schema、`hosted-user-question.ts`、`ManagedUserQuestions.java`、`ManagedAcpFrames.java`、OpenAPI（`ActionOption`、`WebShellActionOption`，并将 `info.version` 推进至 `1.136.0`）以及重新生成的 Web Shell 托管 API 类型。
 - 在全部 10 个 CLI 语言包中补齐 3 条缺失的 AskUserQuestion 快捷键提示及本地化推荐后缀。
 
 ### 非本期范围（留待 P1/P2）
@@ -37,7 +37,7 @@
 - 选项 schema 新增可选字段 `recommended?: boolean`（原有闭世界约束 `additionalProperties: false` 保持不变）。
 - 校验器（`AskUserQuestionTool.validateToolParams`、`parseAskUserQuestionParams`、`hostedQuestions`、`ManagedUserQuestions`）在 `recommended` 存在且非布尔值时直接拒绝。
 - **Hosted / Managed Action 规范化（TS 与 Java 严格一致）：**
-  `hostedQuestions()` 与 `ManagedUserQuestions.questionsFromInput()` 在 `recommended` 存在时校验其为布尔值，并**仅当 `recommended === true` 时输出 `"recommended": true`**（缺省或 `false` 时省略该字段）。`assertHostedQuestions()` 与 `ManagedUserQuestions.validateQuestions()` 仅允许省略该字段或值为 `true`。由此保证历史持久化载荷逐字节不变，同时保证 TS continuation 深等值检查与 Java 日志校验完全一致。
+  `hostedQuestions()` 与 `ManagedUserQuestions.questionsFromInput()` 均接受模型原始输入中的 `recommended: true`、`recommended: false` 或省略该字段（与 core 工具 schema 一致），仅在存在且非布尔值时拒绝，并在规范化输出中**仅当 `recommended === true` 时输出 `"recommended": true`**（缺省或 `false` 时省略该字段）。由于已规范化/持久化后的问题载荷永远不会包含 `recommended: false`，已保存载荷校验器（`assertHostedQuestions()` 与 `ManagedUserQuestions.validateQuestions()`）有意仅接受省略该字段或值为 `true`。由此保证模型在 core 与 hosted/managed 两条输入路径都可自由传入 `recommended: false`、历史持久化载荷逐字节不变，同时保证 TS continuation 深等值检查与 Java 日志校验完全一致。
 - 回答决策摘要（`hostedQuestionDecisionBytes`、`ManagedUserQuestions.decisionDigest`）仅编码 `questionId`、`optionIds` 和 `text`，不涉及选项元数据，既有摘要零变化。
 
 ### 2. 答案值不变性

@@ -1589,8 +1589,18 @@ describe('daemon UI normalizer and transcript reducer', () => {
                 question: 'Which DB?',
                 options: [
                   {
-                    label: 'PostgreSQL (Recommended)',
+                    label: 'PostgreSQL',
                     description: 'Relational',
+                    recommended: true,
+                  },
+                  {
+                    label: 'MySQL (Recommended) ',
+                    description: 'Legacy suffix',
+                    recommended: true,
+                  },
+                  {
+                    label: '(Recommended)',
+                    description: 'Marker only',
                     recommended: true,
                   },
                   {
@@ -1620,8 +1630,18 @@ describe('daemon UI normalizer and transcript reducer', () => {
           {
             options: [
               {
-                label: 'PostgreSQL (Recommended)',
+                label: 'PostgreSQL',
                 description: 'Relational',
+                recommended: true,
+              },
+              {
+                label: 'MySQL (Recommended) ',
+                description: 'Legacy suffix',
+                recommended: true,
+              },
+              {
+                label: '(Recommended)',
+                description: 'Marker only',
                 recommended: true,
               },
               { label: 'SQLite', description: 'Embedded' },
@@ -1634,8 +1654,11 @@ describe('daemon UI normalizer and transcript reducer', () => {
       );
       const md = daemonToolPreviewToMarkdown(block.preview);
       expect(md).toContain('- PostgreSQL \\(Recommended\\) - Relational');
+      expect(md).toContain('- MySQL \\(Recommended\\) - Legacy suffix');
+      expect(md).toContain('- \\(Recommended\\) - Marker only');
       expect(md).not.toContain('Recommended\\) \\(Recommended');
       expect(md).toContain('- SQLite - Embedded');
+      expect(md).not.toContain('SQLite \\(Recommended\\)');
     }
   });
 

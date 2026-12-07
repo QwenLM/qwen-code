@@ -99,10 +99,13 @@ final class ManagedAcpFrames {
                 }
                 ArrayNode choices = entry.putArray("options");
                 for (JsonNode choice : question.path("options")) {
-                    choices.addObject()
+                    ObjectNode option = choices.addObject()
                             .put("id", choice.path("id").asText())
                             .put("label", choice.path("label").asText())
                             .put("description", choice.path("description").asText());
+                    if (choice.path("recommended").asBoolean()) {
+                        option.put("recommended", true);
+                    }
                 }
             }
             ArrayNode options = params.putArray("options");

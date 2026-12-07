@@ -878,6 +878,34 @@ describe('<AskUserQuestionDialog />', () => {
   });
 
   describe('recommended option and localized hints', () => {
+    it('deduplicates trailing whitespace, punctuation, and marker-only labels in en and zh', async () => {
+      await setLanguageAsync('en');
+      expect(
+        formatRecommendedOptionLabel('PostgreSQL (Recommended) ', true),
+      ).toBe('PostgreSQL (Recommended)');
+      expect(
+        formatRecommendedOptionLabel('PostgreSQL (Recommended).', true),
+      ).toBe('PostgreSQL (Recommended)');
+      expect(formatRecommendedOptionLabel('(Recommended)', true)).toBe(
+        '(Recommended)',
+      );
+
+      await setLanguageAsync('zh');
+      try {
+        expect(
+          formatRecommendedOptionLabel('PostgreSQL (Recommended) ', true),
+        ).toBe('PostgreSQL（推荐）');
+        expect(
+          formatRecommendedOptionLabel('PostgreSQL (Recommended).', true),
+        ).toBe('PostgreSQL（推荐）');
+        expect(formatRecommendedOptionLabel('(Recommended)', true)).toBe(
+          '（推荐）',
+        );
+      } finally {
+        await setLanguageAsync('en');
+      }
+    });
+
     it('renders localized recommended badge, avoids duplicate suffixes, and submits the raw label', async () => {
       await setLanguageAsync('zh');
       try {

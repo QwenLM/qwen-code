@@ -458,14 +458,13 @@ export class QuestionCardController {
 
   private formatOptionLabel(label: string, recommended?: boolean): string {
     if (recommended !== true) return label;
-    const base =
-      label
-        .replace(
-          /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu,
-          '',
-        )
-        .trim() || label;
-    return `${base} (Recommended)`;
+    const markerRe =
+      /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
+    let stripped = label.trim();
+    while (markerRe.test(stripped)) {
+      stripped = stripped.replace(markerRe, '').trim();
+    }
+    return stripped ? `${stripped} (Recommended)` : '(Recommended)';
   }
 
   private fallbackText(context: ChannelUserInputRequestContext): string {

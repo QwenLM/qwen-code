@@ -34,11 +34,15 @@ interface Question {
 }
 
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
 
 function displayOptionLabel(label: string, recommended?: boolean): string {
   if (recommended !== true) return label;
-  return label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
+  let stripped = label.trim();
+  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
+    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
+  }
+  return stripped;
 }
 
 function optionValue(index: number): string {
@@ -1265,9 +1269,17 @@ export function AskUserQuestion({
                       </span>
                       <span className={styles.optionContent}>
                         <span className={styles.optionLabelRow}>
-                          <span className={styles.optionLabel}>
-                            {displayOptionLabel(opt.label, opt.recommended)}
-                          </span>
+                          {(() => {
+                            const visibleLabel = displayOptionLabel(
+                              opt.label,
+                              opt.recommended,
+                            );
+                            return visibleLabel ? (
+                              <span className={styles.optionLabel}>
+                                {visibleLabel}
+                              </span>
+                            ) : null;
+                          })()}
                           {opt.recommended === true && (
                             <span
                               className={styles.recommendedBadge}

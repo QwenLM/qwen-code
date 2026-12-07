@@ -44,18 +44,21 @@ export function computeHeaderCap(
 }
 
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
 
 export function formatRecommendedOptionLabel(
   label: string,
   recommended?: boolean,
 ): string {
   if (recommended !== true) return label;
-  const base =
-    label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
   const badge = t('(Recommended)');
+  let stripped = label.trim();
+  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
+    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
+  }
+  if (!stripped) return badge;
   const separator = badge.startsWith('（') ? '' : ' ';
-  return `${base}${separator}${badge}`;
+  return `${stripped}${separator}${badge}`;
 }
 
 interface AskUserQuestionDialogProps {

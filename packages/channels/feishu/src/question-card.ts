@@ -132,13 +132,15 @@ export function buildQuestionTerminalCard(
 }
 
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
 
 function formatFeishuOptionLabel(label: string, recommended?: boolean): string {
   if (recommended !== true) return label;
-  const base =
-    label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
-  return `${base}（推荐）`;
+  let stripped = label.trim();
+  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
+    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
+  }
+  return stripped ? `${stripped}（推荐）` : '（推荐）';
 }
 
 function escapeQuestionMarkdown(value: string): string {

@@ -102,15 +102,18 @@ export function disableAskUserQuestionWithoutElicitation(
 }
 
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
 
 function formatAskUserOptionTitle(
   label: string,
   recommended?: boolean,
 ): string {
   if (recommended !== true) return label;
-  const base = label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
-  return `${base} (Recommended)`;
+  let stripped = label.trim();
+  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
+    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
+  }
+  return stripped ? `${stripped} (Recommended)` : '(Recommended)';
 }
 
 export function buildAskUserElicitationRequest(
@@ -469,7 +472,7 @@ export function buildAcpPermissionContent(
       const questionsText = confirmationDetails.questions
         .map(
           (q, i) =>
-            `${i + 1}. ${q.question}\n   Options: ${q.options.map((o) => o.label).join(', ')}`,
+            `${i + 1}. ${q.question}\n   Options: ${q.options.map((o) => formatAskUserOptionTitle(o.label, o.recommended)).join(', ')}`,
         )
         .join('\n');
       content.push({

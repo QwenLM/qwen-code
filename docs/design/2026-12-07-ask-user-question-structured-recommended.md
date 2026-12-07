@@ -32,13 +32,16 @@ Status: implemented
   `recommended: true` instead of appending `"(Recommended)"` to `label`, and to
   author question/header/option text in the user's language.
 - Render localized recommended indicators in CLI (Ink and OpenTUI across all 10
-  locales), Web Shell (across all 5 locales: `en`, `zh-CN`, `zh-TW`, `ru`,
-  `ar`), Channels (`feishu`, `dingtalk`), SDK markdown renderer, and Harness
-  CLI / ACP elicitation.
+  locales) and Web Shell (across all 5 locales: `en`, `zh-CN`, `zh-TW`, `ru`,
+  `ar`), and render each surface's fixed marker in Channels (Feishu `（推荐）`,
+  DingTalk `(Recommended)`), SDK markdown renderer, and Harness CLI / ACP
+  (full Channel/Harness i18n is deferred to P1/P2).
 - Propagate `recommended` end-to-end through `acp-bridge`, `ChannelBase`,
-  `sdk-typescript`, transcript export schema, `hosted-user-question.ts`,
-  `ManagedUserQuestions.java`, OpenAPI (`ActionOption`, `WebShellActionOption`),
-  and generated Web Shell managed API types.
+  `sdk-typescript` (including `DaemonPendingUserQuestion`), transcript export
+  schema, `hosted-user-question.ts`, `ManagedUserQuestions.java`,
+  `ManagedAcpFrames.java`, OpenAPI (`ActionOption`, `WebShellActionOption`,
+  bumping `info.version` to `1.136.0`), and generated Web Shell managed API
+  types.
 - Fill the three missing CLI AskUserQuestion footer shortcut keys and the
   localized recommended suffix across all 10 CLI locales.
 
@@ -62,12 +65,17 @@ Status: implemented
   `parseAskUserQuestionParams`, `hostedQuestions`, `ManagedUserQuestions`)
   reject non-boolean `recommended` values when present.
 - **Canonical normalization for Hosted / Managed Actions (TS & Java parity):**
-  `hostedQuestions()` and `ManagedUserQuestions.questionsFromInput()` both
-  validate `recommended` as boolean when present and emit `"recommended": true`
-  **only when `recommended === true`** (omitting it when absent or `false`).
-  `assertHostedQuestions()` and `ManagedUserQuestions.validateQuestions()`
-  accept an omitted `recommended` field or `recommended === true`. This keeps
-  existing persisted payloads byte-for-byte identical and guarantees exact deep
+  Both `hostedQuestions()` and `ManagedUserQuestions.questionsFromInput()`
+  accept raw model inputs with `recommended: true`, `recommended: false`, or an
+  omitted `recommended` field (matching the core tool schema), reject any
+  non-boolean value, and emit `"recommended": true` **only when
+  `recommended === true`** (omitting the key when absent or `false`). Because
+  persisted/canonicalized question payloads can never contain
+  `recommended: false`, the saved-payload validators (`assertHostedQuestions()`
+  and `ManagedUserQuestions.validateQuestions()`) intentionally accept only an
+  omitted field or `recommended === true`. This keeps existing persisted
+  payloads byte-for-byte identical, allows models to pass `recommended: false`
+  freely on both core and hosted/managed inputs, and guarantees exact deep
   equality between TS continuation checks and Java journal validation.
 - Answer decision digests (`hostedQuestionDecisionBytes`,
   `ManagedUserQuestions.decisionDigest`) encode only `questionId`, `optionIds`,

@@ -66,12 +66,15 @@ import {
 } from './shared/text-buffer.js';
 
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
 
 function formatRecommendedLabel(label: string, recommended?: boolean): string {
   if (recommended !== true) return label;
-  const base = label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() || label;
-  return `${base} (Recommended)`;
+  let stripped = label.trim();
+  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
+    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
+  }
+  return stripped ? `${stripped} (Recommended)` : '(Recommended)';
 }
 
 // ---------------------------------------------------------------------------

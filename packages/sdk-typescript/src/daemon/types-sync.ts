@@ -54,7 +54,13 @@ type PendingPermissionInteractionStaysInSync = Assert<
   >
 >;
 type PendingUserQuestionStaysInSync = Assert<
-  MutuallyAssignable<BridgePendingUserQuestion, DaemonPendingUserQuestion>
+  Equal<BridgePendingUserQuestion, DaemonPendingUserQuestion>
+>;
+type PendingUserQuestionOptionStaysInSync = Assert<
+  Equal<
+    NonNullable<BridgePendingUserQuestion['options']>[number],
+    NonNullable<DaemonPendingUserQuestion['options']>[number]
+  >
 >;
 type PendingUserQuestionInteractionStaysInSync = Assert<
   MutuallyAssignable<
@@ -68,8 +74,9 @@ export const pendingInteractionWireTypesInSync: [
   PendingInteractionOptionStaysInSync,
   PendingPermissionInteractionStaysInSync,
   PendingUserQuestionStaysInSync,
+  PendingUserQuestionOptionStaysInSync,
   PendingUserQuestionInteractionStaysInSync,
-] = [true, true, true, true];
+] = [true, true, true, true, true];
 
 type SkillsSnapshotKeysInSync = Assert<
   Equal<

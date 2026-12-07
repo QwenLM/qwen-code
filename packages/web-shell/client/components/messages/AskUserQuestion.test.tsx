@@ -2397,8 +2397,13 @@ describe('managed question contract parity', () => {
             header: '数据库',
             options: [
               {
-                label: 'PostgreSQL (Recommended)',
+                label: 'PostgreSQL (Recommended) ',
                 description: '关系型数据库',
+                recommended: true,
+              },
+              {
+                label: '(Recommended)',
+                description: '仅含旧标记',
                 recommended: true,
               },
               {
@@ -2433,21 +2438,26 @@ describe('managed question contract parity', () => {
     const badges = container.querySelectorAll(
       '[data-web-shell-recommended-badge]',
     );
-    expect(badges).toHaveLength(1);
+    expect(badges).toHaveLength(2);
     expect(badges[0]!.textContent).toBe('推荐');
+    expect(badges[1]!.textContent).toBe('推荐');
     const firstOption = optionButtons()[0]!;
     expect(firstOption.textContent).toContain('PostgreSQL');
     expect(firstOption.textContent).not.toContain('(Recommended)');
+    // Marker-only label displays only the localized badge without repeating English text.
+    const markerOnlyOption = optionButtons()[1]!;
+    expect(markerOnlyOption.textContent).not.toContain('(Recommended)');
+    expect(markerOnlyOption.textContent).toContain('推荐');
     // Non-boolean recommended must neither render a badge nor alter the label.
-    const secondOption = optionButtons()[1]!;
-    expect(secondOption.textContent).toContain('SQLite (Recommended)');
+    const thirdOption = optionButtons()[2]!;
+    expect(thirdOption.textContent).toContain('SQLite (Recommended)');
 
     // Submitting keeps the raw option label untouched.
     act(() => submitButton()!.click());
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
       'req-recommended',
       'submit',
-      { '0': 'PostgreSQL (Recommended)' },
+      { '0': 'PostgreSQL (Recommended) ' },
     );
   });
 });

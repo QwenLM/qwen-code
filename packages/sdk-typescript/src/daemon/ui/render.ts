@@ -354,7 +354,7 @@ function markdownFence(language: string, raw: string): string {
 }
 
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /(?:\s*[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)])+$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
 
 function renderQuestion(
   question: DaemonTranscriptQuestion,
@@ -365,13 +365,16 @@ function renderQuestion(
     : '';
   const options = question.options
     .map((opt) => {
-      const displayLabel =
-        opt.recommended === true
-          ? `${
-              opt.label.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim() ||
-              opt.label
-            } (Recommended)`
-          : opt.label;
+      let displayLabel = opt.label;
+      if (opt.recommended === true) {
+        let stripped = opt.label.trim();
+        while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
+          stripped = stripped
+            .replace(TRAILING_RECOMMENDED_MARKER_RE, '')
+            .trim();
+        }
+        displayLabel = stripped ? `${stripped} (Recommended)` : '(Recommended)';
+      }
       return `- ${escapeMarkdownText(displayLabel, opts)}${
         opt.description ? ` - ${escapeMarkdownText(opt.description, opts)}` : ''
       }`;

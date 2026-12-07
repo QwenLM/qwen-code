@@ -1452,7 +1452,7 @@ class ManagedAgentAcpIntegrationTest {
                  "functionCallId":"call-q1","toolName":"ask_user_question","inputRevision":2,"policyRevision":"policy-q",
                  "questions":[
                    {"id":"q1","prompt":"Pick a DB","multiple":false,
-                    "options":[{"id":"pg","label":"PostgreSQL","description":"Relational"}]},
+                    "options":[{"id":"pg","label":"PostgreSQL","description":"Relational","recommended":true}]},
                    {"id":"q2","prompt":"Pick features","multiple":true,
                     "options":[
                       {"id":"api","label":"API, v2","description":"HTTP API"},
@@ -1488,6 +1488,10 @@ class ManagedAgentAcpIntegrationTest {
                         .isEqualTo("user_question");
                 assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions")).hasSize(2);
                 assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/0").has("header")).isFalse();
+                assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/0/options/0/recommended").booleanValue())
+                        .isTrue();
+                assertThat(promptReq.at("/params/toolCall/_meta/qwenQuestions/1/options/0").has("recommended"))
+                        .isFalse();
                 assertThat(promptReq.at("/params/options/0/optionId").asText()).isEqualTo("proceed_once");
                 assertThat(promptReq.at("/params/options/1/optionId").asText()).isEqualTo("cancel");
 

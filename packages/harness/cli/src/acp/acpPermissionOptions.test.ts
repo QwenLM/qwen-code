@@ -6,8 +6,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { toPermissionOptions } from './acpSupport.js';
 import {
+  buildAcpPermissionContent,
+  buildAskUserElicitationRequest,
+  toPermissionOptions,
+} from './acpSupport.js';
+import {
+  ASK_USER_TOOL_NAME,
   type SerializableConfirmationDetails,
   ToolConfirmationOutcome,
 } from '@qwen-code/core';
@@ -104,5 +109,67 @@ describe('toPermissionOptions', () => {
         }),
       ]),
     );
+  });
+});
+
+describe('AskUserQuestion ACP display formatting', () => {
+  const details: Extract<
+    SerializableConfirmationDetails,
+    { type: typeof ASK_USER_TOOL_NAME }
+  > = {
+    type: ASK_USER_TOOL_NAME,
+    title: 'AskUserQuestion',
+    questions: [
+      {
+        question: 'Which database?',
+        header: 'Database',
+        options: [
+          {
+            label: 'PostgreSQL',
+            description: 'Relational database',
+            recommended: true,
+          },
+          {
+            label: 'MySQL (Recommended) ',
+            description: 'Legacy marker with space',
+            recommended: true,
+          },
+          {
+            label: 'SQLite',
+            description: 'Embedded database',
+            recommended: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  it('decorates recommended choices in buildAcpPermissionContent fallback text', () => {
+    const content = buildAcpPermissionContent(details);
+    expect(content).toEqual([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: '1. Which database?\n   Options: PostgreSQL (Recommended), MySQL (Recommended), SQLite',
+        },
+      },
+    ]);
+  });
+
+  it('decorates elicitation option titles while preserving raw const values', () => {
+    const req = buildAskUserElicitationRequest('sess-1', 'call-1', details);
+    expect(req.mode).toBe('form');
+    if (req.mode !== 'form') {
+      throw new Error('Expected form elicitation request');
+    }
+    const prop = req.requestedSchema?.properties?.['q0'] as
+      | { oneOf?: Array<{ const: string; title: string }> }
+      | undefined;
+    expect(prop?.oneOf).toEqual([
+      { const: 'PostgreSQL', title: 'PostgreSQL (Recommended)' },
+      { const: 'MySQL (Recommended) ', title: 'MySQL (Recommended)' },
+      { const: 'SQLite', title: 'SQLite' },
+    ]);
   });
 });
