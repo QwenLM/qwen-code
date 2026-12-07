@@ -1027,6 +1027,21 @@ export function isManagedOwnerRecord(record: unknown): boolean {
   );
 }
 
+/**
+ * True when the first parsed transcript record identifies a Managed session:
+ * either a legacy `managed_session_header_v1` subtype or a Managed
+ * execution-engine owner record. Shared by `sessionService.ts` and
+ * `session-scanner.ts` so the catalog fast-path gate and the full listing
+ * readers never drift.
+ */
+export function isManagedFirstRecord(record: unknown): boolean {
+  if (!record || typeof record !== 'object') return false;
+  return (
+    (record as { subtype?: unknown }).subtype === 'managed_session_header_v1' ||
+    isManagedOwnerRecord(record)
+  );
+}
+
 function readTranscriptHeadSync(
   filePath: string,
   scratchBuffer?: Buffer,
