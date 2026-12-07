@@ -2,9 +2,9 @@
 
 [English](2026-12-07-rust-usage-scanner.md) | [简体中文](2026-12-07-rust-usage-scanner.zh-CN.md)
 
-- **Status:** In Implementation
+- **Status:** Implemented (PR #19321, commit `03075499867`)
 - **Date:** 2026-12-07
-- **Related PRs / Issues:** Follows PR #19011 (`qwen-session-scan` directory scanner), PR #19163 (transcript indexing), PR #19167 (cross-session content search), and PR #19268 (per-platform optional native packages); parallel follow-up issues #19307, #19308, #19309
+- **Related PRs / Issues:** Implemented in PR #19321 (`03075499867`); post-merge follow-up issue #19364. Follows PR #19011 (`qwen-session-scan` directory scanner), PR #19163 (transcript indexing), PR #19167 (cross-session content search), and PR #19268 (per-platform optional native packages); parallel follow-up issues #19307 (closed via #19319), #19308, #19309, #19310 (closed), #19311 (closed via #19325)
 
 ## Problem Statement
 
