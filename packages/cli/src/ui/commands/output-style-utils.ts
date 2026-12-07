@@ -5,16 +5,14 @@
  */
 
 import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
-import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
+  BUILT_IN_OUTPUT_STYLES,
+  createDebugLogger,
   findOutputStyle,
-  loadOutputStyleCatalog,
-} from '@qwen-code/qwen-code-core/core/output-style-files.js';
-import {
   isSystemMdActive,
+  loadOutputStyleCatalog,
   resolveMainSessionOutputStyle,
-} from '@qwen-code/qwen-code-core/core/prompts.js';
+} from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '../../config/settings.js';
 import { SettingScope } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
