@@ -9,7 +9,7 @@ import {
   APPROVAL_MODES,
   type Config,
 } from '@qwen-code/qwen-code-core';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useKeypress } from './useKeypress.js';
 import type { HistoryItemWithoutId } from '../types.js';
 import { MessageType } from '../types.js';
@@ -51,10 +51,19 @@ export function useAutoAcceptIndicator({
   const currentConfigValue = config.getApprovalMode();
   const [showAutoAcceptIndicator, setShowAutoAcceptIndicator] =
     useState(currentConfigValue);
+  const lastNotifiedMode = useRef<ApprovalMode | undefined>(undefined);
 
   useEffect(() => {
     setShowAutoAcceptIndicator(currentConfigValue);
   }, [currentConfigValue]);
+
+  useEffect(() => {
+    if (lastNotifiedMode.current === currentConfigValue) return;
+    lastNotifiedMode.current = currentConfigValue;
+    if (currentConfigValue !== ApprovalMode.AUTO) {
+      emitStrippedRulesNotice(config, addItem);
+    }
+  }, [currentConfigValue, config, addItem]);
 
   // Mount-time AUTO entry notice: when the session starts already in AUTO
   // (`--approval-mode auto` flag or `tools.approvalMode: "auto"` in
@@ -167,7 +176,14 @@ export function emitAutoModeEntryNotices(opts: {
     }
   }
 
-  // Stripped-rules notice.
+  emitStrippedRulesNotice(config, addItem);
+}
+
+function emitStrippedRulesNotice(
+  config: Config,
+  addItem: UseAutoAcceptIndicatorArgs['addItem'],
+): void {
+  if (!addItem) return;
   const pm = config.getPermissionManager?.();
   const stripped = pm?.getStrippedDangerousRules?.();
   if (
@@ -181,8 +197,9 @@ export function emitAutoModeEntryNotices(opts: {
       '   (they would bypass the classifier):',
       ...stripped.persistent.map((r) => `   - ${r.raw} (from user settings)`),
       ...stripped.session.map((r) => `   - ${r.raw} (session)`),
-      '   These will be restored when leaving auto mode.',
+      '   These remain disabled while any Auto session or agent is active.',
+      '   They will be restored after the last Auto owner exits.',
     ];
-    addItem({ type: MessageType.INFO, text: lines.join('\n') }, now + 1);
+    addItem({ type: MessageType.INFO, text: lines.join('\n') }, Date.now() + 1);
   }
 }
