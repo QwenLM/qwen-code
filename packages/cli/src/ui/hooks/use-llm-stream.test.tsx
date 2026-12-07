@@ -13326,6 +13326,12 @@ describe('useLlmStream', () => {
         { type: 'gemini_content', text: '', images: [image] },
         { type: 'gemini_content', text: 'after' },
       ]);
+      const lastContent = mockAddItem.mock.calls.findIndex(
+        ([item]) => item.type === 'gemini_content' && item.text === 'after',
+      );
+      expect(mockAddItem.mock.invocationCallOrder[lastContent]).toBeLessThan(
+        mockScheduleToolCalls.mock.invocationCallOrder[0]!,
+      );
       expect(mockScheduleToolCalls).toHaveBeenCalledTimes(1);
       expect(mockScheduleToolCalls.mock.calls[0][0]).toEqual([toolCall]);
       await succeedToolBatch();
@@ -13487,109 +13493,84 @@ describe('useLlmStream', () => {
       });
     });
 
-    it('resets the inline image cap after a fresh retry', async () => {
-      const failedImages = Array.from(
-        { length: MAX_INLINE_IMAGES_PER_ITEM },
-        (_, index) => ({
-          data: Buffer.from(`retry-image-${index}`).toString('base64'),
-          mimeType: 'image/png',
-        }),
-      );
-      const replacementImage = {
-        data: Buffer.from('retry-replacement').toString('base64'),
-        mimeType: 'image/png',
-      };
-      mockSendMessageStream.mockReturnValue(
-        (async function* () {
-          yield {
-            type: ServerLlmEventType.Content,
-            value: '',
-            parts: failedImages.map((inlineData) => ({ inlineData })),
-          };
-          yield {
-            type: ServerLlmEventType.Retry,
-            isContinuation: false,
-          };
-          yield {
-            type: ServerLlmEventType.Content,
-            value: '',
-            parts: [{ inlineData: replacementImage }],
-          };
-          yield {
-            type: ServerLlmEventType.Finished,
-            value: { reason: 'STOP', usageMetadata: undefined },
-          };
-        })(),
-      );
+    it.each(['fresh retry', 'model fallback', 'continuation retry'])(
+      'applies the inline image cap across a %s after the stream buffer flushes',
+      async (transition) => {
+        vi.useFakeTimers();
+        const images = Array.from(
+          { length: MAX_INLINE_IMAGES_PER_ITEM },
+          (_, index) => ({
+            data: Buffer.from(`chart-${index}`).toString('base64'),
+            mimeType: 'image/png',
+          }),
+        );
+        const nextImage = { data: 'bmV4dA==', mimeType: 'image/png' };
+        const continuation = transition === 'continuation retry';
+        let resume!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        mockSendMessageStream.mockReturnValue(
+          (async function* () {
+            yield {
+              type: ServerLlmEventType.Content,
+              value: '',
+              parts: images.map((inlineData) => ({ inlineData })),
+            };
+            await gate;
+            yield transition === 'model fallback'
+              ? {
+                  type: ServerLlmEventType.ModelFallback,
+                  fromModel: 'primary',
+                  toModel: 'fallback',
+                  fallbackIndex: 1,
+                }
+              : {
+                  type: ServerLlmEventType.Retry,
+                  isContinuation: continuation,
+                };
+            yield {
+              type: ServerLlmEventType.Content,
+              value: '',
+              parts: [{ inlineData: nextImage }],
+            };
+            yield {
+              type: ServerLlmEventType.Finished,
+              value: { reason: 'STOP', usageMetadata: undefined },
+            };
+          })(),
+        );
 
-      const { result } = renderTestHook();
-      await act(async () => {
-        await result.current.submitQuery('retry the charts');
-      });
-
-      const assistantItems = mockAddItem.mock.calls
-        .map(([item]) => item as HistoryItem)
-        .filter(
+        const { result } = renderTestHook();
+        let submitted!: Promise<void>;
+        act(() => {
+          submitted = result.current.submitQuery('show charts');
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60);
+        });
+        const pending = result.current.pendingHistoryItems.filter(
           (item) => item.type === 'gemini' || item.type === 'gemini_content',
         );
-      expect(assistantItems.flatMap((item) => item.images ?? [])).toEqual([
-        replacementImage,
-      ]);
-      expect(assistantItems.some((item) => item.omittedImageCount)).toBe(false);
-    });
+        expect(pending.flatMap((item) => item.images ?? [])).toEqual(images);
 
-    it('resets the inline image cap after model fallback', async () => {
-      const failedImages = Array.from(
-        { length: MAX_INLINE_IMAGES_PER_ITEM },
-        (_, index) => ({
-          data: Buffer.from(`fallback-image-${index}`).toString('base64'),
-          mimeType: 'image/png',
-        }),
-      );
-      const replacementImage = {
-        data: Buffer.from('fallback-replacement').toString('base64'),
-        mimeType: 'image/png',
-      };
-      mockSendMessageStream.mockReturnValue(
-        (async function* () {
-          yield {
-            type: ServerLlmEventType.Content,
-            value: '',
-            parts: failedImages.map((inlineData) => ({ inlineData })),
-          };
-          yield {
-            type: ServerLlmEventType.ModelFallback,
-            fromModel: 'primary-model',
-            toModel: 'fallback-model',
-            fallbackIndex: 1,
-          };
-          yield {
-            type: ServerLlmEventType.Content,
-            value: '',
-            parts: [{ inlineData: replacementImage }],
-          };
-          yield {
-            type: ServerLlmEventType.Finished,
-            value: { reason: 'STOP', usageMetadata: undefined },
-          };
-        })(),
-      );
-
-      const { result } = renderTestHook();
-      await act(async () => {
-        await result.current.submitQuery('fallback the charts');
-      });
-
-      const assistantItems = mockAddItem.mock.calls
-        .map(([item]) => item as HistoryItem)
-        .filter(
-          (item) => item.type === 'gemini' || item.type === 'gemini_content',
+        await act(async () => {
+          resume();
+          await submitted;
+        });
+        const committed = mockAddItem.mock.calls
+          .map(([item]) => item as HistoryItem)
+          .filter(
+            (item) => item.type === 'gemini' || item.type === 'gemini_content',
+          );
+        expect(committed.flatMap((item) => item.images ?? [])).toEqual(
+          continuation ? images : [nextImage],
         );
-      expect(assistantItems.flatMap((item) => item.images ?? [])).toEqual([
-        replacementImage,
-      ]);
-      expect(assistantItems.some((item) => item.omittedImageCount)).toBe(false);
-    });
+        expect(
+          committed.flatMap((item) => item.omittedImageCount ?? []),
+        ).toEqual(continuation ? [1] : []);
+      },
+    );
 
     it('resets the inline image cap at a finished response boundary', async () => {
       const firstOutputImages = Array.from(
@@ -21854,12 +21835,18 @@ describe('useLlmStream', () => {
     ])(
       'commits interleaved output before $name',
       async ({ event, expectedType }) => {
+        const image = { data: 'Y2hhcnQ=', mimeType: 'image/png' };
         mockSendMessageStream.mockReturnValue(
           (async function* () {
             yield { type: ServerLlmEventType.Content, value: 'before' };
             yield {
               type: ServerLlmEventType.Thought,
               value: { description: 'summary' },
+            };
+            yield {
+              type: ServerLlmEventType.Content,
+              value: 'caption',
+              parts: [{ inlineData: image }, { text: 'caption' }],
             };
             yield event;
             yield {
@@ -21878,9 +21865,14 @@ describe('useLlmStream', () => {
             .filter(
               (item) =>
                 item.type.startsWith('gemini') || item.type === expectedType,
-            )
-            .map((item) => item.type),
-        ).toEqual(['gemini', 'gemini_thought', expectedType]);
+            ),
+        ).toMatchObject([
+          { type: 'gemini', text: 'before' },
+          { type: 'gemini_thought', text: 'summary' },
+          { type: 'gemini_content', images: [image] },
+          { type: 'gemini_content', text: 'caption' },
+          { type: expectedType },
+        ]);
       },
     );
 
