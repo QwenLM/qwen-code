@@ -283,7 +283,7 @@ const download = (
 function mockTarEntries(...entries: Array<{ type: string; path: string }>) {
   mockNpmDownload(TGZ);
   vi.mocked(tar.t).mockImplementationOnce(async (options) => {
-    for (const entry of entries) options.onReadEntry?.(entry as never);
+    for (const entry of entries) options.onEntry?.(entry as never);
   });
 }
 
