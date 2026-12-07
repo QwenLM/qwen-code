@@ -225,31 +225,27 @@ function makeTokenLedgerRow(
 function serializeLedgerTable(table: TokenUsageDailyByModel) {
   return {
     complete: isCompleteLedgerExecutionEvidence(table),
-    days: [...table.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([day, byModel]) => [
-        day,
-        [...byModel.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([model, totals]) => ({
-            model,
-            totals,
-            sessionIds: [
-              ...(getTokenUsageSessionIds(table, day, model) ?? []),
-            ].sort(),
-            unidentifiedSessionIds: getTokenUsageUnidentifiedSessionIds(
-              table,
-              day,
-              model,
-            )
-              ? [
-                  ...getTokenUsageUnidentifiedSessionIds(table, day, model)!,
-                ].sort()
-              : null,
-            executionRecords:
-              getTokenUsageExecutionRecords(table, day, model) ?? null,
-          })),
-      ]),
+    // Preserve Map insertion order for both days and per-day models so parity
+    // tests catch any ordering drift (e.g., tied models in buildUsageDashboard).
+    days: [...table.entries()].map(([day, byModel]) => [
+      day,
+      [...byModel.entries()].map(([model, totals]) => ({
+        model,
+        totals,
+        sessionIds: [
+          ...(getTokenUsageSessionIds(table, day, model) ?? []),
+        ].sort(),
+        unidentifiedSessionIds: getTokenUsageUnidentifiedSessionIds(
+          table,
+          day,
+          model,
+        )
+          ? [...getTokenUsageUnidentifiedSessionIds(table, day, model)!].sort()
+          : null,
+        executionRecords:
+          getTokenUsageExecutionRecords(table, day, model) ?? null,
+      })),
+    ]),
   };
 }
 
@@ -2015,6 +2011,326 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     ]);
     expect(infBatch?.get(infTranscript)?.status).toBe('fallback');
     expect(infBatch?.get(okTranscript)?.status).toBe('ok');
+  });
+
+  it('falls back rather than silently dropping ledger rows with >256-deep nested fields or non-UTF-8 unknown keys', async () => {
+    const binPath = resolveSessionScanner()!;
+
+    // 1. 300-deep nested array in unknown extension field before any known key
+    // (seen_mask === 0) plus a normal row, padded past the 256 KiB threshold.
+    const deepArrFile = getTokenUsageFilePath('2026-07');
+    fs.mkdirSync(path.dirname(deepArrFile), { recursive: true });
+    const deepArray = `${'['.repeat(300)}0${']'.repeat(300)}`;
+    const padStr = 'p'.repeat(263_000);
+    const row1 = `{"ext":${deepArray},"pad":"${padStr}",${JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'deep-1',
+        localDate: '2026-07-10',
+        localMonth: '2026-07',
+        executionId: 'ed-1',
+        inputTokens: 7,
+        outputTokens: 4,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 11,
+        apiDurationMs: 10,
+      }),
+    ).slice(1)}`;
+    const row2 = JSON.stringify(
+      makeTokenLedgerRow({
+        id: 'deep-2',
+        localDate: '2026-07-10',
+        localMonth: '2026-07',
+        executionId: 'ed-2',
+        inputTokens: 7,
+        outputTokens: 4,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 11,
+        apiDurationMs: 10,
+      }),
+    );
+    fs.writeFileSync(deepArrFile, `${row1}\n${row2}\n`, 'utf8');
+    expect(fs.statSync(deepArrFile).size).toBeGreaterThan(256 * 1024);
+
+    const rawDeepOut = execFileSync(
+      binPath,
+      ['aggregate-token-ledger', deepArrFile, '--since', '2026-07-01'],
+      { encoding: 'utf8' },
+    );
+    expect(JSON.parse(rawDeepOut)).toEqual({ version: 1, status: 'fallback' });
+
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsDeep = await loadTokenUsageDailyByModel('2026-07-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsDeep = await loadTokenUsageDailyByModel('2026-07-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    expect(rsDeep.get('2026-07-10')?.get('qwen3-coder-plus')?.requests).toBe(2);
+    expect(rsDeep.get('2026-07-10')?.get('qwen3-coder-plus')?.totalTokens).toBe(
+      22,
+    );
+    expect(serializeLedgerTable(rsDeep)).toEqual(serializeLedgerTable(jsDeep));
+
+    // 2. 300-deep nested object after a duplicate key (exercises depth-limit in
+    // has_duplicate_or_valid_tail) + invalid UTF-8 byte in an unknown first key.
+    const deepObjFile = path.join(tmpHome, 'deep-obj.jsonl');
+    const deepObj = `${'{"a":'.repeat(300)}1${'}'.repeat(300)}`;
+    fs.writeFileSync(
+      deepObjFile,
+      `{"schemaVersion":1,"schemaVersion":1,"obj":${deepObj}}\n`,
+      'utf8',
+    );
+    expect(
+      JSON.parse(
+        execFileSync(
+          binPath,
+          ['aggregate-token-ledger', deepObjFile, '--since', '2026-07-01'],
+          { encoding: 'utf8' },
+        ),
+      ),
+    ).toEqual({ version: 1, status: 'fallback' });
+
+    const badUtf8File = path.join(tmpHome, 'bad-utf8-key.jsonl');
+    const prefix = Buffer.from('{"', 'utf8');
+    const invalidByte = Buffer.from([0xff]);
+    const suffix = Buffer.from(
+      `":1,${JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'utf8-1',
+          localDate: '2026-07-11',
+          localMonth: '2026-07',
+          executionId: 'eu-1',
+          inputTokens: 5,
+          outputTokens: 6,
+          totalTokens: 11,
+        }),
+      ).slice(1)}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(badUtf8File, Buffer.concat([prefix, invalidByte, suffix]));
+    expect(
+      JSON.parse(
+        execFileSync(
+          binPath,
+          ['aggregate-token-ledger', badUtf8File, '--since', '2026-07-01'],
+          { encoding: 'utf8' },
+        ),
+      ),
+    ).toEqual({ version: 1, status: 'fallback' });
+
+    // 3. Negative control: an ordinary truncated syntax-error row still stays on
+    // the ok path without falling back.
+    const truncFile = path.join(tmpHome, 'trunc-control.jsonl');
+    fs.writeFileSync(
+      truncFile,
+      `${row2}\n{"schemaVersion":1,"id":"truncated\n`,
+      'utf8',
+    );
+    const truncParsed = JSON.parse(
+      execFileSync(
+        binPath,
+        ['aggregate-token-ledger', truncFile, '--since', '2026-07-01'],
+        { encoding: 'utf8' },
+      ),
+    );
+    expect(truncParsed.status).toBe('ok');
+    expect(truncParsed.validCount).toBe(1);
+    expect(truncParsed.dropped).toBe(0);
+  });
+
+  it('flushes each completed summarize-usage file frame immediately before done so the watchdog sees live progress', async () => {
+    const binPath = resolveSessionScanner()!;
+    const project = path.join(tmpHome, 'repo-flush');
+    const smallSid = '77777777-7777-4777-8777-777777777700';
+    const smallPath = writeSessionTranscript(project, smallSid, [
+      makeTranscriptHeader(smallSid, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: smallSid,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'qwen-max',
+        durationMs: 10,
+        input: 10,
+        output: 5,
+        total: 15,
+      }),
+    ]);
+
+    // Follow the tiny file with several multi-MB transcripts on 1 worker so
+    // total output stays well under 64 KiB (~2 KiB total), making an early
+    // file frame impossible unless Rust explicitly flushes after each file.
+    const heavyPayload = 'x'.repeat(16 * 1024);
+    const heavyPaths: string[] = [];
+    for (let i = 1; i <= 8; i++) {
+      const sid = `77777777-7777-4777-8777-77777777770${i}`;
+      const lines = [
+        makeTranscriptHeader(sid, project, '2026-12-01T10:00:00.000Z'),
+      ];
+      for (let j = 0; j < 200; j++) {
+        lines.push(
+          JSON.stringify({
+            type: 'assistant',
+            cwd: project,
+            sessionId: sid,
+            timestamp: '2026-12-01T10:00:02.000Z',
+            message: { role: 'model', parts: [{ text: heavyPayload }] },
+          }),
+        );
+      }
+      lines.push(
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:05.000Z',
+          model: 'qwen-max',
+          durationMs: 10,
+          input: 10,
+          output: 5,
+          total: 15,
+        }),
+      );
+      heavyPaths.push(writeSessionTranscript(project, sid, lines));
+    }
+
+    const chunks: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        binPath,
+        ['summarize-usage', '--files-stdin', '--threads', '1'],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        chunks.push(chunk);
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`summarize-usage exited ${code}`));
+      });
+      child.stdin.end(`${[smallPath, ...heavyPaths].join('\n')}\n`);
+    });
+
+    const firstFileChunkIdx = chunks.findIndex((c) =>
+      c.includes('"type":"file"'),
+    );
+    const doneChunkIdx = chunks.findIndex((c) => c.includes('"type":"done"'));
+    expect(firstFileChunkIdx).toBeGreaterThanOrEqual(0);
+    expect(doneChunkIdx).toBeGreaterThan(firstFileChunkIdx);
+    expect(chunks[firstFileChunkIdx]).not.toContain('"type":"done"');
+  });
+
+  it('preserves first-seen day and model insertion order across >1 MiB parallel chunks for tied dashboard models', async () => {
+    const binPath = resolveSessionScanner()!;
+    const tiedFile = getTokenUsageFilePath('2026-06');
+    fs.mkdirSync(path.dirname(tiedFile), { recursive: true });
+
+    // Alternate `z` then `a` on 2026-06-10 (exact tie, >1 MiB for 4-thread chunking),
+    // followed by an out-of-order earlier date 2026-06-09 with `a-earlier` tied with `z-later`.
+    const rows: string[] = [];
+    for (let i = 0; i < 2400; i++) {
+      rows.push(
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `tz-${i}`,
+            localDate: '2026-06-10',
+            localMonth: '2026-06',
+            executionId: `etz-${i}`,
+            model: 'z',
+            inputTokens: 1,
+            outputTokens: 1,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 2,
+            apiDurationMs: 1,
+          }),
+        ),
+        JSON.stringify(
+          makeTokenLedgerRow({
+            id: `ta-${i}`,
+            localDate: '2026-06-10',
+            localMonth: '2026-06',
+            executionId: `eta-${i}`,
+            model: 'a',
+            inputTokens: 1,
+            outputTokens: 1,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 2,
+            apiDurationMs: 1,
+          }),
+        ),
+      );
+    }
+    // Out-of-order earlier date after 2026-06-10 with a tied 4800-token model
+    rows.push(
+      JSON.stringify(
+        makeTokenLedgerRow({
+          id: 'earlier-day-tie',
+          localDate: '2026-06-09',
+          localMonth: '2026-06',
+          executionId: 'et-early',
+          model: 'a-earlier-day',
+          inputTokens: 4800,
+          outputTokens: 0,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 4800,
+          apiDurationMs: 1,
+        }),
+      ),
+    );
+    fs.writeFileSync(tiedFile, `${rows.join('\n')}\n`, 'utf8');
+    expect(fs.statSync(tiedFile).size).toBeGreaterThan(1024 * 1024);
+
+    const out1 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        tiedFile,
+        '--since',
+        '2026-06-01',
+        '--threads',
+        '1',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    const out4 = execFileSync(
+      binPath,
+      [
+        'aggregate-token-ledger',
+        tiedFile,
+        '--since',
+        '2026-06-01',
+        '--threads',
+        '4',
+      ],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+    );
+    expect(JSON.parse(out4).days).toEqual(JSON.parse(out1).days);
+    expect(out4 === out1).toBe(true);
+
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+    const rsTable = await loadTokenUsageDailyByModel('2026-06-01');
+    process.env['QWEN_DISABLE_RUST_USAGE_SCAN'] = '1';
+    const jsTable = await loadTokenUsageDailyByModel('2026-06-01');
+    delete process.env['QWEN_DISABLE_RUST_USAGE_SCAN'];
+
+    expect([...rsTable.keys()]).toEqual(['2026-06-10', '2026-06-09']);
+    expect([...(rsTable.get('2026-06-10')?.keys() ?? [])]).toEqual(['z', 'a']);
+    expect(serializeLedgerTable(rsTable)).toEqual(
+      serializeLedgerTable(jsTable),
+    );
+
+    const rsDash = buildUsageDashboard([], { range: 'all' }, rsTable);
+    const jsDash = buildUsageDashboard([], { range: 'all' }, jsTable);
+    rsDash.generatedAt = jsDash.generatedAt;
+    expect(rsDash.models.map((m) => m.model)).toEqual([
+      'z',
+      'a',
+      'a-earlier-day',
+    ]);
+    expect(rsDash).toEqual(jsDash);
   });
 });
 

@@ -211,11 +211,16 @@ fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> io::Result<usi
 struct JsonParser<'a> {
     b: &'a [u8],
     i: usize,
+    hit_depth_limit: bool,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Self { b, i: 0 }
+        Self {
+            b,
+            i: 0,
+            hit_depth_limit: false,
+        }
     }
 
     #[inline(always)]
@@ -465,6 +470,7 @@ impl<'a> JsonParser<'a> {
     /// Strictly validates and skips any JSON value without heap allocation.
     fn skip_value(&mut self, depth: usize) -> Result<(), ()> {
         if depth > 256 {
+            self.hit_depth_limit = true;
             return Err(());
         }
         self.skip_ws();
@@ -903,7 +909,11 @@ fn extract_title_fields_from_line(line: &[u8]) -> Result<Option<(String, Option<
             i += 1;
             continue;
         }
-        let mut p = JsonParser { b: line, i };
+        let mut p = JsonParser {
+            b: line,
+            i,
+            hit_depth_limit: false,
+        };
         let Ok(token) = p.parse_string() else {
             i += 1;
             continue;
@@ -6426,7 +6436,11 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
                     if contains_bytes_anchored(&trimmed[..token_start], b"\"timestamp\"", 3) {
                         return Err(());
                     }
-                    let mut p = JsonParser { b: trimmed, i };
+                    let mut p = JsonParser {
+                        b: trimmed,
+                        i,
+                        hit_depth_limit: false,
+                    };
                     p.expect_byte(b':')?;
                     p.skip_ws();
                     if p.peek() != Some(b'"') {
@@ -6437,7 +6451,11 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
                     i = p.i;
                     continue;
                 } else if key == b"subtype" {
-                    let mut p = JsonParser { b: trimmed, i };
+                    let mut p = JsonParser {
+                        b: trimmed,
+                        i,
+                        hit_depth_limit: false,
+                    };
                     p.expect_byte(b':')?;
                     p.skip_ws();
                     if p.peek() == Some(b'"') {
@@ -7724,7 +7742,9 @@ fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
                         break;
                     }
                     let mut guard = out_ref.lock().unwrap();
-                    if let Err(e) = write_usage_file_result(&mut *guard, &res) {
+                    if let Err(e) = write_usage_file_result(&mut *guard, &res)
+                        .and_then(|()| guard.flush())
+                    {
                         stop_ref.store(true, Ordering::Relaxed);
                         if e.kind() != io::ErrorKind::BrokenPipe {
                             let mut eg = err_ref.lock().unwrap();
@@ -7794,13 +7814,20 @@ struct LedgerBucket {
 }
 
 #[derive(Default)]
+struct LedgerDayEntry {
+    model_order: Vec<String>,
+    models: BTreeMap<String, LedgerBucket>,
+}
+
+#[derive(Default)]
 struct LedgerChunkAccum {
     dropped: usize,
     valid_count: usize,
     #[cfg(unix)]
     needs_sequential_resum: bool,
     incomplete_evidence: bool,
-    days: BTreeMap<String, BTreeMap<String, LedgerBucket>>,
+    day_order: Vec<String>,
+    days: BTreeMap<String, LedgerDayEntry>,
     execution_records: Vec<String>,
     latest_day: Option<String>,
     latest_day_count: usize,
@@ -7863,8 +7890,14 @@ impl LedgerChunkAccum {
             self.needs_sequential_resum = true;
         }
 
-        let by_model = self.days.entry(rec.local_date.clone()).or_default();
-        let bucket = by_model.entry(rec.model.clone()).or_default();
+        if !self.days.contains_key(&rec.local_date) {
+            self.day_order.push(rec.local_date.clone());
+        }
+        let day_entry = self.days.entry(rec.local_date.clone()).or_default();
+        if !day_entry.models.contains_key(&rec.model) {
+            day_entry.model_order.push(rec.model.clone());
+        }
+        let bucket = day_entry.models.entry(rec.model.clone()).or_default();
         let norm_out = normalized_output_tokens(&rec);
         bucket.requests += 1.0;
         bucket.input_tokens += rec.input_tokens;
@@ -7959,16 +7992,28 @@ impl LedgerChunkAccum {
     }
 
     #[cfg(unix)]
-    fn merge_from(&mut self, other: LedgerChunkAccum) {
+    fn merge_from(&mut self, mut other: LedgerChunkAccum) {
         self.dropped += other.dropped;
         if other.needs_sequential_resum {
             self.needs_sequential_resum = true;
         }
         let combined_valid = self.valid_count + other.valid_count;
-        for (day, models) in other.days {
-            let dst_models = self.days.entry(day).or_default();
-            for (model, src) in models {
-                let dst = dst_models.entry(model).or_default();
+        for day in other.day_order {
+            let Some(mut src_day) = other.days.remove(&day) else {
+                continue;
+            };
+            if !self.days.contains_key(&day) {
+                self.day_order.push(day.clone());
+            }
+            let dst_day = self.days.entry(day).or_default();
+            for model in src_day.model_order {
+                let Some(src) = src_day.models.remove(&model) else {
+                    continue;
+                };
+                if !dst_day.models.contains_key(&model) {
+                    dst_day.model_order.push(model.clone());
+                }
+                let dst = dst_day.models.entry(model).or_default();
                 dst.requests += src.requests;
                 dst.input_tokens += src.input_tokens;
                 dst.output_tokens += src.output_tokens;
@@ -8097,9 +8142,11 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
             return LedgerLineOutcome::Fallback;
         }
         // JS `recoverObjectsFromLine` recovers balanced top-level `{...}`
-        // fragments starting at any `{` on the line; fall back whenever `{`
-        // or `\u` escapes appear so we never silently drop a recoverable row.
-        if contains_bytes_anchored(trimmed, b"{", 0)
+        // fragments starting at any `{` on the line; fall back whenever `{`,
+        // `\u` escapes, or a JSON parser depth limit appear so we never silently
+        // drop a recoverable row.
+        if p.hit_depth_limit
+            || contains_bytes_anchored(trimmed, b"{", 0)
             || contains_bytes_anchored(trimmed, b"\\u", 0)
         {
             return LedgerLineOutcome::Fallback;
@@ -8324,9 +8371,11 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
     })();
 
     if parse_res.is_err() {
-        if has_trailing_after_first_object(trimmed)
+        if p.hit_depth_limit
+            || std::str::from_utf8(trimmed).is_err()
+            || has_trailing_after_first_object(trimmed)
             || contains_bytes_anchored(trimmed, b"\\u", 0)
-            || seen_mask != 0 && has_duplicate_or_valid_tail(trimmed)
+            || has_duplicate_or_valid_tail(trimmed)
         {
             return LedgerLineOutcome::Fallback;
         }
@@ -8407,11 +8456,12 @@ fn parse_token_usage_line(trimmed: &[u8], since: &str) -> LedgerLineOutcome {
 }
 
 /// Checks whether a line that failed object parsing is actually syntactically
-/// valid JSON (e.g. failed only because of a duplicate key) so we fall back to
-/// JS rather than dropping it as a syntax error.
+/// valid JSON (e.g. failed only because of a duplicate key, future schemaVersion,
+/// or parser depth limit) so we fall back to JS rather than dropping it as a
+/// syntax error.
 fn has_duplicate_or_valid_tail(trimmed: &[u8]) -> bool {
     let mut p = JsonParser::new(trimmed);
-    p.skip_value(0).is_ok()
+    p.skip_value(0).is_ok() || p.hit_depth_limit
 }
 
 fn process_ledger_line(
@@ -8684,8 +8734,8 @@ fn cmd_aggregate_token_ledger(
                             None => {}
                         }
                     }
-                    let bucket_left_safe_int = merged.days.values().any(|models| {
-                        models.values().any(|b| {
+                    let bucket_left_safe_int = merged.days.values().any(|day_entry| {
+                        day_entry.models.values().any(|b| {
                             !(is_exact_non_neg_safe_int(b.requests)
                                 && is_exact_non_neg_safe_int(b.input_tokens)
                                 && is_exact_non_neg_safe_int(b.output_tokens)
@@ -8736,8 +8786,8 @@ fn cmd_aggregate_token_ledger(
         }
     };
 
-    let has_non_finite_bucket = accum.days.values().any(|models| {
-        models.values().any(|b| {
+    let has_non_finite_bucket = accum.days.values().any(|day_entry| {
+        day_entry.models.values().any(|b| {
             !(b.requests.is_finite()
                 && b.input_tokens.is_finite()
                 && b.output_tokens.is_finite()
@@ -8758,14 +8808,16 @@ fn cmd_aggregate_token_ledger(
         "{{\"version\":1,\"status\":\"ok\",\"dropped\":{},\"validCount\":{},\"incompleteEvidence\":{},\"days\":[",
         accum.dropped, accum.valid_count, accum.incomplete_evidence
     )?;
-    for (di, (day, models)) in accum.days.iter().enumerate() {
+    for (di, day) in accum.day_order.iter().enumerate() {
+        let day_entry = &accum.days[day];
         if di > 0 {
             out.write_all(b",")?;
         }
         out.write_all(b"[")?;
         write_json_str(&mut out, day)?;
         out.write_all(b",[")?;
-        for (mi, (model, b)) in models.iter().enumerate() {
+        for (mi, model) in day_entry.model_order.iter().enumerate() {
+            let b = &day_entry.models[model];
             if mi > 0 {
                 out.write_all(b",")?;
             }

@@ -47,7 +47,7 @@ qwen-session-scan summarize-usage --files-stdin [--threads N]
 - **Input via stdin (`--files-stdin`)**: newline-delimited absolute transcript file paths indexed `0..N-1`, optionally followed by `\t<afterMs>` for run-scoped post-run replay (avoids `ARG_MAX` limits and keeps user paths out of `ps` argv; TypeScript routes any path containing `\n`, `\r`, or `\t` directly to JS).
 - **Parallel work-stealing scan + streaming NDJSON output**:
   - Worker threads (`std::thread::scope`, default `clamp(available_parallelism, 2, 16)`) pull indices from an `AtomicUsize` work queue so 200–450 MiB transcripts never stall smaller files.
-  - Emits NDJSON lines via a mutex-guarded `BufWriter`:
+  - Emits NDJSON lines via a mutex-guarded `BufWriter`, flushing after every completed file frame so the client inactivity watchdog observes continuous progress even on slow storage:
     - Header: `{"version":1,"type":"header"}`
     - Per-file result: `{"type":"file","idx":<usize>,"status":"ok"|"empty"|"skip"|"fallback", ...}`
     - Completion sentinel: `{"type":"done"}`
@@ -73,7 +73,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 - **Parallel byte-range chunking on Unix**:
   - Opens the ledger with `O_NONBLOCK` on Unix (without `O_NOFOLLOW`, matching `fs.createReadStream`'s symlink-following behavior while never blocking on FIFOs) and immediately returns `{"version":1,"status":"fallback"}` for non-regular files.
-  - Files `< 1 MiB` (or non-Unix) stream on 1 thread; larger Unix files are partitioned on `\n` boundaries into `T` chunks and scanned concurrently via `pread` (`FileExt::read_at`), then reduced deterministically in chunk order `0..T-1`. If any input value is negative, fractional, or outside `[0, 2^53 - 1]` — or if any merged bucket sum leaves `[0, 2^53 - 1]` — Rust re-runs sequentially on 1 thread so IEEE-754 addition is bit-identical to JS regardless of CPU core count. If any accumulated counter overflows to a non-finite `f64`, both subcommands emit clean fail-closed fallback JSON (`status: "fallback"`) rather than invalid JSON tokens.
+  - Files `< 1 MiB` (or non-Unix) stream on 1 thread; larger Unix files are partitioned on `\n` boundaries into `T` chunks and scanned concurrently via `pread` (`FileExt::read_at`), then reduced deterministically in chunk order `0..T-1` while preserving first-seen `localDate` and per-day `model` insertion order across chunk merges (matching JS `Map` order for tied dashboard models). If any input value is negative, fractional, or outside `[0, 2^53 - 1]` — or if any merged bucket sum leaves `[0, 2^53 - 1]` — Rust re-runs sequentially on 1 thread so IEEE-754 addition is bit-identical to JS regardless of CPU core count. If any JSON parser depth limit (`> 256`), invalid UTF-8 sequence, or non-finite `f64` overflow is encountered, both subcommands emit clean fail-closed fallback JSON (`status: "fallback"`) rather than silently dropping rows or emitting invalid JSON tokens.
   - Any top-level glued line (`}{`), non-`{` line containing a recoverable `{` fragment, raw `U+2028`/`U+2029`, lone surrogate, non-ASCII `localDate`, duplicate critical key, future `schemaVersion > LEDGER_SCHEMA_VERSION`, or line `> 16 MiB` sets an atomic fallback flag and emits `{"version":1,"status":"fallback"}` so TypeScript runs `accumulateMonthByDay`.
   - Non-glued truncated/syntax-corrupt lines (without recoverable `{` objects) and non-object JSON primitives/arrays (`null`, `12345`, `[1,2]`) are silently skipped just like `jsonl.parseLineTolerant` (not counted in `dropped`), whereas syntactically valid JSON objects that fail `isTokenUsageRecord` (such as `{}` or `executionId: null`) increment `dropped` identically to TypeScript.
 - **Exact accounting & bounded evidence**:
@@ -129,7 +129,7 @@ Add `packages/core/src/services/usage-scanner.ts` (avoiding bloat in `usageHisto
 
 ## Verified Results
 
-Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: 61329bc59f6b`):
+Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: 85e83a06633c`):
 
 | Workload                                                                                                                    | Pure JS (`QWEN_DISABLE_RUST_USAGE_SCAN=1`) |                                                                 Rust Dual-Track |   Speedup | Parity (`deepStrictEqual`)        |
 | --------------------------------------------------------------------------------------------------------------------------- | -----------------------------------------: | ------------------------------------------------------------------------------: | --------: | --------------------------------- |
@@ -141,4 +141,4 @@ Measured on real `~/.qwen` production data on Linux `x64` (`source sha256: 61329
 | End-to-end `loadTokenUsageDailyByModel('2026-12-06')` (**19.5 MiB**, `complete=true`)                                       |                                   126.8 ms |                                                                     **45.7 ms** |  **2.8x** | **0 diffs** (100% exact)          |
 | Single-month `aggregate-token-ledger` (`2026-11`, **186.4 MiB**, 487,682 rows)                                              |                                 1,211.7 ms |                                                                    **229.9 ms** |  **5.3x** | **0 diffs** (0 fallback)          |
 
-Unit tests: `362 / 362` passing across `usage-scanner.test.ts` (19: 14 binary-backed + 5 binary-independent), `usageHistoryService.test.ts` (196), `tokenUsageService.test.ts` (50), and `usage-dashboard-service.test.ts` (97). Prebuilt binaries for all four supported targets (`x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`) are synced to source digest `61329bc59f6b` and verified via `.github/workflows/verify-session-scan-helper.yml`.
+Unit tests: `365 / 365` passing across `usage-scanner.test.ts` (22: 17 binary-backed + 5 binary-independent), `usageHistoryService.test.ts` (196), `tokenUsageService.test.ts` (50), and `usage-dashboard-service.test.ts` (97). Prebuilt binaries for all four supported targets (`x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`) are synced to source digest `85e83a06633c` and verified via `.github/workflows/verify-session-scan-helper.yml`.

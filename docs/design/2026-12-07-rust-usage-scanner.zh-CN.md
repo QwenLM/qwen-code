@@ -47,7 +47,7 @@ qwen-session-scan summarize-usage --files-stdin [--threads N]
 - **通过 stdin 传入文件列表（`--files-stdin`）**：按行分隔的绝对路径，顺序编号 `0..N-1`，对于 `runScoped` 补充回放可在路径后附带 `\t<afterMs>`（避免触碰 `ARG_MAX` 且不在 `ps` 参数中暴露路径；若某路径含 `\n`、`\r` 或 `\t`，TypeScript 直接将该文件留给 JS 处理）。
 - **动态任务窃取多线程扫描 + 流式 NDJSON 输出**：
   - 工作线程（`std::thread::scope`，默认 `clamp(available_parallelism, 2, 16)`）通过共享 `AtomicUsize` 动态领取下标，避免 200–450 MiB 大会话阻塞小文件。
-  - 经互斥保护的 `BufWriter` 流式输出 NDJSON：
+  - 经互斥保护的 `BufWriter` 流式输出 NDJSON，并在每个完成文件帧后立即 flush，确保慢速存储上客户端无进展看门狗持续观测到进度：
     - 协议头：`{"version":1,"type":"header"}`
     - 单文件结果：`{"type":"file","idx":<usize>,"status":"ok"|"empty"|"skip"|"fallback", ...}`
     - 完成哨兵：`{"type":"done"}`
@@ -73,7 +73,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 - **Unix 多线程按字节分块并行**：
   - Unix 上使用 `O_NONBLOCK` 打开账本（不加 `O_NOFOLLOW`，既对齐 `fs.createReadStream` 跟随符号链接的行为，又绝不在 FIFO 上阻塞），非常规文件立即返回 `{"version":1,"status":"fallback"}`。
-  - 小于 `1 MiB`（或非 Unix）单线程流式扫描；更大 Unix 文件按 `\n` 边界切分为 `T` 块，通过 `pread`（`FileExt::read_at`）并行扫描，再严格按块顺序 `0..T-1` 确定性归并。若任意输入字段为负数、小数或超出 `[0, 2^53 - 1]`，或归并后任意桶累加离开 `[0, 2^53 - 1]`，Rust 自动退回单线程顺序重算，确保 IEEE-754 浮点求和在任意 CPU 核数下均与 JS 逐位一致。若任意累加计数溢出为非有限 `f64`，两个子命令均输出合法 fail-closed 回退 JSON（`status: "fallback"`），绝不输出非法 JSON 词元。
+  - 小于 `1 MiB`（或非 Unix）单线程流式扫描；更大 Unix 文件按 `\n` 边界切分为 `T` 块，通过 `pread`（`FileExt::read_at`）并行扫描，再严格按块顺序 `0..T-1` 确定性归并，同时跨分块保留 `localDate` 与每日 `model` 的首次出现插入顺序（对齐 JS `Map` 顺序以保证平票模型看板排序一致）。若任意输入字段为负数、小数或超出 `[0, 2^53 - 1]`，或归并后任意桶累加离开 `[0, 2^53 - 1]`，Rust 自动退回单线程顺序重算，确保 IEEE-754 浮点求和在任意 CPU 核数下均与 JS 逐位一致。若遇到 JSON 解析深度上限（`> 256`）、非法 UTF-8 字节或非有限 `f64` 溢出，两个子命令均输出合法 fail-closed 回退 JSON（`status: "fallback"`），绝不静默丢行或输出非法 JSON 词元。
   - 遇到顶层粘连行（`}{`）、非 `{` 开头但含可恢复 `{` 对象的行、原始 `U+2028`/`U+2029`、孤立代理对、非 ASCII `localDate`、重复关键键、未来版本 `schemaVersion > LEDGER_SCHEMA_VERSION` 或超过 `16 MiB` 的超长行，立即置原子 fallback 标志并输出 `{"version":1,"status":"fallback"}` 交回 TypeScript `accumulateMonthByDay`。
   - 非粘连的截断/语法损坏行（且不含可恢复 `{` 对象）以及非对象 JSON 原始值/数组（`null`、`12345`、`[1,2]`）与 `jsonl.parseLineTolerant` 一致静默跳过（不计入 `dropped`）；语法合法但不满足 `isTokenUsageRecord` 的对象（如 `{}` 或 `executionId: null`）精确计入 `dropped`。
 - **精确记账与有界证据**：
@@ -129,7 +129,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 ## 验证结果
 
-在 Linux `x64`（`source sha256: 61329bc59f6b`）真实 `~/.qwen` 生产语料上的实测结果：
+在 Linux `x64`（`source sha256: 85e83a06633c`）真实 `~/.qwen` 生产语料上的实测结果：
 
 | 负载场景                                                                                                      | 纯 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`） |                                                                     Rust 双轨 |    加速比 | 一致性（`deepStrictEqual`） |
 | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------: | ----------------------------------------------------------------------------: | --------: | --------------------------- |
@@ -141,4 +141,4 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 | 端到端 `loadTokenUsageDailyByModel('2026-12-06')`（**19.5 MiB**，`complete=true`）                            |                                  126.8 ms |                                                                   **45.7 ms** |  **2.8x** | **0 差异**（100% 精确一致） |
 | 单月 `aggregate-token-ledger`（`2026-11`，**186.4 MiB**，487,682 行）                                         |                                1,211.7 ms |                                                                  **229.9 ms** |  **5.3x** | **0 差异**（0 fallback）    |
 
-单元测试：`usage-scanner.test.ts`（19：14 项依赖二进制 + 5 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `362 / 362` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `61329bc59f6b`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
+单元测试：`usage-scanner.test.ts`（22：17 项依赖二进制 + 5 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `365 / 365` 全部通过。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `85e83a06633c`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
