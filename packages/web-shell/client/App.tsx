@@ -16477,16 +16477,18 @@ export function App({
         target.closest('[data-web-shell-context-popover]')
       )
         return;
-      // Exempt the inline rename's own controls (the pane title's
-      // keyboard-activation path and its input) so the dismisser can't
-      // swallow their Enter/Space or preempt the title's handler; any other
+      // Exempt the inline rename input for every key: this dismisser is a
+      // window capture listener, so the input's own stopPropagation cannot
+      // preempt it — Enter confirms the rename, Escape closes the editor,
+      // and typing must never be swallowed. The rename title needs no
+      // exemption of its own: it consumes only Enter/Space (its
+      // role="button" activation already yields them below), while Escape /
+      // Ctrl+C on the title must reach the dismiss/cancel path; any other
       // editable target (e.g. the composer) must keep being able to dismiss
       // or cancel the panel from the keyboard.
       if (
         target instanceof Element &&
-        target.closest(
-          '[data-web-shell-pane-title], [data-web-shell-pane-title-input]',
-        )
+        target.closest('[data-web-shell-pane-title-input]')
       )
         return;
       const message = btwMessage;

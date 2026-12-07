@@ -4254,6 +4254,78 @@ describe('App session callbacks', () => {
     },
   );
 
+  it('dismisses a settled btw answer with Escape on the focused pane title', async () => {
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw keep this answer';
+    await clickSubmit(container);
+    await flush();
+    testState.prompt = '';
+    expect(testState.latestBtwMessageProps?.isPending).toBe(false);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const title = container.querySelector<HTMLElement>(
+      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    );
+    expect(title).not.toBeNull();
+    act(() => {
+      title!.focus();
+    });
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => title!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(btw()).toBeNull();
+  });
+
+  it('cancels a pending btw with Ctrl+C on the focused pane title', async () => {
+    const hold = deferred<void>();
+    let signal: AbortSignal | undefined;
+    mockSessionActions.btwSessionStream.mockImplementationOnce(async function* (
+      _question?: unknown,
+      opts?: { signal?: AbortSignal },
+    ) {
+      signal = opts?.signal;
+      yield {
+        v: 1,
+        type: 'answer',
+        requestId: 'btw-request',
+        answer: 'Working on it',
+      } as const;
+      await hold.promise;
+    });
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw slow answer';
+    await clickSubmit(container);
+    await flush();
+    expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const title = container.querySelector<HTMLElement>(
+      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    );
+    expect(title).not.toBeNull();
+    act(() => {
+      title!.focus();
+    });
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => title!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(btw()).toBeNull();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('lets the inline rename input keep a space with a settled btw answer', async () => {
     const { container } = renderApp();
     await flush();
