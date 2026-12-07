@@ -202,6 +202,11 @@ export function SessionHistoryDropdown({
       !onSearchTranscripts ||
       transcriptQuery.length < MIN_TRANSCRIPT_QUERY_LENGTH
     ) {
+      // No scan is scheduled below the minimum length, and the previous
+      // effect's cleanup already aborted any in-flight scan whose aborted
+      // settle can no longer clear `scanning`. Reopen the gate here so the
+      // spinner does not stick after the query is cleared or shortened.
+      setScanning(false);
       return;
     }
     const controller = new AbortController();

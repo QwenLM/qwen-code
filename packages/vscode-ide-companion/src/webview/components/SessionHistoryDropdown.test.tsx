@@ -657,6 +657,33 @@ describe('SessionHistoryDropdown transcript search', () => {
     expect(container.querySelector('[role="status"]')).not.toBeNull();
   });
 
+  it('reopens the scanning gate when the query drops below the minimum length', async () => {
+    const onSearchTranscripts = vi.fn(
+      () =>
+        new Promise<Array<{ session: DaemonSessionSummary; snippet: string }>>(
+          () => {},
+        ),
+    );
+    const { container, render } = await renderSearch({
+      searchQuery: 'ab',
+      onSearchTranscripts,
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+
+    // Shortening below the two-character minimum aborts the scan and
+    // schedules no replacement, so the gate must reopen instead of leaving
+    // the spinner stuck forever.
+    await render('a');
+
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(container.textContent).toContain(t('session.emptyFiltered'));
+  });
+
   it('keeps a pinned session ahead of a newer unpinned match', async () => {
     const onSearchTranscripts = vi.fn(async () => []);
     const older = new Date();
