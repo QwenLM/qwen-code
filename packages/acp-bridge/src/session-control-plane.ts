@@ -10292,6 +10292,13 @@ export function createSessionControlPlane(
       // otherwise a turn blocked in requestPermission can deadlock close.
       if (!requireIdle) {
         clearUnattachedPermissionTimers(entry);
+        // A permission reply can reach ACP before the native close abort.
+        if (
+          closeOpts?.cause !== 'workspace_runtime_stop' &&
+          closeOpts?.cancelReason === 'user'
+        ) {
+          permissionMediator.cancelForTurnCancel(sessionId);
+        }
         permissionMediator.forgetSession(sessionId);
         entry.pendingPermissionIds.clear();
         entry.pendingInteractions.clear();
