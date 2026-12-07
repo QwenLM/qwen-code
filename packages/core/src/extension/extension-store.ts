@@ -623,11 +623,19 @@ function clearWorkspaceActivation(
       override.matchesPath(candidate),
     );
   });
+  const hadWorkspaceBinding = Object.hasOwn(
+    policy.workspaceOverrides,
+    canonicalWorkspace,
+  );
   setWorkspaceOverride(
     policy,
     canonicalWorkspace,
     legacyMatches ? 'inherit' : undefined,
   );
+  if (policy.versionSlot && hadWorkspaceBinding && !legacyMatches) {
+    addDetachedWorkspace(policy, canonicalWorkspace);
+    clearSkillWorkspaceOverrides(policy, canonicalWorkspace);
+  }
 }
 
 function getPolicyActivation(

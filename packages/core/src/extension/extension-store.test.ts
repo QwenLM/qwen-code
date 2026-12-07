@@ -1354,6 +1354,32 @@ describe('ExtensionStore', () => {
     expect(preview.pruned.map((item) => item.id)).toContain(first.id);
   });
 
+  it('records detachment and clears skill overrides when clearing a versioned slot activation', async () => {
+    const slot = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+    await store.ensureInitialized([slot]);
+    await store.setWorkspaceActivation(slot, workspace, 'enabled');
+    await store.setSkillWorkspaceOverrides(
+      slot,
+      workspace,
+      { review: false },
+      0,
+    );
+
+    const cleared = await store.clearWorkspaceActivation(slot, workspace);
+
+    expect(cleared.extensions[slot.id]?.workspaceOverrides).toEqual({});
+    expect(cleared.extensions[slot.id]?.detachedWorkspaces).toEqual([
+      workspace,
+    ]);
+    expect(
+      cleared.extensions[slot.id]?.skillWorkspaceOverrides,
+    ).toBeUndefined();
+    const preview = await store.pruneUnusedVersions({ dryRun: true });
+    expect(preview.pruned.map((item) => item.id)).toContain(slot.id);
+  });
+
   it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
     const primary = { id: 'a'.repeat(64), name: 'Demo' };
     const versioned = {
