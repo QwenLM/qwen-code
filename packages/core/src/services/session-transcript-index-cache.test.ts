@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PERSISTED_INDEX_CACHE_VERSION,
   VALID_PERSISTED_UUID_FLAGS_MASK,
+  flushPersistedTranscriptIndexMaintenanceForTest,
   lookupPersistedTranscriptIndex,
   parsePersistedTranscriptIndex,
   persistedTranscriptIndexCacheDir,
@@ -28,6 +29,7 @@ import {
   setPersistedTranscriptIndexInsidePublishLockHookForTest,
   setPersistedTranscriptIndexInspectLockReadHookForTest,
   setPersistedTranscriptIndexLockWriteHookForTest,
+  setPersistedTranscriptIndexPendingRetryConfigForTest,
   setPersistedTranscriptIndexReleaseReadHookForTest,
   tryReclaimPublishLockForTest,
   writePersistedTranscriptIndex,
@@ -275,6 +277,8 @@ describe('session-transcript-index-cache', () => {
   });
 
   afterEach(async () => {
+    resetPersistedTranscriptIndexCacheConfigForTest();
+    await flushPersistedTranscriptIndexMaintenanceForTest();
     resetPersistedTranscriptIndexCacheConfigForTest();
     delete process.env['QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE'];
     await fs.rm(tmpDir, { recursive: true, force: true });
@@ -841,6 +845,7 @@ describe('session-transcript-index-cache', () => {
       );
       const t = new Date(Date.now() - (files.length - i) * 5000);
       await fs.utimes(cacheFile, t, t);
+      await flushPersistedTranscriptIndexMaintenanceForTest();
     }
 
     const remaining = (await fs.readdir(cacheDir)).filter((n) =>
@@ -1885,6 +1890,7 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
     await expect(fs.stat(rootGuard)).resolves.toBeDefined();
     await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
 
@@ -1901,6 +1907,7 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
     await expect(fs.stat(rootGuard)).resolves.toBeDefined();
     await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
     setPersistedTranscriptIndexInspectLockReadHookForTest(undefined);
@@ -1916,6 +1923,7 @@ describe('session-transcript-index-cache', () => {
         estimatedIndexBytes: 20000,
       }),
     ).toBe(true);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
     await expect(fs.stat(rootGuard)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.stat(liveSuccessorGuard)).resolves.toBeDefined();
     await fs.unlink(liveSuccessorGuard);
@@ -2471,5 +2479,282 @@ describe('session-transcript-index-cache', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     expect(remainingLive).toBe(0);
+  });
+
+  it('returns immediately after rename without waiting on background maintenance inspecting another session lock (P2-1)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+
+    const fileA = path.join(tmpDir, 'maint-slow-a.jsonl');
+    const fileB = path.join(tmpDir, 'maint-fast-b.jsonl');
+    const sB = await createBackingFile(fileB, 4111);
+    const idxB = makeSampleIndex(fileB, {
+      fileIdentity: { dev: sB.dev, ino: sB.ino },
+      snapshotSize: sB.size,
+      lastUpdated: sB.lastUpdated,
+    });
+
+    // Plant an aged (>2s) lock file for session A whose inspection pauses 420ms.
+    const lockA = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fileA)}.lock`;
+    await fs.writeFile(
+      lockA,
+      `${JSON.stringify({
+        ownerId: 'aged-live-owner-a',
+        pid: process.pid,
+        procStart: null,
+        pidNs: null,
+        host: os.hostname(),
+      })}\n`,
+      'utf8',
+    );
+    const oldTime = new Date(Date.now() - 5_000);
+    await fs.utimes(lockA, oldTime, oldTime);
+
+    let inspectEntered!: () => void;
+    const inspectEnteredPromise = new Promise<void>((resolve) => {
+      inspectEntered = resolve;
+    });
+    let resumeInspect!: () => void;
+    const resumeInspectPromise = new Promise<void>((resolve) => {
+      resumeInspect = resolve;
+    });
+    let inspectPaused = false;
+    setPersistedTranscriptIndexInspectLockReadHookForTest(async (lp) => {
+      if (lp === lockA && !inspectPaused) {
+        inspectPaused = true;
+        inspectEntered();
+        await resumeInspectPromise;
+      }
+    });
+
+    // Session B publishes and MUST return immediately without waiting for
+    // background maintenance to finish inspecting session A's lock.
+    const t0 = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxB,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(120);
+
+    // Confirm background maintenance actually entered lockA inspection while B
+    // already returned and B's persisted cache is already readable on disk.
+    await inspectEnteredPromise;
+    expect(
+      (
+        await lookupPersistedTranscriptIndex({
+          runtimeBaseDir,
+          filePath: fileB,
+          fileIdentity: idxB.fileIdentity,
+          snapshotSize: idxB.snapshotSize,
+          lastUpdated: idxB.lastUpdated,
+        })
+      ).kind,
+    ).toBe('exact');
+
+    resumeInspect();
+    setPersistedTranscriptIndexInspectLockReadHookForTest(undefined);
+    await flushPersistedTranscriptIndexMaintenanceForTest();
+    await fs.unlink(lockA);
+  });
+
+  it('recovers capacity via rate-limited background kick after all 32 queued locks exhaust retries (P2-2)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 64,
+      maxTotalBytes: 64 * 1024 * 1024,
+      maxFileBytes: 32 * 1024 * 1024,
+    });
+    setPersistedTranscriptIndexPendingRetryConfigForTest({
+      maxBgRetries: 2,
+      initialBackoffMs: 10,
+      maxBackoffMs: 10,
+      recoveryCooldownMs: 60,
+    });
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+
+    // Enqueue 32 distinct sessions under sustained EMFILE.
+    const initialIndices: PersistedTranscriptIndex[] = [];
+    for (let i = 0; i < 32; i++) {
+      const fp = path.join(tmpDir, `exhaust-session-${i}.jsonl`);
+      const st = await createBackingFile(fp, 4111 + i);
+      initialIndices.push(
+        makeSampleIndex(fp, {
+          fileIdentity: { dev: st.dev, ino: st.ino },
+          snapshotSize: st.size,
+          lastUpdated: st.lastUpdated,
+        }),
+      );
+    }
+
+    let emfileActive = true;
+    let releaseReadCount = 0;
+    setPersistedTranscriptIndexReleaseReadHookForTest(() => {
+      releaseReadCount += 1;
+      if (emfileActive) {
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+    });
+
+    const results = await Promise.all(
+      initialIndices.map((index) =>
+        writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index,
+          estimatedIndexBytes: 20000,
+        }),
+      ),
+    );
+    expect(results.every(Boolean)).toBe(true);
+
+    // Wait for all 32 entries to finish their 2 background retries (10ms + 10ms).
+    const exhaustDeadline = Date.now() + 1500;
+    while (releaseReadCount < 32 * 7 && Date.now() < exhaustDeadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    const readsAfterExhaust = releaseReadCount;
+    expect(readsAfterExhaust).toBe(32 * 7);
+
+    // Prepare brand-new session #33.
+    const newFile = path.join(tmpDir, 'exhaust-new-session-33.jsonl');
+    const stNew = await createBackingFile(newFile, 4999);
+    const idxNew = makeSampleIndex(newFile, {
+      fileIdentity: { dev: stNew.dev, ino: stNew.ino },
+      snapshotSize: stNew.size,
+      lastUpdated: stNew.lastUpdated,
+    });
+
+    // While EMFILE is still active, 5 rapid calls within the 60ms cooldown
+    // must trigger only ONE rate-limited recovery sweep (32 reads, not 160).
+    for (let i = 0; i < 5; i++) {
+      expect(
+        await writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index: idxNew,
+          estimatedIndexBytes: 20000,
+        }),
+      ).toBe(false);
+    }
+    await new Promise((r) => setTimeout(r, 25));
+    expect(releaseReadCount - readsAfterExhaust).toBe(32);
+
+    // Clear EMFILE while all 32 original sessions stay completely IDLE.
+    emfileActive = false;
+    setPersistedTranscriptIndexReleaseReadHookForTest(undefined);
+    await new Promise((r) => setTimeout(r, 70));
+
+    // New session #33 kicks background recovery and returns immediately.
+    const kickStart = Date.now();
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxNew,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(false);
+    expect(Date.now() - kickStart).toBeLessThan(100);
+
+    // All 32 exhausted locks auto-unlink in the background.
+    const clearDeadline = Date.now() + 1500;
+    let remainingLocks: string[] = [];
+    while (Date.now() < clearDeadline) {
+      remainingLocks = (await fs.readdir(cacheDir)).filter((f) =>
+        f.includes('.lock'),
+      );
+      if (remainingLocks.length === 0) break;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(remainingLocks).toEqual([]);
+
+    // Next publish by brand-new session #33 succeeds and persists cleanly.
+    expect(
+      await writePersistedTranscriptIndex({
+        runtimeBaseDir,
+        index: idxNew,
+        estimatedIndexBytes: 20000,
+      }),
+    ).toBe(true);
+    expect(
+      (
+        await lookupPersistedTranscriptIndex({
+          runtimeBaseDir,
+          filePath: newFile,
+          fileIdentity: idxNew.fileIdentity,
+          snapshotSize: idxNew.snapshotSize,
+          lastUpdated: idxNew.lastUpdated,
+        })
+      ).kind,
+    ).toBe('exact');
+  });
+
+  it('handles lone-surrogate ownerId during dead-lock reclamation without throwing URIError or leaking a slot (P3)', async () => {
+    setPersistedTranscriptIndexCacheMinBytesForTest(0);
+    const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
+    await fs.mkdir(cacheDir, { recursive: true });
+    const oldTime = new Date(Date.now() - 60_000);
+
+    const fp = path.join(tmpDir, 'lone-surrogate-owner.jsonl');
+    const lockPath = `${persistedTranscriptIndexCachePath(runtimeBaseDir, fp)}.lock`;
+    // Valid JSON containing a lone UTF-16 high surrogate that throws URIError in encodeURIComponent.
+    const rawJson = `{"ownerId":"\\uD800","pid":999999911,"procStart":"dead","pidNs":null,"host":${JSON.stringify(os.hostname())}}`;
+    await fs.writeFile(lockPath, `${rawJson}\n`, 'utf8');
+    await fs.utimes(lockPath, oldTime, oldTime);
+    const st = await fs.lstat(lockPath);
+
+    expect(
+      await tryReclaimPublishLockForTest(
+        lockPath,
+        st,
+        {
+          reclaimable: true,
+          inspected: true,
+          owner: {
+            ownerId: '\uD800',
+            pid: 999999911,
+            procStart: 'dead',
+            pidNs: null,
+            host: os.hostname(),
+          },
+          raw: rawJson,
+        },
+        Date.now() + 250,
+      ),
+    ).toBe('reclaimed');
+    await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Confirm zero slot leak: 32 concurrent sessions can still all acquire slots.
+    setPersistedTranscriptIndexCacheLimitsForTest({
+      maxFiles: 64,
+      maxTotalBytes: 64 * 1024 * 1024,
+      maxFileBytes: 32 * 1024 * 1024,
+    });
+    const batch: PersistedTranscriptIndex[] = [];
+    for (let i = 0; i < 32; i++) {
+      const f = path.join(tmpDir, `slot-check-${i}.jsonl`);
+      const s = await createBackingFile(f, 4111 + i);
+      batch.push(
+        makeSampleIndex(f, {
+          fileIdentity: { dev: s.dev, ino: s.ino },
+          snapshotSize: s.size,
+          lastUpdated: s.lastUpdated,
+        }),
+      );
+    }
+    const res = await Promise.all(
+      batch.map((index) =>
+        writePersistedTranscriptIndex({
+          runtimeBaseDir,
+          index,
+          estimatedIndexBytes: 20000,
+        }),
+      ),
+    );
+    expect(res.filter(Boolean).length).toBe(32);
   });
 });

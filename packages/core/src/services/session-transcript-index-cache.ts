@@ -169,6 +169,7 @@ const LOCK_RELEASE_RETRY_BASE_MS = 10;
 const PENDING_RELEASE_RETRY_INITIAL_MS = 50;
 const PENDING_RELEASE_RETRY_MAX_MS = 1000;
 const MAX_PENDING_RELEASE_BG_RETRIES = 60;
+const PENDING_RELEASE_RECOVERY_COOLDOWN_MS = 1000;
 const MAX_PENDING_RELEASE_LOCKS = 32;
 const MAX_RECLAIM_GUARD_HOPS = 32;
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE';
@@ -228,6 +229,15 @@ let inspectLockReadHookForTest:
   | ((lockPath: string) => void | Promise<void>)
   | undefined;
 
+interface PendingRetryConfigForTest {
+  maxBgRetries?: number;
+  initialBackoffMs?: number;
+  maxBackoffMs?: number;
+  recoveryCooldownMs?: number;
+}
+
+let pendingRetryConfigForTest: PendingRetryConfigForTest | undefined;
+
 interface PendingReleaseEntry {
   handle: PublishLockHandle;
   inFlight: Promise<ReleaseLockOutcome> | null;
@@ -236,8 +246,17 @@ interface PendingReleaseEntry {
   bgRetries: number;
 }
 
+interface CacheDirMaintenanceRequest {
+  keepFilename: string;
+  maxFiles: number;
+  maxTotalBytes: number;
+}
+
 const pendingReleaseLocks = new Map<string, PendingReleaseEntry>();
 let activePublishLockSlots = 0;
+let lastPendingRecoveryKickMs = 0;
+const inFlightMaintenanceByDir = new Map<string, Promise<void>>();
+const queuedMaintenanceByDir = new Map<string, CacheDirMaintenanceRequest>();
 
 export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   minSnapshotBytesForTest = undefined;
@@ -250,6 +269,7 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   releaseLockReadHookForTest = undefined;
   headerReadHookForTest = undefined;
   inspectLockReadHookForTest = undefined;
+  pendingRetryConfigForTest = undefined;
   for (const entry of pendingReleaseLocks.values()) {
     if (entry.retryTimer !== null) {
       clearTimeout(entry.retryTimer);
@@ -258,6 +278,20 @@ export function resetPersistedTranscriptIndexCacheConfigForTest(): void {
   }
   pendingReleaseLocks.clear();
   activePublishLockSlots = 0;
+  lastPendingRecoveryKickMs = 0;
+  queuedMaintenanceByDir.clear();
+}
+
+export function setPersistedTranscriptIndexPendingRetryConfigForTest(
+  config: PendingRetryConfigForTest | undefined,
+): void {
+  pendingRetryConfigForTest = config;
+}
+
+export async function flushPersistedTranscriptIndexMaintenanceForTest(): Promise<void> {
+  while (inFlightMaintenanceByDir.size > 0) {
+    await Promise.allSettled(Array.from(inFlightMaintenanceByDir.values()));
+  }
 }
 
 export function setPersistedTranscriptIndexCacheMinBytesForTest(
@@ -1832,6 +1866,18 @@ async function inspectPublishLock(
 
 type ReclaimLockOutcome = 'reclaimed' | 'contended' | 'changed' | 'error';
 
+function encodeLockKeySegment(
+  ownerId: string | undefined,
+  fallbackIno: number,
+): string {
+  if (!ownerId) return String(fallbackIno);
+  try {
+    return encodeURIComponent(ownerId);
+  } catch {
+    return String(fallbackIno);
+  }
+}
+
 /**
  * Reclaims a dead or expired `.lock` file under an atomically installed guard
  * keyed by the dead owner's unique `ownerId` (falling back to inode when no
@@ -1849,23 +1895,26 @@ async function tryReclaimPublishLock(
     pendingReleaseLocks.size + activePublishLockSlots >=
     MAX_PENDING_RELEASE_LOCKS
   ) {
+    kickExhaustedPendingReleases();
     return 'error';
   }
   activePublishLockSlots += 1;
-  const targetKey = staleInfo.owner?.ownerId
-    ? encodeURIComponent(staleInfo.owner.ownerId)
-    : String(staleStat.ino);
-  const baseGuardPath = `${lockPath}.reclaim.${targetKey}`;
-  let guardPath = baseGuardPath;
-  const seenGuardPaths = new Set<string>();
-  const deadPredecessors: Array<{
-    path: string;
-    ino: number;
-    ownerId?: string;
-  }> = [];
   let heldGuard: PublishLockHandle | null = null;
-
+  let guardPath = '';
   try {
+    const targetKey = encodeLockKeySegment(
+      staleInfo.owner?.ownerId,
+      staleStat.ino,
+    );
+    const baseGuardPath = `${lockPath}.reclaim.${targetKey}`;
+    guardPath = baseGuardPath;
+    const seenGuardPaths = new Set<string>();
+    const deadPredecessors: Array<{
+      path: string;
+      ino: number;
+      ownerId?: string;
+    }> = [];
+
     for (let hop = 0; hop < MAX_RECLAIM_GUARD_HOPS; hop++) {
       if (Date.now() >= deadline || seenGuardPaths.has(guardPath)) {
         return 'contended';
@@ -1900,9 +1949,10 @@ async function tryReclaimPublishLock(
         ino: guardSt.ino,
         ownerId: guardInfo.owner?.ownerId,
       });
-      const nextKey = guardInfo.owner?.ownerId
-        ? encodeURIComponent(guardInfo.owner.ownerId)
-        : String(guardSt.ino);
+      const nextKey = encodeLockKeySegment(
+        guardInfo.owner?.ownerId,
+        guardSt.ino,
+      );
       guardPath = `${baseGuardPath}.${nextKey}`;
     }
 
@@ -1975,10 +2025,14 @@ function schedulePendingReleaseRetry(
   lockPath: string,
   entry: PendingReleaseEntry,
 ): void {
+  const maxBgRetries =
+    pendingRetryConfigForTest?.maxBgRetries ?? MAX_PENDING_RELEASE_BG_RETRIES;
+  const maxBackoffMs =
+    pendingRetryConfigForTest?.maxBackoffMs ?? PENDING_RELEASE_RETRY_MAX_MS;
   if (
     entry.retryTimer !== null ||
     entry.inFlight !== null ||
-    entry.bgRetries >= MAX_PENDING_RELEASE_BG_RETRIES ||
+    entry.bgRetries >= maxBgRetries ||
     pendingReleaseLocks.get(lockPath) !== entry
   ) {
     return;
@@ -1988,13 +2042,37 @@ function schedulePendingReleaseRetry(
     entry.retryTimer = null;
     if (pendingReleaseLocks.get(lockPath) !== entry) return;
     entry.bgRetries += 1;
-    entry.backoffMs = Math.min(
-      PENDING_RELEASE_RETRY_MAX_MS,
-      entry.backoffMs * 2,
-    );
+    entry.backoffMs = Math.min(maxBackoffMs, entry.backoffMs * 2);
     void runPendingRelease(lockPath, 1);
   }, delayMs);
   entry.retryTimer.unref?.();
+}
+
+/**
+ * Triggers one rate-limited background release sweep over queued entries whose
+ * automatic retry loop has exhausted its budget, without blocking the caller.
+ */
+function kickExhaustedPendingReleases(): void {
+  if (pendingReleaseLocks.size === 0) return;
+  const now = Date.now();
+  const cooldownMs =
+    pendingRetryConfigForTest?.recoveryCooldownMs ??
+    PENDING_RELEASE_RECOVERY_COOLDOWN_MS;
+  if (now - lastPendingRecoveryKickMs < cooldownMs) {
+    return;
+  }
+  let kicked = false;
+  for (const [pendingPath, entry] of Array.from(
+    pendingReleaseLocks.entries(),
+  )) {
+    if (entry.inFlight === null && entry.retryTimer === null) {
+      kicked = true;
+      void runPendingRelease(pendingPath, 1);
+    }
+  }
+  if (kicked) {
+    lastPendingRecoveryKickMs = now;
+  }
 }
 
 function recordPendingReleaseLock(
@@ -2008,11 +2086,14 @@ function recordPendingReleaseLock(
   }
   // Never evict an unreleased lock still owned by this live process; capacity
   // is enforced before acquiring new publish locks in `acquirePublishLock`.
+  const initialBackoffMs =
+    pendingRetryConfigForTest?.initialBackoffMs ??
+    PENDING_RELEASE_RETRY_INITIAL_MS;
   const entry: PendingReleaseEntry = {
     handle,
     inFlight: null,
     retryTimer: null,
-    backoffMs: PENDING_RELEASE_RETRY_INITIAL_MS,
+    backoffMs: initialBackoffMs,
     bgRetries: 0,
   };
   pendingReleaseLocks.set(lockPath, entry);
@@ -2094,6 +2175,7 @@ async function acquirePublishLock(
     pendingReleaseLocks.size + activePublishLockSlots >=
     MAX_PENDING_RELEASE_LOCKS
   ) {
+    kickExhaustedPendingReleases();
     return null;
   }
   activePublishLockSlots += 1;
@@ -2281,9 +2363,10 @@ async function prunePersistedIndexCacheDir(
                 now,
               );
               if (parentInfo.inspected) {
-                const parentKey = parentInfo.owner?.ownerId
-                  ? encodeURIComponent(parentInfo.owner.ownerId)
-                  : String(parentSt.ino);
+                const parentKey = encodeLockKeySegment(
+                  parentInfo.owner?.ownerId,
+                  parentSt.ino,
+                );
                 if (
                   parentKey !== targetKey &&
                   String(parentSt.ino) !== targetKey
@@ -2336,6 +2419,54 @@ async function prunePersistedIndexCacheDir(
   } catch {
     // Best-effort pruning; never fail a read/write.
   }
+}
+
+function schedulePersistedIndexCacheMaintenance(
+  cacheDir: string,
+  keepFilename: string,
+  maxFiles: number,
+  maxTotalBytes: number,
+): void {
+  const req: CacheDirMaintenanceRequest = {
+    keepFilename,
+    maxFiles,
+    maxTotalBytes,
+  };
+  if (inFlightMaintenanceByDir.has(cacheDir)) {
+    queuedMaintenanceByDir.set(cacheDir, req);
+    return;
+  }
+  const run = (async () => {
+    let current: CacheDirMaintenanceRequest | undefined = req;
+    try {
+      while (current !== undefined) {
+        await prunePersistedIndexCacheDir(
+          cacheDir,
+          current.keepFilename,
+          current.maxFiles,
+          current.maxTotalBytes,
+        );
+        current = queuedMaintenanceByDir.get(cacheDir);
+        if (current !== undefined) {
+          queuedMaintenanceByDir.delete(cacheDir);
+        }
+      }
+    } finally {
+      inFlightMaintenanceByDir.delete(cacheDir);
+      const trailing = queuedMaintenanceByDir.get(cacheDir);
+      if (trailing !== undefined) {
+        queuedMaintenanceByDir.delete(cacheDir);
+        schedulePersistedIndexCacheMaintenance(
+          cacheDir,
+          trailing.keepFilename,
+          trailing.maxFiles,
+          trailing.maxTotalBytes,
+        );
+      }
+    }
+  })();
+  inFlightMaintenanceByDir.set(cacheDir, run);
+  void run.catch(() => {});
 }
 
 export async function writePersistedTranscriptIndex(params: {
@@ -2462,7 +2593,9 @@ export async function writePersistedTranscriptIndex(params: {
     }
 
     await fsp.rename(tmpPath, targetPath);
-    // Release the per-target lock before directory-wide pruning.
+    // Release the per-target lock before scheduling coalesced background
+    // directory maintenance so the caller returns immediately without waiting
+    // on unrelated sessions' lock inspection or cache pruning.
     releaseAttempted = true;
     const releaseOutcome = await releasePublishLock(lockPath, lockHandle);
     if (releaseOutcome !== 'transient_error') {
@@ -2471,14 +2604,13 @@ export async function writePersistedTranscriptIndex(params: {
         acquiredSlot = false;
         activePublishLockSlots = Math.max(0, activePublishLockSlots - 1);
       }
+      schedulePersistedIndexCacheMaintenance(
+        cacheDir,
+        path.basename(targetPath),
+        maxFiles,
+        maxTotalBytes,
+      );
     }
-
-    await prunePersistedIndexCacheDir(
-      cacheDir,
-      path.basename(targetPath),
-      maxFiles,
-      maxTotalBytes,
-    );
     debugLogger.debug(
       `persisted index cache written file=${params.index.filePath} snapshotSize=${params.index.snapshotSize} cacheBytes=${byteLength}`,
     );
