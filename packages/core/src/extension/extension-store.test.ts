@@ -624,7 +624,9 @@ describe('ExtensionStore', () => {
 
     const snapshot = await store.readSnapshot();
     expect(snapshot.extensions[first.id]).toBeUndefined();
-    expect(snapshot.extensions[second.id]?.versionSlot).toBe(second.versionSlot);
+    expect(snapshot.extensions[second.id]?.versionSlot).toBe(
+      second.versionSlot,
+    );
     expect(fs.existsSync(firstDirectory)).toBe(false);
     expect(fs.existsSync(secondDirectory)).toBe(true);
   });

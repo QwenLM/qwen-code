@@ -2161,7 +2161,10 @@ export class ExtensionStore {
           try {
             if (
               await this.pathExists(
-                path.join(directory, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+                path.join(
+                  directory,
+                  EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME,
+                ),
               )
             ) {
               deleteCredential =
