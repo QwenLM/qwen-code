@@ -254,7 +254,6 @@ function runHostingBlockIn(
     headSha,
     runId,
     runAttempt,
-    runnerTemp,
   };
 }
 
@@ -268,7 +267,6 @@ test('hosting block uploads staged images to the exact prefix RAW_BASE promises'
     headSha,
     runId,
     runAttempt,
-    runnerTemp,
   } = runHostingBlock(true);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(hostingStatus, 'success');
