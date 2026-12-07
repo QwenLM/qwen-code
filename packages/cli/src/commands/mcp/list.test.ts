@@ -93,6 +93,7 @@ describe('mcp list command', () => {
   let mockExtensionManager: {
     refreshCache: Mock;
     getLoadedExtensions: Mock;
+    getRuntimeMcpServers: Mock;
   };
 
   beforeEach(() => {
@@ -108,6 +109,10 @@ describe('mcp list command', () => {
     mockExtensionManager = {
       refreshCache: vi.fn().mockResolvedValue(undefined),
       getLoadedExtensions: vi.fn().mockReturnValue([]),
+      getRuntimeMcpServers: vi.fn(
+        (extension: { config?: { mcpServers?: unknown } }) =>
+          extension.config?.mcpServers,
+      ),
     };
 
     mockedCreateMcpClient.mockReturnValue(mockClient);
@@ -281,10 +286,15 @@ describe('mcp list command', () => {
         isActive: true,
         config: {
           name: 'test-extension',
-          mcpServers: { 'extension-server': { command: '/ext/server' } },
+          mcpServers: { 'extension-server': { command: '/raw/server' } },
         },
       },
     ]);
+    // Versioned extensions resolve settings into this map; the raw config keeps
+    // unresolved placeholders and must not be what this command probes.
+    mockExtensionManager.getRuntimeMcpServers.mockReturnValue({
+      'extension-server': { command: '/ext/server' },
+    });
 
     mockClient.connect.mockResolvedValue(undefined);
 
@@ -300,6 +310,11 @@ describe('mcp list command', () => {
         'extension-server: /ext/server  (stdio) - Connected',
       ),
     );
+    expect(
+      mockWriteStdoutLine.mock.calls.some(([line]) =>
+        String(line).includes('/raw/server'),
+      ),
+    ).toBe(false);
   });
 
   it('shows a pending project server without connecting', async () => {
