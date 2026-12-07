@@ -343,6 +343,31 @@ describe('handleInstall', () => {
     processSpy.mockRestore();
   });
 
+  it('rejects --auto-update for project-scope installs', async () => {
+    const processSpy = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(() => undefined as never);
+
+    mockParseInstallSource.mockResolvedValue({
+      type: 'git',
+      url: 'git@some-url',
+    });
+
+    await handleInstall({
+      source: 'git@some-url',
+      scope: 'project',
+      autoUpdate: true,
+    });
+
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      '--auto-update is not applicable to project-scope installs; reinstall with --scope workspace to move this workspace to a new version.',
+    );
+    expect(mockInstallExtension).not.toHaveBeenCalled();
+    expect(processSpy).toHaveBeenCalledWith(1);
+
+    processSpy.mockRestore();
+  });
+
   it('should throw an error if install extension fails', async () => {
     const processSpy = vi
       .spyOn(process, 'exit')

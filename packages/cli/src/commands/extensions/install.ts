@@ -46,6 +46,14 @@ export async function handleInstall(args: InstallArgs) {
   try {
     const installMetadata = await parseInstallSource(args.source);
 
+    if (args.autoUpdate && scope === 'project') {
+      throw new Error(
+        t(
+          '--auto-update is not applicable to project-scope installs; reinstall with --scope workspace to move this workspace to a new version.',
+        ),
+      );
+    }
+
     if (
       installMetadata.type !== 'git' &&
       installMetadata.type !== 'github-release' &&
