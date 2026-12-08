@@ -24025,6 +24025,135 @@ describe('useLlmStream', () => {
       expect(btwSignal?.aborted).toBe(false);
     });
 
+    it('continues a ?btw tool with only its own result after the main turn is cancelled', async () => {
+      let resolveMain!: () => void;
+      let resolveBtw!: () => void;
+      const mainPending = new Promise<void>((resolve) => {
+        resolveMain = resolve;
+      });
+      const btwPending = new Promise<void>((resolve) => {
+        resolveBtw = resolve;
+      });
+      let mainSignal: AbortSignal | undefined;
+      let btwSignal: AbortSignal | undefined;
+      let btwPromptId: string | undefined;
+      let callCount = 0;
+      mockSendMessageStream.mockImplementation((_query, signal, promptId) => {
+        callCount += 1;
+        if (callCount === 1) {
+          mainSignal = signal;
+          return (async function* () {
+            await mainPending;
+            if (signal.aborted) {
+              yield { type: ServerLlmEventType.UserCancelled };
+            }
+          })();
+        }
+        if (callCount > 2) return (async function* () {})();
+        btwSignal = signal;
+        btwPromptId = promptId;
+        return (async function* () {
+          yield {
+            type: ServerLlmEventType.ToolCallRequest,
+            value: {
+              callId: 'repaired-btw-tool',
+              name: 'testTool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: promptId,
+            },
+          };
+          await btwPending;
+        })();
+      });
+
+      const { result } = renderTestHook();
+      let mainRequest!: Promise<void>;
+      let btwRequest!: Promise<void>;
+      await act(async () => {
+        mainRequest = result.current.submitQuery('Main query');
+      });
+      await waitFor(() => expect(mainSignal).toBeDefined());
+      await act(async () => {
+        btwRequest = result.current.submitQuery('?btw use a tool');
+      });
+      await waitFor(() => expect(btwSignal).toBeDefined());
+
+      act(() => {
+        result.current.cancelOngoingRequest();
+      });
+      expect(mainSignal?.aborted).toBe(true);
+      expect(btwSignal?.aborted).toBe(false);
+      act(() => {
+        resolveMain();
+      });
+      await act(async () => {
+        await mainRequest;
+      });
+
+      let btwCompletion: Promise<void> | undefined;
+      mockScheduleToolCalls.mockImplementation(
+        (requests, _signal, _modelOverride, onBatchComplete) => {
+          if (
+            requests.some((request) => request.callId === 'repaired-btw-tool')
+          ) {
+            btwCompletion = onBatchComplete!([
+              {
+                request: {
+                  callId: 'repaired-btw-tool',
+                  name: 'testTool',
+                  args: {},
+                  isClientInitiated: false,
+                  prompt_id: btwPromptId,
+                },
+                status: 'success',
+                response: {
+                  callId: 'repaired-btw-tool',
+                  responseParts: [
+                    {
+                      functionResponse: {
+                        id: 'repaired-btw-tool',
+                        name: 'testTool',
+                        response: { output: 'done' },
+                      },
+                    },
+                  ],
+                  errorType: undefined,
+                },
+                responseSubmittedToLlm: false,
+                tool: { displayName: 'mock tool' },
+                invocation: {
+                  getDescription: () => 'Mock description',
+                } as unknown as AnyToolInvocation,
+              } as TrackedCompletedToolCall,
+            ]);
+          }
+        },
+      );
+
+      act(() => {
+        resolveBtw();
+      });
+      await waitFor(() => expect(btwCompletion).toBeDefined());
+      await act(async () => {
+        await Promise.all([btwRequest, btwCompletion]);
+      });
+      await waitFor(() =>
+        expect(mockSendMessageStream).toHaveBeenCalledTimes(3),
+      );
+      const [query, , promptId] = mockSendMessageStream.mock.calls[2];
+      expect(promptId).toBe(btwPromptId);
+      expect(query).toEqual([
+        {
+          functionResponse: {
+            id: 'repaired-btw-tool',
+            name: 'testTool',
+            response: { output: 'done' },
+          },
+        },
+      ]);
+    });
+
     it('stops a surviving ?btw stream on a second cancel', async () => {
       let releaseMain!: () => void;
       const mainHeld = new Promise<void>((resolve) => {

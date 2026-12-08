@@ -13,8 +13,9 @@
  * `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced to `0`, which must match the
  * run on the shared loop; the Ink TUI always runs the shared loop. Every
  * arm pins the switches explicitly because the nightly legs export them and
- * InteractiveSession forwards them into the isolated child env. Scenarios with an expected screen message check for it
- * in each run. Full screens repaint on timers and are not compared.
+ * InteractiveSession forwards them into the isolated child env. Scenarios
+ * with an expected screen message check for it in each run. Full screens
+ * repaint on timers and are not compared.
  */
 
 import {
