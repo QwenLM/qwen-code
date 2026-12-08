@@ -68,6 +68,22 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Model used for voice transcription. Add a custom model with Voice transcription purpose, then select it here.',
 
   'settings.category.Archived': 'Archived conversations',
+  'settings.category.Desktop': 'Desktop',
+  'desktopConversations.title': 'Conversations folder',
+  'desktopConversations.description':
+    'Where standalone conversations keep their working files. Choose a local folder outside iCloud to keep these files off iCloud storage. With no folder chosen, the daemon’s default applies.',
+  'desktopConversations.warning':
+    'Changing the folder restarts Qwen Code. Existing conversations stay in the old folder — nothing is moved or deleted — and only new conversations use the new folder.',
+  'desktopConversations.daemonDefault': 'Daemon default',
+  'desktopConversations.default': 'Default',
+  'desktopConversations.choose': 'Choose folder…',
+  'desktopConversations.reset': 'Use default',
+  'desktopConversations.loading': 'Loading…',
+  'desktopConversations.loadFailed':
+    'Could not read the Conversations folder setting.',
+  'desktopConversations.restarting':
+    'Saved. Qwen Code is restarting with the new folder.',
+  'desktopConversations.changeFailed': 'Could not change the folder',
   'settings.title': 'Settings',
   'settings.loading': 'Loading settings...',
   'settings.empty': 'No settings available.',
@@ -289,6 +305,20 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.category.Daemon': '守护进程',
   'settings.category.Connections': '连接',
   'settings.category.Archived': '归档会话',
+  'settings.category.Desktop': '桌面',
+  'desktopConversations.title': '会话文件夹',
+  'desktopConversations.description':
+    '独立会话存放工作文件的位置。选择 iCloud 之外的本地文件夹，可避免这些文件占用 iCloud 存储空间。未选择文件夹时，使用守护进程的默认位置。',
+  'desktopConversations.warning':
+    '更换文件夹会重启 Qwen Code。已有会话仍保留在旧文件夹中——不会移动或删除任何文件——只有新会话使用新文件夹。',
+  'desktopConversations.daemonDefault': '守护进程默认',
+  'desktopConversations.default': '默认',
+  'desktopConversations.choose': '选择文件夹…',
+  'desktopConversations.reset': '使用默认位置',
+  'desktopConversations.loading': '加载中…',
+  'desktopConversations.loadFailed': '无法读取会话文件夹设置。',
+  'desktopConversations.restarting': '已保存，Qwen Code 正在用新文件夹重启。',
+  'desktopConversations.changeFailed': '无法更换文件夹',
   'settings.category.Experimental': '实验性',
   'settings.category.Advanced': '高级',
   'settings.label.general.enableAutoUpdate': '启用自动更新',
@@ -637,6 +667,22 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Модель для голосовой транскрипции. Добавьте пользовательскую модель с назначением «голосовая транскрипция», затем выберите её здесь.',
 
   'settings.category.Archived': 'Архивные разговоры',
+  'settings.category.Desktop': 'Десктоп',
+  'desktopConversations.title': 'Папка разговоров',
+  'desktopConversations.description':
+    'Где автономные разговоры хранят рабочие файлы. Выберите локальную папку вне iCloud, чтобы эти файлы не занимали хранилище iCloud. Если папка не выбрана, применяется значение по умолчанию демона.',
+  'desktopConversations.warning':
+    'Смена папки перезапускает Qwen Code. Существующие разговоры остаются в старой папке — ничего не перемещается и не удаляется — и только новые разговоры используют новую папку.',
+  'desktopConversations.daemonDefault': 'По умолчанию демона',
+  'desktopConversations.default': 'По умолчанию',
+  'desktopConversations.choose': 'Выбрать папку…',
+  'desktopConversations.reset': 'Использовать по умолчанию',
+  'desktopConversations.loading': 'Загрузка…',
+  'desktopConversations.loadFailed':
+    'Не удалось прочитать настройку папки разговоров.',
+  'desktopConversations.restarting':
+    'Сохранено. Qwen Code перезапускается с новой папкой.',
+  'desktopConversations.changeFailed': 'Не удалось сменить папку',
   'settings.title': 'Настройки',
   'settings.loading': 'Загрузка настроек...',
   'settings.empty': 'Настройки недоступны.',
@@ -1121,6 +1167,21 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.category.Daemon': 'الخادم الخفي',
   'settings.category.Connections': 'الاتصالات',
   'settings.category.Archived': 'المحادثات المؤرشفة',
+  'settings.category.Desktop': 'سطح المكتب',
+  'desktopConversations.title': 'مجلد المحادثات',
+  'desktopConversations.description':
+    'مكان حفظ ملفات عمل المحادثات المستقلة. اختر مجلداً محلياً خارج iCloud لإبقاء هذه الملفات بعيداً عن تخزين iCloud. عند عدم اختيار مجلد، يُطبَّق الافتراضي الخاص بالخادم الخفي.',
+  'desktopConversations.warning':
+    'تغيير المجلد يعيد تشغيل Qwen Code. تبقى المحادثات الحالية في المجلد القديم — لا يُنقل أو يُحذف أي شيء — وتستخدم المحادثات الجديدة فقط المجلد الجديد.',
+  'desktopConversations.daemonDefault': 'الافتراضي للخادم الخفي',
+  'desktopConversations.default': 'افتراضي',
+  'desktopConversations.choose': 'اختيار مجلد…',
+  'desktopConversations.reset': 'استخدام الافتراضي',
+  'desktopConversations.loading': 'جارٍ التحميل…',
+  'desktopConversations.loadFailed': 'تعذّرت قراءة إعداد مجلد المحادثات.',
+  'desktopConversations.restarting':
+    'تم الحفظ. يعاد تشغيل Qwen Code بالمجلد الجديد.',
+  'desktopConversations.changeFailed': 'تعذّر تغيير المجلد',
   'settings.category.Experimental': 'تجريبي',
   'settings.category.Advanced': 'متقدم',
   'settings.label.general.enableAutoUpdate': 'تفعيل التحديث التلقائي',

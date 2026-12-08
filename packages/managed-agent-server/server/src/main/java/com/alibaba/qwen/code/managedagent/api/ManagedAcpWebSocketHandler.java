@@ -34,7 +34,6 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -57,8 +56,6 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
     static final int MAX_PRE_INIT_SOCKETS = 128;
     static final int MAX_PRE_INIT_PER_TENANT = 32;
     private static final long PUMP_DRAIN_WAIT_MILLIS = 2_000L;
-    private static final Set<String> SESSION_STREAM_METHODS = Set.of(
-            "session/prompt", "session/cancel", "session/set_config_option", "session/set_mode", "session/set_model");
 
     private final ConcurrentHashMap<String, SocketState> sockets = new ConcurrentHashMap<>();
     private final Object preInitLock = new Object();
@@ -169,12 +166,9 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         try {
-            controller.dispatchMessage(state.tenant, existing, null, frame);
-            if (SESSION_STREAM_METHODS.contains(method)) {
-                String targetSession = params.path("sessionId").asText("");
-                if (!targetSession.isBlank() && !state.sessionPumps.containsKey(targetSession)) {
-                    ensureSessionPump(state, targetSession);
-                }
+            String targetSession = controller.dispatchMessage(state.tenant, existing, null, frame);
+            if (targetSession != null && !targetSession.isBlank() && !state.sessionPumps.containsKey(targetSession)) {
+                ensureSessionPump(state, targetSession);
             }
         } catch (ManagedAgentException refused) {
             if (id != null) {
