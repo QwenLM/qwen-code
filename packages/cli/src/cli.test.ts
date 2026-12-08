@@ -299,9 +299,9 @@ describe('resolveBootstrapRoute', () => {
   });
 
   it('keeps hidden boolean flags on the help fast path', () => {
-    // The hidden boolean options registered inline in config.ts are part of
-    // the known-safe grammar, so they must not demote a plain help argv to
-    // the slow path (base served these on the fast path).
+    // The hidden boolean options registered inline in parse-arguments.ts are
+    // part of the known-safe grammar, so they must not demote a plain help argv
+    // to the slow path (base served these on the fast path).
     expect(resolveBootstrapRoute(['--experimental-acp', '--help'])).toBe(
       'help',
     );
@@ -985,9 +985,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain(
       '"openai", "openai-responses", "anthropic", "qwen-oauth", "qwen-subscription", "gemini", "vertex-ai"',
     );
-    // The fast path mirrors config.ts and wraps help at the terminal width;
-    // in a non-TTY (columns unset) that disables wrapping, so a description
-    // longer than yargs' 80-column fallback renders on one unbroken line.
+    // The fast path mirrors parse-arguments.ts and wraps help at the terminal
+    // width; in a non-TTY (columns unset) that disables wrapping, so a
+    // description longer than yargs' 80-column fallback renders on one unbroken
+    // line.
     expect(helpText).toContain(
       'Maximum cumulative tool calls executed during the run (success or ' +
         'failure; `structured_output` under --json-schema is exempt).',
@@ -1986,7 +1987,7 @@ describe('bootstrap import boundaries', () => {
   });
 
   it('keeps bootstrap top-level help commands aligned with config registrations', () => {
-    const configSource = readFileSync('src/config/config.ts', 'utf8');
+    const configSource = readFileSync('src/config/parse-arguments.ts', 'utf8');
     const commandNameByIdentifier = new Map([
       ['autofixPrCommand', 'autofix-pr'],
       ['reviewCommand', 'review'],

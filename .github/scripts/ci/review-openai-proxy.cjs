@@ -1,0 +1,143 @@
+const http = require('node:http');
+const { Readable } = require('node:stream');
+const { timingSafeEqual } = require('node:crypto');
+const fs = require('node:fs');
+
+const base = new URL(process.env.UPSTREAM_BASE_URL);
+const basePath = base.pathname.replace(/\/+$/, '');
+const token = process.env.PROXY_TOKEN;
+const upstreamKey = process.env.UPSTREAM_API_KEY_FILE
+  ? fs.readFileSync(process.env.UPSTREAM_API_KEY_FILE, 'utf8').trim()
+  : process.env.UPSTREAM_API_KEY;
+const portFile = process.env.OPENAI_PROXY_PORT_FILE;
+if (!token || !upstreamKey) {
+  console.error(
+    'review-openai-proxy: PROXY_TOKEN and an upstream key are required',
+  );
+  process.exit(1);
+}
+const tokenBuf = Buffer.from(String(token));
+const timeoutMs = Number(process.env.OPENAI_PROXY_TIMEOUT_MS || 600_000);
+function bearerMatches(header) {
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
+  const presented = Buffer.from(header.slice('Bearer '.length));
+  // Compare BYTE lengths: `presented` is bytes and timingSafeEqual throws on
+  // unequal lengths, so a UTF-16 `token.length` rejected every non-ASCII
+  // token and let a byte-matching wrong one crash the proxy (R4-4).
+  return (
+    presented.length === tokenBuf.length &&
+    presented.length > 0 &&
+    timingSafeEqual(presented, tokenBuf)
+  );
+}
+if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
+  try {
+    // npm is bundled in the proxy image; its pinned Undici supplies Node
+    // fetch's proxy dispatcher. Runner egress settings arrive explicitly.
+    const { EnvHttpProxyAgent, setGlobalDispatcher } = require(
+      process.env.UNDICI_MODULE ||
+        '/usr/local/lib/node_modules/npm/node_modules/undici',
+    );
+    setGlobalDispatcher(new EnvHttpProxyAgent());
+  } catch (error) {
+    console.error('Cannot configure proxy egress:', error.message);
+    process.exit(1);
+  }
+}
+const server = http.createServer(async (req, res) => {
+  const incoming = URL.parse(req.url || '/', 'http://127.0.0.1');
+  if (!incoming || incoming.origin !== 'http://127.0.0.1') {
+    res.writeHead(400).end();
+    return;
+  }
+  if (req.method === 'GET' && incoming.pathname === '/__health') {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('ok');
+    return;
+  }
+  const target = new URL(base.origin);
+  if (
+    req.method !== 'POST' ||
+    !['/chat/completions', '/v1/chat/completions'].includes(incoming.pathname)
+  ) {
+    res.writeHead(403);
+    res.end();
+    return;
+  }
+  if (!bearerMatches(req.headers.authorization)) {
+    res.writeHead(401);
+    res.end();
+    return;
+  }
+  target.pathname = `${basePath}/chat/completions`;
+  const headers = new Headers();
+  for (const name of ['accept', 'content-type']) {
+    if (typeof req.headers[name] === 'string')
+      headers.set(name, req.headers[name]);
+  }
+  headers.set('authorization', `Bearer ${upstreamKey}`);
+  const controller = new AbortController();
+  let timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Registered BEFORE the fetch: a client that drops while the upstream is
+  // still composing its headers is otherwise consumed to the end and billed.
+  res.on('close', () => {
+    clearTimeout(timer);
+    controller.abort();
+  });
+  try {
+    const upstream = await fetch(target, {
+      method: 'POST',
+      headers,
+      body: req,
+      duplex: 'half',
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    res.writeHead(
+      upstream.status,
+      Object.fromEntries(
+        [...upstream.headers].filter(
+          ([key]) =>
+            ![
+              'content-encoding',
+              'content-length',
+              'connection',
+              'transfer-encoding',
+            ].includes(key),
+        ),
+      ),
+    );
+    if (!upstream.body) {
+      clearTimeout(timer);
+      res.end();
+      return;
+    }
+    // Re-arm after the headers so an upstream that flushes headers then stalls
+    // before the first byte still trips the budget (R1-16).
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    const body = Readable.fromWeb(upstream.body);
+    body.on('data', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+    });
+    body.on('end', () => clearTimeout(timer));
+    body.on('error', () => res.destroy());
+    body.pipe(res);
+  } catch {
+    clearTimeout(timer);
+    if (!res.headersSent) res.writeHead(502);
+    res.end();
+  }
+});
+server.listen(
+  Number(process.env.OPENAI_PROXY_PORT ?? 8080),
+  '127.0.0.1',
+  () => {
+    if (portFile) {
+      fs.writeFileSync(portFile, String(server.address().port), {
+        mode: 0o600,
+      });
+    }
+  },
+);

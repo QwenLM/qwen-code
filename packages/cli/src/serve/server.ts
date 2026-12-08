@@ -12,6 +12,7 @@ import type { Application } from 'express';
 import * as path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { TLSSocket } from 'node:tls';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -28,6 +29,7 @@ import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js
 import { resolveDaemonExportChannel } from '../config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
   DaemonPerfSnapshot,
   DaemonStartupSnapshot,
 } from './daemon-status.js';
@@ -237,13 +239,21 @@ import {
 } from './workspace-service/index.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
+import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import {
+  HostedHarnessHealthReporter,
+  resolveHostedHarnessHealthFile,
+} from './hosted-harness-health.js';
+import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
+import {
+  hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  hostedHarnessMaxTurns,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
@@ -315,7 +325,12 @@ import {
 import {
   daemonInboundTraceIdCaptureMiddleware,
   daemonTelemetryMiddleware,
+  resolveDaemonTelemetryRoute,
 } from './server/telemetry.js';
+import {
+  installInFlightTrackingMiddleware,
+  type DaemonInFlightTracker,
+} from './server/in-flight-tracker.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
 import { setupDeviceFlowRegistry } from './server/device-flow-registry.js';
 import {
@@ -353,7 +368,7 @@ import {
   type WorkspaceRuntimeProvenance,
 } from './managed-scratch-workspace.js';
 import {
-  isPortableAbsolutePath,
+  createDaemonTelemetryWorkspaceResolver,
   requireTrustedWorkspaceRuntime,
   resolveRegisteredWorkspaceRuntimeByPathSelector,
   resolveWorkspaceRuntimeFromParam,
@@ -741,6 +756,8 @@ export interface ServeAppDeps {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   /** Rolling metrics series for the Daemon Status charts (oldest→newest). */
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  /** Top recent slow HTTP routes for overload diagnostics. */
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
@@ -759,7 +776,16 @@ export interface ServeAppDeps {
    * Sink fed one (durationMs, statusCode) per matched daemon HTTP request, so
    * the metrics ring can bucket request rate and latency for the charts.
    */
-  recordDaemonRequest?: (durationMs: number, statusCode: number) => void;
+  recordDaemonRequest?: (
+    durationMs: number,
+    statusCode: number,
+    route?: string,
+  ) => void;
+  /**
+   * Optional lightweight tracker for active HTTP routes, sampled when
+   * `daemon event loop stall detected` fires.
+   */
+  inFlightTracker?: DaemonInFlightTracker;
   workspace?: DaemonWorkspaceService;
   statusProvider?: DaemonStatusProvider;
   persistDisabledTools?: (
@@ -1888,32 +1914,12 @@ export function createServeApp(
   // without a daemon restart. A daemon that joined another coordinator as an
   // Agent Host may still coordinate its own workspace when that workspace
   // opts in (plan decision 5: being a runtime is independent of the flag).
-  // A settings file caught mid-edit (half-written JSON) keeps the last answer
-  // read for that workspace: reading it as "off" would strand every live run
-  // there within one recovery tick. The load asks the loader to report a
-  // broken workspace file rather than recover it — recovery rewrites the file
-  // to `{}`, which this predicate could not tell from a real opt-out, and the
-  // rewrite would make the opt-out permanent. User and system scopes already
-  // throw on a parse error.
-  const lastAgentCollaborationSetting = new Map<string, boolean>();
+  const readAgentCollaborationSetting =
+    createAgentCollaborationSettingsReader();
   const isAgentCollaborationEnabledFor = (workspaceCwd: string): boolean => {
     if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
       return true;
-    try {
-      // A daemon-level probe, evaluated at boot and per request: its settings
-      // diagnostics belong to no session, and writing them into whichever one
-      // is ambient breaks untrusted-read log isolation.
-      const settings = runWithoutDebugLogSession(() =>
-        loadSettings(workspaceCwd, {
-          preserveInvalidWorkspaceSettings: true,
-        }),
-      );
-      const enabled = settings.merged.experimental?.agentCollaboration === true;
-      lastAgentCollaborationSetting.set(workspaceCwd, enabled);
-      return enabled;
-    } catch {
-      return lastAgentCollaborationSetting.get(workspaceCwd) ?? false;
-    }
+    return readAgentCollaborationSetting(workspaceCwd);
   };
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
@@ -2542,6 +2548,11 @@ export function createServeApp(
   // the Local Control listener keeps its own Host gate whatever the primary
   // bind is.
   app.use(hostAllowlist(opts.hostname, getPort));
+  installInFlightTrackingMiddleware(
+    app,
+    deps.inFlightTracker,
+    (req) => resolveDaemonTelemetryRoute(req)?.route,
+  );
 
   installRemoteSelfOriginMiddleware(
     app,
@@ -2819,6 +2830,7 @@ export function createServeApp(
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
+  let drainHostedHarness: (() => Promise<void>) | undefined;
   if (hostedHarness) {
     const { instanceId } = hostedHarness;
     const configuredWorkUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
@@ -2842,6 +2854,7 @@ export function createServeApp(
         sseAdmissionCaps,
         daemonLog,
         maxSessions: hostedHarnessMaxSessions(),
+        maxTurns: hostedHarnessMaxTurns(),
         // Only the validated work origin may carry both plaintext protocols.
         ...(workUrl?.protocol === 'http:'
           ? { insecureSessionStoreOrigin: workUrl.origin }
@@ -2857,17 +2870,57 @@ export function createServeApp(
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
     if (workUrl !== undefined && instanceId !== undefined) {
       const host = formatHostForAuthority(opts.hostname);
+      const health = new HostedHarnessHealthReporter(
+        resolveHostedHarnessHealthFile(),
+        instanceId,
+        hostedHarness.bootId,
+        ordinary.instanceState,
+      );
+      const dispatch = createHostedHarnessLocalDispatch(app, {
+        token: opts.token!,
+        host: () => `${host}:${getPort()}`,
+      });
       const stop = startHostedHarnessWorkPoll({
         workUrl,
-        selfUrl: () => `http://${host}:${getPort()}`,
+        dispatch,
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
         preparationSlots: preparation.freeSlots,
+        turnSlots: ordinary.freeTurnSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
+        health,
       });
       stopHostedWorkPoll = stop;
+      let hostedHarnessDrain: Promise<void> | undefined;
+      drainHostedHarness = () => {
+        hostedHarnessDrain ??= (async () => {
+          ordinary.beginDrain();
+          health.record();
+          const deadline = Date.now() + hostedHarnessDrainTimeoutMs();
+          while (
+            (!ordinary.isDrained() ||
+              preparation.activeCount() > 0 ||
+              stop.inFlightCount() > 0) &&
+            Date.now() < deadline
+          ) {
+            await delay(Math.min(100, Math.max(1, deadline - Date.now())));
+          }
+          await preparation.close();
+          await stop();
+          (
+            app.locals as { stopHostedMountHandbacks?: () => void }
+          ).stopHostedMountHandbacks?.();
+        })();
+        return hostedHarnessDrain;
+      };
+      (
+        app.locals as {
+          drainHostedHarness?: () => Promise<void>;
+          stopHostedWorkPoll?: () => void;
+        }
+      ).drainHostedHarness = drainHostedHarness;
       // A runtime app disposed without its app drain stops here.
       (app.locals as { stopHostedWorkPoll?: () => void }).stopHostedWorkPoll =
         () => void stop();
@@ -2944,31 +2997,13 @@ export function createServeApp(
   });
 
   app.use(
-    daemonTelemetryMiddleware((req) => {
-      const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
-      const singularCatalogMatch = req.path.match(
-        /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
-      );
-      const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
-      if (rawSelector) {
-        try {
-          const selector = decodeURIComponent(rawSelector);
-          const byId = workspaceRegistry.getByWorkspaceId(selector);
-          if (byId) return byId.workspaceCwd;
-          if (isPortableAbsolutePath(selector)) {
-            const runtime = resolveRegisteredWorkspaceRuntimeByPathSelector(
-              workspaceRegistry,
-              selector,
-            );
-            if (runtime) return runtime.workspaceCwd;
-          }
-        } catch {
-          return undefined;
-        }
-        return undefined;
-      }
-      return primaryBoundWorkspace;
-    }, deps.recordDaemonRequest),
+    daemonTelemetryMiddleware(
+      createDaemonTelemetryWorkspaceResolver(
+        workspaceRegistry,
+        primaryBoundWorkspace,
+      ),
+      deps.recordDaemonRequest,
+    ),
   );
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
@@ -3064,6 +3099,7 @@ export function createServeApp(
     maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces,
     getPerfSnapshot: deps.getPerfSnapshot,
     getMetricsSeries: deps.getMetricsSeries,
+    getSlowRoutes: deps.getSlowRoutes,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot:
@@ -3325,11 +3361,11 @@ export function createServeApp(
     mutate,
     archiveCoordinator,
   });
-  // Read-only reverse lookup (PR bindings → sessions) for channel workers
-  // that deliver GitHub events into the session following a PR.
+  // Read-only reverse lookup (PR bindings → sessions) for channel workers.
   registerSessionPrBindingsRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
+    daemonLog,
   });
   // Read-only authorship lookup (which comments a session posted) for the
   // bound PR comment watch, so a bound session receives every other author's
@@ -3458,7 +3494,7 @@ export function createServeApp(
     sendBridgeError,
   });
 
-  registerWorkspaceExtensionRoutes(app, {
+  const stopManagedPackagePreparation = registerWorkspaceExtensionRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
     workspace: primaryWorkspace,
@@ -3479,6 +3515,7 @@ export function createServeApp(
       ? {}
       : { maxExtensionOperationHistory: deps.maxExtensionOperationHistory }),
   });
+  serveAppLifecycle.addAppDrain(stopManagedPackagePreparation);
 
   // Workspace file routes (read-only + mutation).
   registerWorkspaceFileReadRoutes(app, {
@@ -4860,9 +4897,13 @@ export function createServeApp(
       monitor.dispose();
     });
   }
-  if (stopHostedPackagePreparation)
-    serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
-  if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
+  if (drainHostedHarness) {
+    serveAppLifecycle.addAppDrain(drainHostedHarness);
+  } else {
+    if (stopHostedPackagePreparation)
+      serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
+    if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
+  }
   serveAppLifecycle.addAppDrain(async () => {
     (
       app.locals as { stopScheduledTaskKeepalive?: () => void }
@@ -4921,7 +4962,7 @@ export function createServeApp(
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);
-      stopAppResource(locals.stopHostedMountHandbacks);
+      if (!drainHostedHarness) stopAppResource(locals.stopHostedMountHandbacks);
       stopAppResource(stopSubscriptionAuth);
       stopAppResource(stopWeixinAuth);
       stopAppResource(() => deviceFlowRegistry.dispose());

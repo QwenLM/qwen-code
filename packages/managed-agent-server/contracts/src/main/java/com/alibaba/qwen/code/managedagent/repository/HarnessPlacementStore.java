@@ -77,6 +77,12 @@ public interface HarnessPlacementStore {
 
     public Placement get(String tenant, String session);
 
+    /**
+     * Stored workspace ids of those of the given Sessions that have a placement and a non-null workspace id.
+     * Unplaced Sessions and Sessions without a stored workspace id are omitted.
+     */
+    public Map<SessionKey, String> findPlacedWorkspaces(Collection<SessionKey> sessions);
+
     /** The placement with its pull-held state; a null placement when the Session has none. */
     public Holder holder(String tenant, String session);
 
@@ -84,6 +90,13 @@ public interface HarnessPlacementStore {
     public Placement placementOf(String instance, String boot, String session);
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
+
+    /**
+     * Current placement epochs of the given Sessions that still have unreleased ownership on {@code (instance, boot)}.
+     * Sessions omitted from the returned map, or whose epoch differs, are stale on that holder channel.
+     */
+    public Map<SessionKey, Long> findActivePlacementEpochs(String instance, String boot,
+            Collection<SessionKey> sessions);
 
     public Map<String, Object> releaseReceipt(String tenant, String session, long epoch, String operationId);
 

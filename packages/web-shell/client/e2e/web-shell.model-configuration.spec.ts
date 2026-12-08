@@ -220,7 +220,6 @@ async function openModelSettings(
       .getByRole('button', { name: 'Toggle menu', exact: true })
       .click();
   }
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()

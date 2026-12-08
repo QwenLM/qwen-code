@@ -39,8 +39,6 @@ const writeBackPurge =
   "find -P \"${HOME}/.m2/repository\" -xdev -depth \\( -path '*/com/alibaba/qwencode-sdk' -o -path '*/com/alibaba/qwencode-sdk/*' -o -path '*/com/alibaba/qwen-managed-agent-*' -o -path '*/com/alibaba/qwen-managed-agent-*/*' \\) -delete 9>&- || write_back=$?";
 
 const workflow = readFileSync('.github/workflows/sdk-java.yml', 'utf8');
-const javaFastCondition =
-  "${{ inputs.tier != 'fast' || inputs.coverage == 'java' || inputs.coverage == 'both' }}";
 const phaseActive = {
   'hosted-harness-mysql': "steps.hosted_shard.outputs.active == 'true'",
   'mysql-integration': "steps.managed_validation.outputs.mode != 'skip'",
@@ -346,8 +344,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
   });
 
-  it.each(['test', 'daemon-e2e'])('protects the %s job', (name) => {
-    const block = job(name);
+  it('protects the SDK matrix job', () => {
+    const block = job('test');
     for (const fragment of [
       "github.repository == ''QwenLM/qwen-code''",
       'github.event.pull_request.head.repo.full_name == github.repository',
@@ -363,39 +361,10 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
   });
 
-  it('sizes the daemon-e2e budget for the stretched setup on the fast tier', () => {
-    // The fast tier runs this leg on daemon-related PR pushes as well as nightly
-    // only, so it meets the ~44 min stretched-setup tail far more often than a
-    // 45 ceiling leaves room for. This budget was originally sized for the
-    // post-job Maven cache save, which #14396 has since suppressed on
-    // self-hosted runners; a killed job concludes cancelled and reddens the
-    // gate of a green suite either way. The full tier keeps the budget the
-    // stretched-setup sizing below justifies.
-    expect(parse(workflow).jobs['daemon-e2e']['timeout-minutes']).toBe(
-      "${{ inputs.tier == 'fast' && 90 || 45 }}",
-    );
-  });
-
-  it('keeps the daemon E2E install from rebuilding what its next steps build', () => {
-    // prepare would build and bundle the tree during install, then the two
-    // explicit steps below repeat both. #14861 failed inside that install-path
-    // build, so the install stays an install and the build steps below stay
-    // the only place this job compiles.
-    const steps = parse(workflow).jobs['daemon-e2e'].steps;
-    const install = steps.find(
-      (s) => s.name === 'Install Node.js dependencies',
-    );
-    expect(install.env?.QWEN_SKIP_PREPARE).toBe('1');
-    expect(steps.map((s) => s.name).indexOf('Build Qwen Code')).toBeGreaterThan(
-      steps.map((s) => s.name).indexOf('Install Node.js dependencies'),
-    );
-  });
-
-  it.each([
-    ['.github/workflows/sdk-java.yml', 'daemon-e2e'],
-    ['.github/workflows/release-sdk-java.yml', 'release'],
-  ])('%s %s pins the explicit Build/Bundle/Run steps', (file, jobName) => {
-    const steps = parse(readFileSync(file, 'utf8')).jobs[jobName].steps;
+  it('pins the explicit Build/Bundle/Run steps before releasing the SDK', () => {
+    const steps = parse(
+      readFileSync('.github/workflows/release-sdk-java.yml', 'utf8'),
+    ).jobs.release.steps;
     const names = steps.map((s) => s.name);
     let previous = -1;
     for (const [name, run] of [
@@ -404,7 +373,7 @@ describe('SDK Java self-hosted workflow guards', () => {
       ['Run Java daemon E2E', 'npx tsx scripts/run-java-daemon-sdk-e2e.ts'],
     ]) {
       const index = names.indexOf(name);
-      expect(index, `${jobName}: ${name}`).toBeGreaterThan(previous);
+      expect(index, name).toBeGreaterThan(previous);
       previous = index;
       expect(steps[index].run, name).toBe(run);
       expect(steps[index]['continue-on-error'], name).toBeUndefined();
@@ -460,7 +429,6 @@ describe('SDK Java self-hosted workflow guards', () => {
       'hosted-failover-e2e': 8388608,
       'event-transport-broker': 8388608,
       'event-transport-multi-node': 8388608,
-      'daemon-e2e': 8388608,
     };
     for (const [name, kib] of Object.entries(heavyFloors)) {
       expect(
@@ -6046,7 +6014,13 @@ exec /usr/bin/find "$@"
     const checkstyle = steps.find(
       (step) => step.name === 'Run Java SDK Checkstyle',
     );
-    expect(checkstyle.if).toContain("inputs.tier == 'fast'");
+    expect(checkstyle.if).toBe("${{ matrix.os == 'ubuntu-latest' }}");
+    const artifacts = steps.find(
+      (step) => step.name === 'Build release artifacts',
+    );
+    expect(artifacts.if).toBe(
+      "${{ matrix.os == 'ubuntu-latest' && inputs.tier != 'fast' }}",
+    );
   });
 
   it.skipIf(process.platform === 'win32').each([0, 23])(
@@ -6142,7 +6116,6 @@ exec /usr/bin/find "$@"
     'mysql-integration',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
-    'daemon-e2e',
     'event-transport-broker',
     'event-transport-multi-node',
   ])('keeps setup-java Maven files job-local in the %s job', (name) => {
@@ -6184,7 +6157,6 @@ exec /usr/bin/find "$@"
       {
         test: 6,
         'mysql-integration': 2,
-        'daemon-e2e': 1,
         'event-transport-broker': 2,
         'event-transport-multi-node': 2,
       }[name],
@@ -6229,7 +6201,6 @@ exec /usr/bin/find "$@"
         'mysql-integration',
         'hosted-harness-mysql',
         'hosted-failover-e2e',
-        'daemon-e2e',
         'event-transport-broker',
         'event-transport-multi-node',
       ].map((name) => [name, parsed.jobs[name]]),
@@ -6263,7 +6234,7 @@ describe('SDK Java Flyway migration version guard', () => {
   it('runs the uniqueness check for Java coverage and the full tier', () => {
     const block = job('flyway-migrations');
     const parsed = parse(workflow).jobs['flyway-migrations'];
-    expect(parsed.if).toBe(javaFastCondition);
+    expect(parsed.if).toBeUndefined();
     for (const fragment of [
       "github.event_name != ''pull_request''",
       'github.event.pull_request.head.repo.full_name == github.repository',
@@ -7303,7 +7274,6 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
     ['sdk-java.yml', 'hosted-failover-e2e'],
     ['sdk-java.yml', 'event-transport-broker'],
     ['sdk-java.yml', 'event-transport-multi-node'],
-    ['sdk-java.yml', 'daemon-e2e'],
     ['sdk-java-flyway-open-prs.yml', 'recheck'],
     ['sdk-java-contract-open-prs.yml', 'recheck'],
     ['release-managed-agent-reference.yml', 'build'],
@@ -7383,11 +7353,7 @@ describe('Java SDK release validation gate', () => {
         entry.uses?.startsWith('actions/checkout@'),
       );
       expect(checkout.with.ref).toBe('${{ inputs.ref || github.sha }}');
-      expect([
-        "${{ inputs.tier != 'fast' }}",
-        javaFastCondition,
-        "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
-      ]).toContain(lane.if);
+      expect([undefined, "${{ inputs.tier != 'fast' }}"]).toContain(lane.if);
       expect(lane['continue-on-error']).toBeUndefined();
     }
     expect(release.jobs.java_checks).toMatchObject({
@@ -7456,7 +7422,7 @@ describe('setup-java Maven cache stays on hosted runners', () => {
     String(runsOn ?? '').includes('self-hosted'),
   );
   it('finds every pool-capable setup-java step', () => {
-    expect(poolCapable.length).toBe(8);
+    expect(poolCapable.length).toBe(7);
   });
   it.each(poolCapable)('%s caches Maven only on hosted runners', (_, step) => {
     expect(step.with?.cache).toBe(hostedOnly);
@@ -7485,14 +7451,7 @@ describe('SDK Java runner-local tool-cache repair', () => {
         String(s.uses ?? '').startsWith('actions/checkout'),
       );
       expect(repair, name).toBeGreaterThan(checkout);
-      if (name === 'daemon-e2e') {
-        expect(repair, name).toBe(java - 2);
-        expect(steps[repair + 1].name, name).toBe(
-          'Use pre-installed Node.js (self-hosted)',
-        );
-      } else {
-        expect(repair, name).toBe(java - 1);
-      }
+      expect(repair, name).toBe(java - 1);
       expect(steps[repair].if, name).toBe(
         poolStepCondition(
           name,
@@ -7515,9 +7474,7 @@ describe('SDK Java runner-local tool-cache repair', () => {
 // and qwen-autofix.yml already absorb (#11726); the heap class is capped in
 // pnpm-workspace.yaml, and a retry only offers it a quieter host. Pin the
 // recipe on every install so a new bare step fails here instead of on main.
-// For the installs that do not set QWEN_SKIP_PREPARE, each attempt
-// re-runs prepare's build (~4m32s observed), not just backoff; daemon-e2e
-// skips the build and only runs `npm run generate` on each attempt.
+// Each install that runs prepare repeats its build (~4m32s observed) on retry.
 // Scope is sdk-java.yml: release-sdk-java.yml's install is a bare one-liner
 // with no retry loop or prepare skip, so these assertions do not describe it;
 // its explicit Build/Bundle/Run steps are pinned separately above.
@@ -7543,7 +7500,6 @@ describe('SDK Java install-transient retry', () => {
 
   it('finds every install step', () => {
     expect(installs.map(([jobName]) => jobName).sort()).toEqual([
-      'daemon-e2e',
       'event-transport-multi-node',
       'hosted-failover-e2e',
       'hosted-harness-mysql',
@@ -7600,7 +7556,7 @@ describe('SDK Java install-transient retry', () => {
     'retries a failed install and exits 1 only after the third attempt',
     () => {
       const [, installStep] = installs.find(
-        ([jobName]) => jobName === 'daemon-e2e',
+        ([jobName]) => jobName === 'hosted-failover-e2e',
       );
       const runInstall = (failures) =>
         spawnSync(

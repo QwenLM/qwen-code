@@ -51,16 +51,12 @@ for (const [path, label] of pages) {
   }, info) => {
     const daemon = await install(page, baseURL!);
     await page.goto('/?language=en-US&instanceId=host&instanceType=dsw');
-    if (path === 'settings')
-      await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('button', { name: label, exact: true }).click();
     await expect(page).toHaveURL(
       new RegExp(`/${path}\\?instanceId=host&instanceType=dsw$`),
     );
     await expectPage(page, path);
     const historyLength = await page.evaluate(() => history.length);
-    if (path === 'settings')
-      await page.getByRole('button', { name: 'More', exact: true }).click();
     await page
       .getByRole('button', {
         name: label,
@@ -127,7 +123,6 @@ test('embedded base restores a page, retains host parameters and keeps split hid
   await expect(
     page.getByRole('button', { name: 'Split View', exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expect(page).toHaveURL(
     /\/agentic-code\/settings\?instanceId=abc&instanceType=dsw$/,
@@ -156,7 +151,6 @@ test('session survives page navigation and browser history restores sessions @sm
     scenario.sessionId,
     scenario.events.length,
   );
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await expectPage(page, 'settings');
   await page.getByTestId('panel-back').click();

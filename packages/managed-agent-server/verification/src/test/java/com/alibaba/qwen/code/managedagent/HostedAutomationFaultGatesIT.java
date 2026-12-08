@@ -77,8 +77,6 @@ class HostedAutomationFaultGatesIT {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     // A public task event cursor: base64url of its scope key and sequence.
     private static final Pattern TASK_CURSOR = Pattern.compile("tev2:[^:]+:([0-9]+)");
-    private static final Pattern HARNESS_LISTENING = Pattern.compile(
-            "qwen serve listening on http://127\\.0\\.0\\.1:(\\d+)");
     private static final String OPERATIONS = "/automations/operations";
     // The Harness store client's bounded retry of one commit (http-managed-session-store.ts).
     private static final int STORE_ATTEMPTS = 3;
@@ -114,9 +112,8 @@ class HostedAutomationFaultGatesIT {
     // Parks the scanner while the clock-bound cases set up.
     private CountDownLatch scannerHold;
     private Process harness;
-    // Kept for a cold restart on the same port.
+    // Kept for a cold restart.
     private Path harnessCli;
-    private int harnessPort;
     private int brokerPort;
     // Spring arguments a test adds before it boots.
     private final List<String> springExtras = new ArrayList<>();
@@ -2297,7 +2294,6 @@ class HostedAutomationFaultGatesIT {
         // Keep the initialized root's mtime distinct from its birth time without sleeping.
         Files.setLastModifiedTime(root, FileTime.fromMillis(1));
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -2596,21 +2592,21 @@ class HostedAutomationFaultGatesIT {
         return filter;
     }
 
-    // A cold Harness: fresh HOME and QWEN_HOME; the relay follows its bound port.
+    // A cold Harness: fresh HOME and QWEN_HOME in pull-only mode.
     private void startHarness() throws Exception {
         Path cli = harnessCli;
         Path home = Files.createDirectory(temporary.resolve("home-" + UUID.randomUUID()));
         Path config = Files.createDirectory(home.resolve(".qwen"));
+        Path healthFile = home.resolve("hosted-harness-health.json");
         String modelUrl = "http://127.0.0.1:" + model.getAddress().getPort() + "/v1";
         Files.writeString(config.resolve("settings.json"), json.writeValueAsString(Map.of(
                 "security", Map.of("auth", Map.of("selectedType", "openai")), "model", Map.of("name", "fg11-fixture"),
                 "telemetry", Map.of("enabled", false), "modelProviders", Map.of("openai", List.of(Map.of(
                         "id", "fg11-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         Path log = temporary.resolve("harness.log");
-        int logOffset = Files.exists(log) ? Files.readString(log).length() : 0;
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
-                "serve", "--profile", "hosted-harness", "--http-bridge", "--hostname", "127.0.0.1", "--port",
-                harness == null ? "0" : Integer.toString(harnessPort), "--require-auth", "--no-web", "--workspace", decoy.toString(),
+                "serve", "--profile", "hosted-harness", "--http-bridge",
+                "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:" + brokerPort,
                 "--managed-runtime-broker-token", TOKEN)
                 .directory(decoy.toFile()).redirectErrorStream(true)
@@ -2623,7 +2619,8 @@ class HostedAutomationFaultGatesIT {
             }
         }
         environment.putAll(Map.of("HOME", home.toString(), "USERPROFILE", home.toString(), "QWEN_HOME",
-                config.toString(), "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(), "OPENAI_API_KEY",
+                config.toString(), "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(), "OPENAI_API_KEY",
                 "fake-local-key", "OPENAI_BASE_URL", modelUrl, "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", DIGEST, "TMPDIR", temporary.toString()));
         environment.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
@@ -2633,17 +2630,7 @@ class HostedAutomationFaultGatesIT {
             environment.put(name, temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(60)).ignoreExceptions().untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new AssertionError("Hosted Harness exited: " + Files.readString(log));
-            }
-            var listening = HARNESS_LISTENING.matcher(Files.readString(log).substring(logOffset));
-            assertThat(listening.find()).as("Hosted Harness reported its bound port").isTrue();
-            harnessPort = Integer.parseInt(listening.group(1));
-            assertThat(http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + harnessPort
-                    + "/capabilities")).timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + TOKEN)
-                    .build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, log);
         HostedGateTestSupport.awaitHarnessContract(spring);
     }
 

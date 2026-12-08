@@ -25,7 +25,7 @@ import path from 'node:path';
 import { resolveSseAdmissionCaps } from './daemon-status.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import supertest from 'supertest';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import {
@@ -43,6 +43,7 @@ import * as stdio from '../utils/stdioHelpers.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
+import { hostedTurnStoreFetch } from './hosted-turn-timing.js';
 
 // R1-2: the finished-before-commit hold reads its switch once at module scope,
 // so a vi.stubEnv inside a case cannot arm it. Set the env before the static
@@ -114,6 +115,68 @@ describe('Hosted Harness no-tool session', () => {
           event.payload['role'] === 'assistant',
       ),
     ).toBe(true);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+  }, 60_000);
+
+  it('writes each prompt its own timing line with QWEN_SERVE_DEBUG', async () => {
+    vi.stubEnv('QWEN_SERVE_DEBUG', '1');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const stderr = vi
+      .spyOn(stdio, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+    const server = await app();
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(created.status).toBe(200);
+    expect(state.storeOptions.at(-1)).toMatchObject({
+      fetchFn: hostedTurnStoreFetch,
+    });
+    const prompt = [{ type: 'text', text: 'timed' }];
+    const prefix = 'qwen serve debug: Hosted Turn timing ';
+    const lines = () =>
+      stderr.mock.calls
+        .map(([line]) => line)
+        .filter((line) => line.startsWith(prefix));
+    const run = async (promptId: string, receivedAt?: number) => {
+      const written = lines().length;
+      const request = headers(
+        supertest(server).post(`/session/${SESSION_ID}/prompt`),
+      ).set('X-Qwen-Client-Id', created.body.clientId as string);
+      if (receivedAt !== undefined)
+        request.set('X-Qwen-Turn-Received-At', String(receivedAt));
+      await request
+        .send({
+          prompt,
+          promptId,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+      await vi.waitFor(() => expect(lines()).toHaveLength(written + 1), {
+        timeout: settleTimeoutMs(),
+      });
+      const timing = JSON.parse(lines()[written]!.slice(prefix.length));
+      expect(timing).toMatchObject({ sessionId: SESSION_ID, promptId });
+      // The model is mocked here, so the line is written when the Turn ends.
+      expect(Object.keys(timing.marks)).toEqual([
+        'route',
+        'ready',
+        'admitted',
+        'inputCommitted',
+        'ended',
+      ]);
+      return timing;
+    };
+    const receivedAt = Date.now() - 500;
+    expect((await run(PROMPT_ID, receivedAt)).receivedAt).toBe(receivedAt);
+    const before = Date.now();
+    const pushed = await run(randomUUID());
+    expect(pushed.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(pushed.marks.route).toBe(0);
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 
@@ -1794,6 +1857,11 @@ describe('Hosted Harness no-tool session', () => {
     await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
       .set('X-Qwen-Client-Id', clientId)
       .expect(204);
+    const broker = HostedWorkspaceBroker.prototype;
+    vi.mocked(broker.warm).mockClear();
+    vi.mocked(broker.acquire).mockClear();
+    vi.mocked(broker.execute).mockClear();
+    vi.mocked(broker.fileHistory).mockClear();
     const log = vi
       .spyOn(stdio, 'writeStderrLineSafe')
       .mockImplementation(() => {});
@@ -1806,6 +1874,10 @@ describe('Hosted Harness no-tool session', () => {
     expect(loaded.status).toBe(409);
     expect(loaded.body.code).toBe('hosted_turn_recovery_required');
     expect(loaded.body.reason).toBe('file_history_unsettled');
+    expect(broker.warm).not.toHaveBeenCalled();
+    expect(broker.acquire).not.toHaveBeenCalled();
+    expect(broker.execute).not.toHaveBeenCalled();
+    expect(broker.fileHistory).not.toHaveBeenCalled();
     // The pending turn parked at await_runtime, so the refusal names its
     // blocking conjunct under the published gate tag, not only the gate.
     expect(log.mock.calls.map(([line]) => line)).toContain(
@@ -1908,7 +1980,9 @@ describe('Hosted Harness no-tool session', () => {
       .set('X-Qwen-Client-Id', created.body.clientId as string)
       .send({ prompt, promptId: PROMPT_ID, payloadDigest });
     expect(admitted.status).toBe(202);
-    await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(1), {
+      timeout: settleTimeoutMs(),
+    });
     const reattached = await headers(
       supertest(server).post(`/session/${SESSION_ID}/load`),
     ).send({

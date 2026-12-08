@@ -9,6 +9,7 @@ import {
   getHookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { PermissionManager } from '../permissions/permission-manager.js';
 import type { Mock } from 'vitest';
 import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
@@ -43,6 +44,7 @@ import {
 } from './config.js';
 import {
   AGENT_LOOP_SURFACES,
+  LEGACY_LOOP_REMOVED,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
@@ -5249,6 +5251,19 @@ describe('Server Config (config.ts)', () => {
       expect(fresh.snapshot('fallback-b').available).toBe(true);
     });
 
+    it('replaces the Code Mode runtime when loading a conversation, including a same-id resume', async () => {
+      const config = await initConfig(
+        { toolMode: 'repl' },
+        LEGACY_SKIP_ALL_INIT,
+      );
+      const original = config.getCodeModeSession()!;
+      const dispose = vi.spyOn(original, 'dispose');
+      config.startNewSession(config.getSessionId());
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(config.getCodeModeSession()).toBeDefined();
+      expect(config.getCodeModeSession()).not.toBe(original);
+    });
+
     it('clears the background prompt-id registry at the session boundary (P2)', async () => {
       const config = await initConfig({}, LEGACY_SKIP_ALL_INIT);
       const clear = vi.spyOn(
@@ -8093,7 +8108,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8104,13 +8119,26 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
+        },
+      );
+
+      it.each([...LEGACY_LOOP_REMOVED])(
+        'keeps %s on the shared loop whatever the setting and the environment say',
+        (surface) => {
+          const off = makeConfig({ unifiedAgentLoopEnabled: false });
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
+          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          expect(off.getAgentLoopPath(surface)).not.toBe('legacy');
         },
       );
 
@@ -8437,6 +8465,106 @@ describe('Server Config (config.ts)', () => {
       });
     });
 
+    describe('bundled autofix-pr tool activation', () => {
+      it('does not register autofix_pr during default initialization', async () => {
+        await initConfig();
+        expect(registeredToolNames()).not.toContain(ToolNames.AUTOFIX_PR);
+      });
+
+      it.each(['registered', 'deferred', 'disabled'] as const)(
+        'uses the existing registry with %s permissions',
+        async (status) => {
+          const config = await initConfig();
+          const registry = config.getToolRegistry();
+          const names = new Set<string>();
+          vi.spyOn(registry, 'getAllToolNames').mockImplementation(() => [
+            ...names,
+          ]);
+          const record = (name: string) => {
+            names.add(name);
+          };
+          const eager = vi
+            .spyOn(registry, 'registerFactory')
+            .mockImplementation(record);
+          const deferredFactory = vi
+            .spyOn(registry, 'registerPermissionDeferredFactory')
+            .mockImplementation(record);
+          const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+          eager.mockClear();
+          deferredFactory.mockClear();
+          refresh.mockClear();
+          vi.spyOn(
+            config.getPermissionManager()!,
+            'getToolRegistrationStatus',
+          ).mockResolvedValue(status);
+          const expectRegistrations = () => {
+            expect(eager).toHaveBeenCalledTimes(
+              status === 'registered' ? 1 : 0,
+            );
+            expect(deferredFactory).toHaveBeenCalledTimes(
+              status === 'deferred' ? 1 : 0,
+            );
+          };
+          await config.enableAutofixPrTool();
+          expect(config.getToolRegistry()).toBe(registry);
+          expectRegistrations();
+          expect(refresh).toHaveBeenCalledTimes(status === 'disabled' ? 0 : 1);
+          await config.enableAutofixPrTool();
+          expectRegistrations();
+        },
+      );
+
+      it('waits for the live chat tool declarations to refresh', async () => {
+        const config = makeConfig();
+        await config.initialize();
+        vi.spyOn(config.getToolRegistry(), 'getAllToolNames').mockReturnValue([
+          ToolNames.AUTOFIX_PR,
+        ]);
+        const refresh = deferred();
+        const setTools = vi
+          .spyOn(config.getLlmClient(), 'setTools')
+          .mockReturnValue(refresh.promise);
+        let completed = false;
+        const activation = config.enableAutofixPrTool().then(() => {
+          completed = true;
+        });
+        await vi.waitFor(() => expect(setTools).toHaveBeenCalledOnce());
+        expect(completed).toBe(false);
+        refresh.resolve();
+        await activation;
+        expect(completed).toBe(true);
+      });
+
+      it.each([
+        { bareMode: true },
+        { provisionalWorkspace: true },
+        { sessionExecutionEngine: 'managed' as const },
+      ])('skips activation in restricted sessions: %j', async (restriction) => {
+        const config = makeConfig({ ...restriction });
+        const registration = vi.spyOn(config, 'getPermissionManager');
+        await config.enableAutofixPrTool();
+        expect(registration).not.toHaveBeenCalled();
+      });
+
+      it('does not activate autofix_pr or refresh the parent chat from a subagent', async () => {
+        const config = makeConfig();
+        const registry = vi.spyOn(config, 'getToolRegistry');
+        const refresh = vi.spyOn(config.getLlmClient(), 'setTools');
+        await runWithAgentContext('autofix-child', () =>
+          config.enableAutofixPrTool(),
+        );
+        expect(registry).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+      });
+
+      it('unregisters autofix_pr when transitioning to a new session', async () => {
+        const config = await initConfig();
+        const unregister = vi.spyOn(config.getToolRegistry(), 'unregisterTool');
+        config.startNewSession('replacement-autofix-session');
+        expect(unregister).toHaveBeenCalledWith(ToolNames.AUTOFIX_PR);
+      });
+    });
+
     /** The session source service factory the CLI would wire for `config`. */
     const sourceServiceFactory = async (config: Config) => {
       const { SessionSourceService } = await import(
@@ -8688,7 +8816,7 @@ describe('Server Config (config.ts)', () => {
     it('reports static overrides for the resolved configured tiered route', () => {
       const config = makeConfig();
       const cfg: ContentGeneratorConfig = {
-        model: 'qwen3.8-flash',
+        model: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         reasoning: { effort: 'low' },
@@ -10836,6 +10964,75 @@ describe('Server Config (config.ts)', () => {
     expect(config.getProjectMemoryOwner()).toEqual(owner);
   });
 
+  it('anchors storage, plansDir, savePlan, CronScheduler, stale-worktree sweep, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', async () => {
+    const workspaceRoot = path.resolve('/test/dir');
+    const worktreeRoot = path.join(workspaceRoot, '.qwen', 'worktrees', 'wt-1');
+    const absPlansDir = path.join(workspaceRoot, 'plans');
+    const config = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: absPlansDir,
+    });
+
+    expect(config.getTargetDir()).toBe(worktreeRoot);
+    expect(config.getCwd()).toBe(worktreeRoot);
+    expect(config.getWorkingDir()).toBe(worktreeRoot);
+    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(worktreeRoot);
+    expect(config.storage.getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(config.getPlanFilePath()).toContain(absPlansDir);
+    expect(() => config.savePlan('# Worktree Plan')).not.toThrow();
+    expect(
+      (config.getCronScheduler() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(workspaceRoot);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceRoot);
+
+    const debugSpy = vi.spyOn(
+      (
+        config as unknown as {
+          debugLogger: { debug: (...a: unknown[]) => void };
+        }
+      ).debugLogger,
+      'debug',
+    );
+    await config.initialize({ skipMcpDiscovery: true });
+    await vi.waitFor(() => {
+      expect(debugSpy).toHaveBeenCalledWith(
+        `Stale worktree sweep skipped: ${path.join(workspaceRoot, '.qwen', 'worktrees')} does not exist`,
+      );
+    });
+    expect(debugSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining(path.join(worktreeRoot, '.qwen', 'worktrees')),
+    );
+    debugSpy.mockRestore();
+
+    const relativePlansConfig = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: './custom-plans',
+    });
+    expect(relativePlansConfig.getPlansDir()).toBe(
+      path.join(workspaceRoot, 'custom-plans'),
+    );
+    expect(() => relativePlansConfig.savePlan('# Relative Plan')).not.toThrow();
+
+    expect(() =>
+      makeConfig({
+        targetDir: worktreeRoot,
+        cwd: worktreeRoot,
+        storageTargetDir: workspaceRoot,
+        plansDirectory: path.resolve('/outside/plans'),
+      }),
+    ).toThrow('plansDirectory must resolve within the project root');
+  });
+
   it('relocateWorkingDirectory should update the session working roots', async () => {
     const config = makeConfig();
     const refreshFileWatchingForWorkingDirectory = vi
@@ -12875,6 +13072,165 @@ describe('setApprovalMode with folder trust', () => {
   });
 
   describe('DAC plan workflow', () => {
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+      'retains %s through agent and worktree wrappers and mode changes',
+      (policy) => {
+        const root = trustedConfig();
+        root.setApprovalMode(ApprovalMode.YOLO);
+        root.setPlanMode(true, policy);
+        const child = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+        const agent = deriveAgentConfig(
+          child.config,
+          root.getTargetDir(),
+        ).config;
+        const worktree = deriveWorktreeConfig(agent, root.getTargetDir());
+        expect(worktree.getPlanExecutionMode()).toBe(policy);
+        const nested = deriveApprovalModeConfig(worktree, ApprovalMode.DEFAULT);
+        expect(nested.config.getPlanExecutionMode()).toBeUndefined();
+        nested.config.setApprovalMode(ApprovalMode.PLAN);
+        expect(nested.config.getPlanExecutionMode()).toBeUndefined();
+        nested.cleanup();
+        agent.setApprovalMode(ApprovalMode.DEFAULT);
+        expect(worktree.getPlanExecutionMode()).toBeUndefined();
+        agent.setApprovalMode(ApprovalMode.PLAN);
+        expect(worktree.getPrePlanMode()).toBe(ApprovalMode.DEFAULT);
+        expect(worktree.getPlanExecutionMode()).toBeUndefined();
+        child.cleanup();
+      },
+    );
+
+    it('retains stripped rules until all Auto owners release them', () => {
+      const root = trustedConfig();
+      root.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(root, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(root);
+      manager.initialize();
+      internals(root).permissionManager = manager;
+      root.setPlanMode(true, ApprovalMode.AUTO);
+      const first = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+      const second = deriveApprovalModeConfig(root, ApprovalMode.PLAN);
+      root.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      first.cleanup();
+      first.cleanup();
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      second.cleanup();
+      expect(manager.getAllowRawStrings()).toContain('Bash(*)');
+    });
+
+    it('copies the currently selected policy into a derived Plan config', () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.YOLO);
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      const child = deriveApprovalModeConfig(config, ApprovalMode.PLAN);
+      expect(child.config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      expect(child.config.getPrePlanMode()).toBe(ApprovalMode.YOLO);
+      expect(child.config.getPlanExecutionMode()).toBe(ApprovalMode.AUTO);
+      child.cleanup();
+    });
+
+    it('keeps a derived AUTO lease through Plan until cleanup', () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(config);
+      manager.initialize();
+      internals(config).permissionManager = manager;
+      const child = deriveApprovalModeConfig(config, ApprovalMode.AUTO);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      child.config.setApprovalMode(ApprovalMode.PLAN);
+      expect(manager.getAllowRawStrings()).not.toContain('Bash(*)');
+      child.cleanup();
+      expect(manager.getAllowRawStrings()).toContain('Bash(*)');
+    });
+
+    it('keeps dangerous rules stripped through Plan AUTO and child cleanup', async () => {
+      const config = trustedConfig();
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      vi.spyOn(config, 'getPermissionsAllow').mockReturnValue(['Bash(*)']);
+      const manager = new PermissionManager(config);
+      manager.initialize();
+      internals(config).permissionManager = manager;
+      const hasBroadRule = () =>
+        manager.getAllowRawStrings().includes('Bash(*)');
+
+      expect(hasBroadRule()).toBe(true);
+
+      config.setApprovalMode(ApprovalMode.AUTO);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.PLAN);
+      expect(hasBroadRule()).toBe(false);
+      const child = deriveApprovalModeConfig(config, ApprovalMode.AUTO);
+      child.cleanup();
+      expect(hasBroadRule()).toBe(false);
+      config.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(hasBroadRule()).toBe(true);
+      const revision = config.getApprovalModeRevision();
+      config.setAutoModeDenialState({
+        consecutiveBlock: 1,
+        consecutiveUnavailable: 0,
+        totalBlock: 1,
+        totalUnavailable: 0,
+      });
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      expect(config.getApprovalModeRevision()).toBeGreaterThan(revision);
+      expect(config.getAutoModeDenialState().totalBlock).toBe(0);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.AUTO);
+      expect(hasBroadRule()).toBe(false);
+      config.setApprovalMode(ApprovalMode.DEFAULT);
+      expect(hasBroadRule()).toBe(true);
+    });
+
+    it('strips dangerous rules when initialized in Plan with AUTO selected', async () => {
+      const config = makeConfig({ permissions: { allow: ['Bash(*)'] } });
+      config.setPlanMode(true, ApprovalMode.AUTO);
+      await config.initialize();
+      expect(
+        config
+          .getPermissionManager()!
+          .listRules()
+          .some(({ rule }) => rule.raw === 'Bash(*)'),
+      ).toBe(false);
+      config.setPlanMode(true, ApprovalMode.DEFAULT);
+      expect(
+        config
+          .getPermissionManager()!
+          .listRules()
+          .some(({ rule }) => rule.raw === 'Bash(*)'),
+      ).toBe(true);
+    });
+
+    it.each([
+      ApprovalMode.DEFAULT,
+      ApprovalMode.AUTO_EDIT,
+      ApprovalMode.AUTO,
+      ApprovalMode.YOLO,
+    ])('preserves an implicit Plan policy when reselecting %s', (policy) => {
+      const config = trustedConfig();
+      config.setApprovalMode(policy);
+      config.setApprovalMode(ApprovalMode.PLAN);
+      expect(config.getPlanExecutionMode()).toBeUndefined();
+      const revision = config.getApprovalModeRevision();
+      const denialState = {
+        consecutiveBlock: 1,
+        consecutiveUnavailable: 1,
+        totalBlock: 2,
+        totalUnavailable: 1,
+      };
+      config.setAutoModeDenialState(denialState);
+      const listener = vi.fn();
+      config.onApprovalModeChange(listener);
+
+      config.setPlanMode(true, policy);
+
+      expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+      expect(config.getPlanExecutionMode()).toBe(policy);
+      expect(config.getApprovalModeRevision()).toBe(revision);
+      expect(config.getAutoModeDenialState()).toBe(denialState);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
     it('notifies after a Plan execution mode is selected or changed', () => {
       const config = new Config(baseParams);
       vi.spyOn(config, 'isTrustedFolder').mockReturnValue(true);
@@ -12926,7 +13282,9 @@ describe('setApprovalMode with folder trust', () => {
       expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
       expect(config.getPlanExecutionMode()).toBe(mode);
       expect(config.getPrePlanMode()).toBe(ApprovalMode.YOLO);
-      expect(config.getApprovalModeRevision()).toBe(revision);
+      expect(config.getApprovalModeRevision()).toBe(
+        revision + (mode === ApprovalMode.YOLO ? 0 : 1),
+      );
       expect(config.consumePendingManualPlanExitNotice()).toBe(false);
       config.setPlanMode(false, mode);
       expect(config.getApprovalMode()).toBe(mode);
@@ -13197,7 +13555,7 @@ describe('setApprovalMode with folder trust', () => {
 
     it('does not partially apply plan exit bookkeeping when transition work fails', () => {
       const config = trustedConfig();
-      setModes(config, ApprovalMode.AUTO, ApprovalMode.PLAN);
+      setModes(config, ApprovalMode.DEFAULT, ApprovalMode.PLAN);
       const revision = config.getApprovalModeRevision();
       internals(config).permissionManager = {
         stripDangerousRulesForAutoMode: () => {
@@ -13210,7 +13568,7 @@ describe('setApprovalMode with folder trust', () => {
         'strip failed',
       );
       expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
-      expect(config.getPrePlanMode()).toBe(ApprovalMode.AUTO);
+      expect(config.getPrePlanMode()).toBe(ApprovalMode.DEFAULT);
       expect(config.getApprovalModeRevision()).toBe(revision);
     });
   });

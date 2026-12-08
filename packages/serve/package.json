@@ -1,0 +1,27 @@
+{
+  "name": "@qwen-code/serve",
+  "private": true,
+  "version": "0.29.6",
+  "description": "The daemon behind qwen serve",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/QwenLM/qwen-code.git",
+    "directory": "packages/serve"
+  },
+  "type": "module",
+  "exports": {
+    "./*": "./dist/*"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build_package.js",
+    "test": "vitest run",
+    "test:ci": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@qwen-code/acp-bridge": "file:../acp-bridge"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}

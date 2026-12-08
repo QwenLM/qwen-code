@@ -104,7 +104,13 @@ GitHub channel 开启 `deliverToBoundSessions` 后，每个绑定了某 PR 的 d
    的 PR。分词后镜像脚本自身的 `parseArgs`：`--repo`/`--cli`/`--state-root`
    消费后一个词，第一个非旗标位置参数是 PR 号（空串即 `Number('') === 0`，
    脚本会拒绝），带 `--check`/`--claim`/`--release` 的 gate 是一次性探针
-   调用（安装/收尾），绝不是常驻 watch。脚本词必须是**被执行的命令**——
+   调用（安装/收尾），绝不是常驻 watch。脚本会拒绝的每种 argv 形状在这里
+   同样是 `none`：未知旗标、第二个位置参数、取值旗标的值缺失/为空/形似
+   旗标、相对的 `--state-root`，以及未带 `--release` 的 `--reset-cursor`。
+   把这样的 gate 读成 watch，会给每次 tick 都以 2 退出的 gate 盖上
+   `watching: true`，从而对一个永不触发的 watch 关掉绑定投递。依赖文件
+   系统而非 argv 的拒绝（`--state-root` 不是该克隆的主 worktree）无法在
+   此镜像，仍为 `watch`。脚本词必须是**被执行的命令**——
    命令词本身，或 `node` 解释器后紧跟的那个词，跳过前导环境变量赋值：
    形似脚本（`not-verify-pr-watch-gate.mjs`）或别的命令参数里的脚本名都
    不是探针。argv 从不执行探针、且没有任何词包含该名字时（纯注释 gate

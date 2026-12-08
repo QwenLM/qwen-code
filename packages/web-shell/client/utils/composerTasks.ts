@@ -1,9 +1,70 @@
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import type {
+  DaemonSessionAgentTaskStatus,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
+import type { ACPToolCall, Message } from '../adapters/types';
+import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { formatRuntime } from './formatRuntime';
+
+export function agentTaskAsToolCall(
+  task: DaemonSessionAgentTaskStatus,
+): ACPToolCall {
+  const status =
+    task.status === 'running' || task.status === 'paused'
+      ? 'in_progress'
+      : task.status === 'failed'
+        ? 'failed'
+        : 'completed';
+  return {
+    callId: task.toolUseId ?? task.id,
+    toolName: 'agent',
+    title: `Agent: ${task.label}`,
+    status,
+    args: {
+      description: task.description,
+      ...(task.prompt ? { prompt: task.prompt } : {}),
+      ...(task.subagentType ? { subagent_type: task.subagentType } : {}),
+      run_in_background: task.isBackgrounded,
+    },
+    rawOutput: {
+      type: 'task_execution',
+      subagentName: task.subagentType,
+      status: task.status,
+    },
+    startTime: task.startTime,
+    ...(task.endTime !== undefined ? { endTime: task.endTime } : {}),
+  };
+}
+
+export function indexToolCallsById(
+  messages: readonly Message[],
+): ReadonlyMap<string, ACPToolCall> {
+  const index = new Map<string, ACPToolCall>();
+  const visit = (tools: readonly ACPToolCall[]) => {
+    for (const tool of tools) {
+      if (!index.has(tool.callId)) index.set(tool.callId, tool);
+      if (tool.subTools) visit(tool.subTools);
+    }
+  };
+  for (const message of messages) {
+    if (message.role === 'tool_group') visit(message.tools);
+  }
+  return index;
+}
+
+export function resolveAgentTaskTool(
+  task: DaemonSessionAgentTaskStatus,
+  toolCallsById: ReadonlyMap<string, ACPToolCall>,
+): ACPToolCall {
+  return (
+    (task.toolUseId ? toolCallsById.get(task.toolUseId) : undefined) ??
+    agentTaskAsToolCall(task)
+  );
+}
 
 interface RemoteRunChipTask {
   kind: 'remote-run';
@@ -272,4 +333,78 @@ export function buildTaskExplainQuestion(
       .replace(/[\uD800-\uDBFF]$/, '')}…`;
   }
   return t('tasks.explain.question', { facts });
+}
+
+export function sessionTabId(
+  task: Pick<
+    Extract<ArtifactPanelTab, { kind: 'session' }>,
+    'sessionId' | 'workspaceCwd' | 'remote'
+  >,
+): string {
+  if (!task.remote) return `session:${task.sessionId}`;
+  const identity = JSON.stringify([
+    task.remote.origin,
+    task.workspaceCwd,
+    task.remote.workspaceGeneration,
+    task.sessionId,
+  ]);
+  // The session panel also uses this key in the daemon's client ID header.
+  return `remote-session:${bytesToHex(sha256(identity))}`;
+}
+
+export function findComposerTaskTab(
+  tabs: readonly ArtifactPanelTab[],
+  task: ComposerChipTask,
+  sourceSessionId?: string,
+  activeTabId?: string | null,
+): ArtifactPanelTab | undefined {
+  if (!sourceSessionId) return undefined;
+  let ids: string[];
+  switch (task.kind) {
+    case 'remote-run':
+    case 'workflow':
+      return undefined;
+    case 'session': {
+      if (task.daemonLink) {
+        const generation = task.workspaceGeneration;
+        if (!generation) return undefined;
+        return tabs.find(
+          (tab) =>
+            (activeTabId === undefined || tab.id === activeTabId) &&
+            tab.kind === 'session' &&
+            tab.sessionId === task.sessionId &&
+            tab.remote?.workspaceGeneration === generation,
+        );
+      }
+      ids = [sessionTabId(task)];
+      break;
+    }
+    case 'shell':
+      ids = [`shell:${task.id}`, `background:${sourceSessionId}:${task.id}`];
+      break;
+    case 'monitor':
+      ids = [`monitor:${task.id}`, `background:${sourceSessionId}:${task.id}`];
+      break;
+    case 'agent': {
+      ids = [
+        `subagent:${sourceSessionId}:${task.id}`,
+        `background:${sourceSessionId}:${task.id}`,
+      ];
+      if (task.toolUseId) {
+        ids.push(
+          `subagent:${sourceSessionId}:${task.toolUseId}`,
+          `background:${sourceSessionId}:${task.toolUseId}`,
+        );
+      }
+      break;
+    }
+  }
+  const taskTabKind = task.kind === 'agent' ? 'subagent' : task.kind;
+  return tabs.find(
+    (tab) =>
+      (activeTabId === undefined || tab.id === activeTabId) &&
+      (tab.kind === taskTabKind ||
+        (tab.kind === 'pending' && tab.targetKind === taskTabKind)) &&
+      ids.includes(tab.id),
+  );
 }

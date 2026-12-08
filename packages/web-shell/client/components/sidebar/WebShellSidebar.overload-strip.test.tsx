@@ -157,6 +157,8 @@ function renderSidebar(
     overloadPaused?: boolean;
     overloadDetail?: string;
     onOverloadRefused?: () => void;
+    onInspectOverload?: () => void;
+    onOpenDaemonStatus?: () => void;
     onNewWorktreeSession?: (cwd?: string) => void;
     onLoadStandaloneSession?: (id: string) => void;
     onStandaloneNotice?: (message: string) => void;
@@ -168,7 +170,7 @@ function renderSidebar(
       collapsed={false}
       onCollapsedChange={() => {}}
       onOpenSettings={() => {}}
-      onOpenDaemonStatus={() => {}}
+      onOpenDaemonStatus={props.onOpenDaemonStatus ?? (() => {})}
       onOpenScheduledTasks={() => {}}
       onOpenWorkflows={() => {}}
       onOpenGoals={() => {}}
@@ -487,7 +489,9 @@ describe('WebShellSidebar overload strip', () => {
     expect(element).not.toBeNull();
     expect(element!.closest('[data-web-shell-navigation-rail]')).not.toBeNull();
     expect(element!.closest('[hidden]')).toBeNull();
-    expect(element!.getAttribute('title')).toContain('Host load ratio 2.50');
+    expect(element!.getAttribute('title')).toBe(
+      'System overloaded — new tasks paused: Host load ratio 2.50, event-loop p99 20 ms (cpu_load).',
+    );
   });
 
   it('shows the compact rail warning on a non-home page when expanded', async () => {
@@ -620,5 +624,82 @@ describe('WebShellSidebar overload strip', () => {
     });
     await flushSidebar();
     expect(strip()).toBeNull();
+  });
+
+  it('opens overload diagnostics when the strip is clicked, falling back to onOpenDaemonStatus', async () => {
+    const onInspectOverload = vi.fn();
+    const onOpenDaemonStatus = vi.fn();
+    renderSidebar({
+      overloadPaused: true,
+      overloadDetail:
+        'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
+      onInspectOverload,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const element = strip();
+    expect(element).not.toBeNull();
+    expect(element!.tagName).toBe('BUTTON');
+    act(() => {
+      element!.click();
+    });
+    expect(onInspectOverload).toHaveBeenCalledTimes(1);
+    expect(onOpenDaemonStatus).not.toHaveBeenCalled();
+
+    // Without an explicit onInspectOverload, clicking falls back to onOpenDaemonStatus.
+    onInspectOverload.mockClear();
+    onOpenDaemonStatus.mockClear();
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      onOpenDaemonStatus,
+    });
+    await flushSidebar();
+    const compact = strip();
+    expect(compact).not.toBeNull();
+    expect(compact!.tagName).toBe('BUTTON');
+    act(() => {
+      compact!.click();
+    });
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses duplicate rail hover tooltips on the overload strip while showing the focus popover for keyboard users (R1-9/R2-15)', async () => {
+    renderSidebar({
+      collapsed: true,
+      layout: 'rail',
+      overloadPaused: true,
+      overloadDetail:
+        'Host load ratio 0.39, event-loop p99 1102 ms (event_loop_lag).',
+    });
+    await flushSidebar();
+
+    // Hovering the rail overload strip must not trigger the rail's floating
+    // navigation-hint tooltip on top of the native title tooltip.
+    const compact = strip();
+    expect(compact).not.toBeNull();
+    const pointer = new MouseEvent('pointerover', {
+      bubbles: true,
+      composed: true,
+    });
+    Object.defineProperty(pointer, 'pointerType', { value: 'mouse' });
+    act(() => {
+      compact!.dispatchEvent(pointer);
+    });
+    await flushSidebar();
+    expect(
+      document.querySelector('[data-web-shell-rail-tooltip], [role="tooltip"]'),
+    ).toBeNull();
+
+    // Keyboard focus (where native title never shows) DOES open the rail popover.
+    act(() => {
+      compact!.focus();
+    });
+    await flushSidebar();
+    expect(document.body.textContent).toContain(
+      'System overloaded — new tasks paused',
+    );
+    expect(document.body.textContent).toContain('event_loop_lag');
   });
 });

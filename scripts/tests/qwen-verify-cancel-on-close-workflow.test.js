@@ -24,17 +24,18 @@ const rawTriage = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const triageDoc = parse(rawTriage);
 
 describe('qwen-verify-cancel-on-close workflow', () => {
-  it('triggers only on pull_request_target closed with per-PR concurrency, minimal permissions, and no checkout', () => {
-    expect(doc.on).toEqual({
-      pull_request_target: { types: ['closed'] },
-    });
+  it('is called on PR close with per-PR concurrency, minimal permissions, and no checkout', () => {
+    expect(Object.keys(doc.on)).toEqual(['workflow_call']);
+    expect(triageDoc.jobs['cancel-verify-on-close'].if).toBe(
+      "github.event_name == 'pull_request_target' && github.event.action == 'closed'",
+    );
     expect(doc.permissions).toEqual({});
-    expect(doc.concurrency).toEqual({
+    const job = doc.jobs['cancel-verify'];
+    expect(job.concurrency).toEqual({
       group:
         'qwen-verify-cancel-on-close-${{ github.event.pull_request.number }}',
       'cancel-in-progress': false,
     });
-    const job = doc.jobs['cancel-verify'];
     expect(job['runs-on']).toBe('ubuntu-latest');
     expect(job['timeout-minutes']).toBe(20);
     expect(job.permissions).toEqual({
@@ -1564,7 +1565,21 @@ exit 0
     });
   });
 
-  it('grades stuck, refused, throttled, mixed-failure, and unreadable outcomes without finalizing live runs', () => {
+  const expectedAttemptedFinalize = [
+    '1001',
+    '1002',
+    '1014',
+    '1006',
+    '1007',
+    '1010',
+    '1018',
+    '1019',
+    '1020',
+    '46409969008',
+    '2001',
+  ];
+
+  it('grades stuck and unreadable runs and hands their IDs to the guarded finalizer', () => {
     withSweepHarness((invoke) => {
       // Neither cancel lands: warn, count as failed, never claim success.
       const never = invoke({ STUB_RUN_STATUS_MODE: 'never' }, 1);
@@ -1582,22 +1597,10 @@ exit 0
       // Ten non-terminated candidates plus both failed inspections. Those
       // two are operation failures, not ordinary "already done" skips.
       expect(never.summary).toContain('failed 12');
+      expect(never.finalizeIds).toEqual(expectedAttemptedFinalize);
 
       // R2-4: no readable status at all is reported as UNCONFIRMED, not as
       // a definite "did not terminate" verdict.
-      const expectedAttemptedFinalize = [
-        '1001',
-        '1002',
-        '1014',
-        '1006',
-        '1007',
-        '1010',
-        '1018',
-        '1019',
-        '1020',
-        '46409969008',
-        '2001',
-      ];
       const unreadableAll = invoke({ STUB_RUN_STATUS_MODE: 'unreadable' }, 1);
       expect(unreadableAll.stdout).toContain(
         '::warning::Could not confirm whether run 1001 terminated',
@@ -1633,7 +1636,11 @@ exit 0
         'Run 1001: status unreadable throughout the poll',
       );
       expect(lateUnreadable.finalizeIds).toEqual(expectedAttemptedFinalize);
+    });
+  });
 
+  it('distinguishes force-cancel refusals, throttles, and mixed failures', () => {
+    withSweepHarness((invoke) => {
       // R4-2: a throttle on every force attempt has an explicit result.
       // One live run throttled (2001), the rest on primary 403. Only 2001 may be
       // classified as throttled — collapsing that outcome to generic 'refused' must fail here.
@@ -1737,10 +1744,7 @@ exit 0
       expect(refused.summary).toContain('force-cancel refused for run 1001');
       expect(refused.summary).toContain('failed 12');
 
-      // R1-1: stuck and refused arms still record attempted run ids for the
-      // finalizer's own `run_now == completed` gate (re-verified end-to-end in
-      // the two-step stateful protocol test below).
-      expect(never.finalizeIds).toEqual(expectedAttemptedFinalize);
+      // The finalizer re-reads attempted runs before closing their receipts.
       expect(refused.finalizeIds).toEqual(expectedAttemptedFinalize);
     });
   });

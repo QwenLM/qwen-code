@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -46,17 +47,20 @@ class HostedLifecycleRelayTest {
             socket.setSoTimeout(5000);
             socket.getOutputStream().write(("POST /session/s/lifecycle?claim=2 HTTP/1.1\r\nHost: fixture\r\n"
                     + "Authorization: Bearer fixture\r\nX-Qwen-Lifecycle-Claim-Generation: 2\r\n"
-                    + "Connection: close, X-Request-Hop\r\nX-Request-Hop: hidden\r\nContent-Length: 4\r\n\r\nbody")
+                    + "Connection: X-Request-Hop\r\nX-Request-Hop: hidden\r\nContent-Length: 4\r\n\r\nbody")
                     .getBytes(StandardCharsets.UTF_8));
-            var bytes = new java.io.ByteArrayOutputStream();
-            for (int value; (value = socket.getInputStream().read()) != -1;) {
-                bytes.write(value);
-                if (bytes.toString(StandardCharsets.UTF_8).endsWith("\r\n0\r\n\r\n")) {
+            var input = socket.getInputStream();
+            var headerBytes = new ByteArrayOutputStream();
+            for (int value; (value = input.read()) != -1;) {
+                headerBytes.write(value);
+                if (headerBytes.toString(StandardCharsets.UTF_8).endsWith("\r\n\r\n")) {
                     break;
                 }
             }
-            String response = bytes.toString(StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
-            assertThat(response).contains("200 ok", "x-qwen-harness-boot-id: original", "done").doesNotContain("x-response-hop");
+            var headers = headerBytes.toString(StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+            assertThat(headers).contains("200 ok", "x-qwen-harness-boot-id: original", "content-length: 4")
+                    .doesNotContain("x-response-hop:");
+            assertThat(new String(input.readNBytes(4), StandardCharsets.UTF_8)).isEqualTo("done");
             assertThat(calls.get()).isEqualTo(1);
             assertThat(relay.failure()).isNull();
         } finally {

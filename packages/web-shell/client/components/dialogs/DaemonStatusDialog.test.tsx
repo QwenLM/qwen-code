@@ -1878,4 +1878,1863 @@ describe('DaemonStatusDialog', () => {
     // ...so the toolbar must not claim the dashboard failed to load.
     expect(text).not.toContain('Failed to load daemon status');
   });
+
+  it('renders overload diagnostics with reason, thresholds, slow routes, and copy action', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.39,
+            eventLoopLagP99Ms: 1102,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+            thresholds: {
+              loadRatioEnter: 3.5,
+              loadRatioExit: 1.5,
+              loadCorroborationEnterMs: 300,
+              loadCorroborationExitMs: 120,
+              eventLoopLagEnterMs: 1500,
+              eventLoopLagExitMs: 300,
+              sustainSamples: 4,
+              sampleIntervalMs: 2000,
+            },
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/autofix-pr/watches',
+                count: 14,
+                maxMs: 2271,
+                avgMs: 825,
+                slowCount: 14,
+                lastSeenAtMs: Date.parse('2026-12-01T09:12:34.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="zh-CN">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+
+    const card = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(card).not.toBeNull();
+    const cardText = card!.textContent ?? '';
+    expect(cardText).toContain('系统过载诊断');
+    // R2-5: pin live Overloaded badge + custom thresholds + R3-5 per-tile sustain + R3-6 OR recovery.
+    expect(cardText).toContain('过载暂停新建');
+    expect(cardText).toContain('event_loop_lag');
+    const loadRatioTile = card!.querySelector(
+      '[data-overload-metric="load-ratio"]',
+    );
+    const eventLoopTile = card!.querySelector(
+      '[data-overload-metric="event-loop-lag"]',
+    );
+    expect(loadRatioTile?.textContent).toContain('0.39');
+    expect(loadRatioTile?.textContent).toContain('≥ 3.5');
+    expect(loadRatioTile?.textContent).toContain('< 1.5 或 p99 < 120 ms');
+    expect(loadRatioTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
+    expect(eventLoopTile?.textContent).toContain('1102 ms');
+    expect(eventLoopTile?.textContent).toContain('≥ 1500 ms');
+    expect(eventLoopTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
+    expect(cardText).toContain('GET /workspaces/:workspace/autofix-pr/watches');
+    expect(cardText).toContain('2271 ms');
+    expect(cardText).toContain('825 ms');
+
+    // Initial tab honors metrics directly.
+    const metricsTab = container.querySelector<HTMLButtonElement>(
+      '#daemon-tab-metrics',
+    );
+    expect(metricsTab?.getAttribute('aria-selected')).toBe('true');
+
+    // Clicking copy copies structured diagnostic text.
+    const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('复制诊断信息'),
+    );
+    expect(copyBtn).toBeDefined();
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0]?.[0]).toContain('event_loop_lag');
+    expect(writeText.mock.calls[0]?.[0]).toContain(
+      'GET /workspaces/:workspace/autofix-pr/watches',
+    );
+  });
+
+  it('shows healthy load-admission status on Overview and post-recovery slow routes on Metrics', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 14,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/sessions',
+                count: 5,
+                maxMs: 4200,
+                avgMs: 2100,
+                slowCount: 5,
+                lastSeenAtMs: Date.parse('2026-12-01T09:14:55.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Healthy (0.25 · 14 ms)');
+
+    // Updating tabRequestKey jumps to Metrics and shows the slow-routes card.
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(
+      container
+        .querySelector('#daemon-tab-metrics')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(container.textContent).toContain(
+      'GET /workspaces/:workspace/sessions',
+    );
+    expect(container.textContent).toContain('4200 ms');
+
+    // Same-tab tabRequestKey bump: user manually moves to Overview, then another
+    // metrics request arrives with the same initialTab="metrics" and higher key.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('#daemon-tab-overview')
+        ?.click();
+    });
+    expect(
+      container
+        .querySelector('#daemon-tab-overview')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={3} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(
+      container
+        .querySelector('#daemon-tab-metrics')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+
+    // Disabled load admission renders `Disabled` in Overview Runtime card.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: false,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0,
+            eventLoopLagP99Ms: 0,
+            sampledAtMs: 0,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={4} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Disabled');
+  });
+
+  it('surfaces overload diagnostics using overloadHint when an older daemon omits loadAdmission or during a reactive pause', () => {
+    summaryState = {
+      report: { ...summaryReport, status: 'ok', issues: [] },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="metrics"
+              tabRequestKey={1}
+              overloadHint="System overloaded (cpu_load)"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const card = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(card).not.toBeNull();
+    // R2-5 & R2-6: older daemon omitting loadAdmission shows Paused badge and
+    // promotes the toolbar badge to Warning rather than contradicting with OK.
+    expect(card!.textContent).toContain('Paused');
+    expect(card!.textContent).toContain('System overloaded (cpu_load)');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.4,
+            eventLoopLagP99Ms: 18,
+            sampledAtMs: Date.parse('2026-12-01T09:15:10.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="overview"
+              tabRequestKey={2}
+              overloadHint="System overloaded (event_loop_lag)"
+              overloadHintSource="refusal"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const reactiveCard = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(reactiveCard).not.toBeNull();
+    expect(reactiveCard!.textContent).toContain(
+      'System overloaded (event_loop_lag)',
+    );
+    // R1-2 & R2-5: reactive cooldown card uses Recovering and never says Overloaded.
+    expect(reactiveCard!.textContent).toContain('Recovering');
+    expect(reactiveCard!.textContent).toContain(
+      'Recent overload refusal — cooling down',
+    );
+    expect(reactiveCard!.textContent).not.toContain('Overloaded');
+    // yiliang114 P2: omitted thresholds render "not reported" instead of hardcoded defaults.
+    expect(reactiveCard!.textContent).toContain(
+      'Thresholds not reported by this daemon',
+    );
+    expect(reactiveCard!.textContent).not.toContain('≥ 2.0');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+    // R3-2: Overview Runtime `Load admission` row agrees with Recovering and never says Healthy (.
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Recovering (0.40 · 18 ms)');
+    expect(container.textContent).not.toContain('Healthy (');
+    // R1-7: undefined slowRoutes distinguishes older/unreported daemons from `[]`.
+    expect(reactiveCard!.textContent).toContain(
+      'Slow-route breakdown was not reported by this daemon',
+    );
+
+    // R2-9: poll-sourced hint while summary is one poll behind must use neutral
+    // wording and never claim a refusal happened.
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="metrics"
+              tabRequestKey={3}
+              overloadHint="Host load ratio 2.50, event-loop p99 300 ms (cpu_load)."
+              overloadHintSource="poll"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const pollLagCard = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(pollLagCard).not.toBeNull();
+    expect(pollLagCard!.textContent).toContain('Paused');
+    expect(pollLagCard!.textContent).toContain('Latest status detail');
+    expect(pollLagCard!.textContent).not.toContain('Recent overload refusal');
+
+    // #19110 D1: the Overview `Load admission` row must be exercised in the
+    // poll arm too — the assertions above only covered the card, so the row's
+    // poll behaviour was unasserted.
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="overview"
+              tabRequestKey={4}
+              overloadHint="Host load ratio 2.50, event-loop p99 300 ms (cpu_load)."
+              overloadHintSource="poll"
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain('Load admission');
+    expect(container.textContent).toContain('Paused (');
+    expect(container.textContent).not.toContain('Healthy (');
+    expect(container.textContent).not.toContain('Recent overload refusal');
+  });
+
+  it('copies diagnostics over plain HTTP via execCommand fallback and warns without flashing on failure (R1-1)', async () => {
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = document.execCommand;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+    const execCommand = vi.fn(() => true);
+    document.execCommand = execCommand;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.42,
+            eventLoopLagP99Ms: 1200,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+          },
+          metrics: {
+            series: [],
+            slowRoutes: [
+              {
+                route: 'GET /workspaces/:workspace/autofix-pr/watches',
+                count: 1200,
+                slowCount: 3,
+                maxMs: 1820,
+                avgMs: 14,
+                lastSeenAtMs: Date.parse('2026-12-01T09:12:34.000Z'),
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+
+    try {
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+
+      const card = container.querySelector(
+        '[data-web-shell-overload-diagnostics]',
+      );
+      expect(card).not.toBeNull();
+      // R1-4 & R1-5: route renders inside <bdi dir="ltr"> and slowCount is shown.
+      const bdi = card!.querySelector('bdi[dir="ltr"]');
+      expect(bdi?.textContent).toBe(
+        'GET /workspaces/:workspace/autofix-pr/watches',
+      );
+      const cells = Array.from(card!.querySelectorAll('tbody td')).map(
+        (td) => td.textContent,
+      );
+      expect(cells).toEqual([
+        'GET /workspaces/:workspace/autofix-pr/watches',
+        '1200',
+        '3',
+        '1820 ms',
+        '14 ms',
+      ]);
+
+      const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Copy diagnostics'),
+      );
+      expect(copyBtn).toBeDefined();
+      await act(async () => {
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(copyBtn!.textContent).toBe('Copied');
+
+      // When both clipboard and execCommand fail, warn and do not flash Copied.
+      execCommand.mockReturnValue(false);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog
+                key="fail-copy"
+                initialTab="metrics"
+                tabRequestKey={2}
+              />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+      const failCopyBtn = Array.from(
+        container.querySelectorAll(
+          '[data-web-shell-overload-diagnostics] button',
+        ),
+      ).find((b) => b.textContent?.includes('Copy diagnostics'));
+      await act(async () => {
+        failCopyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(warnSpy).toHaveBeenCalled();
+      expect(failCopyBtn!.textContent).toBe('Copy diagnostics');
+    } finally {
+      warnSpy.mockRestore();
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+      document.execCommand = originalExecCommand;
+    }
+  });
+
+  it('keeps toolbar badge synced with live overload transitions, distinguishes empty slowRoutes [], and focuses Metrics tab from button (R1-2/R1-3/R1-7)', () => {
+    // Full report landed healthy, then 5 s summary transitioned to overloaded.
+    fullState = {
+      report: { ...summaryReport, detail: 'full', status: 'ok', issues: [] },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.6,
+            eventLoopLagP99Ms: 310,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+          },
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+
+    // Toolbar badge reflects live warning despite stale healthy full report.
+    const statusBadge = container.querySelector('[role="status"]');
+    expect(statusBadge?.textContent).toBe('Warning');
+
+    // Measured empty slowRoutes (`[]`) shows the "No slow HTTP routes" message.
+    const card = container.querySelector(
+      '[data-web-shell-overload-diagnostics]',
+    );
+    expect(card?.textContent).toContain('No slow HTTP routes (>= 250 ms)');
+
+    // R1-3: clicking "Open Metrics charts" switches to Metrics AND moves focus
+    // onto #daemon-tab-metrics instead of dropping focus to document.body.
+    const openMetricsBtn = Array.from(card!.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Open Metrics charts'),
+    );
+    expect(openMetricsBtn).toBeDefined();
+    act(() => {
+      openMetricsBtn!.click();
+    });
+    expect(
+      container
+        .querySelector('#daemon-tab-metrics')
+        ?.getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(document.activeElement?.id).toBe('daemon-tab-metrics');
+
+    // R2-13: while overloaded, suppress the duplicate raw English system_overloaded
+    // issue row beneath the localized diagnostics card while preserving other issues.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:12:34.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+          {
+            code: 'workspace_untrusted',
+            severity: 'warning',
+            message: 'Workspace needs trust confirmation',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:12:35.000Z',
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.6,
+            eventLoopLagP99Ms: 310,
+            sampledAtMs: Date.parse('2026-12-01T09:12:35.000Z'),
+          },
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={10} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]')
+        ?.textContent,
+    ).toContain('Overloaded');
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+    expect(container.textContent).toContain(
+      'Workspace needs trust confirmation',
+    );
+
+    // Recovery: full report still carries stale system_overloaded warning (T=09:12),
+    // but fresher 5 s summary (T=09:16) recovered -> OK badge, no card, no issue row (R2-8).
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:12:34.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:16:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.3,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:16:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+  });
+
+  it('prefers a fresher full report over a stale or failed summary for overload status (R2-1)', () => {
+    // Stale healthy summary (timed out on refresh) vs fresh full report with
+    // warning + [system_overloaded] must NOT show OK or suppress the issue row.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 10,
+            sampledAtMs: Date.parse('2026-12-01T09:10:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('summary timed out'),
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:12:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (event_loop_lag)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+    expect(container.textContent).toContain(
+      'System overloaded (event_loop_lag)',
+    );
+
+    // Mirror case: stale overloaded summary vs fresher healthy full report -> OK.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.8,
+            eventLoopLagP99Ms: 400,
+            sampledAtMs: Date.parse('2026-12-01T09:10:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+
+    // R3-1 (Critical): strictly newer healthy summary retaining an error must NOT
+    // be overridden by an older warning full report.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('poll failed'),
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.7,
+            eventLoopLagP99Ms: 320,
+            sampledAtMs: Date.parse('2026-12-01T09:10:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={3} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]'),
+    ).toBeNull();
+
+    // R3-1 / yiliang114 P2 mirror: strictly newer overloaded summary with error
+    // + older healthy full report with error must still display Warning & Overloaded.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'warning',
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.4,
+            eventLoopLagP99Ms: 1150,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('summary refresh failed'),
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 10,
+            sampledAtMs: Date.parse('2026-12-01T09:10:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: new Error('full refresh failed'),
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={4} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+    expect(
+      container.querySelector('[data-web-shell-overload-diagnostics]')
+        ?.textContent,
+    ).toContain('Overloaded');
+
+    // R4-1 (Critical): stale overload full report + fresher summary carrying
+    // `loadAdmission.overloaded=false` AND a live non-overload error issue must
+    // NOT downgrade the badge to OK — it must show Error and render the live issue
+    // while still preserving full-only issues.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+          {
+            code: 'workspace_untrusted',
+            severity: 'warning',
+            message: 'Workspace needs trust confirmation',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'error',
+        issues: [
+          {
+            code: 'acp_channel_down',
+            severity: 'error',
+            message: 'ACP channel down',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={5} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Error',
+    );
+    expect(container.textContent).toContain('ACP channel down');
+    expect(container.textContent).toContain(
+      'Workspace needs trust confirmation',
+    );
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+
+    // Never-sampled snapshot (`sampledAtMs === 0`) shows Sampling… rather than Healthy (0.00 · 0 ms),
+    // and unparseable generatedAt does not blindly downgrade a warning full report to OK.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: 'not-a-timestamp',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: 'not-a-timestamp',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0,
+            eventLoopLagP99Ms: 0,
+            sampledAtMs: 0,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={6} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+    expect(container.textContent).toContain('Sampling…');
+    expect(container.textContent).not.toContain('Healthy (0.00');
+  });
+
+  it('replaces counter-bearing rollup issues with the fresher summary copy and keeps per-workspace rows (R6-3)', () => {
+    // The summary re-derives every runtime issue, so a changed counter must
+    // replace the rollup row rather than render beside it.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '2 permission request(s) are pending.',
+          },
+          {
+            code: 'workspace_status_unavailable',
+            severity: 'warning',
+            section: 'mcp',
+            message: 'mcp status is unavailable.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain(
+      '1 permission request(s) are pending.',
+    );
+    expect(container.textContent).not.toContain(
+      '2 permission request(s) are pending.',
+    );
+    // Full-only diagnostics survive the replacement.
+    expect(container.textContent).toContain('mcp status is unavailable.');
+
+    // Per-workspace rows share BOTH code and section — only the message tells
+    // them apart — so an identity-keyed merge must not collapse them.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:25:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /a is exited.',
+          },
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /b is exited.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /a is exited.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain(
+      'Channel worker for workspace /a is exited.',
+    );
+    expect(container.textContent).toContain(
+      'Channel worker for workspace /b is exited.',
+    );
+  });
+
+  it('drops a rollup issue the fresher summary no longer reports, and never re-adds the raw overload row (R6-3 discriminators)', () => {
+    // A recovered code is what separates replacement from an identity-keyed
+    // merge: the worker row is absent from the fresher summary, so keeping it
+    // would render a recovered workspace as still exited.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            section: 'runtime.channelWorkers',
+            message: 'Channel worker for workspace /a is exited.',
+          },
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '2 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).not.toContain(
+      'Channel worker for workspace /a is exited.',
+    );
+    expect(container.textContent).toContain(
+      '1 permission request(s) are pending.',
+    );
+
+    // The summary's own `system_overloaded` row must stay suppressed: the
+    // localized card above already accounts for it.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:25:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (event_loop_lag)',
+          },
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '3 permission request(s) are pending.',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'event_loop_lag',
+            loadRatio: 0.4,
+            eventLoopLagP99Ms: 1150,
+            sampledAtMs: Date.parse('2026-12-01T09:25:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={2} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).not.toContain(
+      'System overloaded (event_loop_lag)',
+    );
+    expect(container.textContent).toContain(
+      '3 permission request(s) are pending.',
+    );
+  });
+
+  it('keeps Error when a stale overload full report carries no other issue (R4-1 sharp shape)', () => {
+    // The committed R4-1 case also carries a full-only issue, which alone keeps
+    // the badge off OK. This shape isolates the live summary issue.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:15:00.000Z',
+        status: 'error',
+        issues: [
+          {
+            code: 'acp_channel_down',
+            severity: 'error',
+            message: 'ACP channel down',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.25,
+            eventLoopLagP99Ms: 12,
+            sampledAtMs: Date.parse('2026-12-01T09:15:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Error',
+    );
+    expect(container.textContent).toContain('ACP channel down');
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+  });
+
+  it('treats the rollup itself as a fresh overload source when timestamps are unparseable (R6-3 identity disjunct)', () => {
+    // No summary report: `overloadReport === rollupReport` is the only thing
+    // that can make the source fresh, because both timestamps parse to NaN.
+    summaryState = { report: undefined, loading: false, error: undefined };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: 'not-a-timestamp',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 10,
+            sampledAtMs: 1_000,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+    expect(container.textContent).not.toContain('System overloaded (cpu_load)');
+  });
+
+  it('clears runtime rows and the badge when the last issue resolves (R9-1)', () => {
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.2,
+      eventLoopLagP99Ms: 10,
+      sampledAtMs: 1_000,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'system_overloaded',
+            severity: 'warning',
+            message: 'System overloaded (cpu_load)',
+          },
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '2 permission request(s) are pending.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(container.textContent).toContain(
+      '1 permission request(s) are pending.',
+    );
+
+    // 2 -> 1 -> 0: the empty summary must clear the row, not restore the
+    // rollup's stale count.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:30:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).not.toContain('permission request(s)');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+  });
+
+  it('drops the error badge once its only cause recovers, but keeps a retained full-only error (R9-2)', () => {
+    const acpDown = {
+      code: 'acp_channel_down',
+      severity: 'error' as const,
+      message: 'ACP channel down',
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'error',
+        issues: [acpDown],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [
+          {
+            code: 'pending_permissions',
+            severity: 'warning',
+            message: '1 permission request(s) are pending.',
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          transport: {
+            ...summaryReport.runtime.transport,
+            acp: { ...summaryReport.runtime.transport.acp, enabled: true },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(container.textContent).not.toContain('ACP channel down');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Warning',
+    );
+
+    // Negative control: a full-only error the summary cannot report must still
+    // hold the badge at Error.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'error',
+        issues: [
+          acpDown,
+          {
+            code: 'preflight_error',
+            severity: 'error',
+            section: 'preflight',
+            message: 'preflight checks failed.',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).toContain('preflight checks failed.');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Error',
+    );
+  });
+
+  it('replaces and clears bootstrap runtime issues instead of duplicating them (R10-1)', () => {
+    // The bootstrap handler answers both details during the cold window, so
+    // the same startup issue arrives in the cached full and the newer summary.
+    const starting = {
+      code: 'daemon_runtime_starting',
+      severity: 'warning' as const,
+      message: 'Daemon runtime is still starting.',
+    };
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.2,
+      eventLoopLagP99Ms: 10,
+      sampledAtMs: 1_000,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'warning',
+        issues: [starting],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [starting],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(
+      container.textContent?.split('Daemon runtime is still starting.').length -
+        1,
+    ).toBe(1);
+
+    // A healthy poll must clear it, not leave the cached copy behind.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:30:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: { ...summaryReport.runtime, loadAdmission: healthyLoad },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).not.toContain(
+      'Daemon runtime is still starting.',
+    );
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
+  });
+
+  it('feeds the post-recovery slow-routes table from the arbitrated report (#19110 A1)', () => {
+    const healthyLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.2,
+      eventLoopLagP99Ms: 10,
+      sampledAtMs: 1_000,
+    };
+    const route = (name: string, maxMs: number) => ({
+      route: name,
+      count: 3,
+      maxMs,
+      avgMs: Math.round(maxMs / 2),
+      slowCount: 3,
+      lastSeenAtMs: 1_000,
+    });
+    // The divergence needs the FULL report to be the fresher one: `report`
+    // resolves to the summary whenever it exists, while `overloadReport`
+    // arbitrates by timestamp. So the stale summary carries one hotspot and
+    // the newer full carries another; the badge already follows the full.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:30:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /fresh', 700)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /stale', 2400)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = (key: number) =>
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="metrics" tabRequestKey={key} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    renderDialog(1);
+    expect(container.textContent).toContain('GET /fresh');
+    expect(container.textContent).not.toContain('GET /stale');
+
+    // An empty arbitrated table clears it rather than restoring the stale row.
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:40:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(2);
+    expect(container.textContent).not.toContain('GET /stale');
+    expect(container.textContent).not.toContain('GET /fresh');
+
+    // Third arm: the summary poll is the fresher source — the runtime steady
+    // state, since the summary polls every 5s while the full refreshes only on
+    // open/manual. `rollupReport` still points at the cached full here, so this
+    // arm goes red if the table reads it (or `fullReport ?? report`) instead of
+    // `overloadReport`. Keep fullState.report defined: without it the arm
+    // collapses into the no-full path where `report` is the summary either way.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:50:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /poll-fresh', 400)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: {
+            series: [],
+            slowRoutes: [route('GET /cached-stale', 2400)],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(3);
+    expect(container.textContent).toContain('GET /poll-fresh');
+    expect(container.textContent).not.toContain('GET /cached-stale');
+
+    // Fourth arm: the `> 0` guard line itself must read the arbitrated source.
+    // An empty stale summary must not hide a fresher full report's hotspots;
+    // reverting only the guard to `report` keeps the other three arms green
+    // (their summaries all carry routes) but hides the table here.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-01T09:10:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-01T09:40:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: healthyLoad,
+          metrics: { series: [], slowRoutes: [route('GET /full-only', 900)] },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog(4);
+    expect(container.textContent).toContain('GET /full-only');
+    expect(container.textContent).not.toContain('GET /poll-fresh');
+  });
 });

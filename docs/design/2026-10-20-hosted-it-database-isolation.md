@@ -49,8 +49,8 @@ database and process resources.
 ## CI shards
 
 The SDK Java workflow uses three Hosted MySQL jobs for Workspace,
-Runtime and Session Relay, and Workflow and Extensions. Replaying the 35
-classes in the manifest against the successful
+Runtime and Session Relay, and Workflow and Extensions. Replaying the original
+35-class roster against the successful
 [baseline](https://github.com/QwenLM/qwen-code/actions/runs/47022279235)
 projects about 41, 38 and 43 minutes of Failsafe execution for these groups.
 The estimate excludes job setup, queueing and the auxiliary gates.

@@ -41,6 +41,8 @@ import {
   hostedConfigScopedOwnerId,
   hostedHookOccurrenceId,
   isHostedConfigScopedOwner,
+  readHostedHookInput,
+  readHostedHookPlanInput,
   semanticInputDigest,
   type HostedToolInputOrder,
 } from './hosted-hook-session.js';
@@ -3669,7 +3671,7 @@ it.each(['input', 'plan'] as const)(
           onceKey: 'available',
           config:
             limit === 'plan'
-              ? { type: HookType.Prompt, prompt: 'x'.repeat(35 * 1024) }
+              ? { type: HookType.Prompt, prompt: 'x'.repeat(61 * 1024) }
               : original.config,
         },
       ],
@@ -3677,7 +3679,7 @@ it.each(['input', 'plan'] as const)(
     const fields = {
       tool_name: 'write_file',
       tool_input: {
-        text: 'x'.repeat((limit === 'input' ? 70 : 35) * 1024),
+        text: 'x'.repeat(limit === 'input' ? 8 * 1024 * 1024 : 1024),
         file: 'a',
       },
     };
@@ -3741,6 +3743,240 @@ it.each(['input', 'plan'] as const)(
     ).toHaveLength(1);
   },
 );
+
+it.each([false, true])(
+  'chunks > 60 KiB Hook inputs within the 8 MiB budget and reuses the input ref (matching hooks: %s)',
+  async (hasHooks) => {
+    enforceHostedResourceLimit();
+    const original = catalog.hooks[0];
+    catalog = {
+      ...catalog,
+      hooks: hasHooks
+        ? [
+            {
+              ...original,
+              hookId: 'cmd',
+              eventName: HookEventName.PostToolUse,
+            },
+            {
+              ...original,
+              hookId: 'prompt-hook',
+              eventName: HookEventName.PostToolUse,
+              config: { type: HookType.Prompt, prompt: 'check skill' },
+            },
+            {
+              ...original,
+              hookId: 'fn',
+              eventName: HookEventName.PostToolUse,
+              config: { type: HookType.Function },
+            },
+          ]
+        : [],
+    };
+    hooks.setMessagesProvider(() => [{ role: 'user', content: 'hi' }]);
+    const skillBody = `中文Skill正文 ${'混合内容-abc-'.repeat(4500)}`;
+    expect(Buffer.byteLength(skillBody)).toBeGreaterThan(64 * 1024);
+    const fields = {
+      tool_name: 'skill',
+      tool_input: { skill: 'large-skill' },
+      tool_use_id: 'call-large-skill',
+      tool_response: { output: skillBody },
+      prompt_id: 'prompt-1',
+    };
+    const promptInputs: unknown[] = [];
+    const output = await hooks.fire(
+      HookEventName.PostToolUse,
+      'large-skill-call',
+      fields,
+      signal(),
+      async (_config, _event, hookInput) => {
+        promptInputs.push(hookInput);
+        return {
+          hookConfig: { type: HookType.Prompt, prompt: 'check skill' },
+          eventName: HookEventName.PostToolUse,
+          success: true,
+          outcome: 'success',
+          duration: 1,
+        };
+      },
+    );
+    if (hasHooks) expect(output?.continue).not.toBe(false);
+    else expect(output).toBeUndefined();
+    const marker = parseHookExecution(
+      session.authority.extensionRecord(
+        'hook_execution',
+        hostedHookOccurrenceId(HookEventName.PostToolUse, 'large-skill-call'),
+      )!.record,
+    );
+    expect(marker.inputRef.kind).toBe('managed-hook-input-chunks');
+    const savedPlan = JSON.parse(
+      (await session.resources.read(marker.planRef)).toString('utf8'),
+    ) as { input?: unknown; inputRef?: unknown; refusedInputDigest?: unknown };
+    expect(savedPlan.input).toBeUndefined();
+    expect(savedPlan.refusedInputDigest).toBeUndefined();
+    expect(savedPlan.inputRef).toEqual(marker.inputRef);
+    const execRequests = requests.filter(
+      (request) => request.kind === 'hook-execute',
+    );
+    expect(execRequests).toHaveLength(hasHooks ? 2 : 0);
+    if (hasHooks) {
+      for (const req of execRequests) {
+        expect(
+          (req.input as unknown as Record<string, unknown>)['tool_response'],
+        ).toEqual({ output: skillBody });
+      }
+      expect(promptInputs).toHaveLength(1);
+      expect(
+        (promptInputs[0] as Record<string, unknown>)['tool_response'],
+      ).toEqual({ output: skillBody });
+      const children = session.authority
+        .extensionRecordsInDomain('hook_execution')
+        .map((entry) => parseHookExecution(entry.record))
+        .filter((record) => record.hookId !== '__plan__');
+      expect(children).toHaveLength(3);
+      for (const child of children) {
+        expect(child.inputRef).toEqual(marker.inputRef);
+      }
+    }
+    const restored = new HostedHookSession(options, session, pin);
+    expect(
+      await restored.fire(
+        HookEventName.PostToolUse,
+        'large-skill-call',
+        fields,
+        signal(),
+      ),
+    ).toEqual(output);
+    await expect(
+      restored.fire(
+        HookEventName.PostToolUse,
+        'large-skill-call',
+        { ...fields, tool_response: { output: 'tampered' } },
+        signal(),
+      ),
+    ).rejects.toThrow(HostedHookInputConflictError);
+  },
+);
+
+it('moves a <= 60 KiB input to plan.inputRef when inline plan would exceed 60 KiB', async () => {
+  enforceHostedResourceLimit();
+  catalog = {
+    ...catalog,
+    hooks: [
+      {
+        ...catalog.hooks[0],
+        config: { type: HookType.Prompt, prompt: 'p'.repeat(35 * 1024) },
+      },
+    ],
+  };
+  const fields = {
+    tool_name: 'write_file',
+    tool_input: { text: 'i'.repeat(35 * 1024) },
+  };
+  let seenInput: unknown;
+  const output = await hooks.fire(
+    HookEventName.PreToolUse,
+    'split-plan-input',
+    fields,
+    signal(),
+    async (_config, _event, hookInput) => {
+      seenInput = hookInput;
+      return {
+        hookConfig: { type: HookType.Prompt, prompt: '' },
+        eventName: HookEventName.PreToolUse,
+        success: true,
+        outcome: 'success',
+        duration: 1,
+      };
+    },
+  );
+  expect(output).toBeUndefined();
+  const marker = parseHookExecution(
+    session.authority.extensionRecord(
+      'hook_execution',
+      hostedHookOccurrenceId(HookEventName.PreToolUse, 'split-plan-input'),
+    )!.record,
+  );
+  expect(marker.inputRef.kind).toBe('managed-hook-input');
+  const savedPlan = JSON.parse(
+    (await session.resources.read(marker.planRef)).toString('utf8'),
+  ) as { input?: unknown; inputRef?: unknown };
+  expect(savedPlan.input).toBeUndefined();
+  expect(savedPlan.inputRef).toEqual(marker.inputRef);
+  expect((seenInput as Record<string, unknown>)['tool_input']).toEqual(
+    fields.tool_input,
+  );
+});
+
+it('durably refuses when combined Hook input and Function messages exceed the 8 MiB budget', async () => {
+  enforceHostedResourceLimit();
+  catalog = {
+    ...catalog,
+    hooks: [
+      {
+        ...catalog.hooks[0],
+        eventName: HookEventName.PostToolUse,
+        config: { type: HookType.Function },
+      },
+    ],
+  };
+  hooks.setMessagesProvider(() => [{ text: 'm'.repeat(4 * 1024 * 1024) }]);
+  const publish = vi.spyOn(session.resources, 'publish');
+  const output = await hooks.fire(
+    HookEventName.PostToolUse,
+    'combined-limit',
+    {
+      tool_name: 'skill',
+      tool_response: { output: 'i'.repeat(4 * 1024 * 1024) },
+    },
+    signal(),
+  );
+  expect(output).toMatchObject({ continue: false, decision: 'block' });
+  expect(output?.reason).toContain('8 MiB');
+  expect(
+    requests.filter((request) => request.kind === 'hook-execute'),
+  ).toHaveLength(0);
+  expect(
+    publish.mock.calls.some(
+      ([kind]) =>
+        kind === 'managed-hook-input-part' ||
+        kind === 'managed-hook-message-part',
+    ),
+  ).toBe(false);
+});
+
+it('rejects malformed chunked Hook input manifests and plans', async () => {
+  const wrongPart = await session.resources.publish(
+    'managed-hook-message-part',
+    Buffer.from('{}'),
+  );
+  const emptyManifest = await session.resources.publish(
+    'managed-hook-input-chunks',
+    Buffer.from(JSON.stringify({ parts: [] })),
+  );
+  const wrongPartManifest = await session.resources.publish(
+    'managed-hook-input-chunks',
+    Buffer.from(JSON.stringify({ parts: [wrongPart] })),
+  );
+  await expect(
+    readHostedHookInput(session.resources, emptyManifest),
+  ).rejects.toThrow('Hosted Hook input manifest is invalid.');
+  await expect(
+    readHostedHookInput(session.resources, wrongPartManifest),
+  ).rejects.toThrow('Hosted Hook input manifest part kind is invalid.');
+  await expect(readHostedHookPlanInput(session.resources, {})).rejects.toThrow(
+    'Hosted Hook plan input is missing.',
+  );
+  await expect(
+    readHostedHookPlanInput(session.resources, {
+      input: {},
+      inputRef: emptyManifest,
+    }),
+  ).rejects.toThrow('Hosted Hook plan cannot carry both input and inputRef.');
+  await expect(
+    readHostedHookPlanInput(session.resources, { inputRef: wrongPart }),
+  ).rejects.toThrow('Hosted Hook plan input reference kind is invalid.');
+});
 
 function loseFinalMarkerWrite() {
   const commit = session.authority.commitExtensionRecord.bind(
@@ -3959,11 +4195,12 @@ it.each([false, true])(
         hookSpecificOutput: { additionalContext: 'x'.repeat(36 * 1024) },
       },
     });
+    const basePrompt = 'x'.repeat(8 * 1024 * 1024 - 300 * 1024);
     const lost = loseMarker ? loseFinalMarkerWrite() : undefined;
     const firing = hooks.fire(
       HookEventName.UserPromptSubmit,
       'large-sequential',
-      { prompt: 'original' },
+      { prompt: basePrompt },
       signal(),
     );
     if (lost) {
@@ -3978,7 +4215,7 @@ it.each([false, true])(
       await restored.fire(
         HookEventName.UserPromptSubmit,
         'large-sequential',
-        { prompt: 'original' },
+        { prompt: basePrompt },
         signal(),
       ),
     ).toMatchObject({ continue: false, decision: 'block' });
@@ -4008,6 +4245,155 @@ it.each([false, true])(
         .filter((request) => request.kind === 'hook-execute')
         .map((request) => request.hookId),
     ).toEqual(['first', 'second', 'third']);
+  },
+);
+
+it.each([false, true])(
+  'propagates > 60 KiB sequential Hook inputs via chunked refs (lost marker: %s)',
+  async (loseMarker) => {
+    enforceHostedResourceLimit();
+    catalog = {
+      ...catalog,
+      hooks: ['first', 'second', 'third'].map((hookId) => ({
+        ...catalog.hooks[0],
+        hookId,
+        eventName: HookEventName.UserPromptSubmit,
+        sequential: true,
+      })),
+    };
+    execute = async (operation) => ({
+      success: true,
+      outcome: 'success',
+      duration: 0,
+      ...(operation.hookId === 'third'
+        ? {}
+        : {
+            output: {
+              hookSpecificOutput: { additionalContext: 'x'.repeat(25 * 1024) },
+            },
+          }),
+    });
+    const basePrompt = 'p'.repeat(40 * 1024);
+    const lost = loseMarker ? loseFinalMarkerWrite() : undefined;
+    const firing = hooks.fire(
+      HookEventName.UserPromptSubmit,
+      'chunked-sequential',
+      { prompt: basePrompt },
+      signal(),
+    );
+    if (lost) {
+      await expect(firing).rejects.toThrow('lost final marker write');
+      lost.mockRestore();
+    } else {
+      const output = await firing;
+      expect(output?.continue).not.toBe(false);
+    }
+    const restored = new HostedHookSession(options, session, pin);
+    expect((await restored.status('chunked-sequential')).run.state).toBe(
+      'settled',
+    );
+    const settled = await restored.fire(
+      HookEventName.UserPromptSubmit,
+      'chunked-sequential',
+      { prompt: basePrompt },
+      signal(),
+    );
+    expect(settled?.continue).not.toBe(false);
+    const execs = requests.filter((request) => request.kind === 'hook-execute');
+    expect(execs.map((request) => request.hookId)).toEqual([
+      'first',
+      'second',
+      'third',
+    ]);
+    expect(
+      Buffer.byteLength(
+        String((execs[2].input as unknown as { prompt?: string }).prompt),
+      ),
+    ).toBeGreaterThan(70 * 1024);
+  },
+);
+
+it.each([false, true])(
+  'reserves chunked Function-Hook message bytes across sequential input growth (lost marker: %s)',
+  async (loseMarker) => {
+    enforceHostedResourceLimit();
+    catalog = {
+      ...catalog,
+      hooks: [
+        {
+          ...catalog.hooks[0],
+          hookId: 'first',
+          eventName: HookEventName.UserPromptSubmit,
+          sequential: true,
+        },
+        {
+          ...catalog.hooks[0],
+          hookId: 'second-fn',
+          eventName: HookEventName.UserPromptSubmit,
+          sequential: true,
+          config: { type: HookType.Function },
+        },
+      ],
+    };
+    hooks.setMessagesProvider(() => [{ text: 'm'.repeat(120 * 1024) }]);
+    execute = async () => ({
+      success: true,
+      outcome: 'success',
+      duration: 0,
+      output: {
+        hookSpecificOutput: { additionalContext: 'x'.repeat(30 * 1024) },
+      },
+    });
+    // Base input + 120 KiB chunked messages fits under 8 MiB - 256 KiB, but
+    // adding 30 KiB from the first hook crosses the combined budget only when
+    // the full chunked message byte length is reserved (not the manifest ref).
+    const basePrompt = 'p'.repeat(8 * 1024 * 1024 - 400 * 1024);
+    const lost = loseMarker ? loseFinalMarkerWrite() : undefined;
+    const firing = hooks.fire(
+      HookEventName.UserPromptSubmit,
+      'sequential-fn-budget',
+      { prompt: basePrompt },
+      signal(),
+    );
+    if (lost) {
+      await expect(firing).rejects.toThrow('lost final marker write');
+      lost.mockRestore();
+    } else {
+      await expect(firing).resolves.toMatchObject({
+        continue: false,
+        decision: 'block',
+      });
+    }
+    const marker = parseHookExecution(
+      session.authority.extensionRecord(
+        'hook_execution',
+        hostedHookOccurrenceId(
+          HookEventName.UserPromptSubmit,
+          'sequential-fn-budget',
+        ),
+      )!.record,
+    );
+    const savedPlan = JSON.parse(
+      (await session.resources.read(marker.planRef)).toString('utf8'),
+    ) as { messagesRef?: { kind: string } };
+    expect(savedPlan.messagesRef?.kind).toBe('managed-hook-message-chunks');
+    const restored = new HostedHookSession(options, session, pin);
+    expect((await restored.status('sequential-fn-budget')).run.state).toBe(
+      'settled',
+    );
+    expect(
+      await restored.fire(
+        HookEventName.UserPromptSubmit,
+        'sequential-fn-budget',
+        { prompt: basePrompt },
+        signal(),
+      ),
+    ).toMatchObject({ continue: false, decision: 'block' });
+    expect(
+      requests
+        .filter((request) => request.kind === 'hook-execute')
+        .map((request) => request.hookId),
+    ).toEqual(['first']);
   },
 );
 

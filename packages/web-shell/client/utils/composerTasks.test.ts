@@ -1,15 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  DaemonSessionAgentTaskStatus,
+  DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
+import type { ACPToolCall, Message } from '../adapters/types';
+import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { getTranslator } from '../i18n';
 import {
+  agentTaskAsToolCall,
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  findComposerTaskTab,
   getComposerTaskChipGroups,
   getRemoteRunChipTasks,
+  indexToolCallsById,
   isComposerTask,
+  resolveAgentTaskTool,
+  sessionTabId,
 } from './composerTasks';
 
 const base = {
@@ -20,6 +29,56 @@ const base = {
   startTime: 0,
   runtimeMs: 0,
 };
+
+describe('composer agent tool lookup', () => {
+  const task: DaemonSessionAgentTaskStatus = {
+    ...base,
+    kind: 'agent',
+    isBackgrounded: true,
+    subagentType: 'general-purpose',
+  };
+  const nested: ACPToolCall = {
+    callId: 'nested',
+    toolName: 'agent',
+    status: 'in_progress',
+  };
+  const parent: ACPToolCall = {
+    ...nested,
+    callId: 'parent',
+    subTools: [{ ...nested, callId: 'parent' }, nested],
+  };
+
+  it('indexes tool groups depth-first and keeps the first occurrence of each call ID', () => {
+    const messages: Message[] = [
+      { id: 'text', role: 'assistant', content: 'Starting work' },
+      { id: 'first', role: 'tool_group', tools: [parent, { ...nested }] },
+      { id: 'later', role: 'tool_group', tools: [{ ...nested }] },
+    ];
+    const index = indexToolCallsById(messages);
+
+    expect([...index.keys()]).toEqual(['parent', 'nested']);
+    expect(index.get('parent')).toBe(parent);
+    expect(index.get('nested')).toBe(nested);
+  });
+
+  it('resolves a task to its transcript tool call', () => {
+    const index = new Map([[nested.callId, nested]]);
+    expect(
+      resolveAgentTaskTool({ ...task, toolUseId: nested.callId }, index),
+    ).toBe(nested);
+  });
+
+  it.each([undefined, 'missing'])(
+    'falls back for toolUseId %s',
+    (toolUseId) => {
+      const agent = { ...task, toolUseId };
+      const index = new Map([[task.id, nested]]);
+      expect(resolveAgentTaskTool(agent, index)).toEqual(
+        agentTaskAsToolCall(agent),
+      );
+    },
+  );
+});
 
 describe('isComposerTask', () => {
   it('shows non-agent tasks and excludes agents', () => {
@@ -646,5 +705,48 @@ describe('explainDisplayLabel', () => {
     expect(display).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
+  });
+});
+
+describe('findComposerTaskTab', () => {
+  const session: DaemonSessionSubSessionTaskStatus = {
+    kind: 'session',
+    id: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+    label: 'child',
+    status: 'running',
+    startTime: 0,
+    runtimeMs: 0,
+    byPerson: false,
+  };
+  const tab = (id: string): ArtifactPanelTab => ({
+    id,
+    kind: 'session',
+    title: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+  });
+
+  it('keeps a session on a linked daemon apart from one with the same id here', () => {
+    const target = {
+      daemonLink: 'devbox',
+      origin: 'https://devbox.example',
+      workspaceGeneration: 'generation-b',
+    };
+    const remote = {
+      ...session,
+      daemonLink: target.daemonLink,
+      workspaceGeneration: target.workspaceGeneration,
+    };
+    const local = tab(sessionTabId(session));
+    const linked = {
+      ...tab(sessionTabId({ ...session, remote: target })),
+      remote: target,
+    };
+    expect(linked.id).not.toBe(local.id);
+    expect(findComposerTaskTab([local], session, 'source')).toBe(local);
+    expect(findComposerTaskTab([local], remote, 'source')).toBeUndefined();
+    expect(findComposerTaskTab([local, linked], remote, 'source')).toBe(linked);
   });
 });

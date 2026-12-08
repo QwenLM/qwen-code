@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** One bounded page per tick; storage deletion never holds a database transaction. */
 public final class ToolPublicationCollector {
@@ -41,6 +42,7 @@ public final class ToolPublicationCollector {
     private final ToolPublicationObjectStore objects;
     private final ManagedAgentSettings properties;
     private final String owner = UUID.randomUUID().toString();
+    private final ReentrantLock runLock = new ReentrantLock();
     private long operationScanId;
     private long operationScanRoundEnd;
 
@@ -64,51 +66,56 @@ public final class ToolPublicationCollector {
         }
     }
 
-    public synchronized boolean runOnce() {
-        if (!properties.getToolPublication().isGcEnabled()) {
-            return false;
-        }
-        ensureOperations();
-        Claim claim = claim();
-        if (claim == null) {
-            return false;
-        }
+    public boolean runOnce() {
+        runLock.lock();
         try {
-            var page =
-                    jdbc.query(
-                            "SELECT slot_key, capture_object_key AS object_key FROM ma_resource"
-                                    + " WHERE scope_ref = ? AND publication_id = ? AND slot_key > ?"
-                                    + " ORDER BY slot_key LIMIT 100",
-                            (row, index) ->
-                                    new ObjectKey(
-                                            row.getString("slot_key"), row.getString("object_key")),
-                            claim.scope(),
-                            claim.publication(),
-                            claim.cursor());
-            if (page.stream().anyMatch(object -> object.key() != null)) {
-                objects.validateConfiguration();
+            if (!properties.getToolPublication().isGcEnabled()) {
+                return false;
             }
-            for (var object : page) {
-                if (!renew(claim)) {
-                    defer(claim);
-                    return false;
-                }
-                if (object.key() != null) {
-                    objects.deleteIfPresent(object.key());
-                }
+            ensureOperations();
+            Claim claim = claim();
+            if (claim == null) {
+                return false;
             }
-            boolean confirmed = Boolean.TRUE.equals(transactions.execute(status -> confirm(claim, page)));
-            if (!confirmed) {
-                defer(claim);
-            }
-            return confirmed;
-        } catch (RuntimeException error) {
             try {
-                defer(claim);
-            } catch (RuntimeException later) {
-                error.addSuppressed(later);
+                var page =
+                        jdbc.query(
+                                "SELECT slot_key, capture_object_key AS object_key FROM ma_resource"
+                                        + " WHERE scope_ref = ? AND publication_id = ? AND slot_key > ?"
+                                        + " ORDER BY slot_key LIMIT 100",
+                                (row, index) ->
+                                        new ObjectKey(
+                                                row.getString("slot_key"), row.getString("object_key")),
+                                claim.scope(),
+                                claim.publication(),
+                                claim.cursor());
+                if (page.stream().anyMatch(object -> object.key() != null)) {
+                    objects.validateConfiguration();
+                }
+                for (var object : page) {
+                    if (!renew(claim)) {
+                        defer(claim);
+                        return false;
+                    }
+                    if (object.key() != null) {
+                        objects.deleteIfPresent(object.key());
+                    }
+                }
+                boolean confirmed = Boolean.TRUE.equals(transactions.execute(status -> confirm(claim, page)));
+                if (!confirmed) {
+                    defer(claim);
+                }
+                return confirmed;
+            } catch (RuntimeException error) {
+                try {
+                    defer(claim);
+                } catch (RuntimeException later) {
+                    error.addSuppressed(later);
+                }
+                throw error;
             }
-            throw error;
+        } finally {
+            runLock.unlock();
         }
     }
 
@@ -150,7 +157,7 @@ public final class ToolPublicationCollector {
                 continue;
             }
             transactions.executeWithoutResult(status -> {
-                ToolPublicationRetentionStore.lockGenericSession(jdbc,
+                ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc,
                         (String) capture.get("tenant_id"), (String) capture.get("session_id"));
                 enqueue(jdbc, List.of(capture), now);
             });
@@ -187,8 +194,6 @@ public final class ToolPublicationCollector {
     private boolean renew(Claim claim) {
         return transactions.execute(
                 status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
                     long now = ToolPublicationRetentionStore.now(jdbc);
                     return jdbc.update(
                                     "UPDATE ma_operation SET claim_until = ?, gmt_modified = ? WHERE operation_ref = ? AND operation_kind = 'CAPTURE_GC' AND state = 'LEASED' AND claim_owner = ? AND claim_generation = ? AND claim_until > ?",
@@ -204,19 +209,15 @@ public final class ToolPublicationCollector {
 
     private void defer(Claim claim) {
         transactions.executeWithoutResult(
-                status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
-                    jdbc.update(
-                            "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
-                                + " available_at = ?, failure_code = 'collection_retry', state ="
-                                + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
-                                + " 'CAPTURE_GC' AND claim_owner = ? AND claim_generation = ?",
-                            ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
-                            operationKey(claim.tenant(), claim.scope(), claim.publication()),
-                            owner,
-                            claim.generation());
-                });
+                status -> jdbc.update(
+                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
+                            + " available_at = ?, failure_code = 'collection_retry', state ="
+                            + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
+                            + " 'CAPTURE_GC' AND claim_owner = ? AND claim_generation = ?",
+                        ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
+                        operationKey(claim.tenant(), claim.scope(), claim.publication()),
+                        owner,
+                        claim.generation()));
     }
 
     private Claim claim() {
@@ -230,13 +231,14 @@ public final class ToolPublicationCollector {
                         time);
         for (var candidate : candidates) {
             Claim claim =
-                    transactions.execute(
+                    JdbcManagedSessionStore.skipContended(
+                            transactions,
                             status -> {
                                 String scope = (String) candidate.get("scope_id");
                                 String publication = (String) candidate.get("publication_id");
                                 String tenant = (String) candidate.get("tenant_id");
                                 String session = (String) candidate.get("session_id");
-                                ToolPublicationRetentionStore.lockGenericSession(
+                                ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
                                         jdbc, tenant, session);
                                 var capture =
                                         jdbc.query(
@@ -355,7 +357,8 @@ public final class ToolPublicationCollector {
     }
 
     private boolean confirm(Claim claim, List<ObjectKey> page) {
-        ToolPublicationRetentionStore.lockGenericSession(jdbc, claim.tenant(), claim.session());
+        ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+                jdbc, claim.tenant(), claim.session());
         var row = jdbc.query(
                                 "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'CAPTURE_GC' FOR UPDATE",
                 (result, index) -> ManagedSchemaRows.read(result),

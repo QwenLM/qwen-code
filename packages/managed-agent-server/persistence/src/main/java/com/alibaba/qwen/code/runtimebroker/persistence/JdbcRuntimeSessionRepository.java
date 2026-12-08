@@ -7,6 +7,8 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 
 import javax.sql.DataSource;
@@ -50,7 +52,8 @@ public final class JdbcRuntimeSessionRepository
             throw new IllegalArgumentException("An active transaction and scope are required");
         }
         return selectSession(connection, scope,
-                BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"), true, 10);
+                BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId"),
+                LockMode.SHARE, 10);
     }
 
     static List<RuntimeSessionRecord> lockActiveSessions(Connection connection,
@@ -260,36 +263,43 @@ public final class JdbcRuntimeSessionRepository
     static RuntimeSessionRecord compareAndSet(Connection connection, RuntimeSessionRecord expected,
             RuntimeSessionRecord replacement) throws SQLException {
         requireReplacement(expected, replacement);
-        RuntimeSessionRecord current = selectSession(connection,
-                expected.getSession().getScope(),
-                expected.getRuntimeSessionId(), true);
-        if (current == null || !current.sameIdentity(expected)
-                || current.getVersion() != expected.getVersion()) {
-            return null;
-        }
-        if (!current.isActive() && replacement.isActive()) {
-            throw new IllegalArgumentException(
-                    "terminal Session cannot be reactivated");
-        }
-        RuntimeSessionRecord updated = replacement.withVersion(
-                expected.getVersion() + 1);
-        try (PreparedStatement statement = connection.prepareStatement(
-                "UPDATE ma_runtime_session SET session_state = ?, "
-                        + "record_version = ?, last_active_at = ? "
-                        + "WHERE scope_id = ? "
-                        + "AND runtime_session_id = ?")) {
+        RuntimeSessionRecord updated = replacement.withVersion(expected.getVersion() + 1);
+        RuntimeScope scope = expected.getSession().getScope();
+        String sql = "UPDATE ma_runtime_session SET session_state = ?, record_version = ?, last_active_at = ?"
+                + " WHERE scope_id = ? AND runtime_session_id = ? AND record_version = ?"
+                + " AND binding_id = ? AND runtime_generation = ? AND harness_session_id = ?"
+                + " AND turn_kind = ? AND tenant_id = ? AND workspace_id = ? AND workspace_generation = ?"
+                + " AND canonical_cwd = ? AND capability_digest = ? AND isolation_class = ?"
+                + (replacement.isActive() ? " AND session_state NOT IN ('RELEASED', 'FAILED')" : "");
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, updated.getState().name());
             statement.setLong(2, updated.getVersion());
-            JdbcRepositorySupport.setInstant(statement, 3,
-                    updated.getLastActiveAt());
-            JdbcRepositorySupport.setIdentity(statement, 4, JdbcRepositorySupport.scopeKey(
-                    updated.getSession().getScope()));
+            JdbcRepositorySupport.setInstant(statement, 3, updated.getLastActiveAt());
+            JdbcRepositorySupport.setIdentity(statement, 4, JdbcRepositorySupport.scopeKey(scope));
             JdbcRepositorySupport.setIdentity(statement, 5, updated.getRuntimeSessionId());
-            if (statement.executeUpdate() != 1) {
-                throw new SQLException("Runtime Session update failed");
+            statement.setLong(6, expected.getVersion());
+            JdbcRepositorySupport.setIdentity(statement, 7, expected.getBindingId());
+            statement.setLong(8, expected.getRuntimeGeneration());
+            JdbcRepositorySupport.setIdentity(statement, 9, expected.getSession().getHarnessSessionId());
+            statement.setString(10, expected.getSession().getTurnKind());
+            JdbcRepositorySupport.setIdentity(statement, 11, scope.getTenantId());
+            JdbcRepositorySupport.setIdentity(statement, 12, scope.getWorkspaceId());
+            JdbcRepositorySupport.setIdentity(statement, 13, scope.getWorkspaceGeneration());
+            JdbcRepositorySupport.setIdentity(statement, 14, scope.getCanonicalCwd());
+            JdbcRepositorySupport.setIdentity(statement, 15, scope.getCapabilityDigest());
+            statement.setString(16, scope.getIsolationClass());
+            if (statement.executeUpdate() == 1) {
+                return updated;
             }
         }
-        return updated;
+        if (replacement.isActive()) {
+            RuntimeSessionRecord current = selectSession(connection, scope, expected.getRuntimeSessionId(), false);
+            if (current != null && current.sameIdentity(expected)
+                    && current.getVersion() == expected.getVersion() && !current.isActive()) {
+                throw new IllegalArgumentException("terminal Session cannot be reactivated");
+            }
+        }
+        return null;
     }
 
     @Override
@@ -393,16 +403,17 @@ public final class JdbcRuntimeSessionRepository
     static RuntimeSessionRecord selectSession(Connection connection,
             RuntimeScope scope, String runtimeSessionId, boolean forUpdate)
             throws SQLException {
-        return selectSession(connection, scope, runtimeSessionId, forUpdate, 0);
+        return selectSession(connection, scope, runtimeSessionId,
+                forUpdate ? LockMode.UPDATE : LockMode.NONE, 0);
     }
 
-    private static RuntimeSessionRecord selectSession(Connection connection,
-            RuntimeScope scope, String runtimeSessionId, boolean forUpdate,
+    static RuntimeSessionRecord selectSession(Connection connection,
+            RuntimeScope scope, String runtimeSessionId, LockMode mode,
             int queryTimeout) throws SQLException {
         String sql = "SELECT " + SESSION_COLUMNS
                 + " FROM ma_runtime_session WHERE scope_id = ? "
                 + "AND runtime_session_id = ?"
-                + (forUpdate ? " FOR UPDATE" : "");
+                + JdbcLockClauses.clause(connection, mode);
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             if (queryTimeout > 0) {
                 statement.setQueryTimeout(queryTimeout);

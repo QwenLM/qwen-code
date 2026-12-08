@@ -251,11 +251,6 @@ const ACTIVE_TOOLBAR_ACTIONS = [
 const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
-const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
-
-function followupKey(text: string): string {
-  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
-}
 
 interface ChatEditorProps {
   onSubmit: (
@@ -417,13 +412,12 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
-  /** Ranked prompts displayed as chips above the composer. Clicking one
-   * submits its text through this composer's own submit route. */
-  followupSuggestions?: string[];
   sessionId?: string;
   sessionName?: string;
   composerInput?: WebShellComposerInput;
@@ -1713,6 +1707,7 @@ function SlashCommandPanel({
   const [viewportMaxHeight, setViewportMaxHeight] = useState<
     number | undefined
   >(undefined);
+  const [mobileOverlap, setMobileOverlap] = useState(0);
   const [hoverDetail, setHoverDetail] = useState<{
     label: string;
     extensionName?: string;
@@ -1780,11 +1775,22 @@ function SlashCommandPanel({
       setViewportMaxHeight(undefined);
       return;
     }
+    // The editing-keys row sits between the composer's top edge and the
+    // textarea and is unreachable while the menu is open (any tap outside
+    // the panel closes it), so the panel covers that row instead of leaving
+    // it as dead space above the input.
+    const textarea = anchor.querySelector<HTMLElement>(
+      'textarea[data-web-shell-composer-editor]',
+    );
+    const overlap = textarea
+      ? Math.max(0, textarea.getBoundingClientRect().top - rect.top - 4)
+      : 0;
+    setMobileOverlap((prev) => (prev === overlap ? prev : overlap));
     // On iOS Safari the virtual keyboard overlays the layout viewport and
     // shifts visualViewport.offsetTop; cap the menu to the visible room
-    // above the composer so the top Skills rows stay on screen.
-    const visibleAbove = rect.top - Math.max(0, vv.offsetTop);
-    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 24));
+    // above its own bottom edge so the top Skills rows stay on screen.
+    const visibleAbove = rect.top + overlap - Math.max(0, vv.offsetTop);
+    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 4));
     setViewportMaxHeight((prev) => (prev === next ? prev : next));
   }, [anchorRef, mobile]);
 
@@ -1867,9 +1873,9 @@ function SlashCommandPanel({
           side="top"
           align="start"
           alignOffset={stacked ? 0 : 16}
-          sideOffset={stacked ? 6 : 8}
+          sideOffset={mobile ? -mobileOverlap : stacked ? 6 : 8}
           avoidCollisions={compact}
-          collisionPadding={stacked ? 8 : 12}
+          collisionPadding={mobile ? 4 : stacked ? 8 : 12}
           collisionBoundary={collisionBoundary ?? undefined}
           className="duration-0 data-open:animate-none data-closed:animate-none"
           role={menu.items.length > 0 ? 'listbox' : undefined}
@@ -2217,11 +2223,11 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
-      followupSuggestions = EMPTY_FOLLOWUP_SUGGESTIONS,
       sessionId,
       sessionName,
       composerInput,
@@ -2238,11 +2244,6 @@ export const ChatEditor = memo(
       compactOverlays = false,
       onCollapseComposer,
     } = props;
-
-    const followupChipFiringRef = useRef(false);
-    useEffect(() => {
-      followupChipFiringRef.current = false;
-    }, [followupSuggestions]);
 
     const {
       renderComposerToolbarStart: ToolbarStart,
@@ -2448,6 +2449,19 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -4678,52 +4692,6 @@ export const ChatEditor = memo(
         ? touchFollowupCompletionRaw
         : null;
 
-    const followupChipsRow = followupSuggestions.length > 0 && (
-      <div
-        className={styles.followupChips}
-        data-web-shell-followup-chips
-        role="group"
-        aria-label={t('chat.followupSuggestions')}
-      >
-        <div className={styles.followupChipList}>
-          {followupSuggestions.map((text) => (
-            <button
-              key={followupKey(text)}
-              type="button"
-              className={styles.followupChip}
-              data-web-shell-followup-chip
-              disabled={core.submitBlocked}
-              title={text}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                // A bubble would reach the composer surface handler and
-                // refocus it, popping the keyboard back up on touch.
-                event.stopPropagation();
-                if (followupChipFiringRef.current) return;
-                followupChipFiringRef.current = true;
-                const commit = onDismissFollowup ?? (() => {});
-                try {
-                  // Keep the row alive when the submit is refused; the
-                  // latch is released after this gesture so the click can
-                  // be retried once the host is ready.
-                  core.selectFollowupChip(text, commit);
-                } finally {
-                  // Same latch scope as the followup hook's
-                  // `onFireFollowup`: a same-tick double click still
-                  // submits once, but the row is never dead afterwards.
-                  queueMicrotask(() => {
-                    followupChipFiringRef.current = false;
-                  });
-                }
-              }}
-            >
-              <span className={styles.followupChipText}>{text}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-    );
-
     const primaryInput = (
       <>
         <div className={styles.editorArea}>
@@ -5671,7 +5639,6 @@ export const ChatEditor = memo(
                 </button>
               </div>
             )}
-            {followupChipsRow}
             <div className={styles.inputRow}>
               {isSimple && renderAddMenu()}
               {primaryInput}

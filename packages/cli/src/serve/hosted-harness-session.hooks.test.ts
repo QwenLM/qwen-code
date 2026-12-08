@@ -47,6 +47,20 @@ import { HostedMonitorWakeScheduler } from './hosted-monitor-wake.js';
 describe('Hosted Harness no-tool session', () => {
   useHostedTextSession();
 
+  it('restates the attached Hook session for a takeover without repeating its hooks', async () => {
+    const { server, definition, clientId, requests } = await hookApp(
+      'hosted-workspace-shell/1',
+    );
+    const originalRequests = requests.slice();
+    const attached = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({ ...definition, driveRuntimeRecovery: true });
+
+    expect(attached.status).toBe(200);
+    expect(attached.body.clientId).toBe(clientId);
+    expect(requests).toEqual(originalRequests);
+  });
+
   it('runs and queries a Hook-only operation without opening a user turn', async () => {
     const { server, authorize, requests } = await hookApp();
     const operationId = randomUUID();
@@ -1306,6 +1320,74 @@ describe('Hosted Harness no-tool session', () => {
     },
   );
 
+  it.each([undefined, 'managed-hook-input-chunks', 'managed-hook-input-part'])(
+    'restores a chunked Hook input closure and rejects missing input resources (missing: %s)',
+    async (missingKind) => {
+      const { server, authorize, requests } = await hookApp();
+      const largeOperation = {
+        operationId: randomUUID(),
+        event: 'Notification',
+        input: {
+          message: '大型Hook输入正文-'.repeat(3000),
+          notification_type: 'test',
+        },
+      };
+      await authorize(
+        supertest(server).post(`/session/${SESSION_ID}/hooks/operations`),
+      )
+        .send(largeOperation)
+        .expect(200);
+      expect(
+        requests.filter((request) => request.kind === 'hook-execute'),
+      ).toHaveLength(1);
+      await authorize(
+        supertest(server).post(`/session/${SESSION_ID}/detach`),
+      ).expect(204);
+      const replacement = await app(true);
+      if (missingKind) {
+        const read = LocalManagedSessionResourceStore.prototype.read;
+        const damaged = vi
+          .spyOn(LocalManagedSessionResourceStore.prototype, 'read')
+          .mockImplementation(function (
+            this: LocalManagedSessionResourceStore,
+            ref,
+          ) {
+            return ref.kind === missingKind
+              ? Promise.reject(new Error('missing Hook input resource'))
+              : read.call(this, ref);
+          });
+        const refused = await headers(
+          supertest(replacement).post(`/session/${SESSION_ID}/load`),
+        ).send({ managedSessionStore: store() });
+        if (missingKind === 'managed-hook-input-chunks') {
+          expect(refused.status).toBe(503);
+        } else {
+          expect(refused.status).toBe(409);
+          expect(refused.body.code).toBe('hosted_turn_recovery_required');
+          expect(refused.body.reason).toBe('restore_verification_failed');
+        }
+        damaged.mockRestore();
+      }
+      const loaded = await headers(
+        supertest(replacement).post(`/session/${SESSION_ID}/load`),
+      ).send({ managedSessionStore: store() });
+      expect(loaded.status).toBe(200);
+      const restored = (request: supertest.Test) =>
+        headers(request).set('X-Qwen-Client-Id', loaded.body.clientId);
+      await restored(
+        supertest(replacement).post(`/session/${SESSION_ID}/hooks/operations`),
+      )
+        .send(largeOperation)
+        .expect(200);
+      expect(
+        requests.filter((request) => request.kind === 'hook-execute'),
+      ).toHaveLength(1);
+      await restored(
+        supertest(replacement).post(`/session/${SESSION_ID}/detach`),
+      ).expect(204);
+    },
+  );
+
   it('finishes a stopped Hook turn after its final settlement write is lost', async () => {
     const { server, authorize, definition, catalog, requests } =
       await hookApp();
@@ -1388,6 +1470,21 @@ describe('Hosted Harness no-tool session', () => {
       },
       { timeout: settleTimeoutMs() },
     );
+    const requestsBeforeReattach = requests.slice();
+    for (const passiveManagedRuntimeRecovery of [false, true]) {
+      const attached = await headers(
+        supertest(server).post(`/session/${SESSION_ID}/load`),
+      )
+        .send({
+          ...definition,
+          passiveManagedRuntimeRecovery,
+          driveRuntimeRecovery: !passiveManagedRuntimeRecovery,
+        })
+        .expect(200);
+      expect(attached.body.recoveryRequired).toBe(true);
+    }
+    expect(requests).toEqual(requestsBeforeReattach);
+    expect(state.model).toHaveBeenCalledOnce();
     const key = {
       tenantId: 'tenant',
       workspaceId: 'workspace',

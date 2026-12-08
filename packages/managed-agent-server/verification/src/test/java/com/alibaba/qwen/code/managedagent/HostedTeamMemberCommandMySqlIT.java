@@ -110,7 +110,6 @@ class HostedTeamMemberCommandMySqlIT {
     private volatile String leadSession;
     private volatile Process harness;
     private volatile JdbcTemplate jdbc;
-    private int harnessPort;
     private int brokerPort;
     private int port;
 
@@ -797,7 +796,6 @@ class HostedTeamMemberCommandMySqlIT {
         // directory must exist before the Spring context asks for it.
         Files.createDirectory(temporary.resolve("harness-decoy"));
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelThreads = Executors.newCachedThreadPool();
@@ -892,10 +890,10 @@ class HostedTeamMemberCommandMySqlIT {
                                 "envKey", "OPENAI_API_KEY", "baseUrl",
                                 modelUrl))))));
         Path log = temporary.resolve("harness.log");
+        Path healthFile = home.resolve("hosted-harness-health.json");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("harness-decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort,
@@ -912,6 +910,7 @@ class HostedTeamMemberCommandMySqlIT {
                     "USERPROFILE", home.toString(),
                     "QWEN_HOME", config.toString(),
                     "QWEN_RUNTIME_DIR", temporary.resolve("runtime").toString(),
+                    "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
                     "OPENAI_API_KEY", "fake-local-key",
                     "OPENAI_BASE_URL", modelUrl,
                     "QWEN_SERVER_TOKEN", TOKEN,
@@ -928,27 +927,7 @@ class HostedTeamMemberCommandMySqlIT {
                         temporary.resolve(name + ".json").toString());
         }
         harness = builder.start();
-        waiting().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            if (!harness.isAlive()) {
-                throw new IllegalStateException(
-                        "Hosted Harness exited: " + Files.readString(log));
-            }
-            int status;
-            try {
-                // --require-auth gates every route too — the loopback
-                // /health probe needs the same bearer as the routes.
-                HttpResponse<String> ready = http.send(
-                        HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                                + harnessPort + "/health"))
-                                .header("authorization", "Bearer " + TOKEN)
-                                .build(),
-                        HttpResponse.BodyHandlers.ofString());
-                status = ready.statusCode();
-            } catch (IOException ignored) {
-                status = -1;
-            }
-            assertThat(status).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, log);
         HostedGateTestSupport.awaitHarnessContract(spring);
     }
 

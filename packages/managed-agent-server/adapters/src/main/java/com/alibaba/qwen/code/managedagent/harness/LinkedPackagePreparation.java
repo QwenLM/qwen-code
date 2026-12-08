@@ -25,6 +25,8 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -60,10 +62,15 @@ final class LinkedPackagePreparation {
     }
 
     PreparedPackage prepare(Map<String, Object> metadata, InputStream source) {
+        return prepare(metadata, source, null);
+    }
+
+    PreparedPackage prepare(Map<String, Object> metadata, InputStream source, Instant callerDeadline) {
+        checkDeadline(callerDeadline);
         String requestId = UUID.randomUUID().toString();
         boolean returned = false;
         try {
-            Map<String, Object> descriptor = run("prepare", 201, requestId, metadata, source);
+            Map<String, Object> descriptor = run("prepare", 201, requestId, metadata, source, callerDeadline);
             String digest = String.valueOf(descriptor.get("packageDigest"));
             if (!digest.matches("[a-f0-9]{64}") || !(descriptor.get("byteLength") instanceof Number length)
                     || length.longValue() < 0 || length.longValue() > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
@@ -96,27 +103,29 @@ final class LinkedPackagePreparation {
     }
 
     Map<String, Object> inspect(Map<String, Object> metadata, InputStream source) {
-        return run("inspect", 200, UUID.randomUUID().toString(), metadata, source);
+        return run("inspect", 200, UUID.randomUUID().toString(), metadata, source, null);
     }
 
     Map<String, Object> preview(Map<String, Object> metadata, InputStream source) {
-        return run("preview", 200, UUID.randomUUID().toString(), metadata, source);
+        return run("preview", 200, UUID.randomUUID().toString(), metadata, source, null);
     }
 
     private Map<String, Object> run(String action, int expected, String requestId, Map<String, Object> metadata,
-            InputStream source) {
+            InputStream source, Instant callerDeadline) {
+        checkDeadline(callerDeadline);
         String tenant = String.valueOf(metadata.get("tenantId"));
         String sourceKey = PackagePreparationLinks.sourceKey(requestId);
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("metadata", metadata);
-            body.put("source", stage(sourceKey, source));
+            body.put("source", stage(sourceKey, source, callerDeadline));
+            checkDeadline(callerDeadline);
             var exchange = new Exchange("POST", PackagePreparationLinks.PATH + action,
                     Map.of("content-type", "application/json", "x-qwen-harness-protocol-version", "1"),
                     JSON.writeValueAsBytes(body));
             requests.enqueueUnaddressed(tenant, requestId, exchange, TIMEOUT_MILLIS);
             queued.run();
-            Reply reply = await(tenant, requestId);
+            Reply reply = await(tenant, requestId, callerDeadline);
             String text = reply.body() == null ? "" : new String(reply.body(), StandardCharsets.UTF_8);
             if (reply.status() != expected) {
                 throw new HarnessHttpFailure("Managed package " + action + " failed", null, reply.status(), text,
@@ -134,7 +143,7 @@ final class LinkedPackagePreparation {
     }
 
     /** Streams the source to object storage, bounded, and names it by digest and length. */
-    private Map<String, Object> stage(String key, InputStream source) throws IOException {
+    private Map<String, Object> stage(String key, InputStream source, Instant callerDeadline) throws IOException {
         Path file = Files.createTempFile("managed-package-source-", ".input");
         try {
             var hash = DigestUtils.getSha256Digest();
@@ -143,6 +152,7 @@ final class LinkedPackagePreparation {
                 byte[] buffer = new byte[64 * 1024];
                 int count;
                 while ((count = source.read(buffer)) != -1) {
+                    checkDeadline(callerDeadline);
                     length += count;
                     if (length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
                         throw new ManagedAgentException(413, "extension_package_too_large",
@@ -152,6 +162,7 @@ final class LinkedPackagePreparation {
                     output.write(buffer, 0, count);
                 }
             }
+            checkDeadline(callerDeadline);
             objects.putIfAbsent(key, file);
             return Map.of("byteLength", length, "sha256", Hex.encodeHexString(hash.digest()));
         } finally {
@@ -163,10 +174,15 @@ final class LinkedPackagePreparation {
      * The answer, once a poller sends it. An item that no poller receives within the claim deadline, or that ends
      * without an answer, is closed, so no later poll delivers it.
      */
-    private Reply await(String tenant, String requestId) {
+    private Reply await(String tenant, String requestId, Instant callerDeadline) {
+        long timeoutNanos = TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MILLIS);
+        long defaultClaimNanos = Math.min(TimeUnit.MILLISECONDS.toNanos(unclaimedMillis), timeoutNanos);
+        Long callerNanos = callerDeadline == null ? null : remainingNanos(callerDeadline);
+        boolean callerCapsReply = callerNanos != null && callerNanos < timeoutNanos;
+        long replyNanos = callerCapsReply ? callerNanos : timeoutNanos;
+        boolean callerCapsClaim = callerNanos != null && callerNanos < defaultClaimNanos;
+        long claimNanos = callerCapsClaim ? callerNanos : defaultClaimNanos;
         long start = System.nanoTime();
-        long unclaimed = start + TimeUnit.MILLISECONDS.toNanos(unclaimedMillis);
-        long deadline = start + TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MILLIS);
         try (var signal = waits.item(tenant, requestId)) {
             while (true) {
                 Outcome outcome = requests.find(tenant, requestId);
@@ -176,23 +192,42 @@ final class LinkedPackagePreparation {
                 if (outcome == null || outcome.state() == HarnessRequestStore.State.EXPIRED) {
                     throw unavailable();
                 }
-                long now = System.nanoTime();
-                long until = outcome.delivered() ? deadline : Math.min(unclaimed, deadline);
-                if (now >= until) {
+                long elapsed = System.nanoTime() - start;
+                boolean delivered = outcome.delivered();
+                long limitNanos = delivered ? replyNanos : claimNanos;
+                if (elapsed >= limitNanos) {
                     // The item may have been answered since it was read.
                     Outcome closed = requests.close(tenant, requestId);
                     if (closed != null && closed.state() == HarnessRequestStore.State.ANSWERED) {
                         return closed.reply();
                     }
+                    if (delivered ? callerCapsReply : callerCapsClaim) {
+                        throw deadlineExceeded();
+                    }
                     throw unavailable();
                 }
-                signal.await(until - now);
+                signal.await(limitNanos - elapsed);
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);
             Thread.currentThread().interrupt();
             throw unavailable();
         }
+    }
+
+    private static void checkDeadline(Instant callerDeadline) {
+        if (callerDeadline != null && !Instant.now().isBefore(callerDeadline)) {
+            throw deadlineExceeded();
+        }
+    }
+
+    private static long remainingNanos(Instant callerDeadline) {
+        Duration remaining = Duration.between(Instant.now(), callerDeadline);
+        if (remaining.isZero() || remaining.isNegative()) {
+            return 0L;
+        }
+        Duration cap = Duration.ofMillis(TIMEOUT_MILLIS);
+        return remaining.compareTo(cap) >= 0 ? TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MILLIS) : remaining.toNanos();
     }
 
     private static Map<String, String> fields(String body) {
@@ -234,5 +269,10 @@ final class LinkedPackagePreparation {
 
     private static ManagedAgentException unavailable() {
         return new ManagedAgentException(503, "package_preparation_unavailable", "Package preparation is unavailable.");
+    }
+
+    private static ManagedAgentException deadlineExceeded() {
+        return new ManagedAgentException(504, "extension_import_deadline_exceeded",
+                "Extension source import exceeded the caller deadline.");
     }
 }

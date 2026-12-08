@@ -82,7 +82,6 @@ class HostedMcpStreamGapIT {
     private String node;
     private String mcpDigest;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private int boots;
     private HttpServer model;
@@ -139,7 +138,6 @@ class HostedMcpStreamGapIT {
                 + "; await import("
                 + json.writeValueAsString(cli.toUri().toString()) + ");\n");
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
         model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -357,21 +355,19 @@ class HostedMcpStreamGapIT {
                 spring.getBean(HarnessConnector.class), session);
         assertThat(attachment).as("Spring's attachment to %s", session)
                 .isNotNull();
-        var response = http.send(HttpRequest.newBuilder(URI.create(
-                "http://127.0.0.1:" + harnessPort + path))
-                .timeout(Duration.ofSeconds(60))
-                .header("Authorization", "Bearer " + TOKEN)
-                .header("X-Qwen-Client-Id", attachment.getHarnessClientId())
-                .header("X-Qwen-Harness-Protocol-Version", "1")
-                .header("X-Qwen-Harness-Boot-Id",
-                        attachment.getHarnessBootId())
-                .header("Content-Type", "application/json")
-                .method(method, HttpRequest.BodyPublishers.ofString(
-                        json.writeValueAsString(body))).build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode()).as("%s %s: %s", method, path,
-                response.body()).isEqualTo(expected);
-        return json.readTree(response.body());
+        var reply = HostedGateTestSupport.sendPullSessionRequest(spring, tenant,
+                session, null, method, path,
+                Map.of("X-Qwen-Client-Id", attachment.getHarnessClientId(),
+                        "X-Qwen-Harness-Protocol-Version", "1",
+                        "X-Qwen-Harness-Boot-Id", attachment.getHarnessBootId(),
+                        "Content-Type", "application/json"),
+                json.writeValueAsBytes(body), Duration.ofSeconds(60));
+        assertThat(reply).as("%s %s reply", method, path).isNotNull();
+        String responseBody = reply.body() == null ? ""
+                : new String(reply.body(), StandardCharsets.UTF_8);
+        assertThat(reply.status()).as("%s %s: %s", method, path, responseBody)
+                .isEqualTo(expected);
+        return json.readTree(responseBody);
     }
 
     /** All four cases pin the physical side effect, not only the frame. */
@@ -592,23 +588,26 @@ class HostedMcpStreamGapIT {
                         "modelProviders", Map.of("openai", List.of(Map.of(
                                 "id", "extension-fixture", "envKey",
                                 "OPENAI_API_KEY", "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime")
+                .resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort, "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log")
-                        .toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
         env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME",
                 config.toString(), "QWEN_RUNTIME_DIR",
-                home.resolve("runtime").toString(), "OPENAI_API_KEY",
+                home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY",
                 "fixture-only", "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
@@ -622,17 +621,7 @@ class HostedMcpStreamGapIT {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s",
-                    temporary.resolve("harness-" + boots + ".log")).isTrue();
-            HttpResponse<String> capabilities = http.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                            + harnessPort + "/capabilities"))
-                            .timeout(Duration.ofSeconds(2))
-                            .header("Authorization", "Bearer " + TOKEN)
-                            .build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(capabilities.statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
         HostedGateTestSupport.awaitHarnessContract(spring);
     }
 

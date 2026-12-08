@@ -17,6 +17,17 @@
 {{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) (gt $replicas 1000) -}}
 {{- fail "Set harness.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
+{{- $rawMaxSessions := .Values.harness.maxSessions -}}
+{{- $maxSessions := 0 -}}
+{{- if not (or (kindIs "invalid" $rawMaxSessions) (eq (toString $rawMaxSessions) "")) -}}
+{{- if not (or (kindIs "int" $rawMaxSessions) (kindIs "int64" $rawMaxSessions) (kindIs "float64" $rawMaxSessions)) -}}
+{{- fail "Set harness.maxSessions to an integer between 1 and 999999999, or leave it empty." -}}
+{{- end -}}
+{{- $maxSessions = int $rawMaxSessions -}}
+{{- if or (ne (float64 $maxSessions) (float64 $rawMaxSessions)) (lt $maxSessions 1) (gt $maxSessions 999999999) -}}
+{{- fail "Set harness.maxSessions to an integer between 1 and 999999999, or leave it empty." -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,7 +71,7 @@ spec:
           image: {{ required "Set harness.image to the matching built Qwen CLI image." .Values.harness.image | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [qwen]
-          args: [serve, --profile, hosted-harness, --hostname, '127.0.0.1', --port, '4170', --no-web]
+          args: [serve, --profile, hosted-harness, --no-web]
           workingDir: /workspace
           securityContext:
             runAsNonRoot: true
@@ -88,6 +99,10 @@ spec:
               value: /home/node/.qwen
             - name: QWEN_RUNTIME_DIR
               value: /home/node/.qwen/runtime
+            {{- if $maxSessions }}
+            - name: QWEN_HOSTED_HARNESS_MAX_SESSIONS
+              value: {{ $maxSessions | quote }}
+            {{- end }}
             {{- if .Values.runtime.enabled }}
             - name: QWEN_MANAGED_RUNTIME_BROKER_URL
               value: {{ $internalOrigin | quote }}
@@ -106,20 +121,23 @@ spec:
             {{- end }}
           startupProbe:
             exec:
-              command: &harness-health
+              command: &harness-alive
                 - node
                 - -e
-                - "fetch('http://127.0.0.1:4170/health',{headers:{authorization:'Bearer '+process.env.QWEN_SERVER_TOKEN},signal:AbortSignal.timeout(2000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+                - "const fs=require('node:fs'),p=process.env.QWEN_RUNTIME_DIR+'/hosted-harness-health.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));process.kill(d.pid,0);if(d.format!=='qwen-hosted-harness-health/1'||Date.now()-d.updatedAt>=30000)process.exit(1)"
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 60
           livenessProbe:
             exec:
-              command: *harness-health
+              command: *harness-alive
             timeoutSeconds: 3
           readinessProbe:
             exec:
-              command: *harness-health
+              command:
+                - node
+                - -e
+                - "const fs=require('node:fs'),p=process.env.QWEN_RUNTIME_DIR+'/hosted-harness-health.json';const d=JSON.parse(fs.readFileSync(p,'utf8'));process.kill(d.pid,0);if(d.format!=='qwen-hosted-harness-health/1'||Date.now()-d.updatedAt>=30000||d.state!=='ACCEPTING'||d.pollStatus!=='ok')process.exit(1)"
             timeoutSeconds: 3
           resources:
             {{- toYaml .Values.harness.resources | nindent 12 }}

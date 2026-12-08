@@ -1,5 +1,6 @@
 {
   "workspace": [
+    "com.alibaba.qwen.code.managedagent.HostedAcpIT",
     "com.alibaba.qwen.code.managedagent.HostedClientFilesRelayIT",
     "com.alibaba.qwen.code.managedagent.HostedPublicWorkspaceIT",
     "com.alibaba.qwen.code.managedagent.HostedSideQueryProcessIT",

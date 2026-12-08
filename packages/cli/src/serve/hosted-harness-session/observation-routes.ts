@@ -19,21 +19,15 @@ import { hostedToolProgress } from '../hosted-tool-progress.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type { HostedRuntimeOwnership } from './runtime-ownership.js';
 import { error, identity, object } from './session-http.js';
-import type {
-  HostedHarnessSessionOptions,
-  HostedSession,
+import {
+  awaitHostedSettling,
+  type HostedHarnessSessionOptions,
+  type HostedSession,
 } from './session-state.js';
-
-/**
- * How long a status read waits for a finished Turn's cleanup; a longer
- * cleanup is still reported busy.
- */
-const HOSTED_SETTLING_WAIT_MS = 2_000;
 
 export async function eventEnvelope(
   session: HostedSession,
   event: ManagedSessionEvent,
-  streamedDeltaIds: Set<string>,
 ): Promise<{
   v: 1;
   id: number;
@@ -56,8 +50,6 @@ export async function eventEnvelope(
   if (event.kind === 'message.delta') {
     const text = event.payload['text'];
     const turnId = event.payload['turnId'];
-    const messageId = event.payload['messageId'];
-    if (typeof messageId === 'string') streamedDeltaIds.add(messageId);
     return {
       v: 1,
       id: event.sequence,
@@ -147,18 +139,13 @@ export async function eventEnvelope(
           )
         ).toString('utf8'),
       ) as ChatRecord;
-      const text =
-        message.message?.parts
-          ?.filter((part) => !part.thought)
-          .map((part) => part.text ?? '')
-          .join('') ?? '';
-      // A message whose text already streamed as message.delta events must not
-      // project a second chunk, or from-scratch consumers would see it twice.
-      const streamed = streamedDeltaIds.has(message.uuid);
       if (
         message.type === 'tool_result' ||
         message.message?.parts?.some((part) => part.functionCall) ||
-        streamed
+        session.managed.authority.hasMessageDeltaBefore(
+          message.uuid,
+          event.sequence,
+        )
       ) {
         return {
           v: 1,
@@ -174,6 +161,11 @@ export async function eventEnvelope(
           },
         };
       }
+      const text =
+        message.message?.parts
+          ?.filter((part) => !part.thought)
+          .map((part) => part.text ?? '')
+          .join('') ?? '';
       return {
         v: 1,
         id: event.sequence,
@@ -316,10 +308,6 @@ export function registerHostedObservationRoutes({
     res.flushHeaders();
     let cursor = after;
     let busy = false;
-    // Seeded once per stream, then updated as deltas flow: a committed
-    // message whose text streamed must not project a second chunk.
-    const streamedDeltaIds =
-      session.managed.authority.streamedDeltaMessageIds(after);
     const pump = async (): Promise<void> => {
       if (busy || res.destroyed || res.writableEnded) return;
       if (cursor >= session.managed.authority.committedSequence) return;
@@ -331,11 +319,7 @@ export function registerHostedObservationRoutes({
             limit: 256,
           },
         )) {
-          const envelope = await eventEnvelope(
-            session,
-            event,
-            streamedDeltaIds,
-          );
+          const envelope = await eventEnvelope(session, event);
           if (res.destroyed || res.writableEnded) return;
           const writable = res.write(
             `id: ${event.sequence}\nevent: ${envelope.type}\ndata: ${JSON.stringify(envelope)}\n\n`,
@@ -407,16 +391,7 @@ export function registerHostedObservationRoutes({
       promptId === undefined && !unattached
         ? session.active?.settling
         : undefined;
-    if (settling) {
-      let timer: NodeJS.Timeout | undefined;
-      await Promise.race([
-        settling,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
-        }),
-      ]);
-      clearTimeout(timer);
-    }
+    if (settling) await awaitHostedSettling(settling);
     const recovery = await inspectHostedRecovery(session, promptId);
     if (identity(req, sessions, unattached) !== session)
       return error(res, 404, 'hosted_session_not_found');
@@ -513,10 +488,8 @@ export function registerHostedObservationRoutes({
           limit,
         });
         const last = page.at(-1)?.sequence ?? cursor;
-        const streamedDeltaIds =
-          session.managed.authority.streamedDeltaMessageIds(last);
         for (const event of page)
-          events.push(await eventEnvelope(session, event, streamedDeltaIds));
+          events.push(await eventEnvelope(session, event));
         res.json({
           v: 1,
           sessionId: req.params['id'],
