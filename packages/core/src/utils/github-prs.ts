@@ -679,9 +679,9 @@ function parseRollupTimestamp(value: unknown): number | undefined {
 function rollupStartTimestamp(
   entry: GitHubCheckRollupEntry,
 ): number | undefined {
-  // `gh --json` serializes StatusContext's timestamp as `startedAt`, while raw
-  // GraphQL responses name it `createdAt`; parse first so empty or Go zero
-  // `startedAt` still falls back to `createdAt`.
+  // `gh` selects `createdAt` for StatusContext in GraphQL and serializes it as
+  // `startedAt` in `--json` output; parse `startedAt` first so empty or Go zero
+  // values still fall back to `createdAt`.
   const started = parseRollupTimestamp(entry.startedAt);
   if (started !== undefined || entry.__typename !== 'StatusContext') {
     return started;
@@ -752,6 +752,16 @@ function isNewerRollupEntry(
     candJob.jobId !== currJob.jobId
   ) {
     return candJob.jobId > currJob.jobId;
+  }
+
+  // Without Actions job-ID evidence, an undated/zero-time pending entry (e.g.
+  // an abandoned queued check from a per-retry non-Actions app) must not
+  // override a completed attempt that carries real timestamps, in either
+  // rollup order.
+  const candHasTime = candStart !== undefined || candDone !== undefined;
+  const currHasTime = currStart !== undefined || currDone !== undefined;
+  if (!candHasTime && currHasTime && isPendingRollupEntry(candidate)) {
+    return false;
   }
 
   return true;

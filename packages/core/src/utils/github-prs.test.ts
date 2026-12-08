@@ -592,76 +592,76 @@ describe('aggregateChecks', () => {
         }),
       ]),
     ).toBe('pending');
-    expect(
-      aggregateChecks([
-        run('FAILURE', {
-          startedAt: '2026-11-07T10:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-        }),
-        run('', {
-          status: 'QUEUED',
-          startedAt: '0001-01-01T00:00:00Z',
-          completedAt: '0001-01-01T00:00:00Z',
-        }),
-      ]),
-    ).toBe('pending');
     // Actions queued rerun (Go zero-time startedAt) beats an earlier completed
     // attempt in either rollup order via Actions job ID, while an older
     // abandoned queued job does not mask a newer failure.
+    const actionsCompletedFail = run('FAILURE', {
+      startedAt: '2026-11-07T10:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+    });
+    const actionsQueuedRerun = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/200',
+    });
+    const actionsAbandonedQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/50',
+    });
+    expect(aggregateChecks([actionsCompletedFail, actionsQueuedRerun])).toBe(
+      'pending',
+    );
+    expect(aggregateChecks([actionsQueuedRerun, actionsCompletedFail])).toBe(
+      'pending',
+    );
+    expect(
+      aggregateChecks([actionsCompletedFail, actionsAbandonedQueued]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([actionsAbandonedQueued, actionsCompletedFail]),
+    ).toBe('failing');
+
+    // For non-Actions checks without job-ID evidence, an undated/zero-time
+    // QUEUED run does not mask a completed FAILURE with real timestamps in
+    // either rollup order.
+    const extAbandonedQueued = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'QUEUED',
+      conclusion: '',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://ci.example/runs/1',
+    };
+    const extCompletedFailure = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      startedAt: '2026-11-07T12:01:00Z',
+      completedAt: '2026-11-07T12:05:00Z',
+      detailsUrl: 'https://ci.example/runs/2',
+    };
+    expect(aggregateChecks([extAbandonedQueued, extCompletedFailure])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([extCompletedFailure, extAbandonedQueued])).toBe(
+      'failing',
+    );
+    // Undated concluded runs and undated pairs still follow rollup order.
     expect(
       aggregateChecks([
-        run('', {
-          status: 'QUEUED',
-          startedAt: '0001-01-01T00:00:00Z',
-          completedAt: '0001-01-01T00:00:00Z',
-          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/200',
-        }),
-        run('FAILURE', {
-          startedAt: '2026-11-07T10:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
-        }),
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('SUCCESS'),
       ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([run('FAILURE'), run('', { status: 'QUEUED' })]),
     ).toBe('pending');
-    expect(
-      aggregateChecks([
-        run('FAILURE', {
-          startedAt: '2026-11-07T10:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
-        }),
-        run('', {
-          status: 'QUEUED',
-          startedAt: '0001-01-01T00:00:00Z',
-          completedAt: '0001-01-01T00:00:00Z',
-          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/50',
-        }),
-      ]),
-    ).toBe('failing');
-    // For non-Actions checks without job-ID evidence, an older abandoned
-    // zero-time QUEUED run before a completed FAILURE does not mask the failure.
-    expect(
-      aggregateChecks([
-        {
-          __typename: 'CheckRun',
-          name: 'ext-check',
-          status: 'QUEUED',
-          conclusion: '',
-          startedAt: '0001-01-01T00:00:00Z',
-          completedAt: '0001-01-01T00:00:00Z',
-          detailsUrl: 'https://ci.example/runs/1',
-        },
-        {
-          __typename: 'CheckRun',
-          name: 'ext-check',
-          status: 'COMPLETED',
-          conclusion: 'FAILURE',
-          startedAt: '2026-11-07T12:01:00Z',
-          completedAt: '2026-11-07T12:05:00Z',
-          detailsUrl: 'https://ci.example/runs/2',
-        },
-      ]),
-    ).toBe('failing');
 
     // Real execution timestamps beat Actions job-creation IDs when creation and
     // execution order invert (earlier-created job queued, ran later and failed).
@@ -678,24 +678,36 @@ describe('aggregateChecks', () => {
     expect(aggregateChecks([invertedFailure, invertedSuccess])).toBe('failing');
     expect(aggregateChecks([invertedSuccess, invertedFailure])).toBe('failing');
 
-    // Third-party apps without `workflowName` cannot forge Actions job URLs to
-    // outrank a genuine failure (both when timestamps differ and when tied).
+    // Third-party apps without `workflowName` cannot use a forged Actions job
+    // URL to jump ahead of timestamps (a newer failure wins in either order) or
+    // override rollup order on a timestamp tie (`[forged, failure]` stays failing).
+    const forgedSuccessEarlier = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-12-08T12:00:00Z',
+      detailsUrl:
+        'https://github.com/o/r/actions/runs/1/job/9999999999999999999999999999999999999999',
+    };
+    const genuineFailureLater = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      conclusion: 'FAILURE',
+      startedAt: '2026-12-08T12:05:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1',
+    };
+    expect(aggregateChecks([forgedSuccessEarlier, genuineFailureLater])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([genuineFailureLater, forgedSuccessEarlier])).toBe(
+      'failing',
+    );
     expect(
       aggregateChecks([
+        forgedSuccessEarlier,
         {
-          __typename: 'CheckRun',
-          name: 'ext-check',
-          conclusion: 'SUCCESS',
+          ...genuineFailureLater,
           startedAt: '2026-12-08T12:00:00Z',
-          detailsUrl:
-            'https://github.com/o/r/actions/runs/1/job/9999999999999999999999999999999999999999',
-        },
-        {
-          __typename: 'CheckRun',
-          name: 'ext-check',
-          conclusion: 'FAILURE',
-          startedAt: '2026-12-08T12:00:00Z',
-          detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1',
         },
       ]),
     ).toBe('failing');
