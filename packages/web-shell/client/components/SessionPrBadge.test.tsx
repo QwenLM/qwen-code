@@ -1223,6 +1223,41 @@ describe('SessionPrBadge', () => {
       container.querySelector('[data-pr-signal="ready_to_merge"]'),
     ).toBeNull();
 
+    // 5. R1-1: CLEAN + Approved without a comment observation stays conservative
+    // (badge keeps Approved, never flashes Ready to merge, legend notes comments unavailable).
+    const unobservedCommentsPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        observedAt: readyPr.activity!.observedAt,
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[unobservedCommentsPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="approved"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="ready_to_merge"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-pr-badge-tooltip] [data-pr-meta]')
+        ?.textContent,
+    ).toContain('Comments unavailable');
+
     act(() => {
       anchor.blur();
       root.unmount();

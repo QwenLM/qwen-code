@@ -8,7 +8,6 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
-  DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
 } from '@qwen-code/sdk/daemon';
 
@@ -39,7 +38,6 @@ export interface PrAttentionState {
   hasPendingCi: boolean;
   failingChecksCount: number;
   failingChecks: string[];
-  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
   isMergeReady: boolean;
   isBehind: boolean;
   isMergeBlocked: boolean;
@@ -603,6 +601,11 @@ export function derivePrAttention(
     failingChecks.length,
   );
   const commentsStale = !isCommentActivityFresh(activity);
+  // Require a fresh comment/thread observation before assuming zero unresolved
+  // inline review threads (never-observed or failed-read snapshots stay
+  // conservative instead of flashing a false green ready-to-merge icon).
+  const hasFreshCommentObservation =
+    activity.commentsObservedAt !== undefined && !commentsStale;
   const isDraft =
     activity.isDraft === true || activity.mergeStateStatus === 'draft';
   const hasConflict = activity.mergeable === 'conflicting';
@@ -625,6 +628,7 @@ export function derivePrAttention(
       !hasPendingCi &&
       activity.reviewDecision !== 'changes_requested' &&
       activity.reviewDecision !== 'review_required' &&
+      hasFreshCommentObservation &&
       unresolvedReviewThreadsCount === 0,
   );
   const isBehind = Boolean(
@@ -638,6 +642,7 @@ export function derivePrAttention(
       !hasPendingCi &&
       activity.reviewDecision !== 'changes_requested' &&
       activity.reviewDecision !== 'review_required' &&
+      hasFreshCommentObservation &&
       unresolvedReviewThreadsCount === 0,
   );
   return {
@@ -647,9 +652,6 @@ export function derivePrAttention(
     hasPendingCi,
     failingChecksCount,
     failingChecks,
-    ...(activity.mergeStateStatus
-      ? { mergeStateStatus: activity.mergeStateStatus }
-      : {}),
     isMergeReady,
     isBehind,
     isMergeBlocked,

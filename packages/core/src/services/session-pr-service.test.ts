@@ -1351,17 +1351,22 @@ describe('updateSessionPrStates', () => {
       ).toBe(0);
     });
 
-    // Changing only unresolvedReviewThreads or mergeStateStatus triggers a write.
+    // Changing only unresolvedReviewThreads (including untruncated positive shape) or mergeStateStatus triggers a write.
+    const { unresolvedReviewThreadsTruncated: _drop, ...untruncated } = base;
     expect(
       await update([
         100,
         {
           url: entry(100).url,
           state: 'open',
-          activity: { ...base, unresolvedReviewThreads: 2 },
+          activity: { ...untruncated, unresolvedReviewThreads: 2 },
         },
       ]),
     ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual({
+      ...untruncated,
+      unresolvedReviewThreads: 2,
+    });
     expect(
       await update([
         100,
@@ -1406,6 +1411,40 @@ describe('updateSessionPrStates', () => {
       ...base,
       unresolvedReviewThreads: 2,
       mergeStateStatus: 'blocked',
+    });
+
+    // On-disk poisoning of one entry's new activity fields strips only that entry's
+    // activity while preserving the binding itself and sibling entries.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(100),
+            state: 'open',
+            activity: { ...base, unresolvedReviewThreads: 0 },
+          },
+          {
+            ...entry(101),
+            state: 'open',
+            activity: {
+              observedAt: base.observedAt,
+              mergeStateStatus: 'clean',
+              unresolvedReviewThreads: 1,
+            },
+          },
+        ],
+      }),
+    );
+    const recovered = await read();
+    expect(recovered).toHaveLength(2);
+    expect(recovered?.[0]?.number).toBe(100);
+    expect(recovered?.[0]?.activity).toBeUndefined();
+    expect(recovered?.[1]?.number).toBe(101);
+    expect(recovered?.[1]?.activity).toEqual({
+      observedAt: base.observedAt,
+      mergeStateStatus: 'clean',
+      unresolvedReviewThreads: 1,
     });
   });
 

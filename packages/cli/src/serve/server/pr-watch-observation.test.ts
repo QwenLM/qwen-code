@@ -1306,6 +1306,27 @@ describe('observeWorkspacePrBindings', () => {
       expect(second.state.commentsObservedAt).toBe(T0);
     }
 
+    // A fresh non-truncated read with positive unresolved count clears the stale truncation flag.
+    const untruncatedDetection = detectPrTransitions(
+      id,
+      second.kind === 'state' ? second.state : undefined,
+      {
+        state: 'open',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        unresolvedReviewThreads: 2,
+        unresolvedReviewThreadsTruncated: false,
+      },
+      '2026-12-01T10:15:00Z',
+    );
+    expect(untruncatedDetection.state.unresolvedReviewThreads).toBe(2);
+    expect(
+      untruncatedDetection.state.unresolvedReviewThreadsTruncated,
+    ).toBeUndefined();
+    expect(untruncatedDetection.state.commentsObservedAt).toBe(
+      '2026-12-01T10:15:00Z',
+    );
+
     // Subsequent view omits mergeStateStatus (clears stale clean) and comment query
     // reports 0 unresolved threads (clears persisted count and truncation).
     await observeWorkspacePrBindings(

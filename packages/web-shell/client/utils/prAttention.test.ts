@@ -1313,6 +1313,15 @@ describe('prAttention', () => {
       { reviewDecision: 'changes_requested' as const },
       { reviewDecision: 'review_required' as const },
       { unresolvedReviewThreads: 1 },
+      { commentsObservedAt: undefined },
+      { commentsObservedAt: '2026-12-01T09:55:00Z' },
+      {
+        commentsObservedAt: undefined,
+        latestComment: {
+          id: 'IC_legacy',
+          createdAt: '2026-12-01T09:50:00Z',
+        },
+      },
     ];
     for (const override of blockers) {
       expect(
@@ -1384,6 +1393,8 @@ describe('prAttention', () => {
       { reviewDecision: 'changes_requested' as const },
       { reviewDecision: 'review_required' as const },
       { unresolvedReviewThreads: 2 },
+      { commentsObservedAt: undefined },
+      { commentsObservedAt: '2026-12-01T09:55:00Z' },
     ]) {
       expect(
         derivePrAttention(

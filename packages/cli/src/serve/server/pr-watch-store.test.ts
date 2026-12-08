@@ -810,6 +810,12 @@ describe('pr-watch-store', () => {
       unresolvedReviewThreadsTruncated: true,
     });
     expect(parsePrWatchState(valid)).toEqual(valid);
+    const validUntruncated = minimalState({
+      isDraft: false,
+      mergeStateStatus: 'clean',
+      unresolvedReviewThreads: 3,
+    });
+    expect(parsePrWatchState(validUntruncated)).toEqual(validUntruncated);
 
     expect(
       parsePrWatchState(minimalState({ isDraft: 'yes' as unknown as boolean })),

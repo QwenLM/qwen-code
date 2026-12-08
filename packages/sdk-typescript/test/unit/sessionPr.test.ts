@@ -103,6 +103,15 @@ describe('isDaemonSessionPrInfo', () => {
     expect(
       isDaemonSessionPrInfo({
         ...valid,
+        activity: {
+          observedAt: activity.observedAt,
+          unresolvedReviewThreads: 3,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
         activity: { ...activity, isDraft: 'yes' },
       }),
     ).toBe(false);

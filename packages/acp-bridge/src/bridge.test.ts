@@ -38691,7 +38691,7 @@ describe('createAcpSessionBridge', () => {
       ]);
       expect(bridge.getSessionCatalogVersion().revision).toBe(v2);
 
-      // Updating unresolvedReviewThreads or mergeStateStatus bumps the catalog revision.
+      // Updating isDraft, mergeStateStatus, or unresolvedReviewThreads bumps the catalog revision.
       bridge.setSessionPrs?.(session.sessionId, [
         {
           number: 42,
@@ -38700,11 +38700,13 @@ describe('createAcpSessionBridge', () => {
           activity: {
             observedAt: '2026-12-01T10:05:00Z',
             headSha: 'a'.repeat(40),
+            isDraft: true,
             checks: 'failing',
             failingChecks: ['CI / unit'],
             reviewDecision: 'changes_requested',
             mergeStateStatus: 'blocked',
             unresolvedReviewThreads: 2,
+            unresolvedReviewThreadsTruncated: true,
           },
         },
       ]);
@@ -38713,8 +38715,10 @@ describe('createAcpSessionBridge', () => {
       expect(
         bridge.getSessionSummary(session.sessionId).prs?.[0]?.activity,
       ).toMatchObject({
+        isDraft: true,
         mergeStateStatus: 'blocked',
         unresolvedReviewThreads: 2,
+        unresolvedReviewThreadsTruncated: true,
       });
 
       await bridge.closeSession(session.sessionId);
