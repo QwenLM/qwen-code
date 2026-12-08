@@ -418,10 +418,30 @@ export function ghRepoArgHost(repo: string): string | undefined {
  * port survives, since it is a different endpoint.
  */
 export function canonicalGhRepoArg(repo: string): string | undefined {
-  const host = ghRepoArgHost(repo);
-  if (host === undefined) return undefined;
+  if (ghRepoArgHost(repo) === undefined) return undefined;
   const parts = repo.split('/');
-  return `${host}/${parts[1]}/${parts[2]}`;
+  return `${canonicalGhRepoHost(parts[0]!)}/${parts[1]}/${parts[2]}`;
+}
+
+/**
+ * The host as an ENDPOINT, not as a comparison identity: lowercased, default
+ * port elided, and `www.` folded only for github.com. `ghRepoArgHost` folds
+ * `www.` for every host because the trust gate compares spellings; reusing
+ * that spelling here would hand gh `ghe.corp.example` for a caller who named
+ * `www.ghe.corp.example` — a different endpoint, one gh holds no credential
+ * for, and with GH_ENTERPRISE_TOKEN set the token would be presented to a host
+ * nobody named. `www.github.com` is the same site as the apex, so it folds.
+ */
+export function canonicalGhRepoHost(hostToken: string): string {
+  let host: string;
+  try {
+    host = new URL(`https://${hostToken}`).host.toLowerCase();
+  } catch {
+    // Shapes `new URL` rejects still name a host; the trust gate refuses them
+    // separately. Keep the token rather than inventing an endpoint.
+    host = hostToken.toLowerCase();
+  }
+  return host === 'www.github.com' ? 'github.com' : host;
 }
 
 /**

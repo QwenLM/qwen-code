@@ -4285,6 +4285,47 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect((await readSessionPrs(prPath))?.[0]?.state).toBe('open');
   });
 
+  it('queries the www host the binding named, never its apex', async () => {
+    // The trust gate compares folded identities, so `www.ghe.corp.example`
+    // passes against a GH_HOST spelled the same way. The QUERY must still use
+    // the endpoint the binding named: gh holds no credential for the apex,
+    // and with an enterprise token in the env it would be presented there.
+    const enterpriseRuntime = {
+      ...runtime,
+      env: {
+        ...runtime.env,
+        effectiveEnv: {
+          GH_TOKEN: 'x',
+          GH_HOST: 'www.ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'secret',
+        },
+      },
+    } as unknown as WorkspaceRuntime;
+    await seedSession(SESSION_A);
+    await upsertSessionPr(
+      sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+      {
+        number: 42,
+        url: 'https://www.ghe.corp.example/o/r/pull/42',
+        state: 'open',
+      },
+    );
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [] });
+
+    const result = await refreshWorkspaceSessionPrStates(enterpriseRuntime);
+
+    expect(result.fallbackRepo).toBe('www.ghe.corp.example/o/r');
+    expect(result.ignoredHosts).toBeUndefined();
+    expect(fetchGitHubPullRequestsMock).toHaveBeenNthCalledWith(
+      2,
+      enterpriseRuntime.workspaceCwd,
+      enterpriseRuntime.env.effectiveEnv,
+      expect.objectContaining({ repo: 'www.ghe.corp.example/o/r' }),
+    );
+  });
+
   it('keeps a non-default port on the listing selector and leaves the issue leg unaddressed', async () => {
     // gh api takes no --repo and --hostname rejects a port, so the issue leg
     // cannot serve this host; the listing leg still refreshes its state.

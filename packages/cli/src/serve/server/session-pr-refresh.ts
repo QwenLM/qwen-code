@@ -577,9 +577,15 @@ async function bindingRepoWindow(
       // Stored text, no request in flight: the workspace's own remote is not
       // a trust source here (a non-GitHub remote would receive gh's
       // enterprise credential every tick).
-      verdict = await isAllowedPrSelectorHost(host, cwd, env, {
-        allowWorkspaceRemote: false,
-      });
+      // The selector keeps the endpoint spelling (`www.` survives on an
+      // enterprise host); the gate compares identities, where every source
+      // is `normalizeWatchHost`-folded. Fold here, query with `selector`.
+      verdict = await isAllowedPrSelectorHost(
+        normalizeWatchHost(host),
+        cwd,
+        env,
+        { allowWorkspaceRemote: false },
+      );
       verdicts.set(host, verdict);
     }
     if (verdict) allowed.push(selector);
@@ -599,7 +605,11 @@ async function bindingRepoWindow(
  */
 function selectorRepoKey(selector: string): string {
   const slash = selector.indexOf('/');
-  const host = selector.slice(0, slash).replace(/:\d+$/, '');
+  // Identity, not endpoint: `pullRequestKey` folds `www.` and drops the port,
+  // so this key must do both to stay comparable with it.
+  const host = normalizeWatchHost(
+    selector.slice(0, slash).replace(/:\d+$/, ''),
+  );
   return `${host}/${selector.slice(slash + 1)}`;
 }
 

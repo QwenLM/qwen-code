@@ -52,6 +52,7 @@ import {
   fetchGitHubPullRequests,
   fetchGitHubPullRequestView,
   fetchGitHubPullRequestFiles,
+  canonicalGhRepoArg,
   fetchGitHubPullRequestCommentActivity,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
@@ -2061,6 +2062,43 @@ describe('fetchAttributionRepoKeys', () => {
 
     mockStdout('not json');
     expect(await fetchAttributionRepoKeys(dir)).toEqual({});
+  });
+});
+
+describe('canonicalGhRepoArg', () => {
+  it('elides the default port, which gh would otherwise answer with 422', () => {
+    expect(canonicalGhRepoArg('ghe.corp.example:443/o/r')).toBe(
+      'ghe.corp.example/o/r',
+    );
+    expect(canonicalGhRepoArg('github.com:443/o/r')).toBe('github.com/o/r');
+  });
+
+  it('keeps a non-default port, which is a different endpoint', () => {
+    expect(canonicalGhRepoArg('ghe.corp.example:8443/o/r')).toBe(
+      'ghe.corp.example:8443/o/r',
+    );
+  });
+
+  it('keeps www. on an enterprise host: the apex is not the same endpoint', () => {
+    // gh holds a credential for the host the caller named. Folding www. here
+    // would dial the apex, and with GH_ENTERPRISE_TOKEN set it would present
+    // that token to a host nobody named.
+    expect(canonicalGhRepoArg('www.ghe.corp.example/o/r')).toBe(
+      'www.ghe.corp.example/o/r',
+    );
+    expect(canonicalGhRepoArg('WWW.GHE.Corp.Example:8443/o/r')).toBe(
+      'www.ghe.corp.example:8443/o/r',
+    );
+  });
+
+  it('still folds www.github.com, which is the same site as the apex', () => {
+    expect(canonicalGhRepoArg('WWW.GitHub.com:443/o/r')).toBe('github.com/o/r');
+    expect(canonicalGhRepoArg('www.github.com/o/r')).toBe('github.com/o/r');
+  });
+
+  it('returns undefined for a hostless or malformed slug', () => {
+    expect(canonicalGhRepoArg('o/r')).toBeUndefined();
+    expect(canonicalGhRepoArg('o/r/extra/more')).toBeUndefined();
   });
 });
 

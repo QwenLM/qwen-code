@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { canonicalGhRepoHost } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+
 /**
  * Identity of a PR url as `host/owner/repo` plus number, tolerant of the
  * spellings the bind path accepts (`www.`, `http:`, a `/files` suffix,
@@ -55,7 +57,10 @@ export function pullRequestRepoSelector(url: string): string | undefined {
   if (!key) return undefined;
   let host: string;
   try {
-    host = new URL(url).host.toLowerCase().replace(/^www\./, '');
+    // ENDPOINT spelling, not identity: `www.ghe.corp.example` is not its apex,
+    // and gh holds a credential only for the host the binding actually named.
+    // `www.github.com` is the same site as the apex, so it still folds.
+    host = canonicalGhRepoHost(new URL(url).host);
   } catch {
     return undefined;
   }

@@ -452,6 +452,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           // gh builds its API base from the selector's host verbatim, so an
           // explicit default port would reach `https://host:443/api/graphql`
           // and answer 422. Hostless and malformed slugs pass through.
+          // Deliberately NOT the gate's spelling: that one folds `www.` for
+          // comparison, while gh must be handed the endpoint the caller named.
           repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
         );
         switch (result.kind) {
