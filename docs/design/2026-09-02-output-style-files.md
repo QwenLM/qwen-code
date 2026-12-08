@@ -1,5 +1,7 @@
 # Custom output style files
 
+[English](2026-09-02-output-style-files.md) | [简体中文](2026-09-02-output-style-files.zh-CN.md)
+
 Follow-up to the built-in styles (#9565, #10282), the `general.outputStyle`
 setting and `--output-style` flag (#10283), and the `/output-style` picker
 (#10683). Those slices left `OutputStyleSource` with `user`, `project` and
@@ -33,9 +35,22 @@ works in both.
 - **A style file may only read itself.** The body goes into the system prompt
   verbatim, so a link is an exfiltration vector: a project file must not be a
   symlink at all, a user file may be one (a dotfiles setup is ordinary) but
-  its target must stay inside the user's own root, both levels refuse a hard
-  link, and both confine the canonical path so a symlinked ancestor is caught
-  too. This mirrors `readLoopTaskFile`, which guards the identical sink.
+  its target must stay inside one of the user's own roots, both levels refuse
+  a hard link, and both confine the canonical path so a symlinked ancestor is
+  caught too. This mirrors `readLoopTaskFile`, which guards the identical sink.
+- **The user level accepts two roots: where styles are read from, and the home
+  directory.** Without `QWEN_HOME` the primary root already is the home
+  directory, so `~/.qwen/output-styles/x.md -> ~/dotfiles/x.md` resolves. An
+  explicit `QWEN_HOME` relocates the primary root with it; confining that level
+  to the relocated directory alone drops the same documented setup even though
+  the target is still the user's own file. The catalog therefore passes
+  `[getUserOutputStylesRoot(), os.homedir()]` and accepts a target inside
+  either. An empty root, or one that cannot canonicalize, grants nothing and
+  does not abort the walk, so a refusal still names the roots that could
+  canonicalize, each once. The project level keeps its single root. A relocated
+  `QWEN_HOME` should stay exclusively user-writable: on a shared or system
+  directory, whoever can write there can name a file in the invoking user's
+  home, and its body reaches the model.
 - **`--bare` and `--safe-mode` keep the built-ins.** Both modes already ignore
   the setting and refuse `/output-style`; the catalog is never read there, so a
   broken file cannot affect a diagnostic run.
