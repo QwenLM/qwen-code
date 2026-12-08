@@ -1126,8 +1126,16 @@ const userSettingsPath = '/home/test/.qwen/settings.json';
 vi.mock('../config/settings-cache.js', async () => {
   const settings = await import('../config/settings.js');
   return {
-    loadSettingsCached: (cwd: string) => {
-      const loaded = settings.loadSettings(cwd);
+    loadSettingsCached: (
+      cwd: string,
+      options?: { skipLoadEnvironment?: boolean },
+    ) => {
+      const loaded = options?.skipLoadEnvironment
+        ? settings.loadSettings(cwd, {
+            consumeCorruptionEnvVars: true,
+            skipLoadEnvironment: true,
+          })
+        : settings.loadSettings(cwd);
       if (loaded && !loaded.user) {
         Object.assign(loaded, {
           user: { path: userSettingsPath, settings: {}, originalSettings: {} },
@@ -2005,6 +2013,51 @@ describe('runAcpAgent shutdown cleanup', () => {
     expect(fireSessionEndEvent).toHaveBeenCalledTimes(1);
     expect(shutdownMcpPool).toHaveBeenCalledTimes(1);
     expect(disposeSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds each active session id into sessionIdContext when firing SessionEnd hooks', async () => {
+    const observedByConfig: Record<string, string | undefined> = {};
+    const makeSessionConfig = (sid: string) =>
+      ({
+        getSessionId: () => sid,
+        getDisableAllHooks: () => false,
+        hasHooksForEvent: (event: string) => event === 'SessionEnd',
+        getHookSystem: () => ({
+          fireSessionEndEvent: vi.fn(async () => {
+            observedByConfig[sid] = sessionIdContext.getStore();
+          }),
+        }),
+      }) as unknown as Config;
+
+    mockConfig.getSessionId = vi.fn().mockReturnValue('bootstrap-session');
+    mockConfig.getHookSystem = vi.fn().mockReturnValue({
+      fireSessionEndEvent: vi.fn(async () => {
+        observedByConfig['bootstrap-session'] = sessionIdContext.getStore();
+      }),
+    });
+    mockConfig.hasHooksForEvent = vi.fn().mockReturnValue(true);
+
+    const { agent, agentPromise } = await startPreloadTestAgent();
+    expect(agent).toBeDefined();
+    const sessionAConfig = makeSessionConfig('session-a');
+    const sessionBConfig = makeSessionConfig('session-b');
+    Object.assign(agent!, {
+      getActiveSessions: () => [
+        { getConfig: () => sessionAConfig },
+        { getConfig: () => sessionBConfig },
+      ],
+      shutdownMcpPool: vi.fn().mockResolvedValue(undefined),
+      disposeSessions: vi.fn().mockResolvedValue(undefined),
+    });
+
+    mockConnectionState.resolve();
+    await agentPromise;
+
+    expect(observedByConfig).toEqual({
+      'bootstrap-session': 'bootstrap-session',
+      'session-a': 'session-a',
+      'session-b': 'session-b',
+    });
   });
 
   it('still exits even if runExitCleanup throws', async () => {
@@ -4484,8 +4537,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     releaseSessionA();
     await sessionAPromise;
 
-    expect(vi.mocked(loadSettings)).toHaveBeenCalledWith('/workspace-a');
-    expect(vi.mocked(loadSettings)).toHaveBeenCalledWith('/workspace-b');
+    expect(vi.mocked(loadSettings)).toHaveBeenCalledWith('/workspace-a', {
+      consumeCorruptionEnvVars: true,
+      skipLoadEnvironment: true,
+    });
+    expect(vi.mocked(loadSettings)).toHaveBeenCalledWith('/workspace-b', {
+      consumeCorruptionEnvVars: true,
+      skipLoadEnvironment: true,
+    });
 
     const sessionCalls = vi.mocked(Session).mock.calls;
     expect(sessionCalls).toHaveLength(2);
@@ -23337,7 +23396,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       }),
     ).resolves.toEqual({ v: 1, sessionId, turnResult: null });
 
-    expect(loadSettings).toHaveBeenCalledWith('/tmp/workspace-a');
+    expect(loadSettings).toHaveBeenCalledWith('/tmp/workspace-a', {
+      consumeCorruptionEnvVars: true,
+      skipLoadEnvironment: true,
+    });
     expect(runWithAcpRuntimeOutputDir).toHaveBeenCalledTimes(1);
     expect(vi.mocked(runWithAcpRuntimeOutputDir).mock.calls[0]![0]).toBe(
       perRequestSettings,
@@ -23384,7 +23446,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       }),
     ).resolves.toBeDefined();
 
-    expect(loadSettings).toHaveBeenCalledWith('/tmp/workspace-a');
+    expect(loadSettings).toHaveBeenCalledWith('/tmp/workspace-a', {
+      consumeCorruptionEnvVars: true,
+      skipLoadEnvironment: true,
+    });
     expect(runWithAcpRuntimeOutputDir).toHaveBeenCalledTimes(1);
     expect(vi.mocked(runWithAcpRuntimeOutputDir).mock.calls[0]![0]).toBe(
       perRequestSettings,
@@ -25934,7 +25999,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       sessionId: VALID_SESSION_ID,
     });
 
-    expect(loadSettings).toHaveBeenCalledWith('/tmp/workspace-a');
+    expect(loadSettings).toHaveBeenCalledWith('/tmp/workspace-a', {
+      consumeCorruptionEnvVars: true,
+      skipLoadEnvironment: true,
+    });
     // The outer pin is the handler's; the replay-config build inside it may
     // pin again with the same settings. Every pin must carry the request's.
     const pins = vi.mocked(runWithAcpRuntimeOutputDir).mock.calls;
@@ -33838,6 +33906,90 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       await lastManagedConversationActivation!();
 
       expect(settings.reloadScopesFromDiskAtomically).toHaveBeenCalledTimes(2);
+      expect(reloadEnvironment).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('skips loadEnvironment and reloadEnvironment for foreign worktree sessions', async () => {
+    const worktreeCwd = '/tmp/worktree-isolated-env';
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/tmp');
+    const settings = {
+      merged: {
+        mcpServers: {},
+        env: { QWEN_TEST_WORKTREE_ENV: 'from-worktree' },
+      },
+      reloadScopesFromDiskAtomically: vi.fn().mockReturnValue(true),
+      getSystemHooks: vi.fn().mockReturnValue(undefined),
+      getUserHooks: vi.fn().mockReturnValue({}),
+      getProjectHooks: vi.fn().mockReturnValue({}),
+    } as unknown as LoadedSettings;
+    const innerConfig = bindRestoreMocks({ sessionExists: true });
+    innerConfig.getTargetDir = vi.fn().mockReturnValue(worktreeCwd);
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    const { agent, agentPromise } = await spawnAgent('expected-capability');
+
+    try {
+      vi.mocked(loadSettings).mockClear();
+      vi.mocked(reloadEnvironment).mockClear();
+
+      await agent.loadSession({
+        cwd: worktreeCwd,
+        sessionId: 'persisted-worktree-1',
+        mcpServers: [],
+        _meta: {
+          [SESSION_SOURCE_META_KEY]: {
+            sourceType: 'standalone',
+            [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true,
+          },
+        },
+      });
+      await lastManagedConversationActivation!();
+
+      expect(loadSettings).toHaveBeenCalledWith(worktreeCwd, {
+        consumeCorruptionEnvVars: true,
+        skipLoadEnvironment: true,
+      });
+      expect(reloadEnvironment).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('skips reloadEnvironment on immediate foreign worktree session publish', async () => {
+    const worktreeCwd = '/tmp/worktree-immediate-env';
+    mockConfig.getTargetDir = vi.fn().mockReturnValue('/tmp');
+    const settings = {
+      merged: {
+        mcpServers: {},
+        env: { QWEN_TEST_WORKTREE_ENV: 'from-worktree' },
+      },
+      reloadScopesFromDiskAtomically: vi.fn().mockReturnValue(true),
+      getSystemHooks: vi.fn().mockReturnValue(undefined),
+      getUserHooks: vi.fn().mockReturnValue({}),
+      getProjectHooks: vi.fn().mockReturnValue({}),
+    } as unknown as LoadedSettings;
+    const innerConfig = bindRestoreMocks({ sessionExists: true });
+    innerConfig.getTargetDir = vi.fn().mockReturnValue(worktreeCwd);
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    const { agent, agentPromise } = await spawnAgent('expected-capability');
+
+    try {
+      vi.mocked(loadSettings).mockClear();
+      vi.mocked(reloadEnvironment).mockClear();
+
+      await agent.newSession({
+        cwd: worktreeCwd,
+        mcpServers: [],
+      });
+
+      expect(loadSettings).toHaveBeenCalledWith(worktreeCwd, {
+        consumeCorruptionEnvVars: true,
+        skipLoadEnvironment: true,
+      });
       expect(reloadEnvironment).not.toHaveBeenCalled();
     } finally {
       mockConnectionState.resolve();

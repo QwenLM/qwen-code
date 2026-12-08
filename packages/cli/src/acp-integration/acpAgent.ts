@@ -3518,9 +3518,14 @@ export async function runAcpAgent(
             ) {
               return [];
             }
+            const sessionId = cfg.getSessionId?.();
             return [
               Promise.resolve().then(() =>
-                hookSystem.fireSessionEndEvent(reason, controller.signal),
+                sessionId
+                  ? sessionIdContext.run(sessionId, () =>
+                      hookSystem.fireSessionEndEvent(reason, controller.signal),
+                    )
+                  : hookSystem.fireSessionEndEvent(reason, controller.signal),
               ),
             ];
           }),
@@ -5818,7 +5823,7 @@ class QwenAgent implements Agent {
     cwd: string,
     operation: (settings: LoadedSettings) => T,
   ): T {
-    const settings = loadSettingsCached(cwd);
+    const settings = this.loadSessionSettings(cwd);
     return this.runWithPinnedRuntimeBaseDir(settings, cwd, () =>
       operation(settings),
     );
@@ -6300,7 +6305,7 @@ class QwenAgent implements Agent {
           // persists model changes through this instance, so a mix-up writes to
           // another workspace's settings.json.
           const settings = profiler.timeSync('settings_load', () =>
-            loadSettingsCached(cwd),
+            this.loadSessionSettings(cwd),
           );
           const startupModel =
             params._meta?.[SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY];
@@ -6517,7 +6522,7 @@ class QwenAgent implements Agent {
     const liveSession = this.sessions.get(sessionId);
     if (liveSession) {
       const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
+        this.loadSessionSettings(params.cwd),
       );
       const liveConfig = liveSession.getConfig();
       return profiler.time('live_restore', async () => {
@@ -6695,7 +6700,7 @@ class QwenAgent implements Agent {
       // Load per-request settings only after reserving a non-live id. The check
       // must resolve `advanced.runtimeOutputDir` from this request's cwd.
       const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
+        this.loadSessionSettings(params.cwd),
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
@@ -7123,7 +7128,7 @@ class QwenAgent implements Agent {
     const liveSession = this.sessions.get(sessionId);
     if (liveSession) {
       const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
+        this.loadSessionSettings(params.cwd),
       );
       const liveConfig = liveSession.getConfig();
       return profiler.time('live_restore', async () => {
@@ -7158,7 +7163,7 @@ class QwenAgent implements Agent {
     try {
       // Same per-request settings discipline as `loadSession`.
       const settings = profiler.timeSync('settings_load', () =>
-        loadSettingsCached(params.cwd),
+        this.loadSessionSettings(params.cwd),
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
@@ -7924,14 +7929,22 @@ class QwenAgent implements Agent {
    * servers, hooks and permission rules would bleed into every other live
    * session. The load still returns the caller's instance either way.
    */
+  private isDaemonOwnWorkspace(cwd: string): boolean {
+    const daemonTargetDir = this.config?.getTargetDir?.();
+    if (!daemonTargetDir) {
+      return true;
+    }
+    return (
+      this.canonicalWorkspacePath(cwd) ===
+      this.canonicalWorkspacePath(daemonTargetDir)
+    );
+  }
+
   private adoptRequestSettings(
     settings: LoadedSettings,
     settingsCwd: string,
   ): LoadedSettings {
-    if (
-      this.canonicalWorkspacePath(settingsCwd) ===
-      this.canonicalWorkspacePath(this.config.getTargetDir())
-    ) {
+    if (this.isDaemonOwnWorkspace(settingsCwd)) {
       this.settings = settings;
     }
     return settings;
@@ -8111,6 +8124,18 @@ class QwenAgent implements Agent {
       consumeCorruptionEnvVars: true,
       skipLoadEnvironment: true,
     });
+  }
+
+  private loadSessionSettings(cwd: string): LoadedSettings {
+    return this.isDaemonOwnWorkspace(cwd)
+      ? loadSettingsCached(cwd)
+      : loadSettingsCached(cwd, { skipLoadEnvironment: true });
+  }
+
+  private loadFreshSettingsForWorkspace(cwd: string): LoadedSettings {
+    return this.isDaemonOwnWorkspace(cwd)
+      ? loadSettings(cwd)
+      : this.loadRequestSettings(cwd);
   }
 
   /**
@@ -8493,7 +8518,9 @@ class QwenAgent implements Agent {
   ): Promise<ServeWorkspaceMcpStatus> {
     try {
       const workspaceCwd = this.workspaceCwd(config);
-      const settings = sessionSettings ?? loadSettings(config.getTargetDir());
+      const settings =
+        sessionSettings ??
+        this.loadFreshSettingsForWorkspace(config.getTargetDir());
       const userServers = settings.user?.settings.mcpServers ?? {};
       const systemDefaultServers =
         settings.systemDefaults?.settings.mcpServers ?? {};
@@ -9324,7 +9351,7 @@ class QwenAgent implements Agent {
   ): ServeWorkspaceProvidersStatus {
     try {
       const workspaceCwd = this.workspaceCwd(config);
-      const settings = loadSettingsCached(workspaceCwd);
+      const settings = this.loadSessionSettings(workspaceCwd);
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
       const currentModelId = activeRuntimeSnapshot
@@ -12555,7 +12582,9 @@ class QwenAgent implements Agent {
         // toggles applied since this ACP child booted. Reads need the
         // union (User + System + Workspace); writes target Workspace only.
         try {
-          const fresh = loadSettings(config.getTargetDir());
+          const fresh = this.loadFreshSettingsForWorkspace(
+            config.getTargetDir(),
+          );
           const mergedDisabled = fresh.merged.tools?.disabled;
           // Detect and stderr-log malformed `tools.disabled` before
           // clearing so a misconfigured settings file is loud.
@@ -12752,7 +12781,9 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'enable') {
-          const settings = loadSettings(config.getTargetDir());
+          const settings = this.loadFreshSettingsForWorkspace(
+            config.getTargetDir(),
+          );
           let settingsChanged = false;
           for (const scope of [SettingScope.User, SettingScope.Workspace]) {
             const scopeSettings = settings.forScope(scope).settings;
@@ -12789,7 +12820,9 @@ class QwenAgent implements Agent {
         }
 
         if (action === 'disable') {
-          const settings = loadSettings(config.getTargetDir());
+          const settings = this.loadFreshSettingsForWorkspace(
+            config.getTargetDir(),
+          );
           const userSettings = settings.forScope(SettingScope.User).settings;
           const workspaceSettings = settings.forScope(
             SettingScope.Workspace,
@@ -13217,7 +13250,7 @@ class QwenAgent implements Agent {
             (temporaryConfig = await this.newSessionConfig(
               targetCwd,
               [],
-              loadSettings(targetCwd),
+              this.loadFreshSettingsForWorkspace(targetCwd),
               undefined,
               targetSessionId,
               true,
@@ -15522,7 +15555,9 @@ class QwenAgent implements Agent {
         }
         const session = this.sessionOrThrow(sessionId);
         const config = session.getConfig();
-        const settings = loadSettingsCached(this.sessionWorkspaceRoot(config));
+        const settings = this.loadSessionSettings(
+          this.sessionWorkspaceRoot(config),
+        );
         if (settings.merged.ui?.enableUserFeedback === false) {
           return { recorded: false };
         }
@@ -16103,7 +16138,7 @@ class QwenAgent implements Agent {
           const config = liveSession.getConfig();
           await this.assertLiveSessionScope(
             config,
-            loadSettingsCached(cwd),
+            this.loadSessionSettings(cwd),
             cwd,
           );
           const recording = config.getChatRecordingService();
@@ -18959,7 +18994,9 @@ class QwenAgent implements Agent {
               SettingScope.Workspace,
             ]) !== false;
           if (settingsReloaded) {
-            reloadEnvironment(settings.merged, config.getTargetDir());
+            if (this.isDaemonOwnWorkspace(config.getTargetDir())) {
+              reloadEnvironment(settings.merged, config.getTargetDir());
+            }
           } else {
             debugLogger.warn(
               'Deferred session settings reload failed; keeping current environment',
@@ -19034,10 +19071,9 @@ class QwenAgent implements Agent {
         );
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
-          const envReload = reloadEnvironment(
-            settings.merged,
-            config.getTargetDir(),
-          );
+          const envReload = this.isDaemonOwnWorkspace(config.getTargetDir())
+            ? reloadEnvironment(settings.merged, config.getTargetDir())
+            : { updatedKeys: [], removedKeys: [] };
           const providerSettingsChanged =
             !isDeepStrictEqual(
               previousModelProviders,
