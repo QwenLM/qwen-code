@@ -48,6 +48,10 @@ import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/s
 import { loadCliConfig, type CliArgs } from '../config/config.js';
 import type { HostedMemorySession } from './hosted-memory-session.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
+import {
+  finishHostedTurnTiming,
+  markHostedTurn,
+} from './hosted-turn-timing.js';
 import { loadSettings } from '../config/settings.js';
 import { getSeparatedHookSettings } from '../config/hook-approvals.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
@@ -485,6 +489,7 @@ export async function runHostedHarnessTextTurn(input: {
     model: string,
   ) => Promise<void>;
 }): Promise<HostedHarnessModelResult> {
+  markHostedTurn('modelSetup');
   const sessionModelConfig = await input.modelConfig?.();
   if (
     sessionModelConfig &&
@@ -526,6 +531,7 @@ export async function runHostedHarnessTextTurn(input: {
       ...(sessionModelConfig ? { modelConfiguration: sessionModelConfig } : {}),
     },
   );
+  markHostedTurn('configLoaded');
   const outputBudget = config.getToolOutputBatchBudget?.();
   if (outputBudget !== undefined)
     input.toolTurn?.setToolOutputBudget?.(outputBudget);
@@ -711,6 +717,7 @@ async function runPreparedHostedHarnessTextTurn(
       ...(runtimeView ? { skipLlmInitialization: true } : {}),
       ...(input.hooks ? { managedHookDispatcher: dispatcher } : {}),
     });
+    markHostedTurn('configInitialized');
     const authType = config.getModelsConfig().getCurrentAuthType();
     if (!authType)
       throw new Error('Hosted Harness model authentication is unavailable.');
@@ -729,6 +736,7 @@ async function runPreparedHostedHarnessTextTurn(
       if (model) throw new HostedModelUnavailableError(cause);
       throw cause;
     }
+    markHostedTurn('authReady');
     const origin = input.publicChildModelRoute?.origin;
     if (origin) {
       if (
@@ -1302,6 +1310,7 @@ async function runPreparedHostedHarnessTextTurn(
         prepared,
         captureUnsupported,
       ) => {
+        markHostedTurn('requestPrepared');
         const activeConfig = config.getContentGeneratorConfig();
         contextWindowSize =
           prepared.providerPin === llmPreparedProviderPin(activeConfig)
@@ -1374,6 +1383,7 @@ async function runPreparedHostedHarnessTextTurn(
           recoveryRef,
           ...(contextSnapshot ? ([contextSnapshot] as const) : []),
         );
+        markHostedTurn('modelStarted');
         modelOccurrence = completeAttempt?.attemptId ?? modelOccurrence;
         finished = false;
         usage.length = 0;
@@ -1438,6 +1448,8 @@ async function runPreparedHostedHarnessTextTurn(
             input.signal,
             {
               onModelEvent: async (event) => {
+                if (event.type !== LlmEventType.ChatCompressed)
+                  finishHostedTurnTiming('firstEvent');
                 if (event.type === LlmEventType.Content) {
                   text += event.value;
                   await textDeltas?.delta(event.value);
@@ -1539,6 +1551,8 @@ async function runPreparedHostedHarnessTextTurn(
           preparedRecovery = undefined;
           guidanceRequest = false;
           for await (const event of stream) {
+            if (event.type !== LlmEventType.ChatCompressed)
+              finishHostedTurnTiming('firstEvent');
             if (event.type === LlmEventType.Content) {
               text += event.value;
               await textDeltas?.delta(event.value);

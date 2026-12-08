@@ -1141,6 +1141,9 @@ describe('DaemonClient', () => {
         v: 1,
         mode: 'http-bridge',
         features: ['health', 'capabilities', 'multi_workspace_sessions'],
+        policy: {
+          permission: 'consensus',
+        },
         limits: {
           maxPendingPromptsPerSession: 5,
           maxSessionsPerWorkspace: 20,

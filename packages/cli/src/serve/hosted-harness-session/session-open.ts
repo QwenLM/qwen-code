@@ -46,6 +46,7 @@ import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
+import { isServeDebugMode } from '../debug-mode.js';
 import {
   hostedApprovalResumeShapeRefusal,
   hostedCommandStepResumeShapeRefusal,
@@ -156,6 +157,7 @@ import {
   readHostedApprovalDefinition,
 } from '../hosted-tool-approval.js';
 import { hasHostedCleanupDebt } from '../hosted-turn-cleanup.js';
+import { hostedTurnStoreFetch } from '../hosted-turn-timing.js';
 import {
   HostedWorkspaceBroker,
   type HostedWorkspaceBrokerOptions,
@@ -1732,6 +1734,7 @@ export function registerHostedSessionOpenRoutes({
         ...(store.allowInsecureHttp === undefined
           ? {}
           : { allowInsecureHttp: store.allowInsecureHttp }),
+        ...(isServeDebugMode() ? { fetchFn: hostedTurnStoreFetch } : {}),
       });
     } catch (cause) {
       debugLogger.warn('managed session store descriptor refused:', cause);

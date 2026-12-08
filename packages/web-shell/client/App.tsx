@@ -496,6 +496,7 @@ import {
 } from './settings';
 import { SettingsMessage } from './components/messages/SettingsMessage';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
   formatAskUserQuestions,
   isAskUserPermission,
@@ -7430,7 +7431,7 @@ export function App({
     (
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
-        'sessionId' | 'workspaceCwd' | 'label' | 'daemonLink'
+        'sessionId' | 'workspaceCwd' | 'label'
       > & { remote?: RemoteSessionTarget },
     ) => {
       // A remote session's workspace is on its own daemon, not this view's.
@@ -7457,14 +7458,6 @@ export function App({
       setArtifactPanelOpen(true);
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
-  );
-  const openRemoteSession = useOpenRemoteSession(
-    openSessionPanel,
-    useCallback(
-      (name: string) =>
-        pushToast('info', t('send.remoteSessionUnavailable', { name })),
-      [pushToast, t],
-    ),
   );
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
@@ -9677,6 +9670,11 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
+  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
+    openRef: artifactPanelOpenRef,
+    activeTabIdRef: activeArtifactPanelTabIdRef,
+    close: closeArtifactPanel,
+  });
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -21955,6 +21953,11 @@ export function App({
         messageListRef.current?.scrollToBottom('auto');
         return;
       }
+      if (task.kind === 'session' && task.daemonLink) {
+        closeTasksPanel();
+        openRemoteSession(task, toggle);
+        return;
+      }
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -21980,8 +21983,7 @@ export function App({
       }
       switch (task.kind) {
         case 'session':
-          if (task.daemonLink) openRemoteSession(task);
-          else openSessionPanel(task);
+          openSessionPanel(task);
           return;
         case 'shell':
           handleOpenShellDetails(task);
@@ -28879,6 +28881,11 @@ export function App({
                                     uiLanguageWorkspaceCwd
                                   }
                                 />
+                              ) : undefined
+                            }
+                            desktopConversationsSection={
+                              isDesktopShell() ? (
+                                <DesktopConversationsSection />
                               ) : undefined
                             }
                             modelPreferencesWorkspaceCwd={
