@@ -4676,6 +4676,61 @@ describe('Session', () => {
       );
     });
 
+    it('overrides follow-up generation for one prompt and restores workspace settings', async () => {
+      generateMock
+        .mockResolvedValueOnce({
+          suggestion: null,
+          suggestions: ['Run the tests', 'Check the diff', 'Review the logs'],
+        })
+        .mockResolvedValueOnce({ suggestion: 'Run the tests next?' });
+      const prompt = {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text' as const, text: 'hello' }],
+      };
+
+      const invocation = { version: 1 as const, sessionId: prompt.sessionId };
+      await session.prompt(
+        { ...prompt, _meta: { 'qwen.daemon.followupSuggestionCount': 3 } },
+        { ...invocation, promptId: 'enabled-turn' },
+      );
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestions: ['Run the tests', 'Check the diff', 'Review the logs'],
+            daemonPromptId: 'enabled-turn',
+          }),
+        ),
+      );
+      expect(generateMock).toHaveBeenLastCalledWith(
+        mockConfig,
+        expect.any(Array),
+        expect.any(AbortSignal),
+        expect.objectContaining({ count: 3 }),
+      );
+
+      expect(
+        await session.prompt(
+          { ...prompt, _meta: { 'qwen.daemon.followupSuggestionCount': 0 } },
+          { ...invocation, promptId: 'disabled-turn' },
+        ),
+      ).toEqual(expect.objectContaining({ stopReason: 'end_turn' }));
+      expect(generateMock).toHaveBeenCalledOnce();
+
+      await session.prompt(prompt, { ...invocation, promptId: 'default-turn' });
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestion: 'Run the tests next?',
+            suggestions: [],
+            daemonPromptId: 'default-turn',
+          }),
+        ),
+      );
+      expect(generateMock).toHaveBeenCalledTimes(2);
+    });
+
     it('clamps a fractional followupSuggestionCount to a single generation', async () => {
       // `ui.followupSuggestionCount` allows fractional values; 1.5 must clamp
       // to the single-hint face rather than request chips the generator then

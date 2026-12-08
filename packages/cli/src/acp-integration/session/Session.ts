@@ -677,6 +677,8 @@ const GOAL_HELD_RECOVERY_COMMANDS =
   'Run:\n/goal pause\nThen, when ready:\n/goal resume';
 const DAEMON_RETRY_META_KEY = 'qwen.daemon.retry';
 const DAEMON_CONTINUE_META_KEY = 'qwen.daemon.continueLastTurn';
+const DAEMON_FOLLOWUP_SUGGESTION_COUNT_META_KEY =
+  'qwen.daemon.followupSuggestionCount';
 const TODO_STOP_GUARD_PROMPT_PREFIX = '[Todo Stop Guard] ';
 const TODO_STOP_GUARD_PROMPT_BODY_SUFFIX =
   ' todo item(s) are still pending or in progress. Continue executing the current task now. Do not ask the user whether to continue. If progress requires user input, use the structured question or permission flow. If progress depends on external state, report the blocker explicitly.';
@@ -6563,10 +6565,14 @@ export class Session implements SessionContext {
       if (completedResult.stopReason === 'end_turn') {
         this.config.getLlmClient().captureCacheSafeParams();
       }
+      const followupCount = invocationContext
+        ? params._meta?.[DAEMON_FOLLOWUP_SUGGESTION_COUNT_META_KEY]
+        : undefined;
       this.#maybeEmitFollowupSuggestion(
         completedResult,
         channelPromptTurn,
         invocationContext?.promptId,
+        followupCount === 0 || followupCount === 3 ? followupCount : undefined,
       );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
@@ -6864,8 +6870,9 @@ export class Session implements SessionContext {
     result: PromptResponse,
     channelTurn: boolean,
     daemonPromptId?: string,
+    followupCount?: 0 | 3,
   ): void {
-    if (result.stopReason !== 'end_turn') return;
+    if (result.stopReason !== 'end_turn' || followupCount === 0) return;
     // The turn answered a relayed message, not the person's prompt: a
     // suggestion after every relayed event would add a model call to each.
     if (channelTurn) return;
@@ -6909,7 +6916,12 @@ export class Session implements SessionContext {
         // Enabled by default — only an explicit `false` opts out. The schema
         // `default: true` isn't applied at runtime by `mergeSettings`, so an
         // unset value must be treated as enabled here.
-        if (liveUiSettings?.enableFollowupSuggestions === false) return;
+        if (
+          followupCount === undefined &&
+          liveUiSettings?.enableFollowupSuggestions === false
+        ) {
+          return;
+        }
 
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
@@ -6926,9 +6938,9 @@ export class Session implements SessionContext {
         // fractional / out-of-range values, and the generator clamps too, so
         // an unclamped `> 1` check here would request chips the generator then
         // reduces to a single hint — one wasted generation and no chips.
-        const suggestionCount = clampSuggestionCount(
-          liveUiSettings?.followupSuggestionCount,
-        );
+        const suggestionCount =
+          followupCount ??
+          clampSuggestionCount(liveUiSettings?.followupSuggestionCount);
         // Both faces are alternatives for the same answer, so a turn produces
         // exactly one of them: chips replace ghost text when the client opted
         // in (`ui.followupSuggestionCount > 1`), which keeps the two from
