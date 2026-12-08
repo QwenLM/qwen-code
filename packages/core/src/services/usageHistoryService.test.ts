@@ -1349,11 +1349,15 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
           origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
         )(target, ...rest);
       }) as typeof fs.promises.stat);
-      // The transcripts exist on disk, so a synchronous retry would SUCCEED here
-      // even though the async stat is mocked to fail. Counting it separately is
-      // what catches a probe-only `fs.statSync` retry, which leaves the skip log
-      // intact and is therefore invisible to every other assertion in this test.
+      // The transcripts exist on disk, so a retry through any other stat-shaped
+      // API would SUCCEED here even though `fs.promises.stat` is mocked to fail.
+      // Counting each separately is what catches a probe-only retry, which
+      // leaves the skip log intact and is therefore invisible to every other
+      // assertion in this test. This enumerates the stat family, not every way
+      // to reach a file: an `open` + `fstat` probe is still outside these counts.
       const statSyncSpy = vi.spyOn(fs, 'statSync');
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+      const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
       debugMock.mockClear();
       try {
         const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
@@ -1362,21 +1366,25 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
         // this guard site would escape the shared discovery cap. The async count
         // catches the canonical `if (!stats)` shape and, across the errno matrix,
-        // a retry gated on any single one of these codes; the synchronous count
-        // catches a retry routed through `fs.statSync`, including the probe-only
-        // shape that assigns nothing and so leaves the skip log untouched.
+        // a retry gated on any single one of these codes; the other three counts
+        // catch a probe-only retry routed through another stat-shaped API, which
+        // assigns nothing and so leaves the skip log untouched. The skip message
+        // must carry this arm's code, so a log that hardcodes one error text
+        // cannot pass the other two arms.
         for (const p of [coveredPath, ordinaryPath]) {
           expect(debugMock).toHaveBeenCalledWith(
             expect.stringContaining(
-              `rebuildFromSessionJsonl: cannot stat ${p}:`,
+              `rebuildFromSessionJsonl: cannot stat ${p}: Error: ${code}:`,
             ),
           );
           expect(
             statSpy.mock.calls.filter(([t]) => String(t) === p),
           ).toHaveLength(1);
-          expect(
-            statSyncSpy.mock.calls.filter(([t]) => String(t) === p),
-          ).toHaveLength(0);
+          for (const spy of [statSyncSpy, lstatSpy, lstatSyncSpy]) {
+            expect(
+              spy.mock.calls.filter(([t]) => String(t) === p),
+            ).toHaveLength(0);
+          }
         }
         // The ordinary transcript could not be stat-ed, so it contributes no
         // record; the covered session still comes from persisted history.
@@ -1392,6 +1400,8 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       } finally {
         statSpy.mockRestore();
         statSyncSpy.mockRestore();
+        lstatSpy.mockRestore();
+        lstatSyncSpy.mockRestore();
       }
     },
   );
