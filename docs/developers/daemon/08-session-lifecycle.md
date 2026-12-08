@@ -256,8 +256,16 @@ REST authentication.
 ### Session Detach
 
 `POST /session/:id/detach` explicitly detaches a client from a session by
-decrementing `attachCount`; it does not close the session by itself. If no other
-attach or subscriber remains, the session is reaped. The endpoint returns 204.
+decrementing its attach registration reference count; it does not force-close
+the session while other attaches, subscribers, or active/background work
+remain. Once the detaching `X-Qwen-Client-Id` reaches zero remaining attaches
+on the session, the daemon also closes any SSE event streams subscribed with
+that same `X-Qwen-Client-Id` (leaving anonymous subscribers, remaining echoed
+attaches, and distinct sibling clients untouched). Once no registered client,
+live SSE subscriber, or active/background work remains — either immediately on
+detach or as soon as a trailing subscriber disconnects — the idle session is
+closed and its workspace ACP child becomes eligible for idle reclamation under
+the configured `channelIdleTimeoutMs` policy. The endpoint returns 204.
 
 ### Batch Session Delete
 

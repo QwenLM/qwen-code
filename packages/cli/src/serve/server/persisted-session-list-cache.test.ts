@@ -3076,4 +3076,999 @@ describe('PersistedSessionListCache', () => {
       }
     });
   });
+
+  describe('incremental refresh and lightweight watcher mode (issue #19442)', () => {
+    it('patches single-file writes incrementally without evicting the cold catalog or re-running the full loader', async () => {
+      const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-inc-cache-'));
+      for (let i = 0; i < 3; i += 1) {
+        fs.writeFileSync(path.join(tempDir, `session-${i}.jsonl`), '{}\n');
+      }
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(3));
+        const refreshFiles = vi.fn(
+          async (
+            filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+          ): Promise<PersistedSessionListSnapshot> => ({
+            ...current,
+            sessions: [
+              ...current.sessions,
+              {
+                sessionId: `patched-${[...filenames].join(',')}`,
+                workspaceCwd: '/repo/a',
+                createdAt: '2026-06-01T00:00:00.000Z',
+                updatedAt: '2026-06-01T00:01:00.000Z',
+                clientCount: 0,
+                hasActivePrompt: false,
+              },
+            ],
+          }),
+        );
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(first.status).toBe('scan');
+        expect((await first.promise).sessions).toHaveLength(3);
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        // Simulate repeated active-session appends arriving via fs.watch.
+        onEvent?.('session-active.jsonl');
+        onEvent?.('session-active.jsonl');
+        onEvent?.('session-active.jsonl');
+
+        const second = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(second.status).toBe('cache_hit');
+        expect((await second.promise).sessions).toHaveLength(4);
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect([...refreshFiles.mock.calls[0]![0]]).toEqual([
+          'session-active.jsonl',
+        ]);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('keeps mid-scan cold snapshots cacheable when an active session writes during the scan', async () => {
+      const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-inc-midscan-'));
+      for (let i = 0; i < 5; i += 1) {
+        fs.writeFileSync(path.join(tempDir, `session-${i}.jsonl`), '{}\n');
+      }
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        let resolveLoader!: (value: PersistedSessionListSnapshot) => void;
+        const loader = vi.fn(
+          () =>
+            new Promise<PersistedSessionListSnapshot>((resolve) => {
+              resolveLoader = resolve;
+            }),
+        );
+        const refreshFiles = vi.fn(
+          async (
+            _filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+          ): Promise<PersistedSessionListSnapshot> => ({
+            ...current,
+            sessions: [...current.sessions],
+          }),
+        );
+
+        const firstLookup = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(firstLookup.status).toBe('scan');
+        await vi.waitFor(() => expect(onEvent).toBeDefined());
+
+        // Active session writes repeatedly while the full scan is in flight.
+        onEvent?.('active-live.jsonl');
+        onEvent?.('active-live.jsonl');
+        resolveLoader(snapshot(5));
+        expect((await firstLookup.promise).sessions).toHaveLength(5);
+
+        // Next request must NOT re-scan the workspace; it hits the cached cold
+        // snapshot and incrementally refreshes just the dirty active file.
+        const secondLookup = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(secondLookup.status).toBe('cache_hit');
+        expect((await secondLookup.promise).sessions).toHaveLength(5);
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect([...refreshFiles.mock.calls[0]![0]]).toEqual([
+          'active-live.jsonl',
+        ]);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to a full scan without invoking refreshFiles at 65 dirty files and refreshes incrementally at the 64-file boundary (R1-13)', async () => {
+      const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-inc-overflow-'));
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(2))
+          .mockResolvedValueOnce(snapshot(3));
+        const refreshFiles = vi.fn(
+          async (
+            _filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+          ): Promise<PersistedSessionListSnapshot> => ({
+            ...current,
+            sessions: [...current.sessions],
+          }),
+        );
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await first.promise;
+        await new Promise((r) => setTimeout(r, 70));
+
+        // Exactly 64 dirty files stays on the incremental refresh path.
+        for (let i = 0; i < 64; i += 1) {
+          onEvent?.(`boundary-${i}.jsonl`);
+        }
+        const atCap = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(atCap.status).toBe('cache_hit');
+        await atCap.promise;
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect(refreshFiles.mock.calls[0]![0].size).toBe(64);
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        // 65 dirty files exceeds the cap and falls back to full scan without calling refreshFiles.
+        refreshFiles.mockClear();
+        for (let i = 0; i < 65; i += 1) {
+          onEvent?.(`bulk-${i}.jsonl`);
+        }
+        const overCap = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(overCap.status).toBe('scan');
+        expect((await overCap.promise).sessions).toHaveLength(3);
+        expect(refreshFiles).not.toHaveBeenCalled();
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('tracks sidecar/prompt-time watch events without rescanning and avoids full-dir lstat sweeps', async () => {
+      const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-inc-sidecar-'));
+      for (let i = 0; i < 5; i += 1) {
+        fs.writeFileSync(
+          path.join(tempDir, `00000000-0000-4000-8000-00000000000${i}.jsonl`),
+          '{}\n',
+        );
+      }
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const onSidecarDirty = vi.fn();
+      const cache = new PersistedSessionListCache(100, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        onSidecarDirty,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+      try {
+        const initial = snapshot(2);
+        initial.promptTimesBySessionId = new Map([
+          ['s-0', { value: '2026-06-01T00:00:00.000Z', persisted: true }],
+          ['s-1', { value: '2026-06-01T00:01:00.000Z', persisted: true }],
+        ]);
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(initial);
+        const refreshFiles = vi.fn(async () => initial);
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await first.promise;
+        expect(lstatSpy).not.toHaveBeenCalled();
+
+        // Wait past short ttlMs (100ms) and coarse clock tick (50ms).
+        await new Promise((r) => setTimeout(r, 150));
+
+        const freshBefore = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(freshBefore).toBeDefined();
+        expect(freshBefore?.hasHealthyWatcher).toBe(true);
+
+        // Prompt-time sidecar write drops only s-0 from promptTimesBySessionId
+        // and bumps sidecarVersion without triggering a rescan or refreshFiles.
+        onEvent?.('s-0.prompt-time.json');
+        expect(initial.promptTimesBySessionId.has('s-0')).toBe(false);
+        expect(initial.promptTimesBySessionId.has('s-1')).toBe(true);
+
+        const freshAfterPrompt = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(freshAfterPrompt?.sidecarVersion).not.toBe(
+          freshBefore?.sidecarVersion,
+        );
+
+        // Row sidecar write invokes onSidecarDirty and bumps sidecarVersion.
+        onEvent?.('s-1.artifacts.json');
+        expect(onSidecarDirty).toHaveBeenCalledWith(initial, 's-1');
+
+        const second = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(second.status).toBe('cache_hit');
+        await second.promise;
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).not.toHaveBeenCalled();
+        expect(lstatSpy).not.toHaveBeenCalled();
+
+        // Dirty catalog file makes peekFreshVersion decline fast 304.
+        onEvent?.('s-1.jsonl');
+        expect(await cache.peekFreshVersion(SCOPE, tempDir)).toBeUndefined();
+      } finally {
+        lstatSpy.mockRestore();
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('restores dirty files when the sole waiter aborts during an incremental refresh', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-abort-restore-'),
+      );
+      fs.writeFileSync(path.join(tempDir, 'session-0.jsonl'), '{}\n');
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(1));
+        let firstCall = true;
+        const refreshFiles = vi.fn(
+          async (
+            filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+            signal: AbortSignal,
+          ): Promise<PersistedSessionListSnapshot> => {
+            if (firstCall) {
+              firstCall = false;
+              await new Promise<void>((_resolve, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), {
+                  once: true,
+                });
+              });
+            }
+            return {
+              ...current,
+              sessions: [
+                ...current.sessions,
+                {
+                  sessionId: `restored-${[...filenames].join(',')}`,
+                  workspaceCwd: '/repo/a',
+                  createdAt: '2026-06-01T00:00:00.000Z',
+                  updatedAt: '2026-06-01T00:02:00.000Z',
+                  clientCount: 0,
+                  hasActivePrompt: false,
+                },
+              ],
+            };
+          },
+        );
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await first.promise;
+
+        onEvent?.('session-0.jsonl');
+
+        const controller = new AbortController();
+        const reason = new Error('caller cancelled incremental refresh');
+        const aborted = cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+          signal: controller.signal,
+        });
+        await vi.waitFor(() => expect(refreshFiles).toHaveBeenCalledTimes(1));
+        controller.abort(reason);
+        await expect(aborted.then((r) => r.promise)).rejects.toBe(reason);
+
+        // Next caller must still observe session-0.jsonl as dirty and refresh it.
+        const retry = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(retry.status).toBe('cache_hit');
+        const result = await retry.promise;
+        expect(result.sessions).toHaveLength(2);
+        expect(result.sessions[1]?.sessionId).toBe('restored-session-0.jsonl');
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('bumps sidecarVersion without calling onSidecarDirty for .worktree.json and worktree snapshot archives', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-worktree-sidecar-'),
+      );
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const onSidecarDirty = vi.fn();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        onSidecarDirty,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const initial = snapshot(1);
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(initial);
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async () => initial,
+        });
+        await first.promise;
+        await new Promise((r) => setTimeout(r, 70));
+
+        const v0 = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(v0).toBeDefined();
+
+        onEvent?.('session-0.worktree.json');
+        const v1 = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(v1?.sidecarVersion).not.toBe(v0?.sidecarVersion);
+        expect(onSidecarDirty).not.toHaveBeenCalled();
+
+        onEvent?.('session-0.1700000000000.1234.worktree-snapshot.tar.gz');
+        const v2 = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(v2?.sidecarVersion).not.toBe(v1?.sidecarVersion);
+        expect(onSidecarDirty).not.toHaveBeenCalled();
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('rechecks a missing watchDir (ENOENT) on subsequent lookups so the first created session is visible immediately', async () => {
+      const parentDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-missing-dir-'),
+      );
+      const missingChatsDir = path.join(parentDir, 'chats');
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(0))
+          .mockResolvedValueOnce(snapshot(1));
+        const refreshFiles = vi.fn(async () => undefined);
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: missingChatsDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(first.status).toBe('scan');
+        expect((await first.promise).sessions).toHaveLength(0);
+        expect(
+          await cache.peekFreshVersion(SCOPE, missingChatsDir),
+        ).toBeUndefined();
+
+        // While the directory still does not exist, hits stay cached.
+        const stillMissing = await cache.lookup(SCOPE, loader, {
+          watchDir: missingChatsDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(stillMissing.status).toBe('cache_hit');
+        expect((await stillMissing.promise).sessions).toHaveLength(0);
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        // Creating chats/ immediately invalidates the empty ENOENT snapshot.
+        fs.mkdirSync(missingChatsDir, { recursive: true });
+        fs.writeFileSync(path.join(missingChatsDir, 'session-0.jsonl'), '{}\n');
+
+        const afterCreate = await cache.lookup(SCOPE, loader, {
+          watchDir: missingChatsDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(afterCreate.status).toBe('scan');
+        expect((await afterCreate.promise).sessions).toHaveLength(1);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        fs.rmSync(parentDir, { recursive: true, force: true });
+      }
+    });
+
+    it('joins an in-flight incremental refresh when a second concurrent lookup arrives after dirtyFiles was drained', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-concurrent-join-'),
+      );
+      fs.writeFileSync(path.join(tempDir, 'session-0.jsonl'), '{}\n');
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(1));
+        let releaseRefresh!: () => void;
+        let refreshStarted!: () => void;
+        const refreshStartedPromise = new Promise<void>((resolve) => {
+          refreshStarted = resolve;
+        });
+        const refreshFiles = vi.fn(
+          async (
+            _filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+          ): Promise<PersistedSessionListSnapshot> => {
+            refreshStarted();
+            await new Promise<void>((resolve) => {
+              releaseRefresh = resolve;
+            });
+            return {
+              ...current,
+              sessions: [
+                {
+                  ...current.sessions[0]!,
+                  displayName: 'fresh-after-join',
+                },
+              ],
+            };
+          },
+        );
+
+        const warm = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await warm.promise;
+        await new Promise((r) => setTimeout(r, 70));
+
+        onEvent?.('session-0.jsonl');
+
+        // Request 1 drains dirtyFiles and parks inside refreshFiles.
+        const req1 = cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await refreshStartedPromise;
+
+        // Request 2 arrives while dirtyFiles is empty and refreshFiles is in flight;
+        // it must join req1's refresh rather than returning the stale pre-refresh snapshot.
+        const req2 = cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        releaseRefresh();
+
+        const [res1, res2] = await Promise.all([
+          req1.then((r) => r.promise),
+          req2.then((r) => r.promise),
+        ]);
+        expect(res1.sessions[0]?.displayName).toBe('fresh-after-join');
+        expect(res2.sessions[0]?.displayName).toBe('fresh-after-join');
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect(loader).toHaveBeenCalledTimes(1);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to a fresh scan instead of rejecting when invalidate() interrupts an in-flight incremental refresh (R1-1)', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-invalidate-'),
+      );
+      fs.writeFileSync(path.join(tempDir, 'session-0.jsonl'), '{}\n');
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(snapshot(1))
+          .mockResolvedValueOnce(snapshot(2));
+        let refreshParked!: () => void;
+        const refreshParkedPromise = new Promise<void>((resolve) => {
+          refreshParked = resolve;
+        });
+        const refreshFiles = vi.fn(
+          async (
+            _filenames: ReadonlySet<string>,
+            _current: PersistedSessionListSnapshot,
+            signal: AbortSignal,
+          ): Promise<PersistedSessionListSnapshot | undefined> => {
+            refreshParked();
+            await new Promise<void>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), {
+                once: true,
+              });
+            });
+            return undefined;
+          },
+        );
+
+        const warm = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await warm.promise;
+        await new Promise((r) => setTimeout(r, 70));
+
+        onEvent?.('session-0.jsonl');
+        const pendingLookup = cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await refreshParkedPromise;
+
+        cache.invalidate(SCOPE);
+
+        const resolved = await pendingLookup;
+        expect(resolved.status).toBe('scan');
+        expect((await resolved.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('skips caching on darwin when a mid-scan ABA ghost occurs alongside an appended live transcript (R1-2)', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-darwin-aba-inc-'),
+      );
+      const liveId = '550e8400-e29b-41d4-a716-4466554400aa';
+      const ghostId = '550e8400-e29b-41d4-a716-4466554400bb';
+      const liveFile = path.join(tempDir, `${liveId}.jsonl`);
+      const ghostFile = path.join(tempDir, `${ghostId}.jsonl`);
+      fs.writeFileSync(liveFile, '{"step":1}\n');
+
+      const originalPlatform = process.platform;
+      Object.defineProperty(process, 'platform', {
+        value: 'darwin',
+        configurable: true,
+      });
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+      });
+      try {
+        let resolveFirstLoader!: (s: PersistedSessionListSnapshot) => void;
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                resolveFirstLoader = resolve;
+              }),
+          )
+          .mockResolvedValueOnce({
+            sessions: [
+              {
+                sessionId: liveId,
+                workspaceCwd: '/repo/a',
+                createdAt: '2026-06-01T00:00:00.000Z',
+                updatedAt: '2026-06-01T00:01:00.000Z',
+                clientCount: 0,
+                hasActivePrompt: false,
+              },
+            ],
+            truncated: false,
+            scanPages: 1,
+            scanDurationMs: 1,
+            storageMetaById: new Map([
+              [liveId, { mtimeMs: 1, fileName: `${liveId}.jsonl` }],
+            ]),
+          });
+        const refreshFiles = vi.fn(
+          async (
+            _filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+          ) => current,
+        );
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          refreshFiles,
+        });
+        await vi.waitFor(() => expect(resolveFirstLoader).toBeDefined());
+
+        // Mid-scan: create + delete transient ghost AND append live.jsonl.
+        fs.writeFileSync(ghostFile, '{"ghost":true}\n');
+        fs.unlinkSync(ghostFile);
+        fs.appendFileSync(liveFile, '{"step":2}\n');
+
+        // Loader observed the transient ghost before it was unlinked.
+        resolveFirstLoader({
+          sessions: [
+            {
+              sessionId: liveId,
+              workspaceCwd: '/repo/a',
+              createdAt: '2026-06-01T00:00:00.000Z',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+              clientCount: 0,
+              hasActivePrompt: false,
+            },
+            {
+              sessionId: ghostId,
+              workspaceCwd: '/repo/a',
+              createdAt: '2026-06-01T00:00:00.000Z',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+              clientCount: 0,
+              hasActivePrompt: false,
+            },
+          ],
+          truncated: false,
+          scanPages: 1,
+          scanDurationMs: 1,
+          storageMetaById: new Map([
+            [liveId, { mtimeMs: 1, fileName: `${liveId}.jsonl` }],
+            [ghostId, { mtimeMs: 2, fileName: `${ghostId}.jsonl` }],
+          ]),
+        });
+        await first.promise;
+
+        // Follow-up must NOT serve the cached ghost as cache_hit.
+        const second = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          refreshFiles,
+        });
+        expect(second.status).toBe('scan');
+        const secondSnap = await second.promise;
+        expect(secondSnap.sessions.map((s) => s.sessionId)).toEqual([liveId]);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        cache.clear();
+        Object.defineProperty(process, 'platform', {
+          value: originalPlatform,
+          configurable: true,
+        });
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('detects missed .title.json creates during lightweight reconcile without a watcher event (R1-5)', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-missed-title-'),
+      );
+      const id = '550e8400-e29b-41d4-a716-4466554400cc';
+      fs.writeFileSync(path.join(tempDir, `${id}.jsonl`), '{}\n');
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        // Silent watcher that delivers no events.
+        watchDirectory: () => ({ close: vi.fn() }),
+      });
+      try {
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce({
+            sessions: [
+              {
+                sessionId: id,
+                workspaceCwd: '/repo/a',
+                displayName: 'Old Title',
+                createdAt: '2026-06-01T00:00:00.000Z',
+                updatedAt: '2026-06-01T00:00:00.000Z',
+                clientCount: 0,
+                hasActivePrompt: false,
+              },
+            ],
+            truncated: false,
+            scanPages: 1,
+            scanDurationMs: 1,
+            storageMetaById: new Map([
+              [id, { mtimeMs: 1, fileName: `${id}.jsonl` }],
+            ]),
+          });
+        const refreshFiles = vi.fn(
+          async (
+            filenames: ReadonlySet<string>,
+            current: PersistedSessionListSnapshot,
+          ): Promise<PersistedSessionListSnapshot> => ({
+            ...current,
+            sessions: [
+              {
+                ...current.sessions[0]!,
+                displayName: filenames.has(`${id}.title.json`)
+                  ? 'New Title'
+                  : 'Old Title',
+              },
+            ],
+          }),
+        );
+
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await first.promise;
+        await new Promise((r) => setTimeout(r, 70));
+
+        // Silently create <id>.title.json (advances dir mtime, no watcher event).
+        fs.writeFileSync(
+          path.join(tempDir, `${id}.title.json`),
+          JSON.stringify({
+            version: 1,
+            displayName: 'New Title',
+            source: 'manual',
+            updatedAt: '2026-06-01T00:01:00.000Z',
+          }),
+        );
+
+        const second = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        expect(second.status).toBe('cache_hit');
+        expect((await second.promise).sessions[0]?.displayName).toBe(
+          'New Title',
+        );
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        expect([...refreshFiles.mock.calls[0]![0]]).toEqual([
+          `${id}.title.json`,
+        ]);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('suppresses self-echo .prompt-time.json within ignoreSidecarEchoUntil and invalidates once expired or unset (R1-15)', async () => {
+      const tempDir = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-inc-prompt-echo-'),
+      );
+      let onEvent: ((filename: string | null) => void) | undefined;
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: (_dir, eventHandler) => {
+          onEvent = eventHandler;
+          return { close: vi.fn() };
+        },
+      });
+      try {
+        const initial = snapshot(2);
+        const now = Date.now();
+        initial.promptTimesBySessionId = new Map([
+          [
+            'session-0',
+            {
+              value: '2026-06-01T00:00:00.000Z',
+              persisted: true,
+              ignoreSidecarEchoUntil: now + 5_000,
+            },
+          ],
+          [
+            'session-1',
+            {
+              value: '2026-06-01T00:01:00.000Z',
+              persisted: true,
+              ignoreSidecarEchoUntil: now - 10,
+            },
+          ],
+        ]);
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(initial);
+        const first = await cache.lookup(SCOPE, loader, {
+          watchDir: tempDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async () => initial,
+        });
+        await first.promise;
+        await new Promise((r) => setTimeout(r, 70));
+
+        const v0 = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(v0).toBeDefined();
+
+        // Inside window: self-write echo is ignored (keeps entry and sidecarVersion).
+        onEvent?.('session-0.prompt-time.json');
+        expect(initial.promptTimesBySessionId.has('session-0')).toBe(true);
+        const vAfterEcho = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(vAfterEcho?.sidecarVersion).toBe(v0?.sidecarVersion);
+
+        // Expired window: external prompt-time write deletes entry and bumps sidecarVersion.
+        onEvent?.('session-1.prompt-time.json');
+        expect(initial.promptTimesBySessionId.has('session-1')).toBe(false);
+        const vAfterExpired = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(vAfterExpired?.sidecarVersion).not.toBe(v0?.sidecarVersion);
+      } finally {
+        cache.clear();
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('does not evict a sibling-installed value when dirMissingAtScan recheck resolves late', async () => {
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-dir-missing-race-'),
+      );
+      const missingDir = path.join(tempRoot, 'chats');
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: () => ({ close: vi.fn() }),
+      });
+
+      let pauseFirstRecheck!: () => void;
+      const firstRecheckPaused = new Promise<void>((resolve) => {
+        pauseFirstRecheck = resolve;
+      });
+      let releaseFirstRecheck!: () => void;
+      const firstRecheckGate = new Promise<void>((resolve) => {
+        releaseFirstRecheck = resolve;
+      });
+
+      const origStat = fsPromises.stat;
+      let statSpy: { mockRestore(): void } | undefined;
+
+      try {
+        // 1. Initial scan while chats/ does not exist caches dirMissingAtScan=true.
+        const emptySnap = snapshot(0);
+        const realSnap = snapshot(2);
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(emptySnap)
+          .mockResolvedValueOnce(realSnap)
+          .mockResolvedValueOnce(snapshot(99));
+
+        const initial = await cache.lookup(SCOPE, loader, {
+          watchDir: missingDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async (_files, current) => current,
+        });
+        expect((await initial.promise).sessions).toHaveLength(0);
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        // 2. Directory appears on disk.
+        fs.mkdirSync(missingDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(missingDir, '00000000-0000-4000-8000-000000000001.jsonl'),
+          '{}\n',
+        );
+
+        // 3. Intercept the first post-creation stat(missingDir) from waiter A so
+        // waiter B runs to completion and installs `realSnap` while waiter A is
+        // still awaiting `isExistingDirectoryAsync`.
+        let intercepted = false;
+        statSpy = vi
+          .spyOn(fsPromises, 'stat')
+          .mockImplementation(async (targetPath, ...rest) => {
+            const result = await origStat(targetPath, ...rest);
+            if (!intercepted && String(targetPath) === missingDir) {
+              intercepted = true;
+              pauseFirstRecheck();
+              await firstRecheckGate;
+            }
+            return result;
+          });
+
+        const waiterA = cache.lookup(SCOPE, loader, {
+          watchDir: missingDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async (_files, current) => current,
+        });
+        await firstRecheckPaused;
+
+        // Waiter B sees missingDir exists, evicts emptySnap, scans, and installs realSnap.
+        const waiterB = await cache.lookup(SCOPE, loader, {
+          watchDir: missingDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async (_files, current) => current,
+        });
+        expect((await waiterB.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+
+        // Release waiter A: it must see `slot.value !== value`, loop to hit
+        // `realSnap`, and NOT evict `realSnap` or trigger a third scan.
+        releaseFirstRecheck();
+        const resolvedA = await waiterA;
+        expect((await resolvedA.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        releaseFirstRecheck();
+        statSpy?.mockRestore();
+        cache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+  });
 });

@@ -889,7 +889,26 @@ describe('session-transcript-index-cache', () => {
     expect(bodyDecodes).toBe(0);
   });
 
-  it('prunes oldest cache files when maxFiles is exceeded and cleans stale temp, lock, and legacy v1 files', async () => {
+  it('keeps notification replay task IDs when hydrating a persisted index', () => {
+    const filePath = path.join(tmpDir, 'session.jsonl');
+    const index = makeSampleIndex(filePath);
+    index.byUuid.set('u1', {
+      ...index.byUuid.get('u1')!,
+      subtype: 'notification',
+      backgroundNotificationReplayTaskId: 'pending-task',
+    });
+    index.physicalRecords[0]!.subtype = 'notification';
+
+    const hydrated = parsePersistedTranscriptIndex(
+      serializePersistedTranscriptIndex(index),
+      filePath,
+    );
+    expect(
+      hydrated?.index.byUuid.get('u1')?.backgroundNotificationReplayTaskId,
+    ).toBe('pending-task');
+  });
+
+  it('prunes oldest cache files when maxFiles is exceeded and cleans stale temp, lock, and legacy files', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     setPersistedTranscriptIndexCacheLimitsForTest({
       maxFiles: 2,
@@ -899,15 +918,21 @@ describe('session-transcript-index-cache', () => {
     const cacheDir = persistedTranscriptIndexCacheDir(runtimeBaseDir);
     await fs.mkdir(cacheDir, { recursive: true });
     const staleTmp = path.join(cacheDir, '.tmp-stale-1234');
-    const staleLock = path.join(cacheDir, 'dead.v2.json.lock');
-    const legacyV1 = path.join(cacheDir, 'dead.v1.json');
+    const staleLock = path.join(
+      cacheDir,
+      `dead.v${PERSISTED_INDEX_CACHE_VERSION}.json.lock`,
+    );
+    const legacyV2 = path.join(cacheDir, 'dead.v2.json');
     const legacyV0 = path.join(cacheDir, 'dead.v0.json');
-    const futureV3 = path.join(cacheDir, 'future.v3.json');
+    const future = path.join(
+      cacheDir,
+      `future.v${PERSISTED_INDEX_CACHE_VERSION + 1}.json`,
+    );
     await fs.writeFile(staleTmp, 'partial', 'utf8');
     await fs.writeFile(staleLock, '99999\n', 'utf8');
-    await fs.writeFile(legacyV1, '{}', 'utf8');
+    await fs.writeFile(legacyV2, '{}', 'utf8');
     await fs.writeFile(legacyV0, '{}', 'utf8');
-    await fs.writeFile(futureV3, '{}', 'utf8');
+    await fs.writeFile(future, '{}', 'utf8');
     const oldTime = new Date(Date.now() - 10 * 60 * 1000);
     await fs.utimes(staleTmp, oldTime, oldTime);
     await fs.utimes(staleLock, oldTime, oldTime);
@@ -946,9 +971,9 @@ describe('session-transcript-index-cache', () => {
     expect(remaining).toHaveLength(2);
     await expect(fs.stat(staleTmp)).rejects.toThrow();
     await expect(fs.stat(staleLock)).rejects.toThrow();
-    await expect(fs.stat(legacyV1)).rejects.toThrow();
+    await expect(fs.stat(legacyV2)).rejects.toThrow();
     await expect(fs.stat(legacyV0)).rejects.toThrow();
-    expect((await fs.stat(futureV3)).isFile()).toBe(true);
+    expect((await fs.stat(future)).isFile()).toBe(true);
     expect(
       await lookupPersistedTranscriptIndex({
         runtimeBaseDir,
@@ -1308,7 +1333,7 @@ describe('session-transcript-index-cache', () => {
     // when the OS inode matches the stale lock's inode.
     const lock6 = path.join(
       persistedTranscriptIndexCacheDir(runtimeBaseDir),
-      'inode-reuse.v2.json.lock',
+      `inode-reuse.v${PERSISTED_INDEX_CACHE_VERSION}.json.lock`,
     );
     const dead6Raw = makeDeadPayload('dead-old').trim();
     await fs.writeFile(lock6, `${dead6Raw}\n`, 'utf8');
@@ -2958,7 +2983,10 @@ describe('session-transcript-index-cache', () => {
     await fs.mkdir(cacheDir, { recursive: true });
 
     // === R2-6: Second publish while first maintenance is in flight coalesces ===
-    const sentinelLock = path.join(cacheDir, 'sentinel.v2.json.lock');
+    const sentinelLock = path.join(
+      cacheDir,
+      `sentinel.v${PERSISTED_INDEX_CACHE_VERSION}.json.lock`,
+    );
     await fs.writeFile(
       sentinelLock,
       `${JSON.stringify({

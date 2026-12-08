@@ -81,7 +81,9 @@ import {
   type UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
+  getBackgroundNotificationReplayTaskId,
   isApiHistoryCompressionCandidate,
+  selectApiHistoryRecordUuids,
   SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import {
@@ -421,6 +423,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
   goalRecoverySourceUuid?: string;
   initialTurn: number;
   backgroundNotificationTaskIds: string[];
+  pendingBackgroundNotificationTaskIds?: string[];
 }
 
 export interface SessionRestoreProjection {
@@ -452,7 +455,9 @@ function buildManagedSessionRestoreProjection(
 ): SessionRestoreProjection {
   validateRestoreReplaySelection(input.replay);
   const records = [...input.records];
-  const apiHistory = new SessionApiHistoryAccumulator();
+  const apiHistory = new SessionApiHistoryAccumulator({
+    recoverPendingNotifications: true,
+  });
   const resumeTokenCounts = new ResumeTokenCountsAccumulator();
   const turnState = new SessionTurnStateAccumulator(input.sessionId);
   const fileHistory = new SessionFileHistoryAccumulator();
@@ -563,6 +568,8 @@ function buildManagedSessionRestoreProjection(
       : {}),
     initialTurn: turnStateValue.initialTurn,
     backgroundNotificationTaskIds: turnStateValue.backgroundNotificationTaskIds,
+    pendingBackgroundNotificationTaskIds:
+      apiHistory.getPendingBackgroundNotificationTaskIds(),
   };
   const replay = managedReplayPage(records, input.replay);
   return {
@@ -2137,6 +2144,7 @@ function estimateUuidIndexEntryBytes(
     estimateStringBytes(entry.navigationKind) +
     estimateStringBytes(entry.turnResultPromptId) +
     estimateStringBytes(entry.daemonPromptId) +
+    estimateStringBytes(entry.backgroundNotificationReplayTaskId) +
     estimateStringBytes(entry.turnHint.turnParentUuid) +
     estimateStringBytes(entry.turnHint.turnPromptId) +
     estimateStringBytes(entry.turnHint.turnDaemonPromptId) +
@@ -2949,6 +2957,8 @@ function newIndexEntry(
       isObjectRecord(record.systemPayload) &&
       record.systemPayload['sourceType'] === 'side_task',
     apiHistoryCompressionCandidate: isApiHistoryCompressionCandidate(record),
+    backgroundNotificationReplayTaskId:
+      getBackgroundNotificationReplayTaskId(record),
     resumeTokenCountsCandidate: isResumeTokenCountsCandidate(record),
     attributionSnapshotCandidate: isAttributionSnapshotCandidate(record),
     uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
@@ -6080,29 +6090,8 @@ export class SessionTranscriptReader {
       recordRestoreStage('resume_state_select', selectionStartedAt);
     }
     const replaySet = new Set(replaySelection?.uuids ?? []);
-    const modelSet = new Set<string>();
-    let compressionPosition = -1;
-    for (let position = 0; position < index.runtimeUuids.length; position++) {
-      const entry = index.byUuid.get(index.runtimeUuids[position]!);
-      if (entry?.apiHistoryCompressionCandidate) {
-        compressionPosition = position;
-      }
-    }
-    for (let position = 0; position < index.runtimeUuids.length; position++) {
-      const uuid = index.runtimeUuids[position]!;
-      const entry = index.byUuid.get(uuid);
-      if (
-        position === compressionPosition ||
-        ((entry?.type !== 'system' ||
-          entry?.subtype === 'memory_catalog_snapshot' ||
-          entry?.subtype === 'permission_context_snapshot' ||
-          entry?.subtype === 'goal_turn_end' ||
-          entry?.subtype === 'slash_command') &&
-          (compressionPosition < 0 || position > compressionPosition))
-      ) {
-        modelSet.add(uuid);
-      }
-    }
+    const { modelSet, compressionPosition } =
+      selectApiHistoryRecordUuids(index);
     addDaemonRequestAttribute(
       'qwen-code.daemon.session_restore.compression_selected',
       compressionPosition >= 0,
@@ -6199,7 +6188,9 @@ export class SessionTranscriptReader {
         lastAssistantUuid,
       ].filter((uuid): uuid is string => uuid !== undefined),
     );
-    const apiHistory = new SessionApiHistoryAccumulator();
+    const apiHistory = new SessionApiHistoryAccumulator({
+      recoverPendingNotifications: true,
+    });
     const resumeTokenCounts = new ResumeTokenCountsAccumulator();
     const turnState = new SessionTurnStateAccumulator(sessionId);
     for (const uuid of index.runtimeUuids) {
@@ -6530,6 +6521,8 @@ export class SessionTranscriptReader {
       ),
       backgroundNotificationTaskIds:
         turnStateValue.backgroundNotificationTaskIds,
+      pendingBackgroundNotificationTaskIds:
+        apiHistory.getPendingBackgroundNotificationTaskIds(),
     };
 
     await assertIndexSnapshotUnchanged(index, sessionId);
