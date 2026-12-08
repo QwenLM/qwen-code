@@ -8,9 +8,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  FetchGitHubPullRequestViewResult,
-  GitHubPullRequestView,
+import {
+  parseGhPrView,
+  type FetchGitHubPullRequestViewResult,
+  type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -1885,5 +1886,195 @@ describe('runPrWatchObservationTick', () => {
     });
     expect(uncovered.observed).toBe(1);
     expect(view).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears failingChecks on disk when a same-head rerun recovers and ignores concurrency-cancelled runs', async () => {
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const headSha = 'c'.repeat(40);
+    const makePayload = (rollup: unknown[]) =>
+      JSON.stringify({
+        url: prUrl(42),
+        title: 'Fix failing aggregation',
+        headRefOid: headSha,
+        mergeable: 'MERGEABLE',
+        reviewDecision: 'APPROVED',
+        state: 'OPEN',
+        statusCheckRollup: rollup,
+      });
+
+    const payloads = [
+      // Tick 1: genuine failure plus an unrelated concurrency-cancelled route.
+      makePayload([
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:10:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/1001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:00:01Z',
+          completedAt: '2026-12-08T08:00:02Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/101/job/1002',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:00:05Z',
+          completedAt: '2026-12-08T08:00:15Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/102/job/1003',
+        },
+      ]),
+      // Tick 2: failed job is now actively re-running on the same head.
+      makePayload([
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:10:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/1001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'IN_PROGRESS',
+          conclusion: '',
+          startedAt: '2026-12-08T08:15:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/2001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:00:01Z',
+          completedAt: '2026-12-08T08:00:02Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/101/job/1002',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:00:05Z',
+          completedAt: '2026-12-08T08:00:15Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/102/job/1003',
+        },
+      ]),
+      // Tick 3: rerun turns green on the same head.
+      makePayload([
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:10:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/1001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:15:00Z',
+          completedAt: '2026-12-08T08:25:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/2001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:00:01Z',
+          completedAt: '2026-12-08T08:00:02Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/101/job/1002',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:00:05Z',
+          completedAt: '2026-12-08T08:00:15Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/102/job/1003',
+        },
+      ]),
+    ];
+
+    let tick = 0;
+    const view = vi.fn(
+      async (): Promise<FetchGitHubPullRequestViewResult> => ({
+        kind: 'ok',
+        view: parseGhPrView(payloads[tick++]!),
+      }),
+    );
+
+    const times = [T0, T1, T2];
+    const readDisk = async () => {
+      const res = await readPrWatchState(dir, id);
+      expect(res.kind).toBe('state');
+      if (res.kind !== 'state') throw new Error('expected watch state');
+      return res.state;
+    };
+
+    await observeWorkspacePrBindings([binding(42)], {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: view,
+      now: () => Date.parse(times[0]!),
+    });
+    const s1 = await readDisk();
+    expect(s1.checks).toBe('failing');
+    expect(s1.failingChecks).toEqual([
+      'Qwen Code CI / Linux unit tests (shard 1/2)',
+    ]);
+
+    await observeWorkspacePrBindings([binding(42)], {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: view,
+      now: () => Date.parse(times[1]!),
+    });
+    const s2 = await readDisk();
+    expect(s2.checks).toBe('pending');
+    expect(s2.failingChecks).toBeUndefined();
+    expect(s2.failingChecksTotal).toBeUndefined();
+
+    await observeWorkspacePrBindings([binding(42)], {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: view,
+      now: () => Date.parse(times[2]!),
+    });
+    const s3 = await readDisk();
+    expect(s3.checks).toBe('passing');
+    expect(s3.failingChecks).toBeUndefined();
+    expect(s3.failingChecksTotal).toBeUndefined();
   });
 });

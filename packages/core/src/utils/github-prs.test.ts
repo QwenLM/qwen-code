@@ -204,7 +204,6 @@ describe('parseGhPrList', () => {
 
   it.each([
     ['failing', [{ __typename: 'CheckRun', conclusion: 'FAILURE' }]],
-    ['failing', [{ __typename: 'CheckRun', conclusion: 'CANCELLED' }]],
     ['failing', [{ __typename: 'StatusContext', state: 'ERROR' }]],
     ['pending', [{ __typename: 'CheckRun', status: 'IN_PROGRESS' }]],
     ['pending', [{ __typename: 'StatusContext', state: 'PENDING' }]],
@@ -220,10 +219,12 @@ describe('parseGhPrList', () => {
       [
         { __typename: 'CheckRun', conclusion: 'SUCCESS' },
         { __typename: 'CheckRun', conclusion: 'SKIPPED' },
+        { __typename: 'CheckRun', conclusion: 'CANCELLED' },
         { __typename: 'StatusContext', state: 'SUCCESS' },
       ],
     ],
     ['passing', [{ __typename: 'CheckRun', conclusion: 'NEUTRAL' }]],
+    ['none', [{ __typename: 'CheckRun', conclusion: 'CANCELLED' }]],
     ['none', []],
   ])('aggregates checks to %s', (expected, rollup) => {
     const result = parse(ghPrEntry({ statusCheckRollup: rollup }));
@@ -492,8 +493,23 @@ describe('aggregateChecks', () => {
     [[{ __typename: 'StatusContext', state: 'PENDING' }], 'pending'],
     [[{ __typename: 'StatusContext', state: 'SUCCESS' }], 'passing'],
     [[{ __typename: 'StatusContext', state: 'ERROR' }], 'failing'],
-    [[{ __typename: 'CheckRun', conclusion: 'cancelled' }], 'failing'],
-    [[{ __typename: 'CheckRun', conclusion: 'STALE' }], 'failing'],
+    [[{ __typename: 'CheckRun', conclusion: 'cancelled' }], 'none'],
+    [[{ __typename: 'CheckRun', conclusion: 'STALE' }], 'none'],
+    [
+      [
+        { __typename: 'CheckRun', name: 'build', conclusion: 'SUCCESS' },
+        { __typename: 'CheckRun', name: 'route', conclusion: 'CANCELLED' },
+        { __typename: 'CheckRun', name: 'old', conclusion: 'STALE' },
+      ],
+      'passing',
+    ],
+    [
+      [
+        { __typename: 'CheckRun', name: 'build', conclusion: null },
+        { __typename: 'CheckRun', name: 'route', conclusion: 'CANCELLED' },
+      ],
+      'pending',
+    ],
     [[{ __typename: 'CheckRun', conclusion: 'ACTION_REQUIRED' }], 'failing'],
     [[{ __typename: 'CheckRun', conclusion: 'STARTUP_FAILURE' }], 'failing'],
     [
@@ -514,24 +530,472 @@ describe('aggregateChecks', () => {
     expect(aggregateChecks(rollup)).toBe(expected);
   });
 
-  it('counts every run, including a failed attempt a rerun superseded', () => {
-    // Attempts of one check are not told from runs of other triggers (gh
-    // exports no trigger, app or workflow id): every run counts.
-    const run = (conclusion: string, extra = {}) => ({
+  it('uses the latest decisive or active run per check and ignores superseded attempts', () => {
+    const run = (
+      conclusion: string | null,
+      extra: Record<string, unknown> = {},
+    ) => ({
       __typename: 'CheckRun',
       name: 'build',
       workflowName: 'CI',
       conclusion,
       ...extra,
     });
+
+    // Rerun turned green (both chronological and reversed rollup order).
     expect(
       aggregateChecks([
         run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
         run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
       ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+      ]),
+    ).toBe('passing');
+
+    // Concurrency-cancelled run superseded by a newer passing run.
+    expect(
+      aggregateChecks([
+        run('CANCELLED', {
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          startedAt: '2026-12-08T08:37:46Z',
+          completedAt: '2026-12-08T08:37:48Z',
+          detailsUrl:
+            'https://github.com/QwenLM/qwen-code/actions/runs/48021396458/job/147323092052',
+        }),
+        run('SUCCESS', {
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          startedAt: '2026-12-08T08:37:52Z',
+          completedAt: '2026-12-08T08:38:03Z',
+          detailsUrl:
+            'https://github.com/QwenLM/qwen-code/actions/runs/48021401228/job/147323107301',
+        }),
+      ]),
+    ).toBe('passing');
+
+    // Failed attempt currently re-running (in-progress or queued with Go zero-time).
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('', {
+          status: 'IN_PROGRESS',
+          startedAt: '2026-11-07T10:06:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        }),
+      ]),
+    ).toBe('pending');
+    // Actions queued rerun (Go zero-time startedAt) beats an earlier completed
+    // attempt in either rollup order via Actions job ID, while an older
+    // abandoned queued job does not mask a newer failure.
+    const actionsCompletedFail = run('FAILURE', {
+      startedAt: '2026-11-07T10:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+    });
+    const actionsQueuedRerun = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/200',
+    });
+    const actionsAbandonedQueued = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/50',
+    });
+    expect(aggregateChecks([actionsCompletedFail, actionsQueuedRerun])).toBe(
+      'pending',
+    );
+    expect(aggregateChecks([actionsQueuedRerun, actionsCompletedFail])).toBe(
+      'pending',
+    );
+    expect(
+      aggregateChecks([actionsCompletedFail, actionsAbandonedQueued]),
     ).toBe('failing');
-    // A later run its `if:` skipped does not hide the failure either.
-    expect(aggregateChecks([run('FAILURE'), run('SKIPPED')])).toBe('failing');
+    expect(
+      aggregateChecks([actionsAbandonedQueued, actionsCompletedFail]),
+    ).toBe('failing');
+
+    // For non-Actions checks without job-ID evidence, an undated/zero-time
+    // QUEUED run does not mask a completed FAILURE with real timestamps in
+    // either rollup order.
+    const extAbandonedQueued = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'QUEUED',
+      conclusion: '',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://ci.example/runs/1',
+    };
+    const extCompletedFailure = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'COMPLETED',
+      conclusion: 'FAILURE',
+      startedAt: '2026-11-07T12:01:00Z',
+      completedAt: '2026-11-07T12:05:00Z',
+      detailsUrl: 'https://ci.example/runs/2',
+    };
+    expect(aggregateChecks([extAbandonedQueued, extCompletedFailure])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([extCompletedFailure, extAbandonedQueued])).toBe(
+      'failing',
+    );
+    // Undated concluded runs and undated pairs still follow rollup order.
+    expect(
+      aggregateChecks([
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('SUCCESS'),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([run('FAILURE'), run('', { status: 'QUEUED' })]),
+    ).toBe('pending');
+
+    // Real execution timestamps beat Actions job-creation IDs when creation and
+    // execution order invert (earlier-created job queued, ran later and failed).
+    const invertedFailure = run('FAILURE', {
+      startedAt: '2026-12-08T12:10:00Z',
+      completedAt: '2026-12-08T12:15:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/800',
+    });
+    const invertedSuccess = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:40Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+    });
+    expect(aggregateChecks([invertedFailure, invertedSuccess])).toBe('failing');
+    expect(aggregateChecks([invertedSuccess, invertedFailure])).toBe('failing');
+
+    // Third-party apps without `workflowName` cannot use a forged Actions job
+    // URL to jump ahead of timestamps (a newer failure wins in either order) or
+    // override rollup order on a timestamp tie (`[forged, failure]` stays failing).
+    const forgedSuccessEarlier = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-12-08T12:00:00Z',
+      detailsUrl:
+        'https://github.com/o/r/actions/runs/1/job/9999999999999999999999999999999999999999',
+    };
+    const genuineFailureLater = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      conclusion: 'FAILURE',
+      startedAt: '2026-12-08T12:05:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1',
+    };
+    expect(aggregateChecks([forgedSuccessEarlier, genuineFailureLater])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([genuineFailureLater, forgedSuccessEarlier])).toBe(
+      'failing',
+    );
+    expect(
+      aggregateChecks([
+        forgedSuccessEarlier,
+        {
+          ...genuineFailureLater,
+          startedAt: '2026-12-08T12:00:00Z',
+        },
+      ]),
+    ).toBe('failing');
+
+    // Actions job ID settles out-of-order attempts when timestamps tie or are absent.
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+        }),
+      ]),
+    ).toBe('failing');
+
+    // Same start second without job IDs: pending beats completed in either
+    // order; later completedAt beats earlier in either order.
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:01Z',
+        }),
+        run('', {
+          status: 'IN_PROGRESS',
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        }),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        run('', {
+          status: 'IN_PROGRESS',
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:01Z',
+        }),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:10Z',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:05Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:05Z',
+        }),
+        run('SUCCESS', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:00:10Z',
+        }),
+      ]),
+    ).toBe('passing');
+
+    // A later non-decisive run (`SKIPPED`, `CANCELLED`, `STALE`) never hides an
+    // earlier failure or success, even with a later timestamp, higher job ID,
+    // or reversed rollup order (newer non-decisive seen first).
+    for (const nonDecisive of ['SKIPPED', 'CANCELLED', 'STALE']) {
+      const olderFailure = run('FAILURE', {
+        startedAt: '2026-11-07T10:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+      });
+      const olderSuccess = run('SUCCESS', {
+        startedAt: '2026-11-07T10:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+      });
+      const newerNonDecisive = run(nonDecisive, {
+        startedAt: '2026-11-07T11:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+      });
+      expect(aggregateChecks([olderFailure, newerNonDecisive])).toBe('failing');
+      expect(aggregateChecks([newerNonDecisive, olderFailure])).toBe('failing');
+      expect(aggregateChecks([olderSuccess, newerNonDecisive])).toBe('passing');
+      expect(aggregateChecks([newerNonDecisive, olderSuccess])).toBe('passing');
+    }
+
+    // Two non-decisive runs still resolve by recency.
+    expect(
+      aggregateChecks([
+        run('CANCELLED', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('SKIPPED', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SKIPPED', { startedAt: '2026-11-07T10:00:00Z' }),
+        run('CANCELLED', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('none');
+
+    // Single-sided startedAt vs completedAt (e.g. Go zero-time startedAt on an
+    // older completed run) still orders by timestamp in either array order.
+    expect(
+      aggregateChecks([
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+        run('FAILURE', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('passing');
+    // When completedAt ties and one entry also has an earlier startedAt, do not
+    // compare the other entry's completedAt against that earlier startedAt.
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('SUCCESS', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('failing');
+
+    // Malformed entries in raw rollups (e.g. from parseGhPrList) do not throw.
+    expect(
+      aggregateChecks([
+        null as unknown as Record<string, unknown>,
+        'junk' as unknown as Record<string, unknown>,
+        {
+          __typename: 'StatusContext',
+          context: 'bad-state',
+          state: 123 as unknown as string,
+        },
+        run('SUCCESS'),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        null as unknown as Record<string, unknown>,
+        [] as unknown as Record<string, unknown>,
+        run('SUCCESS'),
+      ]),
+    ).toBe('passing');
+
+    // Different workflows, different non-Actions apps (by detailsUrl host),
+    // and CheckRun vs StatusContext stay independent; same-host retries still
+    // collapse.
+    expect(
+      aggregateChecks([
+        run('FAILURE', { workflowName: 'CI', name: 'build' }),
+        run('SUCCESS', { workflowName: 'Nightly', name: 'build' }),
+      ]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T09:00:00Z',
+          detailsUrl: 'https://app-a.example/run/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T09:05:00Z',
+          detailsUrl: 'https://app-b.example/run/2',
+        },
+      ]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T09:00:00Z',
+          detailsUrl: 'https://app-a.example/run/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T09:05:00Z',
+          detailsUrl: 'https://APP-A.EXAMPLE/run/2',
+        },
+      ]),
+    ).toBe('passing');
+    // Name-only fallback (`check:\0name`) still folds retries when a third-party
+    // check omits both `workflowName` and `detailsUrl`.
+    const namelessAppFail = {
+      __typename: 'CheckRun',
+      name: 'third-party-lint',
+      conclusion: 'FAILURE',
+      startedAt: '2026-12-08T09:00:00Z',
+    };
+    const namelessAppPass = {
+      __typename: 'CheckRun',
+      name: 'third-party-lint',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-12-08T09:05:00Z',
+    };
+    expect(aggregateChecks([namelessAppFail, namelessAppPass])).toBe('passing');
+    expect(aggregateChecks([namelessAppPass, namelessAppFail])).toBe('passing');
+    expect(
+      aggregateChecks([
+        { __typename: 'CheckRun', name: 'lint', conclusion: 'FAILURE' },
+        { __typename: 'StatusContext', context: 'lint', state: 'SUCCESS' },
+      ]),
+    ).toBe('failing');
+    // StatusContext updates take the latest startedAt (gh JSON) or createdAt
+    // (raw GraphQL), in either rollup order.
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'FAILURE',
+          startedAt: '2026-11-07T10:00:00Z',
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'SUCCESS',
+          startedAt: '2026-11-07T11:00:00Z',
+        },
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'SUCCESS',
+          createdAt: '2026-11-07T11:00:00Z',
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'FAILURE',
+          createdAt: '2026-11-07T10:00:00Z',
+        },
+      ]),
+    ).toBe('passing');
   });
 });
 
@@ -593,8 +1057,15 @@ describe('parseGhPrView', () => {
           __typename: 'CheckRun',
           name: 'zeta',
           workflowName: 'Nightly',
+          conclusion: 'ACTION_REQUIRED',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'route',
+          workflowName: 'Qwen Autofix',
           conclusion: 'CANCELLED',
         },
+        { __typename: 'CheckRun', name: 'old', conclusion: 'STALE' },
         { __typename: 'CheckRun', name: 'e2e', conclusion: null },
         { __typename: 'CheckRun', conclusion: 'FAILURE' },
         // Failing but nameless: they count towards `checks`, unnamed.
@@ -618,8 +1089,11 @@ describe('parseGhPrView', () => {
       'Nightly / zeta',
       'alpha',
     ]);
+    // Nameless failures still count towards failingChecksTotal even when unnamed.
+    expect(view.failingChecksTotal).toBe(7);
 
-    // Nameless failures alone still fail the head, with nothing to name.
+    // Nameless failures alone still fail the head, with nothing to name, and
+    // a later nameless success cannot overwrite them.
     for (const entry of [
       { __typename: 'CheckRun', name: '', conclusion: 'FAILURE' },
       { __typename: 'StatusContext', context: '', state: 'FAILURE' },
@@ -628,10 +1102,12 @@ describe('parseGhPrView', () => {
         statusCheckRollup: [
           { __typename: 'CheckRun', name: 'lint', conclusion: 'SUCCESS' },
           entry,
+          { __typename: 'CheckRun', name: '', conclusion: 'SUCCESS' },
         ],
       });
       expect(nameless.checks).toBe('failing');
       expect(nameless.failingChecks).toEqual([]);
+      expect(nameless.failingChecksTotal).toBe(1);
     }
 
     // The cap is pinned, not derived from the constant it is checked by.
@@ -651,30 +1127,117 @@ describe('parseGhPrView', () => {
     );
   });
 
-  it('keeps a failed attempt a rerun superseded, and names it', () => {
-    const view = parse({
+  it('drops a failed or cancelled attempt once a newer rerun succeeds or is in progress', () => {
+    const recovered = parse({
       statusCheckRollup: [
         {
           __typename: 'CheckRun',
           name: 'build',
           workflowName: 'CI',
           conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
         },
         {
           __typename: 'CheckRun',
           name: 'build',
           workflowName: 'CI',
           conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:10:00Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:37:46Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'route',
+          workflowName: 'Qwen Autofix',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:37:52Z',
         },
       ],
     });
-    expect(view.checks).toBe('failing');
-    expect(view.failingChecks).toEqual(['CI / build']);
+    expect(recovered.checks).toBe('passing');
+    expect(recovered.failingChecks).toEqual([]);
+    expect(recovered.failingChecksTotal).toBeUndefined();
+
+    const rerunning = parse({
+      statusCheckRollup: [
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:05:00Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          status: 'IN_PROGRESS',
+          conclusion: '',
+          startedAt: '2026-12-08T08:06:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+        },
+      ],
+    });
+    expect(rerunning.checks).toBe('pending');
+    expect(rerunning.failingChecks).toEqual([]);
+
+    const maskedBySkip = parse({
+      statusCheckRollup: [
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          workflowName: 'CI',
+          conclusion: 'SKIPPED',
+          startedAt: '2026-12-08T08:10:00Z',
+        },
+      ],
+    });
+    expect(maskedBySkip.checks).toBe('failing');
+    expect(maskedBySkip.failingChecks).toEqual(['CI / build']);
+
+    // A superseded failure must not inflate failingChecksTotal past the cap.
+    const cappedAfterRerun = parse({
+      statusCheckRollup: [
+        ...Array.from({ length: 21 }, (_, i) => ({
+          __typename: 'CheckRun',
+          name: `job-${i}`,
+          workflowName: 'CI',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+        })),
+        {
+          __typename: 'CheckRun',
+          name: 'job-0',
+          workflowName: 'CI',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:10:00Z',
+        },
+      ],
+    });
+    expect(cappedAfterRerun.checks).toBe('failing');
+    expect(cappedAfterRerun.failingChecks).toHaveLength(20);
+    expect(cappedAfterRerun.failingChecks).not.toContain('CI / job-0');
+    expect(cappedAfterRerun.failingChecksTotal).toBeUndefined();
   });
 
   it('drops entries gh would never print instead of failing the view', () => {
     const view = parse({
       statusCheckRollup: [
+        [],
         { __typename: 'CheckRun', name: 'odd', conclusion: 7 },
         { __typename: 'StatusContext', context: 'odd', state: false },
         { __typename: 'CheckRun', name: 'lint', conclusion: 'SUCCESS' },
