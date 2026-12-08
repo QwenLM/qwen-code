@@ -70,6 +70,7 @@ import {
 import {
   formatPermissionResponseOutcome,
   hasPendingPermissionInStore,
+  isConsensusPermissionPolicy,
   resolvePendingPermissionInStore,
   type AcceptedPermissionEntry,
   type AcceptedPermissionTracker,
@@ -330,6 +331,7 @@ export interface CreateDaemonSessionActionsArgs {
   resetCurrentSessionActivePrompt: () => void;
   restartEventStream: (sessionId: string) => void;
   isEventStreamLive?: (sessionId: string) => boolean;
+  getCapabilities?: () => DaemonCapabilities | undefined;
   acceptedPermissions?: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>;
@@ -546,6 +548,7 @@ export function createDaemonSessionActions({
   resetCurrentSessionActivePrompt,
   restartEventStream,
   isEventStreamLive,
+  getCapabilities,
   acceptedPermissions,
   addNotice,
   setConnection,
@@ -1384,7 +1387,12 @@ export function createDaemonSessionActions({
       const streamLive = isEventStreamLive
         ? isEventStreamLive(session.sessionId)
         : getConnection().status === 'connected';
-      if (applied) {
+      const consensusSelection =
+        response.outcome.outcome === 'selected' &&
+        isConsensusPermissionPolicy(
+          getCapabilities?.() ?? getConnection().capabilities,
+        );
+      if (applied && !consensusSelection) {
         flushTranscript();
         const entry: AcceptedPermissionEntry = {
           sessionId: session.sessionId,

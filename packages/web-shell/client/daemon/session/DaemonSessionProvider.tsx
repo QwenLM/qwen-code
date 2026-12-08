@@ -5846,6 +5846,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           }),
         isEventStreamLive: (sessionId: string) =>
           isSessionEventStreamLive(eventStreamRef.current, sessionId),
+        getCapabilities: () =>
+          sessionCapabilitiesRef.current ?? connectionRef.current.capabilities,
         acceptedPermissions,
         getCreateSessionRequest: () => ({
           ...createSessionRequestRef.current,

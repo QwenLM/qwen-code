@@ -10816,4 +10816,69 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     expect(store.dispatch).not.toHaveBeenCalled();
     expect(restartEventStream).toHaveBeenCalledWith('session-consensus');
   });
+
+  it('holds disconnected consensus selection votes without a prior partial-vote frame, while still resolving voter cancellations', async () => {
+    const session = Object.assign(createMockSession('session-consensus-pol'), {
+      clientId: 'client-consensus-pol',
+      respondToSessionPermission: vi.fn(async () => true),
+    });
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-consensus-pol',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_events', 'permission_vote'],
+          modelServices: [],
+          policy: { permission: 'consensus' },
+        } as never,
+      },
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-pol',
+            kind: 'permission',
+            requestId: 'perm-pol',
+            title: 'Consensus approval',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    // Selection under consensus policy must NOT clear locally while disconnected,
+    // even when no permission_partial_vote frame was ever received, and must still
+    // wake the reconnect loop.
+    await expect(
+      actions.submitPermission('perm-pol', 'allow-once'),
+    ).resolves.toBe(true);
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).toHaveBeenCalledWith('session-consensus-pol');
+    expect(
+      acceptedPermissions.reconcile('session-consensus-pol', store as never),
+    ).toBe(0);
+
+    // Voter cancellation always resolves immediately under consensus policy.
+    restartEventStream.mockClear();
+    await expect(
+      actions.respondToPermission('perm-pol', {
+        outcome: { outcome: 'cancelled' },
+      }),
+    ).resolves.toBe(true);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'perm-pol',
+      outcome: 'cancelled',
+      voterClientId: 'client-consensus-pol',
+    });
+    expect(restartEventStream).toHaveBeenCalledWith('session-consensus-pol');
+  });
 });

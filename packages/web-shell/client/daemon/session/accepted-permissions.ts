@@ -5,6 +5,7 @@
  */
 
 import type {
+  DaemonCapabilities,
   DaemonEvent,
   DaemonTranscriptStore,
   PermissionResponse,
@@ -35,6 +36,15 @@ export interface AcceptedPermissionTracker {
   ) => number;
   clearSession: (sessionId?: string) => void;
   clearOnCleanup: (context: AcceptedPermissionCleanupContext) => void;
+}
+
+export function isConsensusPermissionPolicy(
+  capabilities: DaemonCapabilities | undefined,
+): boolean {
+  if (!capabilities || typeof capabilities !== 'object') return false;
+  const policy = (capabilities as { policy?: unknown }).policy;
+  if (!policy || typeof policy !== 'object') return false;
+  return (policy as { permission?: unknown }).permission === 'consensus';
 }
 
 export function formatPermissionResponseOutcome(
