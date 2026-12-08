@@ -2153,7 +2153,9 @@ export class PermissionManager {
       return rule;
     }
     // Deduplicate: skip if a rule with the same raw string already exists
-    const exists = this.persistentRules[type].some((r) => r.raw === rule.raw);
+    const exists = this.persistentRules[type].some((r) =>
+      matchesRuleRaw(r, rule.raw),
+    );
     if (!exists) {
       this.persistentRules[type].push(rule);
     }
@@ -2162,18 +2164,30 @@ export class PermissionManager {
 
   /**
    * Remove a persistent rule matching the given raw string from the
-   * specified type.  Removes the first match only.
+   * specified type. By default removes only the first matching active entry
+   * (preserving 1-for-1 scope removal when duplicate entries come from
+   * multiple sources such as `permissions.deny` + legacy `tools.exclude`);
+   * pass `{ removeAll: true }` when the caller has already verified that no
+   * active source still grants the rule and wants every duplicate drained.
+   * For `allow` rules stashed while in AUTO mode, always drains all matching
+   * persistent stashed copies so exiting AUTO mode cannot resurrect a removed
+   * rule.
    *
-   * @returns true if a rule was removed, false if no matching rule was found.
+   * @returns true if at least one rule was removed, false if no matching rule was found.
    */
-  removePersistentRule(raw: string, type: RuleType): boolean {
-    const rules = this.persistentRules[type];
-    const idx = rules.findIndex((r) => r.raw === raw);
-    if (idx !== -1) {
-      rules.splice(idx, 1);
-      return true;
+  removePersistentRule(
+    raw: string,
+    type: RuleType,
+    options?: { removeAll?: boolean },
+  ): boolean {
+    const remove = options?.removeAll ? removeAllByRaw : removeFirstByRaw;
+    let removed = remove(this.persistentRules[type], raw);
+    if (type === 'allow' && this.strippedAllowRules) {
+      if (removeAllByRaw(this.strippedAllowRules.persistent, raw)) {
+        removed = true;
+      }
     }
-    return false;
+    return removed;
   }
 
   // ---------------------------------------------------------------------------
@@ -2347,4 +2361,31 @@ export class PermissionManager {
     | undefined {
     return this.strippedAllowRules;
   }
+}
+
+function matchesRuleRaw(rule: PermissionRule, raw: string): boolean {
+  return rule.raw === raw;
+}
+
+function removeFirstByRaw(rules: PermissionRule[], raw: string): boolean {
+  const idx = rules.findIndex((r) => matchesRuleRaw(r, raw));
+  if (idx === -1) {
+    return false;
+  }
+  rules.splice(idx, 1);
+  return true;
+}
+
+function removeAllByRaw(rules: PermissionRule[], raw: string): boolean {
+  let writeIdx = 0;
+  for (let readIdx = 0; readIdx < rules.length; readIdx++) {
+    if (!matchesRuleRaw(rules[readIdx], raw)) {
+      rules[writeIdx++] = rules[readIdx];
+    }
+  }
+  if (writeIdx === rules.length) {
+    return false;
+  }
+  rules.length = writeIdx;
+  return true;
 }

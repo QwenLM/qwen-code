@@ -5,6 +5,7 @@
  */
 
 import { registerTopLevelCommands } from '../commands/register-top-level-commands.js';
+import { readSynthesizedDenyRules } from './permission-settings.js';
 import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { isInteractiveInvocation } from '../utils/interactive-mode.js';
@@ -2341,13 +2342,9 @@ export async function loadCliConfig(
   // stable, including for prefix-cache-sensitive models. Only an explicit
   // opt-out disables both halves of the bridge and eagerly reveals deferred
   // schemas through client.ts.
-  const shouldDisableToolSearch = settings.tools?.toolSearch?.enabled === false;
-  if (shouldDisableToolSearch) {
-    if (!mergedDeny.includes('tool_search')) {
-      mergedDeny.push('tool_search');
-    }
-    if (!mergedDeny.includes('tool_call')) {
-      mergedDeny.push('tool_call');
+  for (const synthesizedDeny of readSynthesizedDenyRules(settings)) {
+    if (!mergedDeny.includes(synthesizedDeny)) {
+      mergedDeny.push(synthesizedDeny);
     }
   }
 

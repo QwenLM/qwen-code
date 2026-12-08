@@ -159,3 +159,67 @@ export function buildPermissionSettings(
     isTrusted: settings.isTrusted,
   };
 }
+
+export function normalizePermissionRuleList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+    : [];
+}
+
+/**
+ * Synthesizes built-in deny rules derived from non-permission settings
+ * (currently `tools.toolSearch.enabled === false` -> `tool_search`, `tool_call`).
+ * Shared by `loadCliConfig` and live ACP permission sync so synthesized denies
+ * are never stripped during cross-workspace permission reloads.
+ * Intentionally unconditional (not gated on bare/safe mode).
+ */
+export function readSynthesizedDenyRules(settings: unknown): string[] {
+  const toolSearchEnabled =
+    settings && typeof settings === 'object'
+      ? (
+          settings as {
+            tools?: { toolSearch?: { enabled?: unknown } };
+          }
+        ).tools?.toolSearch?.enabled
+      : undefined;
+  return toolSearchEnabled === false ? ['tool_search', 'tool_call'] : [];
+}
+
+/**
+ * Reads persistent allow/deny rules still granted outside `settings.permissions.*`
+ * (legacy `settings.tools.allowed` / `settings.tools.exclude` when neither bare
+ * nor safe mode is active, launch-time `argv.allowedTools` / `argv.excludeTools`,
+ * plus unconditional synthesized denies from `readSynthesizedDenyRules`),
+ * matching `loadCliConfig`.
+ */
+export function readNonPermissionRuleProviders(
+  settings: unknown,
+  options?: {
+    bareOrSafeMode?: boolean;
+    argvAllowedTools?: readonly string[];
+    argvExcludeTools?: readonly string[];
+  },
+): Partial<Record<PermissionRuleType, ReadonlySet<string>>> {
+  const tools =
+    !options?.bareOrSafeMode && settings && typeof settings === 'object'
+      ? (
+          settings as {
+            tools?: { allowed?: unknown; exclude?: unknown };
+          }
+        ).tools
+      : undefined;
+  return {
+    allow: new Set([
+      ...normalizePermissionRuleList(tools?.allowed),
+      ...normalizePermissionRuleList(options?.argvAllowedTools),
+    ]),
+    deny: new Set([
+      ...normalizePermissionRuleList(tools?.exclude),
+      ...normalizePermissionRuleList(options?.argvExcludeTools),
+      ...readSynthesizedDenyRules(settings),
+    ]),
+  };
+}

@@ -89,8 +89,10 @@ without classifier review:
 
 When you enter Auto Mode, Qwen Code temporarily removes these rules from
 the active permission set and prints a notice listing them. The rules
-come back the moment you leave Auto Mode. `settings.json` is never
-modified.
+come back the moment you leave Auto Mode, unless removed mid-session
+(and no other active source such as another settings scope, legacy
+`tools.allowed`, or `--allowed-tools` still grants the same rule).
+`settings.json` is never modified.
 
 If you genuinely need these broad rules, use YOLO mode instead.
 
