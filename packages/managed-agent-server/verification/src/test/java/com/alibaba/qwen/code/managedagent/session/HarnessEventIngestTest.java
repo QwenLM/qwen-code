@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessMutationUnknownFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
@@ -49,10 +50,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -142,6 +145,49 @@ class HarnessEventIngestTest {
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().harnessLastEventId())
                 .isEqualTo(3);
         assertThat(deltaTexts()).containsExactly("a", "b");
+    }
+
+    @Test
+    void recordsAPushOfTextInOneWriteThatAlsoRenewsTheLease() {
+        ManagedAgentStore counted = spy(store);
+        ingest = new HarnessEventIngest(counted, sessions, new HarnessEventProjector(), harness, properties);
+
+        elapse(50_000);
+        long before = store.databaseNow();
+        assertThat(ingest(0, 3, null, text(1, "a"), text(2, "b"), text(3, "c")).cursor()).isEqualTo(3);
+
+        verify(counted, times(1)).recordHarnessEvents(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyList());
+        verify(counted, never()).renewTurn(anyString(), anyString(), anyString(), anyString(), any(Duration.class));
+        assertLeasedFor60s(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow(), before);
+        assertThat(deltaTexts()).containsExactly("a", "b", "c");
+    }
+
+    @Test
+    void renewsTheLeaseOnAPushThatOnlyRetracts() {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
+        ingest(0, 2, null, text(1, "a"), text(2, "b"));
+
+        elapse(50_000);
+        long before = store.databaseNow();
+        assertThat(ingest(2, 3, null, envelope(3, "message_retracted", turn.promptId(),
+                Map.of("fromSequence", 1))).cursor()).isEqualTo(3);
+
+        assertLeasedFor60s(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow(), before);
+        assertThat(deltaTexts()).containsExactly("", "");
+    }
+
+    @Test
+    void leavesTheLeaseOfAStreamingDispatcherToItsRenewalTimer() {
+        jdbc.update("UPDATE ma_turn SET dispatch_owner = 'dispatcher' WHERE turn_id = ?", turn.turnId());
+        Long leaseUntil = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchLeaseUntil();
+
+        store.recordHarnessEvents(TENANT, sessionId, turn.turnId(), "dispatcher", EPOCH,
+                List.of(new HarnessEvent(1, WRITER + ":" + EPOCH + ":1", null)));
+
+        TurnRecord recorded = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(recorded.harnessLastEventId()).isEqualTo(1);
+        assertThat(recorded.dispatchLeaseUntil()).isEqualTo(leaseUntil);
     }
 
     @Test

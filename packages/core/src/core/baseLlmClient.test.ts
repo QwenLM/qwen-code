@@ -344,6 +344,65 @@ describe('BaseLlmClient', () => {
 
       expect(await client.generateJson(defaultOptions)).toEqual(expected);
     });
+
+    it('accepts a sole schema-valid tool call when the model misspells respond_in_schema', async () => {
+      const schema = {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(
+          fnCall('response_in_schema', { title: 'Fix session naming' }),
+        ),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { title: 'Fix session naming' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        title: 'Fix session naming',
+      });
+    });
+
+    it.each([
+      [
+        'rejects a misspelled sole tool call whose args fail schema validation',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [{ name: 'response_in_schema', args: { title: 42 } }],
+      ],
+      [
+        'rejects a misspelled sole tool call with only undeclared keys',
+        {
+          type: 'object',
+          properties: { color: { type: 'string' } },
+        },
+        [{ name: 'read_file', args: { path: '/etc/hosts' } }],
+      ],
+      [
+        'rejects multiple tool calls when none is named respond_in_schema',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [
+          { name: 'response_in_schema', args: { title: 'First' } },
+          { name: 'response_in_schema', args: { title: 'Second' } },
+        ],
+      ],
+    ])('%s', async (_label, schema, calls) => {
+      mockGenerateContent.mockResolvedValue(createMockTextResponse(''));
+      vi.mocked(getFunctionCalls).mockReturnValue(calls);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual(
+        {},
+      );
+    });
   });
 
   describe('generateJson - Error Handling', () => {

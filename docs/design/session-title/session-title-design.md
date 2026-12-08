@@ -199,16 +199,40 @@ thought parts. Feeding that raw into the title LLM would bias the label
 toward implementation noise like "Called grep on auth module".
 
 `filterToDialog` keeps only `user` / `model` entries with non-empty text
-and no `thought` / `thoughtSignature` parts. `takeRecentDialog` slices to
-the last 20 messages and refuses to start on a dangling model/tool
-response. `flattenToTail` converts messages to "Role: text" lines and caps
-the transcript at 1,000 UTF-16 code units.
+and no `thought` / `thoughtSignature` parts. It skips the startup prelude,
+directory-context entries marked by `isApiHistoryDirectoryContext`, and
+recalled auto-memory parts marked by `isAutoMemoryRecallPart`. Those
+exclusions are structural: a `/cd` worktree listing or a
+multi-thousand-character `## Relevant memory` block would otherwise fill
+the whole budget and title the session after injected context instead of
+the user's request. User-authored text that merely mentions such a heading
+is kept, because only the marker is consulted.
+
+The post-compaction summary prefix is skipped **only for the opening
+anchor** (`getStartupContextLength` with `includeCompressed`, which
+`filterToDialog` defaults to false). On the tail path the summary can be
+the sole remaining topic — an explicit rename right after compaction,
+before any new user turn — so dropping it there would leave an empty
+dialog and fail with `empty_history`. The tail path therefore keeps its
+pre-existing behavior, summary included.
+
+The window then depends on `SessionTitleOptions.preferOpening`:
+
+| Mode                            | Window              | Flattener       |
+| ------------------------------- | ------------------- | --------------- |
+| Tail (default)                  | `takeRecentDialog`  | `flattenToTail` |
+| Opening (`preferOpening: true`) | `takeInitialDialog` | `flattenToHead` |
+
+`takeRecentDialog` slices to the last 20 messages and refuses to start on a
+dangling model/tool response. `takeInitialDialog` starts at the first real
+`user` entry and takes up to 20 messages. Both flatteners convert messages
+to "Role: text" lines and cap the transcript at 1,000 UTF-16 code units.
 
 ### The 1000-character tail slice
 
 A session that starts with `help me debug X` but pivots to refactoring Y
-should be titled about Y. Titling by the head locks in the opening
-framing; titling by the tail captures what the session became.
+should be titled about Y. For an explicit `/rename --auto`, titling by the
+tail captures what the session became.
 
 When the title follows the conversation language and the tail cuts off the
 start of the latest user message, the transcript keeps a labeled sample of
@@ -216,12 +240,33 @@ up to 200 code units from that message. It uses the filtered or projected
 user text. The rest of the budget carries the latest transcript details.
 Fixed and custom language preferences use the original tail.
 
+### The opening-anchored slice for automatic titling
+
+`ChatRecordingService.maybeTriggerAutoTitle` passes `preferOpening: true`.
+Automatic titling names a session once, near its start, and the attempt cap
+is per process: when the first attempts fail and a later worker resumes the
+session, a tail slice would name an hours-old feature session after whatever
+generic follow-up happened to be last. Anchoring on the opening keeps the
+label tied to the goal the session was created for. Explicit `/rename
+--auto` and channel display projections keep the tail behavior — a
+projection's distinguishing text sits at its end, past the boilerplate.
+
+`flattenToHead` reserves the same labeled 200-code-unit language sample
+inside the same 1,000-unit budget when the retained opening cannot carry the
+latest user message, so a session that opened with an English stack trace
+and continued in Chinese is still titled in Chinese.
+
 ### UTF-16 surrogate handling
 
 Slicing on a UTF-16 code-unit boundary can orphan a surrogate when it cuts
 through a CJK supplementary character or emoji. Some providers reject the
-resulting invalid UTF-16. `flattenToTail` drops a trailing high surrogate
-from the user sample and a leading low surrogate from the tail.
+resulting invalid UTF-16.
+
+| Flattener       | Sample edge             | Transcript edge         |
+| --------------- | ----------------------- | ----------------------- |
+| `flattenToTail` | trailing high surrogate | leading low surrogate   |
+| `flattenToHead` | trailing high surrogate | trailing high surrogate |
+
 `sanitizeTitle` scrubs orphaned surrogates after truncating the output.
 
 ## Persistence

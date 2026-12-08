@@ -17,15 +17,47 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { SchemaValidator } from '@qwen-code/qwen-code-core/utils/schemaValidator.js';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
-import { projectChatRecordsToDaemonTranscript } from '@qwen-code/sdk/daemon/transcript';
+import {
+  projectChatRecordsToDaemonTranscript,
+  projectChatRecordsToDaemonTranscriptAsync,
+} from '@qwen-code/sdk/daemon/transcript';
 import type { ExportSessionData } from './types.js';
 import exportTranscriptDocumentV1Schema from './export-transcript-document-v1.schema.json' with { type: 'json' };
 import { escapeJsonForHtmlScriptData } from './html-script-data.js';
 import {
-  countRichMarkdownTasks,
-  sanitizeMarkdownDocument,
-  transformRichMarkdownTasks,
+  sanitizeAndTransformMarkdownDocument,
+  validateMarkdownDocument,
 } from './markdown-document-policy.js';
+
+const ASYNC_EXPORT_YIELD_BUDGET_MS = 12;
+
+function yieldExportEventLoop(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+// A unit of export work. The sync and async pipelines share one generator of
+// these steps so assert order and budget logic cannot diverge between them; the
+// async drain additionally yields to the event loop on a slice budget.
+type ExportStep = () => void;
+
+function drainExportSteps(steps: Iterable<ExportStep>): void {
+  for (const step of steps) step();
+}
+
+async function drainExportStepsAsync(
+  steps: Iterable<ExportStep>,
+): Promise<void> {
+  let sliceStart = Date.now();
+  for (const step of steps) {
+    step();
+    if (Date.now() - sliceStart >= ASYNC_EXPORT_YIELD_BUDGET_MS) {
+      await yieldExportEventLoop();
+      sliceStart = Date.now();
+    }
+  }
+}
 
 export const EXPORT_TRANSCRIPT_LIMITS_V1 = Object.freeze({
   maxBlocks: 1_000,
@@ -306,6 +338,181 @@ export function createExportTranscriptDocumentV2(
   return createTranscriptDocumentVersion(records, sessionData, options, 2);
 }
 
+export interface ValidatedExportTranscriptDocumentForHtml {
+  readonly document: ExportTranscriptDocument;
+  readonly escapedJson: string;
+}
+
+export function createExportTranscriptDocumentForHtml(
+  records: readonly unknown[],
+  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+  options: CreateExportTranscriptDocumentOptions,
+  schemaVersion: 1 | 2,
+): ValidatedExportTranscriptDocumentForHtml {
+  return createTranscriptDocumentVersionWithEnvelope(
+    records,
+    sessionData,
+    options,
+    schemaVersion,
+  );
+}
+
+export async function createExportTranscriptDocumentForHtmlAsync(
+  records: readonly unknown[],
+  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+  options: CreateExportTranscriptDocumentOptions,
+  schemaVersion: 1 | 2,
+): Promise<ValidatedExportTranscriptDocumentForHtml> {
+  assertExportOptions(options);
+  const diagnostics = new DiagnosticCounter();
+  const policy = applyRecordExportPolicy(records, diagnostics);
+  const projection = await projectChatRecordsToDaemonTranscriptAsync(
+    policy.records,
+    { maxBlocks: EXPORT_TRANSCRIPT_LIMITS_V1.maxBlocks },
+  );
+  const holder: { result?: ValidatedExportTranscriptDocumentForHtml } = {};
+  await drainExportStepsAsync(
+    exportPipelineSteps(
+      sessionData,
+      options,
+      schemaVersion,
+      policy,
+      projection,
+      diagnostics,
+      holder,
+    ),
+  );
+  return holder.result!;
+}
+
+// Single source of the export wiring shared by the sync and async builders: the
+// only per-caller differences are the projector and whether the drain yields.
+// A step added here applies to both paths.
+function* exportPipelineSteps(
+  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+  options: CreateExportTranscriptDocumentOptions,
+  schemaVersion: 1 | 2,
+  policy: ReturnType<typeof applyRecordExportPolicy>,
+  projection: {
+    readonly blocks: readonly DaemonTranscriptBlock[];
+    readonly diagnostics: ReadonlyArray<{
+      readonly code: string;
+      readonly severity: 'info' | 'warning' | 'error';
+      readonly affectsCompleteness?: boolean;
+    }>;
+    readonly complete: boolean;
+    readonly truncated: boolean;
+  },
+  diagnostics: DiagnosticCounter,
+  holder: { result?: ValidatedExportTranscriptDocumentForHtml },
+): Generator<ExportStep> {
+  addProjectionDiagnostics(projection, diagnostics);
+  const budget = new ExportBudget(diagnostics);
+  const ids = new OpaqueDocumentIds();
+  const visibleBlocks = filterVisibleProjectedBlocks(
+    projection.blocks,
+    policy.visibleRecordIds,
+  );
+  const blocks: ExportTranscriptBlockV2[] = [];
+  yield* sanitizeBlockSteps(
+    visibleBlocks,
+    budget,
+    ids,
+    diagnostics,
+    schemaVersion,
+    blocks,
+  );
+  const document = buildEnvelopeDocument(
+    schemaVersion,
+    options,
+    sessionData,
+    policy,
+    projection,
+    blocks,
+    budget,
+    diagnostics,
+  );
+  const fitted: { result?: FittedDocumentEnvelope } = {};
+  yield* envelopeFitSteps(document, diagnostics, fitted);
+  const envelope = fitted.result!;
+  const context: InternalValidationContext = {
+    envelopeBytes: envelope.envelopeBytes,
+    verifiedCleanMarkdown: budget.verifiedCleanMarkdown,
+  };
+  yield* validationPrefixSteps(
+    envelope.document,
+    exportSchemaForVersion(schemaVersion),
+    context,
+  );
+  yield* resourceBudgetSteps(envelope.document, budget.verifiedCleanMarkdown);
+  holder.result = {
+    document: envelope.document,
+    escapedJson: envelope.escapedJson,
+  };
+}
+
+function assertExportOptions(
+  options: CreateExportTranscriptDocumentOptions,
+): void {
+  if (!isSafeRendererVersion(options.rendererVersion)) {
+    throw new ExportTranscriptDocumentError('invalid_renderer_version');
+  }
+  if (!isIsoDate(options.exportedAt)) {
+    throw new ExportTranscriptDocumentError('invalid_exported_at');
+  }
+}
+
+function addProjectionDiagnostics(
+  projection: {
+    readonly diagnostics: ReadonlyArray<{
+      readonly code: string;
+      readonly severity: 'info' | 'warning' | 'error';
+      readonly affectsCompleteness?: boolean;
+    }>;
+  },
+  diagnostics: DiagnosticCounter,
+): void {
+  for (const item of projection.diagnostics) {
+    diagnostics.add(item.code, item.severity, 1, item.affectsCompleteness);
+  }
+}
+
+function exportSchemaForVersion(
+  schemaVersion: 1 | 2,
+): Parameters<typeof SchemaValidator.validateStrict>[0] {
+  return schemaVersion === 1
+    ? exportTranscriptDocumentV1Schema
+    : exportTranscriptDocumentV2Schema;
+}
+
+function* sanitizeBlockSteps(
+  visibleBlocks: readonly DaemonTranscriptBlock[],
+  budget: ExportBudget,
+  ids: OpaqueDocumentIds,
+  diagnostics: DiagnosticCounter,
+  schemaVersion: 1 | 2,
+  blocks: ExportTranscriptBlockV2[],
+): Generator<ExportStep> {
+  for (const block of visibleBlocks) {
+    yield () => {
+      const checkpoint = budget.checkpoint();
+      const safe = sanitizeBlock(
+        block,
+        budget,
+        ids,
+        diagnostics,
+        schemaVersion,
+      );
+      if (budget.cumulativeTextBudgetExceeded) {
+        budget.restore(checkpoint);
+        return;
+      }
+      if (safe) blocks.push(safe);
+    };
+    if (budget.cumulativeTextBudgetExceeded) return;
+  }
+}
+
 function createTranscriptDocumentVersion(
   records: readonly unknown[],
   sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
@@ -324,40 +531,64 @@ function createTranscriptDocumentVersion(
   options: CreateExportTranscriptDocumentOptions,
   schemaVersion: 1 | 2,
 ): ExportTranscriptDocument {
-  if (!isSafeRendererVersion(options.rendererVersion)) {
-    throw new ExportTranscriptDocumentError('invalid_renderer_version');
-  }
-  if (!isIsoDate(options.exportedAt)) {
-    throw new ExportTranscriptDocumentError('invalid_exported_at');
-  }
+  return createTranscriptDocumentVersionWithEnvelope(
+    records,
+    sessionData,
+    options,
+    schemaVersion,
+  ).document;
+}
 
+function createTranscriptDocumentVersionWithEnvelope(
+  records: readonly unknown[],
+  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+  options: CreateExportTranscriptDocumentOptions,
+  schemaVersion: 1 | 2,
+): ValidatedExportTranscriptDocumentForHtml {
+  assertExportOptions(options);
   const diagnostics = new DiagnosticCounter();
   const policy = applyRecordExportPolicy(records, diagnostics);
   const projection = projectChatRecordsToDaemonTranscript(policy.records, {
     maxBlocks: EXPORT_TRANSCRIPT_LIMITS_V1.maxBlocks,
   });
-  for (const item of projection.diagnostics) {
-    diagnostics.add(item.code, item.severity, 1, item.affectsCompleteness);
-  }
-  const budget = new ExportBudget(diagnostics);
-  const ids = new OpaqueDocumentIds();
-  const visibleBlocks = projection.blocks.filter((block) => {
+  const holder: { result?: ValidatedExportTranscriptDocumentForHtml } = {};
+  drainExportSteps(
+    exportPipelineSteps(
+      sessionData,
+      options,
+      schemaVersion,
+      policy,
+      projection,
+      diagnostics,
+      holder,
+    ),
+  );
+  return holder.result!;
+}
+
+function filterVisibleProjectedBlocks(
+  blocks: readonly DaemonTranscriptBlock[],
+  visibleRecordIds: ReadonlySet<string>,
+): DaemonTranscriptBlock[] {
+  return blocks.filter((block) => {
     const sourceRecordIds = block.sourceRecordIds ?? [];
     return (
       sourceRecordIds.length === 0 ||
-      sourceRecordIds.some((recordId) => policy.visibleRecordIds.has(recordId))
+      sourceRecordIds.some((recordId) => visibleRecordIds.has(recordId))
     );
   });
-  const blocks: ExportTranscriptBlockV2[] = [];
-  for (const block of visibleBlocks) {
-    const checkpoint = budget.checkpoint();
-    const safe = sanitizeBlock(block, budget, ids, diagnostics, schemaVersion);
-    if (budget.cumulativeTextBudgetExceeded) {
-      budget.restore(checkpoint);
-      break;
-    }
-    if (safe) blocks.push(safe);
-  }
+}
+
+function buildEnvelopeDocument(
+  schemaVersion: 1 | 2,
+  options: CreateExportTranscriptDocumentOptions,
+  sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+  policy: { complete: boolean },
+  projection: { complete: boolean; truncated: boolean },
+  blocks: ExportTranscriptBlockV2[],
+  budget: ExportBudget,
+  diagnostics: DiagnosticCounter,
+): ExportTranscriptDocument {
   const initialTruncated = projection.truncated || budget.truncated;
   const metadataPresentation = createMetadataPresentation(
     sessionData,
@@ -372,37 +603,43 @@ function createTranscriptDocumentVersion(
     budget.truncated ||
     diagnostics.hasErrors ||
     diagnostics.hasCompletenessLoss;
-  const metadata = {
-    ...metadataPresentation,
-    complete: !degraded,
-    truncated,
-  };
-  let document: ExportTranscriptDocument = {
+  return {
     schemaVersion,
     rendererVersion: options.rendererVersion,
     blocks,
     diagnostics: diagnostics.toArray(),
-    metadata,
+    metadata: { ...metadataPresentation, complete: !degraded, truncated },
   };
-  document = fitDocumentToEnvelope(document, diagnostics);
-  if (schemaVersion === 1) {
-    assertExportTranscriptDocumentV1(document);
-  } else {
-    assertExportTranscriptDocumentV2(document);
-  }
-  return document;
 }
 
-function fitDocumentToEnvelope(
+interface FittedDocumentEnvelope {
+  readonly document: ExportTranscriptDocument;
+  readonly escapedJson: string;
+  readonly envelopeBytes: number;
+}
+
+// Each serialization probe is one step so the async drain can yield between
+// binary-search iterations; escape-dense over-budget envelopes otherwise chain
+// ~10 full JSON.stringify + escape + byte-count passes without a yield.
+function* envelopeFitSteps(
   document: ExportTranscriptDocument,
   diagnostics: DiagnosticCounter,
-): ExportTranscriptDocument {
-  if (
-    serializedEnvelopeBytes(document) <=
-    EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes
-  ) {
-    return document;
+  holder: { result?: FittedDocumentEnvelope },
+): Generator<ExportStep> {
+  let initial: { escapedJson: string; bytes: number } | undefined;
+  yield () => {
+    initial = serializeEnvelope(document);
+  };
+  if (initial!.bytes <= EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes) {
+    holder.result = {
+      document,
+      escapedJson: initial!.escapedJson,
+      envelopeBytes: initial!.bytes,
+    };
+    return;
   }
+  // Release the >32 MiB serialized envelope string before binary-search probes.
+  initial = undefined;
   diagnostics.add('envelope_budget_exceeded', 'warning', 1, true);
   const buildCandidate = (blockCount: number): ExportTranscriptDocument => ({
     ...document,
@@ -412,25 +649,42 @@ function fitDocumentToEnvelope(
   });
   let low = 0;
   let high = document.blocks.length;
+  let best: FittedDocumentEnvelope | undefined;
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (
-      serializedEnvelopeBytes(buildCandidate(middle)) <=
-      EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes
-    ) {
+    const candidate = buildCandidate(middle);
+    let serialized: { escapedJson: string; bytes: number } | undefined;
+    yield () => {
+      serialized = serializeEnvelope(candidate);
+    };
+    if (serialized!.bytes <= EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes) {
       low = middle;
+      best = {
+        document: candidate,
+        escapedJson: serialized!.escapedJson,
+        envelopeBytes: serialized!.bytes,
+      };
     } else {
       high = middle - 1;
     }
   }
+  if (best && best.document.blocks.length === low) {
+    holder.result = best;
+    return;
+  }
   const fitted = buildCandidate(low);
-  if (
-    serializedEnvelopeBytes(fitted) >
-    EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes
-  ) {
+  let finalSerialized: { escapedJson: string; bytes: number } | undefined;
+  yield () => {
+    finalSerialized = serializeEnvelope(fitted);
+  };
+  if (finalSerialized!.bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes) {
     throw new ExportTranscriptDocumentError('envelope_budget_exceeded');
   }
-  return fitted;
+  holder.result = {
+    document: fitted,
+    escapedJson: finalSerialized!.escapedJson,
+    envelopeBytes: finalSerialized!.bytes,
+  };
 }
 
 export function assertExportTranscriptDocumentV1(
@@ -445,26 +699,51 @@ export function assertExportTranscriptDocumentV2(
   validateVersionedTranscriptDocument(value, exportTranscriptDocumentV2Schema);
 }
 
+interface InternalValidationContext {
+  readonly envelopeBytes?: number;
+  readonly verifiedCleanMarkdown?: ReadonlyMap<string, number>;
+}
+
 function validateVersionedTranscriptDocument(
   value: unknown,
   schema: Parameters<typeof SchemaValidator.validateStrict>[0],
+  context?: InternalValidationContext,
 ): void {
-  assertDepthAndArrayBudgets(value);
-  const bytes = serializedEnvelopeBytes(value);
-  if (bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes) {
-    throw new ExportTranscriptDocumentError('envelope_budget_exceeded');
-  }
-  const schemaError = SchemaValidator.validateStrict(schema, value);
-  if (schemaError) {
-    throw new ExportTranscriptDocumentError('schema_validation_failed');
-  }
-  if (!isRecord(value)) {
-    throw new ExportTranscriptDocumentError('schema_validation_failed');
-  }
-  assertSemanticSafety(value);
-  assertDocumentConsistency(value);
-  assertNoForbiddenFields(value);
-  assertResourceBudgets(value);
+  drainExportSteps(validationPrefixSteps(value, schema, context));
+  assertResourceBudgets(value, context?.verifiedCleanMarkdown);
+}
+
+// Single source of the validation assert order shared by the sync and async
+// pipelines; the async drain yields between steps on the slice budget.
+function* validationPrefixSteps(
+  value: unknown,
+  schema: Parameters<typeof SchemaValidator.validateStrict>[0],
+  context?: InternalValidationContext,
+): Generator<ExportStep> {
+  let record: Record<string, unknown> | undefined;
+  yield () => assertDepthAndArrayBudgets(value);
+  yield () => {
+    const bytes = context?.envelopeBytes ?? serializedEnvelopeBytes(value);
+    if (bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes) {
+      throw new ExportTranscriptDocumentError('envelope_budget_exceeded');
+    }
+  };
+  yield () => {
+    // Ajv validation is atomic: no yield point can exist inside this call without
+    // moving to a per-block validator. On a max-size envelope this single step can
+    // reach a few hundred ms, which is the documented residual of the slice budget.
+    const schemaError = SchemaValidator.validateStrict(schema, value);
+    if (schemaError) {
+      throw new ExportTranscriptDocumentError('schema_validation_failed');
+    }
+    if (!isRecord(value)) {
+      throw new ExportTranscriptDocumentError('schema_validation_failed');
+    }
+    record = value;
+  };
+  yield () => assertSemanticSafety(record!);
+  yield () => assertDocumentConsistency(record!);
+  yield () => assertNoForbiddenFields(record!);
 }
 
 function applyRecordExportPolicy(
@@ -1087,6 +1366,7 @@ class ExportBudget {
   richRenderTasks = 0;
   truncated = false;
   cumulativeTextBudgetExceeded = false;
+  readonly verifiedCleanMarkdown = new Map<string, number>();
 
   constructor(private readonly diagnostics: DiagnosticCounter) {}
 
@@ -1176,17 +1456,17 @@ class ExportBudget {
       this.diagnostics.add('markdown_image_rejected', 'warning');
       return `[image omitted${safeAlt ? `: ${safeAlt}` : ''}]`;
     };
-    const resourceSafeValue = sanitizeMarkdownDocument(value, {
-      normalizeUrl: normalizeNavigableUrl,
-      replaceImage,
-      onUrlChange: (code) => {
-        this.truncated = true;
-        this.diagnostics.add(code, 'warning', 1, true);
+    const processed = sanitizeAndTransformMarkdownDocument(
+      value,
+      {
+        normalizeUrl: normalizeNavigableUrl,
+        replaceImage,
+        onUrlChange: (code) => {
+          this.truncated = true;
+          this.diagnostics.add(code, 'warning', 1, true);
+        },
+        onComplexityLimit,
       },
-      onComplexityLimit,
-    });
-    const richTaskSafeValue = transformRichMarkdownTasks(
-      resourceSafeValue,
       () => {
         this.richRenderTasks += 1;
         if (
@@ -1197,9 +1477,21 @@ class ExportBudget {
         this.diagnostics.add('rich_render_budget_exceeded', 'warning');
         return false;
       },
-      onComplexityLimit,
     );
-    return this.applyTextBudget(richTaskSafeValue);
+    const applied = this.applyTextBudget(processed.text);
+    // Admit strings whose sanitize stage was a no-op (fence-language demotion
+    // edits only `code` opening lines, which `sanitizeMarkdownAst` skips) and
+    // that survived `applyTextBudget` untouched (`utf8Bytes <= 400 KiB` implies
+    // `length <= MAX_MARKDOWN_SOURCE_CHARACTERS`).
+    if (
+      !processed.sanitizeStageChanged &&
+      !processed.hadImage &&
+      !processed.hadComplexityLimit &&
+      applied === processed.text
+    ) {
+      this.verifiedCleanMarkdown.set(applied, processed.richTasks);
+    }
+    return applied;
   }
 
   private applyTextBudget(value: string): string {
@@ -1743,95 +2035,99 @@ function assertDepthAndArrayBudgets(
   ancestors.delete(value);
 }
 
-function serializedEnvelopeBytes(value: unknown): number {
+function serializeEnvelope(value: unknown): {
+  escapedJson: string;
+  bytes: number;
+} {
   try {
     const serialized = JSON.stringify(value);
     if (serialized === undefined) {
       throw new ExportTranscriptDocumentError('invalid_envelope');
     }
-    return utf8Bytes(escapeJsonForHtmlScriptData(serialized));
+    const escapedJson = escapeJsonForHtmlScriptData(serialized);
+    return { escapedJson, bytes: utf8Bytes(escapedJson) };
   } catch (error) {
     if (error instanceof ExportTranscriptDocumentError) throw error;
     throw new ExportTranscriptDocumentError('invalid_envelope');
   }
 }
 
-function assertResourceBudgets(value: unknown): void {
-  let visibleTextBytes = 0;
-  let totalRasterBytes = 0;
-  let richRenderTasks = 0;
-  const visit = (
+function serializedEnvelopeBytes(value: unknown): number {
+  return serializeEnvelope(value).bytes;
+}
+
+interface ResourceBudgetState {
+  visibleTextBytes: number;
+  totalRasterBytes: number;
+  richRenderTasks: number;
+  pendingMarkdown: string[];
+}
+
+function createResourceBudgetState(): ResourceBudgetState {
+  return {
+    visibleTextBytes: 0,
+    totalRasterBytes: 0,
+    richRenderTasks: 0,
+    pendingMarkdown: [],
+  };
+}
+
+// One yielded step per visited string/raster entry so the async drain can yield
+// between entries; the heavy base64/byte-count walk is no longer a single
+// unsliced pass. Traversal order and budget logic live here once for both paths.
+function* resourceBudgetWalkSteps(
+  value: unknown,
+  state: ResourceBudgetState,
+  verifiedCleanMarkdown?: ReadonlyMap<string, number>,
+): Generator<ExportStep> {
+  function* visit(
     entry: unknown,
     key?: string,
     parent?: Record<string, unknown>,
     path: readonly string[] = [],
-  ): void => {
+  ): Generator<ExportStep> {
     if (typeof entry === 'string') {
-      if (key === 'data') return;
-      if (key === 'thumbnailUrl') {
-        const image = parseApprovedImageDataUrl(entry);
-        const bytes = image ? decodedBase64Bytes(image.data) : undefined;
-        const canonical = image ? formatApprovedImageDataUrl(image) : undefined;
-        if (
-          bytes === undefined ||
-          bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxRasterBytes ||
-          entry !== canonical ||
-          !image ||
-          !hasRasterSignature(image.data, image.mimeType)
-        ) {
-          throw new ExportTranscriptDocumentError('invalid_thumbnail_image');
+      yield () => {
+        if (key === 'data') return;
+        if (key === 'thumbnailUrl') {
+          const image = parseApprovedImageDataUrl(entry);
+          const bytes = image ? decodedBase64Bytes(image.data) : undefined;
+          const canonical = image
+            ? formatApprovedImageDataUrl(image)
+            : undefined;
+          if (
+            bytes === undefined ||
+            bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxRasterBytes ||
+            entry !== canonical ||
+            !image ||
+            !hasRasterSignature(image.data, image.mimeType)
+          ) {
+            throw new ExportTranscriptDocumentError('invalid_thumbnail_image');
+          }
+          state.totalRasterBytes += bytes;
+          return;
         }
-        totalRasterBytes += bytes;
-        return;
-      }
-      const bytes = utf8Bytes(entry);
-      if (bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxTextBytes) {
-        throw new ExportTranscriptDocumentError('text_budget_exceeded');
-      }
-      const markdownText = isMarkdownExportText(key, parent, path);
-      if (key && VISIBLE_EXPORT_TEXT_FIELDS.has(key)) {
-        visibleTextBytes += bytes;
-      }
-      if (markdownText) {
-        richRenderTasks += countRichMarkdownTasks(entry);
-        const sanitized = sanitizeMarkdownDocument(entry, {
-          normalizeUrl: normalizeNavigableUrl,
-          onUrlChange: () => {
-            throw new ExportTranscriptDocumentError('invalid_markdown_url');
-          },
-          onComplexityLimit: () => {
-            throw new ExportTranscriptDocumentError(
-              'markdown_complexity_exceeded',
-            );
-          },
-          replaceImage: (alt, source) => {
-            const image = source
-              ? parseApprovedImageDataUrl(source)
-              : undefined;
-            const imageBytes = image
-              ? decodedBase64Bytes(image.data)
-              : undefined;
-            if (
-              !image ||
-              imageBytes === undefined ||
-              imageBytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxRasterBytes ||
-              !hasRasterSignature(image.data, image.mimeType)
-            ) {
-              throw new ExportTranscriptDocumentError('invalid_markdown_image');
-            }
-            totalRasterBytes += imageBytes;
-            const safeAlt = safeLabel(alt, 200).replace(/([\\[\]])/g, '\\$1');
-            return `![${safeAlt}](${formatApprovedImageDataUrl(image)})`;
-          },
-        });
-        if (sanitized !== entry) {
-          throw new ExportTranscriptDocumentError('invalid_markdown_image');
+        const bytes = utf8Bytes(entry);
+        if (bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxTextBytes) {
+          throw new ExportTranscriptDocumentError('text_budget_exceeded');
         }
-      }
+        const markdownText = isMarkdownExportText(key, parent, path);
+        if (key && VISIBLE_EXPORT_TEXT_FIELDS.has(key)) {
+          state.visibleTextBytes += bytes;
+        }
+        if (markdownText) {
+          const verifiedRichTasks = verifiedCleanMarkdown?.get(entry);
+          if (verifiedRichTasks !== undefined) {
+            state.richRenderTasks += verifiedRichTasks;
+          } else {
+            state.pendingMarkdown.push(entry);
+          }
+        }
+      };
       return;
     }
     if (Array.isArray(entry)) {
-      for (const item of entry) visit(item, key, parent, path);
+      for (const item of entry) yield* visit(item, key, parent, path);
       return;
     }
     if (!isRecord(entry)) return;
@@ -1839,31 +2135,97 @@ function assertResourceBudgets(value: unknown): void {
       typeof entry['data'] === 'string' &&
       typeof entry['mimeType'] === 'string'
     ) {
-      const bytes = decodedBase64Bytes(entry['data']);
-      if (
-        bytes === undefined ||
-        bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxRasterBytes ||
-        !SAFE_RASTER_MIME_TYPES.has(entry['mimeType']) ||
-        !hasRasterSignature(entry['data'], entry['mimeType'])
-      ) {
-        throw new ExportTranscriptDocumentError('raster_budget_exceeded');
-      }
-      totalRasterBytes += bytes;
+      yield () => {
+        const data = entry['data'] as string;
+        const mimeType = entry['mimeType'] as string;
+        const bytes = decodedBase64Bytes(data);
+        if (
+          bytes === undefined ||
+          bytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxRasterBytes ||
+          !SAFE_RASTER_MIME_TYPES.has(mimeType) ||
+          !hasRasterSignature(data, mimeType)
+        ) {
+          throw new ExportTranscriptDocumentError('raster_budget_exceeded');
+        }
+        state.totalRasterBytes += bytes;
+      };
     }
     for (const [childKey, item] of Object.entries(entry)) {
-      visit(item, childKey, entry, [...path, childKey]);
+      yield* visit(item, childKey, entry, [...path, childKey]);
     }
-  };
-  visit(value);
-  if (visibleTextBytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxVisibleTextBytes) {
+  }
+  yield* visit(value);
+}
+
+function* resourceBudgetSteps(
+  value: unknown,
+  verifiedCleanMarkdown?: ReadonlyMap<string, number>,
+): Generator<ExportStep> {
+  const state = createResourceBudgetState();
+  yield* resourceBudgetWalkSteps(value, state, verifiedCleanMarkdown);
+  // The walk steps have all run by the time the drain resumes here, so
+  // `pendingMarkdown` is fully populated.
+  for (const entry of state.pendingMarkdown) {
+    yield () => validatePendingMarkdownEntry(entry, state);
+  }
+  yield () => assertResourceBudgetTotals(state);
+}
+
+function validatePendingMarkdownEntry(
+  entry: string,
+  state: ResourceBudgetState,
+): void {
+  const checked = validateMarkdownDocument(entry, {
+    normalizeUrl: normalizeNavigableUrl,
+    onUrlChange: () => {
+      throw new ExportTranscriptDocumentError('invalid_markdown_url');
+    },
+    onComplexityLimit: () => {
+      throw new ExportTranscriptDocumentError('markdown_complexity_exceeded');
+    },
+    replaceImage: (alt, source) => {
+      const image = source ? parseApprovedImageDataUrl(source) : undefined;
+      const imageBytes = image ? decodedBase64Bytes(image.data) : undefined;
+      if (
+        !image ||
+        imageBytes === undefined ||
+        imageBytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxRasterBytes ||
+        !hasRasterSignature(image.data, image.mimeType)
+      ) {
+        throw new ExportTranscriptDocumentError('invalid_markdown_image');
+      }
+      state.totalRasterBytes += imageBytes;
+      const safeAlt = safeLabel(alt, 200).replace(/([\\[\]])/g, '\\$1');
+      return `![${safeAlt}](${formatApprovedImageDataUrl(image)})`;
+    },
+  });
+  state.richRenderTasks += checked.richTasks;
+  if (checked.text !== entry) {
+    throw new ExportTranscriptDocumentError('invalid_markdown_image');
+  }
+}
+
+function assertResourceBudgetTotals(state: ResourceBudgetState): void {
+  if (
+    state.visibleTextBytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxVisibleTextBytes
+  ) {
     throw new ExportTranscriptDocumentError('visible_text_budget_exceeded');
   }
-  if (totalRasterBytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxTotalRasterBytes) {
+  if (
+    state.totalRasterBytes > EXPORT_TRANSCRIPT_LIMITS_V1.maxTotalRasterBytes
+  ) {
     throw new ExportTranscriptDocumentError('total_raster_budget_exceeded');
   }
-  if (richRenderTasks > EXPORT_TRANSCRIPT_LIMITS_V1.maxRichRenderTasks) {
+  if (state.richRenderTasks > EXPORT_TRANSCRIPT_LIMITS_V1.maxRichRenderTasks) {
     throw new ExportTranscriptDocumentError('rich_render_budget_exceeded');
   }
+}
+
+function assertResourceBudgets(
+  value: unknown,
+  verifiedCleanMarkdown?: ReadonlyMap<string, number>,
+): void {
+  drainExportSteps(resourceBudgetSteps(value, verifiedCleanMarkdown));
 }
 
 function isMarkdownExportText(
@@ -2141,11 +2503,17 @@ const LOCAL_HOME_PATH_SOURCE = String.raw`(?:[A-Za-z]:)?[\\/](?:\.[\\/]|[\\/])*(
 const BARE_HOME_ROOT_SOURCE = String.raw`(?:[A-Za-z]:)?[\\/](?:\.[\\/]|[\\/])*(?:home|Users)[\\/](?=$|\s|[<>"'\x60,;:|()](?=\s|$))`;
 const RELATIVE_HOME_PATH_SOURCE = String.raw`(^|[\r\n])(?:home|Users)[\\/](?:\.[\\/]|[\\/])*${HOME_USERNAME_SEGMENT_SOURCE}`;
 const RELATIVE_HOME_ROOT_SOURCE = String.raw`(^|[\r\n])(?:home|Users)[\\/](?=$|\s|[<>"'\x60,;:|()](?=\s|$))`;
+const HOME_PATH_CANDIDATE_PATTERN = /home|users/i;
 const FILE_HOME_PATH_PATTERN = new RegExp(FILE_HOME_PATH_SOURCE, 'gi');
 const LOCAL_HOME_PATH_PATTERN = new RegExp(LOCAL_HOME_PATH_SOURCE, 'gi');
 const BARE_HOME_ROOT_PATTERN = new RegExp(BARE_HOME_ROOT_SOURCE, 'gi');
 const RELATIVE_HOME_PATH_PATTERN = new RegExp(RELATIVE_HOME_PATH_SOURCE, 'gim');
 const RELATIVE_HOME_ROOT_PATTERN = new RegExp(RELATIVE_HOME_ROOT_SOURCE, 'gim');
+const FILE_HOME_PATH_TEST = new RegExp(FILE_HOME_PATH_SOURCE, 'i');
+const LOCAL_HOME_PATH_TEST = new RegExp(LOCAL_HOME_PATH_SOURCE, 'i');
+const BARE_HOME_ROOT_TEST = new RegExp(BARE_HOME_ROOT_SOURCE, 'i');
+const RELATIVE_HOME_PATH_TEST = new RegExp(RELATIVE_HOME_PATH_SOURCE, 'im');
+const RELATIVE_HOME_ROOT_TEST = new RegExp(RELATIVE_HOME_ROOT_SOURCE, 'im');
 const ENCODED_CONTENT_OMITTED = '[encoded content omitted]';
 const URL_HOME_PATH_OMITTED = '[link omitted]';
 
@@ -2158,6 +2526,9 @@ function redactHomePaths(value: string): HomeRedactionResult {
   return redactHomePathStructures(value);
 }
 function redactHomePathStructures(value: string): HomeRedactionResult {
+  if (!HOME_PATH_CANDIDATE_PATTERN.test(value) && !value.includes('%')) {
+    return { text: value, omissions: [] };
+  }
   const urlPattern = EXPORT_URL_PATTERN;
   let result = '';
   let cursor = 0;
@@ -2243,7 +2614,12 @@ function hasAmbiguousUrlHomePath(value: string): boolean {
 }
 
 function redactNonHttpHomePathStructures(value: string): HomeRedactionResult {
-  const rawRedacted = redactRawHomePathStructures(value);
+  if (!HOME_PATH_CANDIDATE_PATTERN.test(value) && !value.includes('%')) {
+    return { text: value, omissions: [] };
+  }
+  const rawRedacted = HOME_PATH_CANDIDATE_PATTERN.test(value)
+    ? redactRawHomePathStructures(value)
+    : value;
   const decoded = decodePercentText(rawRedacted);
   if (decoded === undefined) {
     return {
@@ -2279,6 +2655,9 @@ function containsUnredactedHomePath(
   value: string,
   checkPercentEncoding: boolean,
 ): boolean {
+  if (!HOME_PATH_CANDIDATE_PATTERN.test(value) && !value.includes('%')) {
+    return false;
+  }
   const urlPattern = EXPORT_URL_PATTERN;
   let cursor = 0;
   for (const match of value.matchAll(urlPattern)) {
@@ -2313,6 +2692,7 @@ function containsNonHttpHomePath(
 }
 
 function decodePercentText(value: string): string | undefined {
+  if (!value.includes('%')) return value;
   let decoded = value;
   for (let pass = 0; pass < 3; pass += 1) {
     const next = decodePrintablePercentEscapes(decoded);
@@ -2332,7 +2712,14 @@ function decodePrintablePercentEscapes(value: string): string {
 }
 
 function containsRawHomePath(value: string): boolean {
-  return redactRawHomePathStructures(value) !== value;
+  if (!HOME_PATH_CANDIDATE_PATTERN.test(value)) return false;
+  return (
+    FILE_HOME_PATH_TEST.test(value) ||
+    BARE_HOME_ROOT_TEST.test(value) ||
+    LOCAL_HOME_PATH_TEST.test(value) ||
+    RELATIVE_HOME_ROOT_TEST.test(value) ||
+    RELATIVE_HOME_PATH_TEST.test(value)
+  );
 }
 
 function safeLabel(value: unknown, maxLength: number): string {
@@ -2401,7 +2788,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  return Buffer.byteLength(value, 'utf8');
 }
 
 function decodedBase64Bytes(value: string): number | undefined {
