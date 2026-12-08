@@ -1015,6 +1015,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
+  'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
+  'composerMobile.expandComposer': 'إظهار حقل الإدخال',
+  'composerMobile.expandComposerWithDraft':
+    'إظهار حقل الإدخال (توجد مسودة غير مُرسلة)',
+  'composerMobile.expandComposerRunning': 'إظهار حقل الإدخال (جارٍ إنشاء الرد)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'إظهار حقل الإدخال (جارٍ إنشاء الرد، توجد مسودة غير مُرسلة)',
   'composerMobile.done': 'تم',
   'composerMobile.photos': 'الصور',
   'composerMobile.camera': 'التقاط صورة',

@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
+import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { getTranslator } from '../i18n';
 import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
+  findComposerTaskTab,
   getComposerTaskChipGroups,
   getRemoteRunChipTasks,
   isComposerTask,
+  sessionTabId,
 } from './composerTasks';
 
 const base = {
@@ -646,5 +650,36 @@ describe('explainDisplayLabel', () => {
     expect(display).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
+  });
+});
+
+describe('findComposerTaskTab', () => {
+  const session: DaemonSessionSubSessionTaskStatus = {
+    kind: 'session',
+    id: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+    label: 'child',
+    status: 'running',
+    startTime: 0,
+    runtimeMs: 0,
+    byPerson: false,
+  };
+  const tab = (id: string): ArtifactPanelTab => ({
+    id,
+    kind: 'session',
+    title: 'child',
+    sessionId: 'child',
+    workspaceCwd: '/ws',
+  });
+
+  it('keeps a session on a linked daemon apart from one with the same id here', () => {
+    const remote = { ...session, daemonLink: 'devbox' };
+    const local = tab(sessionTabId(session));
+    expect(sessionTabId(remote)).toBe('session:devbox:child');
+    expect(findComposerTaskTab([local], session, 'source')).toBe(local);
+    expect(findComposerTaskTab([local], remote, 'source')).toBeUndefined();
+    const linked = tab(sessionTabId(remote));
+    expect(findComposerTaskTab([local, linked], remote, 'source')).toBe(linked);
   });
 });

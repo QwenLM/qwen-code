@@ -66,6 +66,7 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
+import { useFollowupTranscriptTail } from './FollowupSuggestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import { isNamedSubSessionApproval } from '../adapters/toolClassification';
@@ -833,6 +834,22 @@ export function ChatPane({
     [voiceTarget, voiceUserRevision, voiceWorkspaceRevisions],
   );
   const isResponding = streamingState !== 'idle';
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
+  const { tailContent: followupTailContent, tailKey: followupTailKey } =
+    useFollowupTranscriptTail({
+      suggestions: followupSuggestions,
+      hidden: readOnly,
+      disabled:
+        composerSubmitBlocked ||
+        approvalActive ||
+        connection.runtimeStopped ||
+        shouldBlockComposerSubmit({
+          connectionStatus: connection.status,
+          hasSession: Boolean(connection.sessionId),
+        }),
+      editorRef,
+      onCommitFollowup: clearFollowup,
+    });
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
@@ -2382,6 +2399,8 @@ export function ChatPane({
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
+                      tailContent: followupTailContent,
+                      tailKey: followupTailKey,
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
                         : undefined,
@@ -2596,13 +2615,13 @@ export function ChatPane({
                       reasoning: connection.reasoning,
                       onSelectReasoningEffort: handleSelectReasoningEffort,
                       disabled: approvalActive,
+                      onSubmitBlockedChange: setComposerSubmitBlocked,
                       voiceTarget: hidden ? undefined : voiceTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
                       followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
-                      followupSuggestions,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,

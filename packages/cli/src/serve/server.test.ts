@@ -340,9 +340,42 @@ vi.mock('node:fs', async (importOriginal) => {
           args,
         )) as typeof original.realpathSync;
   wrapped.native = original.realpathSync.native;
+  const wrappedAsync = ((
+    target: fs.PathLike,
+    optionsOrCb: unknown,
+    maybeCb?: unknown,
+  ) => {
+    const callback = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+    const hasOptions = typeof optionsOrCb !== 'function';
+    if (mockWt.realpath && !hasOptions && typeof callback === 'function') {
+      try {
+        const resolved = mockWt.realpath(String(target));
+        queueMicrotask(() =>
+          (callback as (err: NodeJS.ErrnoException | null, p?: string) => void)(
+            null,
+            resolved,
+          ),
+        );
+      } catch (err) {
+        queueMicrotask(() =>
+          (callback as (err: NodeJS.ErrnoException | null) => void)(
+            err as NodeJS.ErrnoException,
+          ),
+        );
+      }
+      return;
+    }
+    return Reflect.apply(original.realpath, original, [
+      target,
+      optionsOrCb,
+      ...(maybeCb !== undefined ? [maybeCb] : []),
+    ]);
+  }) as typeof original.realpath;
+  wrappedAsync.native = original.realpath.native;
   return {
     ...original,
     realpathSync: wrapped,
+    realpath: wrappedAsync,
   };
 });
 // The worktree doubles live on the modules that define them, because the
@@ -4960,8 +4993,8 @@ describe('createServeApp', () => {
           .find((directive: string) => directive.startsWith('connect-src '));
         expect(connect).toBe(
           clientMcpOverWs
-            ? "connect-src 'self' http://127.0.0.1:47821 https://unpkg.com/@qwen-code/"
-            : "connect-src 'self' https://unpkg.com/@qwen-code/",
+            ? "connect-src 'self' http://127.0.0.1:47821 https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/"
+            : "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
         );
       },
     );
@@ -5039,7 +5072,7 @@ describe('createServeApp', () => {
         'evil.example',
       );
       expect(bracketed.headers['content-security-policy']).toContain(
-        "connect-src 'self' https://unpkg.com/@qwen-code/;",
+        "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/;",
       );
 
       // The mixed shape is the one that broke functionally, not just by
@@ -33454,6 +33487,45 @@ describe('createServeApp', () => {
           runtimeMs: 4_000,
         }),
         expect.objectContaining({ id: 'kid:p2', runtimeMs: 500 }),
+      ]);
+    });
+
+    it('lists launches on a linked daemon only to clients that ask for them', async () => {
+      const listOutgoing = vi.fn(() => [
+        {
+          id: 'here',
+          sessionId: 'here',
+          workspaceCwd: '/work/b',
+          label: 'local',
+          status: 'running' as const,
+          startTime: 1_000,
+          byPerson: false,
+          waitingForInput: false,
+        },
+        {
+          id: 'there',
+          sessionId: 'there',
+          workspaceCwd: '/srv/b',
+          label: 'remote',
+          status: 'running' as const,
+          startTime: 1_000,
+          byPerson: false,
+          waitingForInput: false,
+          daemonLink: 'devbox',
+        },
+      ]);
+      const app = appWithOutgoing(listOutgoing);
+      const legacy = await get(app, '?includeSubSessions=true');
+      expect(
+        legacy.body.subSessions.map((task: { id: string }) => task.id),
+      ).toEqual(['here']);
+      const current = await get(
+        app,
+        '?includeSubSessions=true&includeRemoteSubSessions=true',
+      );
+      expect(current.body.subSessions).toEqual([
+        expect.objectContaining({ id: 'here' }),
+        expect.objectContaining({ id: 'there', daemonLink: 'devbox' }),
       ]);
     });
 

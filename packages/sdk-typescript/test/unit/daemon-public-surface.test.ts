@@ -1128,3 +1128,15 @@ it('mirrors runtime.loadAdmission and runtime.metrics.slowRoutes as additive opt
     | undefined
   >();
 });
+
+it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['nativeScanner']>().toEqualTypeOf<
+    | {
+        available: boolean;
+        disabled: boolean;
+        sessionScanShipped: boolean;
+        expectedPackage?: string;
+      }
+    | undefined
+  >();
+});

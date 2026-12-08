@@ -28,7 +28,6 @@ import {
 } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  DAEMON_APPROVAL_MODES,
   DaemonClient,
   DaemonCapabilityMissingError,
   DaemonHttpError,
@@ -50,7 +49,6 @@ import {
   rebuildDaemonTranscriptBlockIndex,
   type CreateSessionRequest,
   type CreateStandaloneSessionOptions,
-  type DaemonApprovalMode,
   type DaemonEvent,
   type DaemonSessionContextStatus,
   type DaemonSseConnectReason,
@@ -100,6 +98,8 @@ import {
   extractHttpStatus,
   isRecord,
   isAcpChildCapacityError,
+  isSessionArchivedHttpError,
+  isWorkspaceChangedHttpError,
 } from './httpErrors.js';
 import {
   McpAppToolsContext,
@@ -207,6 +207,8 @@ import {
   useTurnNotificationBinding,
 } from './turn-notification-context.js';
 import { SESSION_TURN_NAVIGATION_FEATURE } from '../../constants/sessions.js';
+import { isGeneratedUiPolicyEvent } from './generated-ui-policy.js';
+import { resolveStandaloneApprovalMode } from './standalone-approval-mode.js';
 import {
   createDaemonTurnNavigationStore,
   type DaemonTurnNavigationSnapshot,
@@ -290,15 +292,6 @@ const WORKSPACE_ACP_PREHEAT_FEATURE = 'workspace_acp_preheat';
 const WORKSPACE_ACP_STATUS_FEATURE = 'workspace_acp_status';
 const WORKSPACE_SKILLS_CONFIG_RUNTIME_FEATURE =
   'workspace_skills_config_runtime';
-function resolveStandaloneApprovalMode(
-  value: string | undefined,
-): DaemonApprovalMode | undefined {
-  if (value === undefined) return undefined;
-  if (DAEMON_APPROVAL_MODES.includes(value as DaemonApprovalMode)) {
-    return value as DaemonApprovalMode;
-  }
-  throw new Error(`Unsupported standalone approval mode: ${value}`);
-}
 // Cap the daemon-advertised restore retry delay: an unbounded value overflows
 // setTimeout's 2^31-1 ms limit (firing instantly, retry storm) or leaves the
 // UI stuck connecting for hours.
@@ -1503,6 +1496,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const reconnectAbortRef = useRef<AbortController | undefined>(undefined);
   const loadWarningsRef = useRef(loadWarnings);
   const historyPageSizeRef = useRef(historyPageSize);
+  const workspaceGenerationRef = useRef(props.workspaceGeneration);
   const subagentTranscriptModeRef = useRef(subagentTranscriptMode);
   const clientIdRef = useRef<string | undefined>(getStableClientId(clientId));
   eventOptionsRef.current = { suppressOwnUserEcho, includeRawEvent };
@@ -2693,6 +2687,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               resolveSessionRestoreTimeouts(capabilities).requestTimeoutMs;
             const restoreRequest = {
               timeoutMs: restoreRequestTimeoutMs,
+              workspaceGeneration: workspaceGenerationRef.current,
               // Workspace restores only: the standalone request type omits
               // source attribution, and the daemon applies it solely when the
               // restored session has none persisted (legacy upgrade path).
@@ -4472,19 +4467,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 );
               }
               const generatedUiPolicyChanged = uiEvents.some(
-                (item) =>
-                  item.type === 'workspace.tool.toggled' ||
-                  item.type === 'workspace.mcp.server_changed' ||
-                  item.type === 'workspace.mcp.server_restarted' ||
-                  item.type === 'workspace.extensions.changed' ||
-                  (item.type === 'workspace.settings.changed' &&
-                    (item.key === 'settings_reloaded' ||
-                      item.key === 'mcp' ||
-                      item.key.startsWith('mcp.') ||
-                      item.key === 'mcpServers' ||
-                      item.key.startsWith('mcpServers.') ||
-                      item.key === 'tools' ||
-                      item.key.startsWith('tools.'))),
+                isGeneratedUiPolicyEvent,
               );
               if (
                 generatedUiPolicyChanged ||
@@ -7595,24 +7578,12 @@ function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
 }
 
 function isTerminalSessionHttpError(error: unknown): boolean {
-  if (isSessionArchivedHttpError(error)) return true;
+  if (isSessionArchivedHttpError(error) || isWorkspaceChangedHttpError(error)) {
+    return true;
+  }
   if (isRetryablePayloadTooLargeHttpError(error)) return false;
   const status = extractHttpStatus(error);
   return status !== undefined && TERMINAL_SESSION_HTTP_STATUSES.has(status);
-}
-
-/**
- * The daemon answers 409 `{ code: 'session_archived' }` for every active-route
- * load/resume/attach of an archived session. A plain 409 (for example a
- * session-writer conflict) stays retriable: that conflict can clear on its own.
- * An archived session will not, so retrying loops forever on an empty
- * transcript — treat the error as terminal and park with a visible error
- * instead of reconnecting.
- */
-export function isSessionArchivedHttpError(error: unknown): boolean {
-  if (!(error instanceof DaemonHttpError) || error.status !== 409) return false;
-  const body = isRecord(error.body) ? error.body : undefined;
-  return body?.['code'] === 'session_archived';
 }
 
 function isAuthFailureHttpError(error: unknown): boolean {

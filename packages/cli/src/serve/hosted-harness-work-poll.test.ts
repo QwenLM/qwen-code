@@ -1113,6 +1113,52 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(self.calls).toHaveLength(1));
   });
 
+  it('polls again at once after a started re-offer arrives with a new placement-only claim, then paces their re-offers', async () => {
+    const placementOnly = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      load: null,
+    };
+    const java = await controlPlane((poll) => ({
+      status: 200,
+      body: { claims: poll === 1 ? [claim] : [claim, placementOnly] },
+    }));
+    const self = await harness();
+    start(java.url, self.dispatch, () => 3, { pauseMs: 5_000 });
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(java.polls).toHaveLength(3);
+    expect(self.loads).toHaveLength(1);
+  });
+
+  it('paces re-offers first seen without a free slot, including a placement-only one', async () => {
+    const placementOnly = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      load: null,
+    };
+    const java = await controlPlane((poll) => ({
+      status: 200,
+      body: {
+        claims:
+          poll === 1
+            ? [placementOnly]
+            : [claim, { ...placementOnly, placementEpoch: 3 }],
+      },
+    }));
+    const self = await harness();
+    let calls = 0;
+    start(java.url, self.dispatch, () => (calls++ === 0 ? 1 : 0), {
+      pauseMs: 5_000,
+    });
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(java.polls).toHaveLength(2);
+    expect(self.loads).toHaveLength(0);
+  });
+
   it('stops writer renewal of a Session it received a request for once polls stall', async () => {
     const request = {
       requestId: 'request-1',

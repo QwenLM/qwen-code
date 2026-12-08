@@ -1162,9 +1162,11 @@ export function readDebugLogs(runtimeDir: string): string {
  *
  * The count is process-wide: it sums the markers of every surface in the run
  * (a subagent on the shared loop counts too). It is a valid per-arm identity
- * only when the arms force every surface together (whole-value `1`/`0` env).
- * Under a per-surface force-off, a surface that stayed on the shared loop
- * would keep the count non-zero even though the forced-off surface ran legacy.
+ * only when the arms force every surface together (whole-value `1`/`0` env)
+ * and the run starts no subagent, which always runs the shared loop. Under a
+ * per-surface force-off, a surface that stayed on the shared loop would keep
+ * the count non-zero even though the forced-off surface ran legacy; use
+ * {@link loopEntryPaths} for one surface's own path.
  */
 export function sharedLoopRoundCount(runtimeDir: string): number {
   return readDebugLogs(runtimeDir).match(SHARED_LOOP_ROUND_MARKER)?.length ?? 0;
@@ -1173,10 +1175,16 @@ export function sharedLoopRoundCount(runtimeDir: string): number {
 // The debug logger may insert a `[trace_id=… span_id=…]` context between the
 // tag and the message when telemetry is active, so allow it optionally and
 // capture only the path.
-const HEADLESS_LOOP_ENTRY =
-  /\[LOOP\] (?:\[trace_id=[^\]]*\] )?headless (legacy|shared|kernel)/g;
+/** The paths a log's `[LOOP] <surface> <path>` entry markers name, in order. */
+export function loopEntryPaths(log: string, surface: string): string[] {
+  const entry = new RegExp(
+    `\\[LOOP\\] (?:\\[trace_id=[^\\]]*\\] )?${surface} (legacy|shared|kernel)`,
+    'g',
+  );
+  return [...log.matchAll(entry)].map((match) => match[1]);
+}
 
 /** The paths a log's `[LOOP] headless <path>` entry markers name, in order. */
 export function headlessLoopPaths(log: string): string[] {
-  return [...log.matchAll(HEADLESS_LOOP_ENTRY)].map((match) => match[1]);
+  return loopEntryPaths(log, 'headless');
 }

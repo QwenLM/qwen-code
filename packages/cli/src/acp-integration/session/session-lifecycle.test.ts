@@ -3750,7 +3750,7 @@ describe('Session', () => {
   });
 
   describe('shell execution config plumbing', () => {
-    it('passes the config shell execution settings to invocation.execute', async () => {
+    it('passes the shell execution settings and original command to the invocation', async () => {
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'hi',
         returnDisplay: 'hi',
@@ -3799,6 +3799,9 @@ describe('Session', () => {
         undefined,
         // Hands the session the shell's move-to-background controller.
         expect.any(Function),
+        undefined,
+        undefined,
+        { originalCommand: 'echo hi' },
       );
     });
   });

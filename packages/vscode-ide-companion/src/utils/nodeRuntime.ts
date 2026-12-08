@@ -12,6 +12,13 @@ import { logger } from './logger.js';
 /** Root `package.json` declares `engines.node` as `>=22.0.0`. */
 const MIN_NODE_MAJOR = 22;
 const PROBE_TIMEOUT_MS = 3_000;
+/**
+ * One sweep of `PATH` candidates must not block the shared extension host for
+ * the sum of every probe's timeout: several unresponsive wrappers each burn
+ * `PROBE_TIMEOUT_MS` (#19329). The budget stays above one probe so a single
+ * slow `--version` still fits.
+ */
+const PROBE_BUDGET_MS = 6_000;
 /** Extra places to look when a GUI launch gives the extension a minimal PATH. */
 const FALLBACK_NODE_PATHS = ['/usr/local/bin/node', '/usr/bin/node'];
 
@@ -47,6 +54,9 @@ function resolveCliNodeExecutable(): string {
   }
 
   const hostExecutable = toRealPath(process.execPath);
+  const deadline = Date.now() + PROBE_BUDGET_MS;
+  let budgetExhausted = false;
+  const probed = new Set<string>();
   for (const candidate of nodeCandidates()) {
     const realPath = toRealPath(candidate);
     // Skips missing files and any alias of the Electron binary itself, which
@@ -54,7 +64,38 @@ function resolveCliNodeExecutable(): string {
     if (!realPath || realPath === hostExecutable) {
       continue;
     }
-    const version = probeNodeVersion(candidate);
+    // A merged-/usr distro exposes one node through several candidate strings
+    // (e.g. `/bin/node` and `/usr/bin/node`); probing the same file twice can
+    // burn the whole budget and skip a healthy Node later in PATH.
+    if (probed.has(realPath)) {
+      continue;
+    }
+
+    // The hard-coded fallbacks are trusted absolute paths, not PATH wrappers,
+    // so they are always probed (each bounded by the per-probe timeout) even
+    // after the aggregate PATH budget is spent. Otherwise a GUI launch with a
+    // minimal PATH would skip them and fall back to the Electron binary the
+    // resolver exists to avoid (#19263).
+    let timeoutMs: number;
+    if (FALLBACK_NODE_PATHS.includes(candidate)) {
+      timeoutMs = PROBE_TIMEOUT_MS;
+    } else {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        budgetExhausted = true;
+        continue;
+      }
+      timeoutMs = Math.min(PROBE_TIMEOUT_MS, remaining);
+    }
+
+    // A full-timeout probe is conclusive whether it answered or not; a clipped
+    // one only when it answered. A clipped probe that timed out must not
+    // suppress the fallback's full-timeout retry for the same file on a
+    // merged-/usr distro.
+    const version = probeNodeVersion(candidate, timeoutMs);
+    if (timeoutMs === PROBE_TIMEOUT_MS || version !== undefined) {
+      probed.add(realPath);
+    }
     if (version && Number.parseInt(version, 10) >= MIN_NODE_MAJOR) {
       // Return the absolute path that was validated, not the raw candidate:
       // a relative PATH entry would otherwise reach the spawn sites and be
@@ -67,7 +108,9 @@ function resolveCliNodeExecutable(): string {
   }
 
   logger.warn(
-    `[runtime] No system Node >= ${MIN_NODE_MAJOR} found; falling back to the Electron binary, where image processing can crash the agent (#19263).`,
+    budgetExhausted
+      ? `[runtime] Node probe budget (${PROBE_BUDGET_MS}ms) exhausted before the PATH sweep finished; falling back to the Electron binary, where image processing can crash the agent (#19263).`
+      : `[runtime] No system Node >= ${MIN_NODE_MAJOR} found; falling back to the Electron binary, where image processing can crash the agent (#19263).`,
   );
   return process.execPath;
 }
@@ -83,10 +126,13 @@ function nodeCandidates(): string[] {
   return [...new Set([...fromPath, ...FALLBACK_NODE_PATHS])];
 }
 
-function probeNodeVersion(executable: string): string | undefined {
+function probeNodeVersion(
+  executable: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): string | undefined {
   try {
     const stdout = execFileSync(executable, ['--version'], {
-      timeout: PROBE_TIMEOUT_MS,
+      timeout: timeoutMs,
       // SIGTERM can be trapped, so the default would let a stubborn wrapper
       // hang the extension host past the timeout.
       killSignal: 'SIGKILL',

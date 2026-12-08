@@ -44,6 +44,7 @@ import {
 } from './config.js';
 import {
   AGENT_LOOP_SURFACES,
+  LEGACY_LOOP_REMOVED,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
@@ -8107,7 +8108,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8118,13 +8119,26 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
+        },
+      );
+
+      it.each([...LEGACY_LOOP_REMOVED])(
+        'keeps %s on the shared loop whatever the setting and the environment say',
+        (surface) => {
+          const off = makeConfig({ unifiedAgentLoopEnabled: false });
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
+          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          expect(off.getAgentLoopPath(surface)).not.toBe('legacy');
         },
       );
 
@@ -8802,7 +8816,7 @@ describe('Server Config (config.ts)', () => {
     it('reports static overrides for the resolved configured tiered route', () => {
       const config = makeConfig();
       const cfg: ContentGeneratorConfig = {
-        model: 'qwen3.8-flash',
+        model: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         reasoning: { effort: 'low' },

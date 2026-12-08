@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EXPORT_TRANSCRIPT_LIMITS_V1,
   assertExportTranscriptDocumentV1,
   assertExportTranscriptDocumentV2,
   classifyPermissionResolutionForExport,
+  createExportTranscriptDocumentForHtmlAsync,
   createExportTranscriptDocumentV1,
   createExportTranscriptDocumentV2,
 } from './export-transcript-document.js';
@@ -3011,13 +3012,36 @@ describe('ExportTranscriptDocumentV1', () => {
 
   it('escapes HTML script terminators in serialized document data', () => {
     const escaped = escapeJsonForHtmlScriptData(
-      JSON.stringify({ text: '</ScRiPt><!--\u2028\u2029' }),
+      JSON.stringify({ text: '</ScRiPt><!--&>\u2028\u2029' }),
     );
 
+    expect(escaped).toContain('\\u003c\\/ScRiPt\\u003e');
+    expect(escaped).toContain('\\u003c!--\\u0026\\u003e');
     expect(escaped.toLowerCase()).not.toContain('</script');
     expect(escaped).not.toContain('<!--');
     expect(escaped).toContain('\\u2028');
     expect(escaped).toContain('\\u2029');
+  });
+
+  it('omits deeply percent-encoded payloads even without literal home/Users tokens', () => {
+    const document = createExportTranscriptDocumentV2(
+      [
+        record('u-encoded', null, {
+          message: {
+            role: 'user',
+            parts: [{ text: 'payload %25252520 without literal keyword' }],
+          },
+        }),
+      ],
+      sessionData,
+      EXPORT_OPTIONS,
+    );
+
+    const user = document.blocks.find((block) => block.kind === 'user');
+    expect(user).toMatchObject({ text: '[encoded content omitted]' });
+    expect(document.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'encoded_content_omitted' }),
+    );
   });
 
   it('rejects invalid producer versions and export timestamps', () => {
@@ -3033,5 +3057,156 @@ describe('ExportTranscriptDocumentV1', () => {
         exportedAt: 'not-a-date',
       }),
     ).toThrowError('invalid_exported_at');
+  });
+
+  it('redacts percent-encoded home paths that carry no literal home/Users token', () => {
+    for (const encoded of [
+      'C%3A%5C%55sers%5C%61lice%5Cfile.txt',
+      '%2F%68ome%2Falice%2Fprivate.txt',
+    ]) {
+      const raw = `see ${encoded} now`;
+      const document = createExportTranscriptDocumentV2(
+        [
+          record('u-enc-home', null, {
+            message: { role: 'user', parts: [{ text: raw }] },
+          }),
+        ],
+        sessionData,
+        EXPORT_OPTIONS,
+      );
+      const user = document.blocks.find((block) => block.kind === 'user');
+      expect(user?.text).toContain('[home]');
+      expect(user?.text).not.toContain('alice');
+      expect(() =>
+        assertExportTranscriptDocumentV2({
+          ...document,
+          blocks: [{ ...user!, text: raw }],
+        }),
+      ).toThrowError('home_path_forbidden');
+    }
+  });
+
+  it('does not admit a text-budget-truncated block into the verified-clean markdown cache', () => {
+    // Five verbatim budget-constant blocks are followed by enough plain text to
+    // bring cumulative visible text just below normalTextLimit (~8 MiB - 64 KiB),
+    // then one ~80 KiB block carrying 30 fenced code blocks that crosses the
+    // cumulative text budget and is replaced by the budget constant. Without the
+    // `applied === processed.text` guard, that overflow block poisons the
+    // `budgetConstant` entry with 30 rich tasks (which survives checkpoint
+    // restore), so the five surviving constant blocks get billed 5 * 30 = 150
+    // rich tasks during validation and fail with `rich_render_budget_exceeded`.
+    const budgetConstant = '[content omitted: export text budget exceeded]';
+    const filler = 'a'.repeat(96_000);
+    const fenceBody = 'x'.repeat(2_600);
+    const overflowBlock = Array.from(
+      { length: 30 },
+      () => `\`\`\`ts\n${fenceBody}\n\`\`\``,
+    ).join('\n');
+    expect(overflowBlock.length).toBeLessThan(100_000);
+
+    const records: Array<ReturnType<typeof record>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 5; i += 1) {
+      const id = `y-constant-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: budgetConstant }] },
+        }),
+      );
+      parentUuid = id;
+    }
+    for (let i = 0; i < 86; i += 1) {
+      const id = `filler-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: filler }] },
+        }),
+      );
+      parentUuid = id;
+    }
+    records.push(
+      record('x-overflow', parentUuid, {
+        message: { role: 'user', parts: [{ text: overflowBlock }] },
+      }),
+    );
+
+    const doc = createExportTranscriptDocumentV2(
+      records,
+      sessionData,
+      EXPORT_OPTIONS,
+    );
+    expect(doc.metadata.truncated).toBe(true);
+    expect(doc.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'text_budget_exceeded' }),
+    );
+  });
+
+  it('rejects tampered documents carrying over-budget fenced code hidden behind complexity exhaustion without navigable markers', () => {
+    const baseDoc = createExportTranscriptDocumentV2(
+      [
+        record('u-base', null, {
+          message: { role: 'user', parts: [{ text: 'ok' }] },
+        }),
+      ],
+      sessionData,
+      EXPORT_OPTIONS,
+    );
+    const payload = `${'*'.repeat(2_100)}\n${Array.from({ length: 105 }, () => '```ts\nx\n```').join('\n')}`;
+    expect(() =>
+      assertExportTranscriptDocumentV2({
+        ...baseDoc,
+        blocks: [{ ...baseDoc.blocks[0]!, text: payload }],
+      }),
+    ).toThrowError('markdown_complexity_exceeded');
+  });
+
+  it('yields through the resource-budget steps inside the production async export pipeline and enforces the 12 ms budget', async () => {
+    // 40 simple blocks produce ~40 sanitize steps, 1 envelope step, and 6 prefix
+    // steps (~50 non-resource steps), while the resource walk visits every string
+    // field across all 40 blocks (~200+ extra steps). Driving the clock at 20 ms
+    // per step verifies `exportPipelineSteps` drains `resourceBudgetSteps`
+    // asynchronously (`yieldsAt20ms > 150`, killing `M-resource-pipeline-sync`);
+    // driving at 6 ms per step crosses the 12 ms budget only every other step
+    // (`0 < yieldsAt6ms < yieldsAt20ms`, killing `M-budget-condition-removed`).
+    const records: Array<ReturnType<typeof record>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 40; i += 1) {
+      const id = `pipe-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: `message ${i}` }] },
+        }),
+      );
+      parentUuid = id;
+    }
+
+    const measureYields = async (stepMs: number): Promise<number> => {
+      let now = 0;
+      const nowSpy = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => (now += stepMs));
+      const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+      try {
+        const result = await createExportTranscriptDocumentForHtmlAsync(
+          records,
+          sessionData,
+          EXPORT_OPTIONS,
+          2,
+        );
+        expect(result.document.blocks).toHaveLength(40);
+        return immediateSpy.mock.calls.length;
+      } finally {
+        immediateSpy.mockRestore();
+        nowSpy.mockRestore();
+      }
+    };
+
+    const yieldsAt20ms = await measureYields(20);
+    const yieldsAt6ms = await measureYields(6);
+    expect(yieldsAt20ms).toBeGreaterThan(150);
+    expect(yieldsAt6ms).toBeGreaterThan(0);
+    // At 6 ms/step the 12 ms slice budget yields on roughly half of drained steps
+    // (ratio ~0.5); removing the budget check makes both arms yield every step (~1.0).
+    expect(yieldsAt6ms).toBeLessThan(Math.floor(yieldsAt20ms * 0.75));
   });
 });

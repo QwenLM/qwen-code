@@ -9,6 +9,11 @@ import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
+import {
+  CATALOG_HEAD_WINDOW_BUF_SIZE,
+  readCatalogHeadWindow,
+} from './session-scanner.js';
 import { SessionService } from './sessionService.js';
 import {
   sessionTitleSidecarPath,
@@ -849,4 +854,65 @@ describe('SessionService catalog transcript reads', () => {
       expect(stream).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects undersized buffers before reading in readCatalogHeadWindow', async () => {
+    fs.writeFileSync(transcript, `${prompt()}\n`);
+    const handle = await fs.promises.open(transcript, 'r');
+    try {
+      const { size } = await handle.stat();
+      const readSpy = vi.spyOn(handle, 'read');
+      await expect(
+        readCatalogHeadWindow(
+          handle,
+          transcript,
+          Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE - 1),
+          size,
+          10,
+          () => true,
+        ),
+      ).rejects.toThrow(RangeError);
+      expect(readSpy).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('reads an exact CATALOG_HEAD_WINDOW_BUF_SIZE file in a single combined read', async () => {
+    expect(CATALOG_HEAD_WINDOW_BUF_SIZE).toBe(LITE_READ_BUF_SIZE * 2);
+    const first = prompt('边界');
+    const baseSecond = line('assistant', { padding: '' });
+    const padLen =
+      CATALOG_HEAD_WINDOW_BUF_SIZE -
+      Buffer.byteLength(`${first}\n${baseSecond}`, 'utf8');
+    const content = `${first}\n${line('assistant', { padding: 'x'.repeat(padLen) })}`;
+    expect(Buffer.byteLength(content, 'utf8')).toBe(
+      CATALOG_HEAD_WINDOW_BUF_SIZE,
+    );
+    fs.writeFileSync(transcript, content);
+
+    const handle = await fs.promises.open(transcript, 'r');
+    try {
+      const readSpy = vi.spyOn(handle, 'read');
+      const result = await readCatalogHeadWindow(
+        handle,
+        transcript,
+        Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE),
+        CATALOG_HEAD_WINDOW_BUF_SIZE,
+        10,
+        () => false,
+      );
+      expect(result).toMatchObject({
+        status: 'ok',
+        fits: true,
+        headLength: CATALOG_HEAD_WINDOW_BUF_SIZE,
+        headComplete: false,
+      });
+      if (result.status === 'ok') {
+        expect(result.records).toHaveLength(2);
+      }
+      expect(readSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      await handle.close();
+    }
+  });
 });

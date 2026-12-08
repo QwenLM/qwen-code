@@ -43,10 +43,11 @@ export interface SessionUpdateMeta {
   availableSkillDetails?: Array<{
     name: string;
     description?: string;
-    body?: string;
     filePath?: string;
     level?: string;
     modelInvocable?: boolean;
+    extensionName?: string;
+    authoredName?: string;
   }> | null;
   source?: string | null;
   stopReason?: string | null;

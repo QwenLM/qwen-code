@@ -2913,6 +2913,41 @@ describe('DaemonSessionProvider', () => {
     );
   });
 
+  it('sends the expected workspace generation on restore', async () => {
+    sdkMocks.sessions.push(
+      createMockSession({
+        sessionId: 'remote-child',
+        workspaceCwd: '/mock-workspace',
+        events: createIdleEvents(),
+      }),
+    );
+    let actions: DaemonSessionActions | undefined;
+
+    function Harness() {
+      actions = useDaemonActions();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      sessionId: undefined,
+      workspaceGeneration: 'generation-b',
+    });
+    let loadPromise!: Promise<void>;
+    await act(async () => {
+      loadPromise = requireActions(actions).loadSession('remote-child');
+      await flushPromises();
+    });
+    await expect(loadPromise).resolves.toBeUndefined();
+
+    expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'remote-child',
+      expect.objectContaining({ workspaceGeneration: 'generation-b' }),
+      expect.any(String),
+    );
+  });
+
   it('omits restore-time attribution for standalone sessions', async () => {
     // BridgeStandaloneRestoreSessionRequest deliberately omits sourceType; the
     // host's restore-time attribution must not leak into that path.
@@ -19290,6 +19325,58 @@ describe('DaemonSessionProvider', () => {
     expect(eventsCalls).toBe(1);
   });
 
+  it('stops reconnecting once the workspace generation it expects is gone', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      v: 1,
+      mode: 'http-bridge',
+      features: [],
+      modelServices: [],
+      workspaceCwd: '/mock-workspace',
+    });
+    let eventsCalls = 0;
+    const message =
+      'This workspace was registered again since the session started.';
+    const changed = new DaemonHttpError(
+      409,
+      { error: message, code: 'workspace_changed' },
+      message,
+    );
+    sdkMocks.sessions.push(
+      createMockSession({
+        events: async function* changedEvents() {
+          eventsCalls += 1;
+          await Promise.resolve();
+          yield* [];
+          throw changed;
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+      workspaceGeneration: 'generation-b',
+    });
+    await act(async () => {
+      await wait(50);
+      await flushPromises();
+    });
+
+    expect(connection).toMatchObject({
+      status: 'disconnected',
+      error: message,
+      errorStatus: 409,
+    });
+    expect(eventsCalls).toBe(1);
+  });
+
   it('stops reconnecting and surfaces the error on 413 transcript_too_large', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       v: 1,
@@ -22145,7 +22232,13 @@ describe('DaemonSessionProvider', () => {
       },
     );
 
-    it.each(['ui.theme', 'experimental.sessionWorkflow'])(
+    it.each([
+      'ui.theme',
+      'experimental.sessionWorkflow',
+      // Session-scoped: a sibling's persisted approval-mode change must not
+      // tear down this session's generated UI or pay a context round trip.
+      'tools.approvalMode',
+    ])(
       'does not invalidate the live owner for a non-policy setting: %s',
       async (key) => {
         const fixture = await setupPolicySession();

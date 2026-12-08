@@ -1405,8 +1405,11 @@ export const ToolLine = memo(function ToolLine({
   const isWorkflow = isWorkflowToolName(tool.toolName);
 
   useEffect(() => {
+    // Row identity resets the manual-toggle latch. A lock flip (an approval
+    // arriving or resolving) must not: it silently collapsed a row the user
+    // had opened (#10585 R3-10).
     userToggledRef.current = false;
-  }, [locksPendingEditApproval, tool.callId, tool.toolName]);
+  }, [tool.callId, tool.toolName]);
 
   useEffect(
     () => {
@@ -1431,6 +1434,18 @@ export const ToolLine = memo(function ToolLine({
       tool.toolName,
     ],
   );
+  // While the approval is still pending, releasing the lock keeps its diff on
+  // screen: clear the latch and expand regardless of the user's toggle. Once
+  // the approval is gone the latch is left alone, so the user's own toggle
+  // wins (#10585 R3-10).
+  const hadApprovalLockRef = useRef(false);
+  useEffect(() => {
+    const wasLocked = hadApprovalLockRef.current;
+    hadApprovalLockRef.current = locksPendingEditApproval;
+    if (!wasLocked || locksPendingEditApproval || !hasApproval) return;
+    userToggledRef.current = false;
+    setExpanded(true);
+  }, [hasApproval, locksPendingEditApproval]);
   const isAgent = isSubAgentToolCall(tool);
   const hasSubToolApproval =
     !hasApproval &&

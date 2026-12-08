@@ -921,6 +921,56 @@ it('restores the Conversations runtime for a persisted scheduled task', async ()
   }
 });
 
+it('logs exactly one startup warning when the native session-scan helper is missing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'serve-scan-warn-'));
+  const workspace = path.join(root, 'ws');
+  fs.mkdirSync(workspace, { recursive: true });
+  vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+  vi.stubEnv('QWEN_SESSION_SCAN_BIN', path.join(root, 'absent-helper'));
+  let handle: RunHandle | undefined;
+  try {
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+      },
+      {
+        bridge: makeRuntimeBridge(),
+        preheatBridge: false,
+        trustedWorkspace: true,
+        resolveOnListen: true,
+        daemonLogBaseDir: path.join(root, 'debug'),
+        liveDiscoveryStableBaseDir: path.join(root, 'stable'),
+      },
+    );
+    await handle.runtimeReady;
+    const logDir = path.join(root, 'debug');
+    const readWarnings = () => {
+      const files = fs
+        .readdirSync(logDir, { recursive: true })
+        .map((entry) => path.join(logDir, String(entry)))
+        .filter((file) => path.basename(file) === 'daemon.log');
+      return files
+        .flatMap((file) => fs.readFileSync(file, 'utf8').split('\n'))
+        .filter((line) =>
+          line.includes('native session-scan helper unavailable'),
+        );
+    };
+    await vi.waitFor(() => {
+      expect(readWarnings()).toHaveLength(1);
+    });
+    expect(readWarnings()[0]).toContain('absent-helper');
+  } finally {
+    await handle?.close();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('marks only the live-conversation bridge with the Conversations provenance env', async () => {
   delete process.env['QWEN_RUNTIME_DIR'];
   const tempRoot = fs.realpathSync(
