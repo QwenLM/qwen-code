@@ -8,10 +8,13 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import type { Config } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 import type { LoadedSettings } from '../config/settings.js';
 import { loadSettings, reloadEnvironment } from '../config/settings.js';
 import { loadSettingsCached } from '../config/settings-cache.js';
+
+const debugLogger = createDebugLogger('WORKSPACE_SETTINGS');
 
 /** The session's live working directory. */
 export function workspaceCwd(config: Config): string {
@@ -121,9 +124,15 @@ export function reloadWorkspaceEnvironment(
   merged: Parameters<typeof reloadEnvironment>[0],
   identityDir: string = targetDir,
 ): { updatedKeys: string[]; removedKeys: string[] } {
-  return isDaemonOwnWorkspace(daemonRoot, identityDir)
-    ? reloadEnvironment(merged, targetDir)
-    : { updatedKeys: [], removedKeys: [] };
+  if (!isDaemonOwnWorkspace(daemonRoot, identityDir)) {
+    // Otherwise a suppressed reload is byte-identical to one that found no
+    // changes, leaving the operator no trace of why their edit did nothing.
+    debugLogger.debug(
+      `env reload skipped for foreign workspace ${targetDir} (daemon workspace ${daemonRoot})`,
+    );
+    return { updatedKeys: [], removedKeys: [] };
+  }
+  return reloadEnvironment(merged, targetDir);
 }
 
 /** `workspaceCwd` for status cells, where a throwing getter must not fail the row. */

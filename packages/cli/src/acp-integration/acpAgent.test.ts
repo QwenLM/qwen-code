@@ -8118,6 +8118,17 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       });
       expect(cache()).toBe(daemonSettings);
 
+      // The payload a later daemon-cwd reload publishes must therefore be the
+      // daemon's own settings, not the worktree's env/approval-mode block.
+      vi.mocked(reloadEnvironment).mockClear();
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+        cwd: '/tmp',
+      });
+      expect(reloadEnvironment).toHaveBeenCalledWith(
+        daemonSettings.merged,
+        '/tmp',
+      );
+
       // Positive control: an own-workspace session does republish, so the
       // assertion above is ownership rather than a cache that never moves.
       await agent.newSession({ cwd: '/tmp', mcpServers: [] });
