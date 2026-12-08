@@ -58,3 +58,69 @@ export function isAfterSessionCursor(
     ? entry.mtime < bound.mtime
     : entry.name.localeCompare(bound.name) > 0;
 }
+
+/**
+ * Applies the scan-cap tie-group safety rules, canonical storage ordering, and
+ * cursor filtering to entries returned by `scanCatalogWithRust`.
+ *
+ * Returns `undefined` when the helper's ASCII-order cap cut cannot be proven
+ * safe against JS `localeCompare` ordering so the caller delegates to JS.
+ */
+export function prepareRustCatalogEntries<
+  T extends { mtimeMs: number; name: string },
+>(
+  rawEntries: T[],
+  options: {
+    maxFiles: number;
+    bound: { mtime: number; name?: string } | undefined;
+    truncated: boolean;
+  },
+): { entries: T[]; truncatedBeyondCap: boolean } | undefined {
+  const { maxFiles, bound, truncated } = options;
+  let entries = rawEntries;
+  let truncatedBeyondCap = truncated;
+
+  if (entries.length > maxFiles) {
+    entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const tailMtime = entries[maxFiles]!.mtimeMs;
+    if (bound?.name !== undefined) {
+      // Composite-cursor boundary groups span pre-cursor entries that consume
+      // Rust's cap budget. Trim any split equal-mtime tail group (including the
+      // cursor's own group if the cap cut landed inside it) so Rust's ASCII cap
+      // cut can never hide entries that localeCompare orders earlier; if the
+      // surviving complete groups cannot fill the requested page, the empty or
+      // post-loop guard delegates to JS.
+      if (entries[maxFiles - 1]!.mtimeMs === tailMtime) {
+        entries = entries.filter((entry) => entry.mtimeMs > tailMtime);
+      } else {
+        entries = entries.slice(0, maxFiles);
+      }
+      truncatedBeyondCap = true;
+    } else {
+      if (entries[maxFiles - 1]!.mtimeMs === tailMtime) {
+        // The cap cut falls inside an equal-mtime tie group where Rust's byte
+        // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
+        // and cause cursor pagination to skip entries. Delegate to JS.
+        return undefined;
+      }
+      entries = entries.slice(0, maxFiles);
+      truncatedBeyondCap = true;
+    }
+  } else if (truncated) {
+    // Defensive fail-closed if the helper truncated without returning the
+    // boundary peek entry.
+    return undefined;
+  }
+
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+  if (bound !== undefined) {
+    entries = entries.filter((entry) =>
+      isAfterSessionCursor({ mtime: entry.mtimeMs, name: entry.name }, bound),
+    );
+    if (truncatedBeyondCap && entries.length === 0) {
+      return undefined;
+    }
+  }
+
+  return { entries, truncatedBeyondCap };
+}
