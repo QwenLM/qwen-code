@@ -2,10 +2,10 @@
 
 [English](2026-12-08-serve-package.md) | [简体中文](2026-12-08-serve-package.zh-CN.md)
 
-Status: in progress, tracked in #19476. Implemented: the boundary check
-(`scripts/check-serve-boundary.mjs`). In review: the split of the argument
-parser out of `packages/cli/src/config/config.ts` (#19477). The rest is
-proposed.
+Status: in progress, tracked in #19476. Done: the boundary check
+(`scripts/check-serve-boundary.mjs`) and the split of the argument parser out of
+`packages/cli/src/config/config.ts` (#19477). In progress: block L, starting
+with the package itself. The rest is proposed.
 
 ## Problem
 
@@ -73,6 +73,18 @@ a module that is not on the list, and when a module on the list is no longer
 named; its output names the importing lines or the entries to delete. A module
 is added to the list only with a line under "Plan changes" in #19476.
 
+A module moved from `packages/cli/src/<p>` lives at
+`packages/serve/src/support/<p>`; serve's own code does not take a path there
+that mirrors a CLI file. While the old path exists, the check fails when that
+file holds anything but `export * from '@qwen-code/serve/support/<p>.js'` and
+comments, and when a `vi.mock` or `vi.doMock` in the CLI, in serve or in the
+integration tests names it by a relative path. A mock of the old path does not
+reach code that imports the new one; a mock of the new path also reaches the
+importers of the old one. A mock written as `vi.mock(import('…'))` is read as a
+dynamic import and is not checked; the repository has one, in core. The pairing
+covers `packages/serve/src/support`; block T adds the settings package when its
+modules leave re-exports behind.
+
 The check runs in the `Lint & Static` job of `ci.yml`, next to the TUI
 dependency-direction check, and reuses that check's scanner. Like it, it does
 not see a specifier that is not a string literal (`import(variable)`); serve has
@@ -82,6 +94,31 @@ hook module from a configured path.
 Serve A/B also runs for pull requests that touch `packages/cli/src/config` or
 `packages/serve`: the daemon builds its sessions with modules under `config/`,
 and moving them must leave its responses unchanged.
+
+### The package
+
+`packages/serve` (`@qwen-code/serve`) is private and bundled into the CLI, as
+`acp-bridge` is. It has no root entry: its `exports` map every path under
+`dist/`, so a module is imported by its path, such as
+`@qwen-code/serve/support/runtime/workspace-remember-errors.js`, the way
+`packages/cli` imports core. A CLI module that serve needs moves to the same
+path under `packages/serve/src/support`: `packages/cli/src/<path>` becomes
+`packages/serve/src/support/<path>`.
+
+The CLI reads the package from source wherever it reads core from source: the
+path mappings of `packages/cli/tsconfig.json`, which esbuild also reads when it
+bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
+`scripts/dev.js` writes, which `npm run dev:daemon` also goes through. Neither
+the CLI tests nor a dev run need a build of the package. Its own `tsconfig.json`
+copies the `acp-bridge` entries of `packages/cli/tsconfig.json`, so a bridge
+module resolves to the same file from either package and the bundle holds one
+copy of it; when those entries change, both files change together. A package
+for the settings layer (block T) can be set up the same way.
+
+`acp-integration` keeps importing moved modules through the re-exports at their
+old paths. Its lint rule from #8084 rejects every specifier with a `serve`
+segment, `@qwen-code/serve/...` included, so importing the package from there
+first needs an exception for `support/`.
 
 ### Order of the work
 
@@ -104,7 +141,10 @@ cut along that line:
 ### Rules while the work is open
 
 - A moved module keeps a re-export at its old path, so the files that import it
-  do not change. New code imports the new path.
+  do not change. New code imports the new path. The old path holds nothing but
+  the re-export: an open pull request's edit to the module conflicts there
+  instead of following the move, and its author carries the edit to the new
+  path.
 - A `vi.mock` names the module's real location. A mock of a re-export file does
   not reach code that imports the real module: that code runs the real
   implementation, and a test that mocked it only to keep side effects out still
@@ -113,6 +153,8 @@ cut along that line:
   of its own first.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
+- The pull request that moves a module also moves the CI paths that covered it,
+  such as the trigger paths of a workflow, so that no check goes quiet.
 
 ## Decisions and rationale
 
@@ -136,6 +178,17 @@ cut along that line:
   place; 4 of them also change the parser.
 - **The settings package keeps its imports of core.** Removing them is a design
   change of its own and does not block the move.
+- **A moved module leaves a re-export, and nothing else, at its old path.**
+  Without the re-export, a move rewrites every importer outside serve: for
+  `runtime/`, the acp-integration modules, which the #8084 rule keeps from
+  importing any path with a `serve` segment; for the settings layer, hundreds
+  of files (`config/settings.ts` alone is imported by 405). With it, an open
+  pull request's edit to the module does not follow the move: in the trial move
+  of `runtime/`, edits from the first import down conflicted at the old path,
+  and a comment next to the license header merged into the re-export. Keeping
+  the pull request's side of such a conflict leaves two diverging copies, and
+  the boundary check and ESLint accepted that tree, so the check now fails on
+  anything at the old path but the re-export and comments.
 
 ## Risks
 
@@ -154,6 +207,14 @@ cut along that line:
   import of a module and its entry while another adds an import of the same
   module, both pass and `main` fails the check after both merge. The fix is to
   restore the entry with a line under "Plan changes", or to drop the new import.
+- **A mock added on a branch cut before a move.** The check judges a pull
+  request's branch alone, so a branch cut before a module moved can add a
+  `vi.mock` of the old path, pass, merge without a conflict and leave `main`
+  failing the check. In the two weeks to 2026-12-08, 8 of 528 commits added a
+  mock of a module on the allowlist, none of them of the `runtime/` modules
+  that move first; `utils/stdioHelpers.ts` (3) and `config/settings.ts` (2)
+  belong to block T, whose plan has to allow for it. The fix is to mock the new
+  path.
 
 ## Validation and acceptance
 
@@ -182,7 +243,7 @@ When the last block is done:
 
 - The date of the move, set in #19476 seven days ahead once the allowlist is
   close to empty.
-- Owners of blocks L, T, U, H and M.
+- Owners of blocks U, H and M.
 - Which process hosts the Managed engine's ACP child when a host other than
   `packages/cli` runs the daemon. Today it is the CLI running the daemon,
   started with `--acp-execution-engine managed`; this work keeps that.

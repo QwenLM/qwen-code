@@ -3652,6 +3652,67 @@ describe('extension tests', () => {
     }
     const readManifest = (dir: string) =>
       JSON.parse(readText(dir, EXTENSIONS_CONFIG_FILENAME));
+    it('replaces a local archive without removing its activation policy', async () => {
+      const { manager } = await readyArchiveUpdate('old-local.zip');
+      const [extension] = manager.getLoadedExtensions();
+      const otherWorkspace = fs.mkdtempSync(
+        path.join(tempWorkspaceDir, 'other-workspace-'),
+      );
+      await manager.setExtensionDefaultActivation(extension.id, 'disabled');
+      await manager.setExtensionWorkspaceActivation(
+        extension.id,
+        otherWorkspace,
+        'enabled',
+      );
+      const initial = await manager.getExtensionStoreSnapshot();
+      fs.unlinkSync(extension.installMetadata!.source);
+
+      const prepared = await manager.prepareLocalArchiveUpdate({
+        extension,
+        archiveSha256: 'a'.repeat(64),
+        archivePath: archive('new-local.zip', writeMyExtension('2.0.0')),
+      });
+      try {
+        expect(readManifest(extension.path).version).toBe('1.0.0');
+        await manager.commitPreparedExtension(prepared);
+      } finally {
+        await manager.disposePreparedExtension(prepared);
+      }
+
+      const updated = await manager.getExtensionStoreSnapshot();
+      expect(readManifest(extension.path).version).toBe('2.0.0');
+      expect(
+        JSON.parse(readText(extension.path, INSTALL_METADATA_FILENAME)),
+      ).toMatchObject({
+        source: extension.installMetadata!.source,
+        archiveSha256: 'a'.repeat(64),
+      });
+      expect(updated.extensions[extension.id].workspaceOverrides).toEqual(
+        initial.extensions[extension.id].workspaceOverrides,
+      );
+      expect(manager.isEnabled(extension.name, otherWorkspace)).toBe(true);
+      expect(manager.isEnabled(extension.name, tempWorkspaceDir)).toBe(false);
+    });
+
+    it('leaves a local installation unchanged when replacement staging fails', async () => {
+      const { manager } = await readyArchiveUpdate('old-local.zip');
+      const [extension] = manager.getLoadedExtensions();
+      const initial = await manager.getExtensionStoreSnapshot();
+      const invalid = archive('broken-local.zip', (dir) =>
+        writeTree(dir, { [EXTENSIONS_CONFIG_FILENAME]: '{ invalid json' }),
+      );
+
+      await expect(
+        manager.prepareLocalArchiveUpdate({
+          extension,
+          archivePath: invalid,
+          archiveSha256: 'b'.repeat(64),
+        }),
+      ).rejects.toThrow();
+      expect(await manager.getExtensionStoreSnapshot()).toEqual(initial);
+      expect(readManifest(extension.path).version).toBe('1.0.0');
+    });
+
     const expectLastState = (
       callback: ReturnType<typeof vi.fn>,
       state: ExtensionUpdateState,
