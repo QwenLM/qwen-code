@@ -539,6 +539,110 @@ describe('loadOutputStyleCatalog', () => {
     expect(labels(catalog)).toContain('qwenhome:user');
   });
 
+  // Relocating QWEN_HOME moves where styles are *read from*; it must not shrink
+  // whose files a user style may name. Without a relocated QWEN_HOME the root
+  // is the home directory, so `output-styles/x.md -> ~/dotfiles/x.md` is the
+  // documented ordinary setup. Confining a relocated level to QWEN_HOME alone
+  // drops that same setup even though the target is still the user's own.
+  it('follows a relocated user symlink into the home directory', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    const dotfiles = path.join(fakeHome, 'dotfiles');
+    await fs.mkdir(dotfiles, { recursive: true });
+    await writeFiles(dotfiles, { 'x.md': 'Dotfile style' });
+    await fs.symlink(
+      path.join(dotfiles, 'x.md'),
+      path.join(relocatedStyles, 'linked.md'),
+    );
+
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    const linked = catalog.filter((s) => s.name === 'linked');
+    expect(linked).toHaveLength(1);
+    expect(linked[0]).toMatchObject({
+      source: 'user',
+      prompt: 'Dotfile style',
+    });
+  });
+
+  it('still refuses a relocated user symlink that escapes both roots', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    // Outside the relocated dir AND outside the home directory: neither root
+    // may wave this through, so accepting home is not a blanket allow.
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside, { recursive: true });
+    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
+    await fs.symlink(
+      path.join(outside, 'credentials.md'),
+      path.join(relocatedStyles, 'notes.md'),
+    );
+    await writeFiles(relocatedStyles, { 'ok.md': 'Fine' });
+
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(catalog.some((s) => s.name === 'notes')).toBe(false);
+    expect(labels(catalog)).toContain('ok:user');
+  });
+
+  // `os.homedir()` is '' on a machine with no home directory. An absent root
+  // has to grant nothing rather than become `realpath('')`, which throws
+  // ENOENT: the relocated level must still load, and a refusal must still be
+  // reported against the root it escaped, not as a missing-path error.
+  it('reports a relocated refusal by root when the machine has no home directory', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    fakeHome = '';
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside, { recursive: true });
+    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
+    await fs.symlink(
+      path.join(outside, 'credentials.md'),
+      path.join(relocatedStyles, 'notes.md'),
+    );
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toContain('solo:user');
+    expect(catalog.some((s) => s.name === 'notes')).toBe(false);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('notes.md'));
+    expect(refusal).toContain('resolves outside');
+    expect(refusal).not.toContain('ENOENT');
+  });
+
+  it('names each refused root once when the accepted roots coincide', async () => {
+    // Without QWEN_HOME the primary root IS the home directory, so both
+    // accepted roots canonicalize to the same path.
+    vi.stubEnv('QWEN_HOME', '');
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside, { recursive: true });
+    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
+    await fs.symlink(
+      path.join(outside, 'credentials.md'),
+      path.join(userDir, 'notes.md'),
+    );
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(catalog.some((s) => s.name === 'notes')).toBe(false);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('notes.md') && m.includes('resolves outside'));
+    expect(refusal).toBeDefined();
+    const realHome = await fs.realpath(fakeHome);
+    // Count only the roots the message lists: the file path itself is inside
+    // the home directory, so counting the whole line would double-count it.
+    const listedRoots = (refusal ?? '').split('resolves outside ')[1] ?? '';
+    expect(listedRoots.split(realHome).length - 1).toBe(1);
+  });
+
   it('keeps the project level when QWEN_HOME points away from the home directory', async () => {
     vi.stubEnv('QWEN_HOME', path.join(root, 'elsewhere', '.qwen'));
     await writeFiles(userDir, { 'homestyle.md': 'Home' });
