@@ -416,6 +416,88 @@ describe('EventBus', () => {
     bus.close();
   });
 
+  it('evicts a legacy body-bearing snapshot in the same seedReplayEvents batch when superseded by compact or no-meta updates', () => {
+    const legacyBodyFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', body: 'seeded legacy body marker' },
+          ],
+        },
+      },
+    };
+    const compactFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', description: 'Review code', level: 'project' },
+          ],
+        },
+      },
+    };
+    const noMetaFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'help', description: 'Help' }],
+      },
+    };
+
+    const compactBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededCompact = compactBus.seedReplayEvents([
+      legacyBodyFrame,
+      compactFrame,
+    ]);
+    expect(compactBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(compactBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(compactBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(compactBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededCompact[1],
+    );
+    compactBus.close();
+
+    const noMetaBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededNoMeta = noMetaBus.seedReplayEvents([
+      legacyBodyFrame,
+      noMetaFrame,
+    ]);
+    expect(noMetaBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(noMetaBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(noMetaBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(noMetaBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededNoMeta[1],
+    );
+    noMetaBus.close();
+  });
+
   it('classifies body-bearing vs compact availableSkillDetails shapes fail-closed', () => {
     const wrap = (availableSkillDetails: unknown) => ({
       type: 'session_update',

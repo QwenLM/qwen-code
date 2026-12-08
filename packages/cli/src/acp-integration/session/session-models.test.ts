@@ -2304,6 +2304,13 @@ describe('Session', () => {
       mockConfig.getSkillManager = vi.fn().mockReturnValue({
         listSkills: vi.fn().mockImplementation(async () => [
           {
+            name: 'model-only-skill',
+            description: 'Skill present only in skillManager',
+            body: currentBody,
+            filePath: '/skills/model-only-skill/SKILL.md',
+            level: 'user',
+          },
+          {
             name: 'review',
             description: 'Review code changes',
             body: currentBody,
@@ -2324,6 +2331,13 @@ describe('Session', () => {
       };
       expect(sentUpdate._meta?.availableSkillDetails).toEqual([
         {
+          name: 'model-only-skill',
+          description: 'Skill present only in skillManager',
+          filePath: '/skills/model-only-skill/SKILL.md',
+          level: 'user',
+          modelInvocable: true,
+        },
+        {
           name: 'review',
           description: 'Review code changes',
           filePath: '/skills/review/SKILL.md',
@@ -2331,9 +2345,9 @@ describe('Session', () => {
           modelInvocable: true,
         },
       ]);
-      expect(sentUpdate._meta?.availableSkillDetails?.[0]).not.toHaveProperty(
-        'body',
-      );
+      for (const detail of sentUpdate._meta?.availableSkillDetails ?? []) {
+        expect(detail).not.toHaveProperty('body');
+      }
       expect(JSON.stringify(sentUpdate)).not.toContain('xxxx');
     });
 

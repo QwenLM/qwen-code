@@ -591,10 +591,10 @@ export class EventBus {
       return event;
     }
     const retained = omitAvailableSkillDetails(event);
-    this.latestAvailableCommands =
-      retained === event
-        ? undefined
-        : { event, bytes: serializedBridgeEventByteLength(event) ?? 0 };
+    this.latestAvailableCommands = {
+      event,
+      bytes: serializedBridgeEventByteLength(event) ?? 0,
+    };
     return retained;
   }
 
