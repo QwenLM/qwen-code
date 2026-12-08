@@ -26498,12 +26498,14 @@ export function App({
     fanoutOrigins,
     workspacesByOrigin,
   });
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
   const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: sessionAgentTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled:
+        composerSubmitBlocked ||
         isDisabled ||
         interactionBlocked ||
         approvalOverlayActive ||
@@ -30748,6 +30750,7 @@ export function App({
                             liveVoiceSlot ?? liveVoicePageSlot,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          onSubmitBlockedChange: setComposerSubmitBlocked,
                           slashArgumentCompleter: sendArgumentCompleter,
                           onAttachmentsChange: handleComposerAttachmentsChange,
                           btwEnabled:
