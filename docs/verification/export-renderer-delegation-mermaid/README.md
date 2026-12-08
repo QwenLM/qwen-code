@@ -111,11 +111,12 @@ QWEN_EXPORT_RENDERER_CSS_INTEGRITY='sha384-<renderer-css-digest>' \
   node packages/web-templates/src/export-html/build.mjs
 ```
 
-Measured here (2026-09-06, against live unpkg, no build):
+Measured here (2026-12-09, against live unpkg, no build):
 
-- `https://unpkg.com/@qwen-code/qwen-code@0.23.1-preview.0/export-transcript-document.js`
-  → HTTP 200, 19,521,168 bytes, embedded identity `0.23.1-preview.0+d7962879afdccd34`
-- the same URL at `@0.23.0` (npm `latest`) → HTTP 404
+- `https://unpkg.com/@qwen-code/qwen-code@0.29.6/export-transcript-document.js`
+  → HTTP 200, 2,187,878 bytes, embedded identity `0.29.6+1236adbb8ae82ad2`
+- `https://unpkg.com/@qwen-code/qwen-code@0.29.6/export-transcript-document.css`
+  → HTTP 200, 1,933,412 bytes
 
 **Worth verifying on a machine with a browser:** export an HTML file from a build
 with those three set and open it with network access. Expected: the transcript
