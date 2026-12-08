@@ -702,6 +702,8 @@ it.each([
               timestamp: 0,
               ...(source ? { source } : {}),
             }}
+            sourceSessionId="session-a"
+            workspaceCwd="/workspace-a"
           />
         </TurnCallsProvider>
       </I18nProvider>,
@@ -711,7 +713,13 @@ it.each([
     expect(Boolean(entry)).toBe(visible);
     if (entry) {
       act(() => entry.click());
-      expect(onOpen).toHaveBeenCalledWith('prompt');
+      expect(onOpen).toHaveBeenCalledWith(
+        'prompt',
+        undefined,
+        undefined,
+        undefined,
+        { sessionId: 'session-a', workspaceCwd: '/workspace-a' },
+      );
     }
   },
 );
