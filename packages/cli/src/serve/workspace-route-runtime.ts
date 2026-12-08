@@ -105,15 +105,28 @@ export function resolveWorkspaceEntryBySelector(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
+  const entries = registry.listEntries();
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = canonicalizeWorkspace(selector);
       const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
       if (canonicalMatch) return canonicalMatch;
-      for (const candidate of registry.listEntries()) {
-        if (
-          canonicalizeWorkspace(candidate.workspaceCwd) === canonicalSelector
-        ) {
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      for (const candidate of entries) {
+        let canonical: string;
+        try {
+          canonical = canonicalizeWorkspace(candidate.workspaceCwd);
+        } catch {
+          continue;
+        }
+        if (canonical === canonicalSelector) {
           return candidate;
         }
       }
@@ -122,13 +135,11 @@ export function resolveWorkspaceEntryBySelector(
     }
   }
   const normalizedSelector = normalizePortableAbsolutePath(selector);
-  return registry
-    .listEntries()
-    .find(
-      (candidate) =>
-        normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-        normalizedSelector,
-    );
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export function isPortableAbsolutePath(value: string): boolean {
@@ -230,31 +241,43 @@ export async function resolveWorkspaceEntryBySelectorAsync(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
+  const entries = registry.listEntries();
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = await canonicalizeWorkspaceAsync(selector);
       const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
       if (canonicalMatch) return canonicalMatch;
-      for (const candidate of registry.listEntries()) {
-        if (
-          (await canonicalizeWorkspaceAsync(candidate.workspaceCwd)) ===
-          canonicalSelector
-        ) {
-          return candidate;
-        }
-      }
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      // Fallback only for registries holding uncanonicalized candidate paths;
+      // canonicalize in parallel to avoid N serial realpath round-trips,
+      // isolating per-candidate errors so one unreadable entry cannot hide a
+      // healthy match.
+      const canonicals = await Promise.all(
+        entries.map((candidate) =>
+          canonicalizeWorkspaceAsync(candidate.workspaceCwd).catch(
+            () => undefined,
+          ),
+        ),
+      );
+      const matchIndex = canonicals.indexOf(canonicalSelector);
+      if (matchIndex !== -1) return entries[matchIndex];
     } catch {
       // Fall through to lexical matching for unavailable paths.
     }
   }
   const normalizedSelector = normalizePortableAbsolutePath(selector);
-  return registry
-    .listEntries()
-    .find(
-      (candidate) =>
-        normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-        normalizedSelector,
-    );
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export async function resolveWorkspaceEntryFromParamAsync(
@@ -983,6 +1006,35 @@ export function realpathAsync(target: string): Promise<string> {
       else resolve(resolved);
     });
   });
+}
+
+export async function canonicalizeIfPresentAsync(
+  candidate: string,
+): Promise<string> {
+  const resolved = path.resolve(candidate);
+  try {
+    return await fs.promises.realpath(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export async function canonicalizeExistingAncestorAsync(
+  candidate: string,
+): Promise<string> {
+  let ancestor = path.resolve(candidate);
+  const missingTail: string[] = [];
+  while (true) {
+    try {
+      return path.join(await fs.promises.realpath(ancestor), ...missingTail);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw error;
+      missingTail.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
 }
 
 export function createDaemonTelemetryWorkspaceResolver(
