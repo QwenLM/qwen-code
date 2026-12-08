@@ -8604,7 +8604,10 @@ class QwenAgent implements Agent {
               }
             }
           }
-          if (!skipWorkspaceAdditions) {
+          if (
+            !skipWorkspaceAdditions &&
+            !(bareOrSafeMode && ruleType === 'allow')
+          ) {
             for (const rule of added) {
               pm.addPersistentRule(rule, ruleType);
             }

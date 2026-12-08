@@ -27566,6 +27566,80 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/permissions/setRules and workspaceChange do not add settings-derived allow rules to a safe-mode live session', async () => {
+    const rootA = '/work/project-a';
+    const settingsA = makeCoreSettings();
+    (settingsA as unknown as { workspace: { path: string } }).workspace.path =
+      `${rootA}/.qwen/settings.json`;
+    vi.mocked(loadSettings).mockReturnValue(settingsA);
+
+    const { PermissionManager } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core')
+    >('@qwen-code/qwen-code-core');
+    const pmSafe = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => [],
+      getCoreTools: () => undefined,
+      getProjectRoot: () => rootA,
+      getCwd: () => rootA,
+      getApprovalMode: () => 'default',
+    } as unknown as ConstructorParameters<
+      (typeof import('@qwen-code/qwen-code-core'))['PermissionManager']
+    >[0]);
+    pmSafe.initialize();
+
+    const agentPromise = runAcpAgent(
+      {
+        ...mockConfig,
+        getTargetDir: vi.fn().mockReturnValue(rootA),
+      } as unknown as Config,
+      settingsA,
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    (agent as unknown as { sessions: Map<string, unknown> }).sessions.set(
+      'safe-session',
+      {
+        getId: () => 'safe-session',
+        isIdle: () => true,
+        cancelPendingPrompt: vi.fn(),
+        getConfig: () => ({
+          ...mockConfig,
+          getTargetDir: vi.fn().mockReturnValue(rootA),
+          storage: { getProjectRoot: () => rootA },
+          isTrustedFolder: () => true,
+          isSafeMode: () => true,
+          getPermissionManager: () => pmSafe,
+        }),
+      },
+    );
+
+    try {
+      await agent.extMethod('qwen/permissions/setRules', {
+        sessionId: 'safe-session',
+        scope: 'user',
+        ruleType: 'allow',
+        rules: ['Bash'],
+      });
+
+      expect(
+        await pmSafe.evaluate({
+          toolName: 'run_shell_command',
+          command: 'python foo.py',
+        }),
+      ).toBe('ask');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/permissions/setRules does not rewrite malformed or unversioned foreign workspace settings.json files', async () => {
     const root = await realFsPromises.mkdtemp(
       path.join(os.tmpdir(), 'acp-r6-foreign-snapshot-'),
