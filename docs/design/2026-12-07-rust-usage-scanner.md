@@ -2,7 +2,7 @@
 
 [English](2026-12-07-rust-usage-scanner.md) | [简体中文](2026-12-07-rust-usage-scanner.zh-CN.md)
 
-- **Status:** Implemented (PR #19321, commit `03075499867`; updated in PR #19421 and PR #19464 for #19402)
+- **Status:** Implemented (PR #19321, commit `03075499867`; updated in PR #19421, PR #19464 and PR #19479 for #19402)
 - **Date:** 2026-12-07
 - **Related PRs / Issues:** Implemented in PR #19321 (`03075499867`); post-merge follow-ups #19364 (closed via #19368) and #19402 (partly addressed in PR #19421: row-level top-level `forkedFrom` filtering, nested-before-top `"timestamp"` support, and async Phase-1 discovery; in PR #19464: required discovery-candidate stats with a single hoisted stat-failure guard and the unreachable uncapped stat retry removed, plus 2 regression tests; and in PR #19479: a per-path discovery stat count on the stat-failure path). Follows PR #19011 (`qwen-session-scan` directory scanner), PR #19163 (transcript indexing), PR #19167 (cross-session content search), and PR #19268 (per-platform optional native packages); parallel follow-up issues #19307 (closed via #19319), #19308, #19309, #19310 (closed), #19311 (closed via #19325)
 
