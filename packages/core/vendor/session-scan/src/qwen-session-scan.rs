@@ -11889,8 +11889,11 @@ mod tests {
     #[test]
     fn depth1_rejects_stray_close_bracket() {
         // A `]` with no bracket open must bail rather than underflow the depth.
+        // The fork fixture keeps the key's framing valid and re-opens a bracket
+        // afterwards, so a wrapping decrement would land back at zero and pass
+        // `clean_close` — only the stray-`]` guard rejects this line.
         assert!(matches!(
-            line_fork_check(br#"{"forkedFrom":"p"]}"#),
+            line_fork_check(br#"{"forkedFrom":"p","a"]:[1}"#),
             ForkCheck::Fallback
         ));
         assert!(scan_non_telemetry_usage_line(br#"{"a"]:[}"#).is_err());

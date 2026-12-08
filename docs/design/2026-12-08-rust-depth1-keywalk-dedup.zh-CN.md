@@ -36,7 +36,7 @@
 
 行为必须保持不变，因此证据是差分的而非断言式的。
 
-- Rust 单测：10 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。其中两条钉住本次抽取所集中的错误谓词——根对象闭合时方括号仍打开、以及无方括号打开时遇到 `]`——且覆盖全部三个调用方。实测：去掉 `clean_close` 的 `bracket == 0` 合项会打红第一条，去掉孤立 `]` 守卫会打红第二条；两个变异体在原有 8 条测试下都全绿。直接删除孤立 `]` 守卫还会被 `-D warnings` 在编译期拒绝，故行为变异是在屏蔽该 dead-code lint 后测的。
+- Rust 单测：10 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。其中两条钉住本次抽取所集中的错误谓词——根对象闭合时方括号仍打开、以及无方括号打开时遇到 `]`——且覆盖全部三个调用方。实测：去掉 `clean_close` 的 `bracket == 0` 合项会打红第一条，去掉孤立 `]` 守卫会打红第二条；两个变异体在原有 8 条测试下都全绿。直接删除孤立 `]` 守卫还会被 `-D warnings` 在编译期拒绝，故行为变异是在屏蔽该 dead-code lint 后测的。六条断言还各自单独对其守卫的变异体做过隔离核验，六条全部承重；孤立 `]` 用例的 fork 夹具刻意在孤立 `]` 之后重新打开一个方括号，否则回绕减法会落回零、由 `clean_close` 拒绝该行，使该断言无法区分这两个守卫。
 - 消费该扫描器的 core 套件：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service` 合计 `417 / 417`，另加 `session-search-scanner` 的 `25 / 25`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
 - 全仓 typecheck 干净。
 - **冻结真实语料上的逐字节 A/B。** 把 253 个项目目录下的 9,909 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。改前与改后的 x64-linux helper 对同一快照运行：
