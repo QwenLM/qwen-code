@@ -1450,7 +1450,6 @@ async function shellReceiptScenario(
     'assistant',
     'reserve',
     ...(mode === 'lost-reserve' ? ['reserve'] : []),
-    'renew',
     'execute',
     ...(mode === 'abandoned' ? ['finished'] : []),
     'finished',
@@ -1535,6 +1534,101 @@ it.each([
 
 it('publishes foreground SSH Shell output through its original capture and ACK', async () => {
   await shellReceiptScenario('normal', true);
+});
+
+it('renews Shell grants before executeV3 once 5s have elapsed since reserve', async () => {
+  let now = Date.now();
+  const clockSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const shellCall = {
+      ...calls[1],
+      name: 'run_shell_command',
+      callId: 'shell-call',
+      args: { command: 'printf hi' },
+    };
+    const batchCalls = [calls[0], shellCall];
+    const batchParts: Part[] = batchCalls.map((call) => ({
+      functionCall: { id: call.callId, name: call.name, args: call.args },
+    }));
+    const manifest = await session.resources.publish(
+      'managed-tool-result-manifest',
+      Buffer.from('{}'),
+    );
+    const envelope = {
+      executionStatus: 'success' as const,
+      responseParts: [{ text: 'hi' }],
+      capture: {
+        manifest,
+        captureStatus: 'complete' as const,
+        captureReason: null,
+        previewTruncated: false,
+        deliveryStatus: 'pending' as const,
+      },
+    };
+    const order: string[] = [];
+    let originalBinding: unknown;
+    broker.prepare.mockResolvedValue('first-execution');
+    broker.execute.mockImplementation(async () => {
+      order.push('first-execute');
+      now += 6_000;
+      return { executionStatus: 'success', responseParts: [{ text: 'ok' }] };
+    });
+    broker.prepareV3.mockResolvedValue({
+      executionCallId: 'shell-execution',
+      runtimeBindingId: 'binding-1',
+      bindingGeneration: '1',
+    });
+    broker.executeV3.mockImplementation(async () => {
+      order.push('shell-execute');
+      return envelope;
+    });
+    broker.acknowledgeV3.mockResolvedValue(undefined);
+    const request = vi.fn(async (route: string, body: unknown) => {
+      if (route === '/grants') {
+        const op = (body as { operation: string }).operation;
+        order.push(op);
+        if (op === 'reserve')
+          originalBinding = (body as { binding: unknown }).binding;
+        return { state: 'OPEN' };
+      }
+      if (route.endsWith('/finished'))
+        return { binding: originalBinding, result: envelope };
+      if (route.endsWith('/admissions/prepare'))
+        return session.resources.publish(
+          'managed-tool-outcome',
+          Buffer.from(JSON.stringify(body)),
+        );
+      throw new Error('Unexpected publication route ' + route);
+    });
+    const owner = {
+      owner: async () => ({ writerId: 'worker', writerGeneration: 1 }),
+      request,
+      rememberAdmission: vi.fn(),
+    } as unknown as HttpToolPublicationOwner;
+    turn = new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      'prompt',
+      commit,
+      messageFitsInline,
+      { owner, captureBytes: 1024 * 1024 },
+    );
+    await turn.execute(
+      batchCalls,
+      batchParts,
+      'model',
+      new AbortController().signal,
+    );
+    expect(order).toEqual([
+      'reserve',
+      'first-execute',
+      'renew',
+      'shell-execute',
+    ]);
+  } finally {
+    clockSpy.mockRestore();
+  }
 });
 
 it('records a durable receipt for a proven unstarted Shell', async () => {
@@ -13039,7 +13133,6 @@ describe('hosted Monitor admission arm', () => {
     expect(rig.order).toEqual([
       'assistant',
       'reserve',
-      'renew',
       'execute',
       'close_not_started',
       'tool_result',
@@ -13673,7 +13766,6 @@ it('admits a background Shell through its child_run orchestrator and lands the d
   expect(rig.order).toEqual([
     'assistant',
     'reserve',
-    'renew',
     'execute',
     'tool_result',
     'ack',
@@ -14017,7 +14109,6 @@ it('records a proven-unstarted background refuse as start_failed and lands the u
   expect(rig.order).toEqual([
     'assistant',
     'reserve',
-    'renew',
     'execute',
     'close_not_started',
     'tool_result',
@@ -15256,12 +15347,7 @@ it('settles the admitted child run when executeV3 fails without the proven 409',
     id: 'shell-execution',
     params: { stopReason: 'start_failed', started: false },
   });
-  expect(rig.order).toEqual([
-    'assistant',
-    'reserve',
-    'renew',
-    'close_not_started',
-  ]);
+  expect(rig.order).toEqual(['assistant', 'reserve', 'close_not_started']);
 });
 
 it('settles the admitted monitor run on the same unstarted recovery proof', async () => {
