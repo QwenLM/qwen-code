@@ -1590,64 +1590,53 @@ async function refreshPersistedCatalogFiles(
   if (current.truncated || !current.storageMetaById || !current.summaryById) {
     return undefined;
   }
-  const filenamesBySessionId = new Map<string, string[]>();
+
+  // Key replacements by exact physical transcript filename (`meta.fileName`) so
+  // case-only twin files (abc....jsonl and ABC....jsonl) are always distinct
+  // identities whether created before or after the cold scan.
+  const existingKeyByFileName = new Map<string, string>();
+  for (const [existingId, meta] of current.storageMetaById) {
+    existingKeyByFileName.set(meta.fileName, existingId);
+  }
+
+  const filenamesByFileId = new Map<string, string[]>();
   for (const name of filenames) {
-    const id = extractSessionCatalogIdFromFilename(name);
-    if (!id) {
+    const rawId = extractSessionCatalogIdFromFilename(name);
+    if (!rawId) {
       // SessionService.listSessions only enumerates SESSION_FILE_PATTERN names;
       // ignore non-session .jsonl/.title.json files without evicting the cache.
       continue;
     }
-    const list = filenamesBySessionId.get(id);
+    let fileId = rawId;
+    if (name.endsWith('.title.json')) {
+      const ownerMeta = current.storageMetaById.get(rawId);
+      if (ownerMeta?.fileName.endsWith('.jsonl')) {
+        fileId = ownerMeta.fileName.slice(0, -'.jsonl'.length);
+      }
+    }
+    const list = filenamesByFileId.get(fileId);
     if (list) list.push(name);
-    else filenamesBySessionId.set(id, [name]);
+    else filenamesByFileId.set(fileId, [name]);
   }
-  if (filenamesBySessionId.size === 0) return current;
+  if (filenamesByFileId.size === 0) return current;
 
-  // Build exact + unambiguous lowercase lookup so case-conflicting twin ids
-  // (abc... and ABC... coexisting in chats/) never evict each other.
-  const uniqueLowerToExistingKey = new Map<string, string>();
-  const ambiguousLowerIds = new Set<string>();
-  for (const existingId of current.summaryById.keys()) {
-    const lower = existingId.toLowerCase();
-    if (ambiguousLowerIds.has(lower)) continue;
-    if (uniqueLowerToExistingKey.has(lower)) {
-      uniqueLowerToExistingKey.delete(lower);
-      ambiguousLowerIds.add(lower);
-    } else {
-      uniqueLowerToExistingKey.set(lower, existingId);
-    }
-  }
-  for (const rawId of filenamesBySessionId.keys()) {
-    if (
-      !current.summaryById.has(rawId) &&
-      ambiguousLowerIds.has(rawId.toLowerCase())
-    ) {
-      // Ambiguous case match: fail closed to a full scan instead of guessing.
-      return undefined;
-    }
-  }
-
-  const sessionIds = [...filenamesBySessionId.keys()];
+  const fileIds = [...filenamesByFileId.keys()];
   const updates = new Map<
     string,
     { summary: BridgeSessionSummary; meta: PersistedSessionStorageMeta } | null
   >();
   const retryFilenames = new Set<string>();
   let nextIdx = 0;
-  const workerCount = Math.min(
-    INCREMENTAL_REFRESH_CONCURRENCY,
-    sessionIds.length,
-  );
+  const workerCount = Math.min(INCREMENTAL_REFRESH_CONCURRENCY, fileIds.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       // Reuse one 128 KiB scratch buffer per concurrency worker across items.
       const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
-      while (nextIdx < sessionIds.length) {
+      while (nextIdx < fileIds.length) {
         signal.throwIfAborted();
-        const sessionId = sessionIds[nextIdx++]!;
+        const fileId = fileIds[nextIdx++]!;
         const item = await sessionService.readCatalogSessionItem(
-          sessionId,
+          fileId,
           archiveState,
           {
             excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
@@ -1659,13 +1648,13 @@ async function refreshPersistedCatalogFiles(
         if (item === undefined) {
           // Transiently unreadable (e.g. EMFILE/EACCES/EIO): preserve any
           // existing row and re-queue the dirty filename(s) for retry.
-          for (const rawName of filenamesBySessionId.get(sessionId) ?? []) {
+          for (const rawName of filenamesByFileId.get(fileId) ?? []) {
             retryFilenames.add(rawName);
           }
         } else if (item === null) {
-          updates.set(sessionId, null);
+          updates.set(fileId, null);
         } else {
-          updates.set(sessionId, {
+          updates.set(fileId, {
             summary: toSummary(item),
             meta: {
               mtimeMs: item.mtime,
@@ -1678,25 +1667,26 @@ async function refreshPersistedCatalogFiles(
   );
   signal.throwIfAborted();
 
-  // Check if any refreshed record's id collides ambiguously with existing twins.
-  for (const [rawId, update] of updates) {
+  // If two distinct transcript files declare the exact same sessionId string,
+  // fail closed to a full scan so full-scan mtime precedence governs.
+  const seenUpdatedIds = new Set<string>();
+  for (const update of updates.values()) {
+    if (update === null) continue;
+    const id = update.summary.sessionId;
+    if (seenUpdatedIds.has(id)) return undefined;
+    seenUpdatedIds.add(id);
+    const existingOwnerMeta = current.storageMetaById.get(id);
     if (
-      update !== null &&
-      update.summary.sessionId !== rawId &&
-      ambiguousLowerIds.has(update.summary.sessionId.toLowerCase())
+      existingOwnerMeta !== undefined &&
+      existingOwnerMeta.fileName !== update.meta.fileName
     ) {
       return undefined;
     }
   }
 
-  const resolveExistingKey = (rawId: string): string | undefined => {
-    if (current.summaryById!.has(rawId)) return rawId;
-    return uniqueLowerToExistingKey.get(rawId.toLowerCase());
-  };
-
   let anyVisibleChange = false;
-  for (const [rawId, update] of updates) {
-    if (update !== null || resolveExistingKey(rawId) !== undefined) {
+  for (const [fileId, update] of updates) {
+    if (update !== null || existingKeyByFileName.has(`${fileId}.jsonl`)) {
       anyVisibleChange = true;
       break;
     }
@@ -1716,16 +1706,16 @@ async function refreshPersistedCatalogFiles(
   const nextPromptTimes = new Map<string, PersistedSessionPromptTimeEntry>(
     current.promptTimesBySessionId,
   );
-  for (const [rawId, update] of updates) {
-    const prevKey = resolveExistingKey(rawId);
+  for (const [fileId, update] of updates) {
+    const prevKey = existingKeyByFileName.get(`${fileId}.jsonl`);
     if (prevKey !== undefined) {
       nextSummaryById.delete(prevKey);
       nextStorageMetaById.delete(prevKey);
       nextPromptTimes.delete(prevKey);
       sessionService.invalidateLastUserPromptAt(prevKey);
     }
-    nextPromptTimes.delete(rawId);
-    sessionService.invalidateLastUserPromptAt(rawId);
+    nextPromptTimes.delete(fileId);
+    sessionService.invalidateLastUserPromptAt(fileId);
     if (update !== null) {
       nextSummaryById.set(update.summary.sessionId, update.summary);
       nextStorageMetaById.set(update.summary.sessionId, update.meta);

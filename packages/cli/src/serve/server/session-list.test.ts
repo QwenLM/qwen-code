@@ -3033,4 +3033,229 @@ describe('worktree sidecar enrichment (R3-1)', () => {
     expect(p2.sessions.map((s) => s.sessionId)).toEqual([ids[2]]);
     expect(p2.nextCursor).toBeUndefined();
   });
+
+  it('preserves existing row when a case-only twin is created after the cold scan and keeps the surviving twin on delete (verify round-4 Finding 1)', async () => {
+    const lowerId = '550e8400-e29b-41d4-a716-446655440dd1';
+    const upperId = '550E8400-E29B-41D4-A716-446655440DD1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    // Skip only on case-insensitive filesystems where both names alias.
+    const probeLower = path.join(chats, 'probe-case.tmp');
+    const probeUpper = path.join(chats, 'PROBE-CASE.tmp');
+    await fs.writeFile(probeLower, 'a');
+    await fs.writeFile(probeUpper, 'b');
+    const isCaseSensitive = (await fs.readFile(probeLower, 'utf8')) === 'a';
+    await fs.rm(probeLower, { force: true });
+    await fs.rm(probeUpper, { force: true });
+    if (!isCaseSensitive) return;
+
+    await fs.writeFile(
+      path.join(chats, `${lowerId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-lower-1',
+        parentUuid: null,
+        sessionId: lowerId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'lower before scan' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions.map((s) => s.sessionId)).toEqual([lowerId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Create the uppercase twin AFTER the cold scan.
+      await fs.writeFile(
+        path.join(chats, `${upperId}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u-upper-1',
+          parentUuid: null,
+          sessionId: upperId,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'upper after scan' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          const afterCreate = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterCreate.sessions.map((s) => s.sessionId).sort()).toEqual(
+            [lowerId, upperId].sort(),
+          );
+        },
+        { timeout: 3_000 },
+      );
+      // Default non-organized listing also sees both twins from the shared cache.
+      const defaultAfterCreate = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(
+        defaultAfterCreate.sessions.map((s) => s.sessionId).sort(),
+      ).toEqual([lowerId, upperId].sort());
+
+      // Deleting the lowercase file must leave the surviving uppercase twin intact.
+      await fs.unlink(path.join(chats, `${lowerId}.jsonl`));
+      await vi.waitFor(
+        async () => {
+          const afterDeleteLower = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterDeleteLower.sessions.map((s) => s.sessionId)).toEqual([
+            upperId,
+          ]);
+        },
+        { timeout: 3_000 },
+      );
+
+      // Deleting the surviving uppercase file empties the listing cleanly.
+      await fs.unlink(path.join(chats, `${upperId}.jsonl`));
+      await vi.waitFor(
+        async () => {
+          const afterDeleteBoth = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterDeleteBoth.sessions).toEqual([]);
+        },
+        { timeout: 3_000 },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('refreshes mixed-case header transcripts on uppercase .title.json writes and falls back to full scan when two files declare the same sessionId', async () => {
+    const fileId = '550e8400-e29b-41d4-a716-446655440ee1';
+    const recordId = '550E8400-E29B-41D4-A716-446655440EE1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const probeLower = path.join(chats, 'probe-dup.tmp');
+    const probeUpper = path.join(chats, 'PROBE-DUP.tmp');
+    await fs.writeFile(probeLower, 'a');
+    await fs.writeFile(probeUpper, 'b');
+    const isCaseSensitive = (await fs.readFile(probeLower, 'utf8')) === 'a';
+    await fs.rm(probeLower, { force: true });
+    await fs.rm(probeUpper, { force: true });
+    if (!isCaseSensitive) return;
+
+    await fs.writeFile(
+      path.join(chats, `${fileId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-mixed-head',
+        parentUuid: null,
+        sessionId: recordId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'mixed head' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions.map((s) => s.sessionId)).toEqual([recordId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Write <recordId>.title.json (uppercase, matching header sessionId rather
+      // than lowercase fileId.jsonl): must refresh fileId.jsonl and not evict recordId.
+      await fs.writeFile(
+        path.join(chats, `${recordId}.title.json`),
+        JSON.stringify({
+          version: 1,
+          displayName: 'Header Cased Sidecar Title',
+          source: 'manual',
+          updatedAt: '2026-06-01T00:02:00.000Z',
+        }),
+      );
+      await vi.waitFor(
+        async () => {
+          const updated = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(updated.sessions.map((s) => s.sessionId)).toEqual([recordId]);
+          expect(updated.sessions[0]?.displayName).toBe(
+            'Header Cased Sidecar Title',
+          );
+        },
+        { timeout: 3_000 },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Creating a second distinct file declaring the EXACT same recordId must
+      // fail closed to a full scan so full-scan mtime precedence governs.
+      await fs.writeFile(
+        path.join(chats, `${recordId}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u-dup-owner',
+          parentUuid: null,
+          sessionId: recordId,
+          timestamp: '2026-06-01T00:03:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'duplicate id file' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
 });
