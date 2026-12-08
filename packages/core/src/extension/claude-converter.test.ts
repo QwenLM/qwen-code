@@ -640,7 +640,7 @@ describe('convertClaudePluginPackage', () => {
     expect(exists(convertedCommands, 'a.md')).toBe(true);
   });
 
-  it('should convert hooks from Claude plugin format to Qwen format without baking an install path', async () => {
+  it('should convert hooks from Claude plugin format to Qwen format with variable substitution', async () => {
     // hooks.json in Claude format: HookDefinition (matcher, sequential) holding HookConfig[].
     const hooksJson = {
       hooks: {
@@ -659,7 +659,7 @@ describe('convertClaudePluginPackage', () => {
         ],
       },
     };
-    const { result } = await layoutAndConvert(
+    const { dir: pluginSourceDir, result } = await layoutAndConvert(
       'plugin-with-hooks',
       { name: 'hooks-plugin', hooks: './hooks/hooks.json' },
       { 'hooks/hooks.json': JSON.stringify(hooksJson) },
@@ -667,14 +667,11 @@ describe('convertClaudePluginPackage', () => {
 
     expect(result.config.hooks).toBeDefined();
     expect(result.config.hooks!['PostToolUse']).toHaveLength(1);
-    const hook = result.config.hooks!['PostToolUse']![0].hooks![0];
-    if (!('command' in hook) || typeof hook.command !== 'string') {
-      throw new Error('expected a command hook');
-    }
-    // The plugin-root token stays unresolved: converting at install time would
-    // bake a per-install path into the hashed manifest. loadExtension resolves
-    // it against the installed directory at load time.
-    expect(hook.command).toBe('${CLAUDE_PLUGIN_ROOT}/scripts/post-install.sh');
+    // The plugin-root variable is substituted.
+    expect(
+      (result.config.hooks!['PostToolUse']![0].hooks![0] as { command: string })
+        .command,
+    ).toBe(`${pluginSourceDir}/scripts/post-install.sh`);
   });
 
   it.each(['absolute', 'relative-outside'])(
@@ -769,14 +766,8 @@ describe('convertClaudePluginPackage', () => {
         ],
       });
       const hook = result.config.hooks!['SessionStart']![0].hooks![0];
-      if (!('command' in hook) || typeof hook.command !== 'string') {
-        throw new Error('expected a command hook');
-      }
       expect(
-        fs.readFileSync(
-          hook.command.replace('${CLAUDE_PLUGIN_ROOT}', result.convertedDir),
-          'utf8',
-        ),
+        fs.readFileSync((hook as { command: string }).command, 'utf8'),
       ).toBe('echo CLASSIC_HOOK\n');
       const originalPath = path.join(dir, 'plugin/.claude-plugin/plugin.json');
       if (hasManifest) {

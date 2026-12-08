@@ -163,8 +163,6 @@ export interface ExtensionSettingsPathOptions {
   extensionDir?: string;
   workspaceEnvFilePath?: string;
   userSettingsDir?: string;
-  /** Source-stable identity keying USER-scope secrets, so same-named extensions from different sources stay isolated. */
-  userSettingsKey?: string;
 }
 
 const getKeychainStorageName = (
@@ -174,7 +172,7 @@ const getKeychainStorageName = (
   options?: ExtensionSettingsPathOptions,
 ): string => {
   if (scope === ExtensionSettingScope.USER && options?.userSettingsDir) {
-    return `Qwen Code Extensions ${options.userSettingsKey ?? extensionName} user ${path.resolve(options.userSettingsDir)}`;
+    return `Qwen Code Extensions ${extensionName} user ${path.resolve(options.userSettingsDir)}`;
   }
   const base = `Qwen Code Extensions ${extensionName} ${extensionId}`;
   if (scope === ExtensionSettingScope.WORKSPACE) {

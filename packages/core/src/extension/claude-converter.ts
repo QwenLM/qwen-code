@@ -30,6 +30,7 @@ import {
 } from '../utils/yaml-parser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { normalizeContent, stripAnsiAndControl } from '../utils/textUtils.js';
+import { substituteHookVariables } from './variables.js';
 import { parseAgentExecutionBackend } from '../subagents/execution-backend.js';
 
 const debugLogger = createDebugLogger('CLAUDE_CONVERTER');
@@ -714,11 +715,7 @@ export async function buildQwenExtensionFromPlugin(
             };
           }
 
-          // Keep ${CLAUDE_PLUGIN_ROOT} unsubstituted: the install-time source
-          // path differs per workspace, so baking it here makes identical
-          // payloads hash to different version slots. The loader substitutes
-          // the token against the installed directory (loadExtension).
-          mergedConfig.hooks = hooksData;
+          mergedConfig.hooks = substituteHookVariables(hooksData, pluginSource);
         } catch (error) {
           debugLogger.warn(
             `Failed to parse hooks file ${hooksPath}: ${error instanceof Error ? error.message : String(error)}`,

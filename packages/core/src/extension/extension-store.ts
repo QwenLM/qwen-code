@@ -53,12 +53,6 @@ export interface ExtensionPolicy {
   workspaceOverrides: Record<string, WorkspaceActivation>;
   skillWorkspaceOverrides?: Record<string, Record<string, boolean>>;
   legacyPathRules?: string[];
-  /**
-   * Workspaces that were switched away from this version slot and may still
-   * hold workspace-scoped keychain secrets. Reclaimed by `pruneUnusedVersions`
-   * so those secrets are not left orphaned after the slot is deleted.
-   */
-  detachedWorkspaces?: string[];
 }
 
 export interface ExtensionStoreSnapshot {
@@ -153,24 +147,11 @@ export interface PrunedExtensionVersion {
   name: string;
   versionSlot: string;
   directory: string;
-  /** Workspaces that still hold workspace-scoped keychain secrets for this slot. */
-  detachedWorkspaces?: string[];
 }
 
 export interface PruneUnusedVersionsOptions {
   dryRun?: boolean;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
-  /**
-   * Invoked inside the writable lock after a workspace binding is detached or
-   * an artifact is pruned, so workspace-scoped settings cleanup stays
-   * serialized with the binding/artifact lifecycle rather than racing a
-   * concurrent reinstall that recreates the binding and its settings.
-   */
-  cleanupWorkspaceSettings?: (
-    name: string,
-    id: string,
-    workspaceDir: string,
-  ) => Promise<void>;
 }
 
 export interface PruneUnusedVersionsResult {
@@ -483,50 +464,6 @@ export function isExtensionVersionSlot(value: unknown): value is string {
   );
 }
 
-/**
- * Slots of other installed versions of the same extension, lowercased.
- */
-export function occupiedVersionSlots(
-  snapshot: ExtensionStoreSnapshot,
-  name: string,
-  exceptId: string,
-): Set<string> {
-  const lowerName = name.toLowerCase();
-  const occupied = new Set<string>();
-  for (const [id, policy] of Object.entries(snapshot.extensions)) {
-    if (
-      id !== exceptId &&
-      policy.versionSlot &&
-      policy.name.toLowerCase() === lowerName
-    ) {
-      occupied.add(policy.versionSlot.toLowerCase());
-    }
-  }
-  return occupied;
-}
-
-async function allocateUniqueVersionSlot(
-  snapshot: ExtensionStoreSnapshot,
-  name: string,
-  requestedSlot: string,
-  extensionId: string,
-  slotExists: (slot: string) => Promise<boolean>,
-): Promise<string> {
-  const occupied = occupiedVersionSlots(snapshot, name, extensionId);
-  for (const slot of [
-    requestedSlot,
-    `${requestedSlot}-${extensionId.slice(0, 8)}`,
-    `${requestedSlot}-${extensionId}`,
-  ]) {
-    if (!occupied.has(slot.toLowerCase()) && !(await slotExists(slot))) {
-      return slot;
-    }
-  }
-  throw new ExtensionConflictError(
-    `No available version slot for extension "${name}".`,
-  );
-}
-
 function assertIdentity(identity: ExtensionIdentity): void {
   if (!/^[a-f0-9]{64}$/.test(identity.id)) {
     throw new Error(`Invalid extension id "${identity.id}".`);
@@ -551,31 +488,6 @@ function setWorkspaceOverride(
     delete policy.workspaceOverrides[workspacePath];
   } else {
     policy.workspaceOverrides[workspacePath] = activation;
-  }
-}
-
-function addDetachedWorkspace(
-  policy: ExtensionPolicy,
-  workspacePath: string,
-): void {
-  if (!policy.detachedWorkspaces) {
-    policy.detachedWorkspaces = [];
-  }
-  if (!policy.detachedWorkspaces.includes(workspacePath)) {
-    policy.detachedWorkspaces.push(workspacePath);
-  }
-}
-
-function removeDetachedWorkspace(
-  policy: ExtensionPolicy,
-  workspacePath: string,
-): void {
-  if (!policy.detachedWorkspaces) return;
-  const index = policy.detachedWorkspaces.indexOf(workspacePath);
-  if (index === -1) return;
-  policy.detachedWorkspaces.splice(index, 1);
-  if (policy.detachedWorkspaces.length === 0) {
-    delete policy.detachedWorkspaces;
   }
 }
 
@@ -671,7 +583,6 @@ function clearWorkspaceActivation(
     legacyMatches ? 'inherit' : undefined,
   );
   if (policy.versionSlot && hadWorkspaceBinding && !legacyMatches) {
-    addDetachedWorkspace(policy, canonicalWorkspace);
     clearSkillWorkspaceOverrides(policy, canonicalWorkspace);
   }
 }
@@ -796,12 +707,7 @@ function parseState(
           ))) &&
       (parsed.legacyPathRules === undefined ||
         (Array.isArray(parsed.legacyPathRules) &&
-          parsed.legacyPathRules.every((rule) => typeof rule === 'string'))) &&
-      (parsed.detachedWorkspaces === undefined ||
-        (Array.isArray(parsed.detachedWorkspaces) &&
-          parsed.detachedWorkspaces.every(
-            (workspace) => typeof workspace === 'string',
-          )))
+          parsed.legacyPathRules.every((rule) => typeof rule === 'string')))
     );
   };
   if (
@@ -1569,34 +1475,14 @@ export class ExtensionStore {
         !!currentPolicy &&
         !currentPolicy.declarationOnly &&
         destinationExists;
-      if (input.operation === 'install' && !isIdempotentReuse) {
-        if (
-          destinationExists &&
-          (versionSlot === undefined ||
-            (currentPolicy && !currentPolicy.declarationOnly))
-        ) {
-          throw new ExtensionConflictError(
-            `Extension "${input.identity.name}" is installed.`,
-          );
-        }
-        if (versionSlot !== undefined) {
-          const { name, id } = input.identity;
-          versionSlot = await allocateUniqueVersionSlot(
-            snapshot,
-            name,
-            versionSlot,
-            id,
-            async (slot) =>
-              Boolean(
-                await lstatOrNull(this.resolveVersionedDirectory(name, slot)),
-              ),
-          );
-          destinationDirectory = this.resolveVersionedDirectory(
-            name,
-            versionSlot,
-          );
-          destinationExists = false;
-        }
+      if (
+        input.operation === 'install' &&
+        !isIdempotentReuse &&
+        destinationExists
+      ) {
+        throw new ExtensionConflictError(
+          `Extension "${input.identity.name}" is installed.`,
+        );
       }
       if (input.operation === 'update' && !destinationExists) {
         throw new ExtensionConflictError(
@@ -1999,9 +1885,6 @@ export class ExtensionStore {
       return;
     }
     setWorkspaceOverride(policy, workspace, activation);
-    if (activation !== undefined) {
-      removeDetachedWorkspace(policy, workspace);
-    }
     if (activation === 'enabled' && !policy.declarationOnly) {
       const name = policy.name.toLowerCase();
       for (const sibling of Object.values(snapshot.extensions)) {
@@ -2012,7 +1895,6 @@ export class ExtensionStore {
           Object.hasOwn(sibling.workspaceOverrides, workspace)
         ) {
           setWorkspaceOverride(sibling, workspace);
-          addDetachedWorkspace(sibling, workspace);
           clearSkillWorkspaceOverrides(sibling, workspace);
         }
       }
@@ -2139,7 +2021,6 @@ export class ExtensionStore {
           if (hasWorkspaceRef || hasSkillRef) {
             delete policy.workspaceOverrides[workspace];
             delete policy.skillWorkspaceOverrides?.[workspace];
-            addDetachedWorkspace(policy, workspace);
             removedWorkspaceRefs = 1;
             detachedWorkspaceEnv = this.workspaceEnvFilePath(id, workspace);
           }
@@ -2167,9 +2048,6 @@ export class ExtensionStore {
             name: policy.name,
             versionSlot: policy.versionSlot,
             directory,
-            ...(policy.detachedWorkspaces?.length
-              ? { detachedWorkspaces: [...policy.detachedWorkspaces] }
-              : {}),
           });
         }
       }
@@ -2202,29 +2080,12 @@ export class ExtensionStore {
         await this.writeSnapshotUnlocked(targetSnapshot);
         committedSnapshot = targetSnapshot;
         if (detachedWorkspaceEnv) await cleanPrivateData(detachedWorkspaceEnv);
-        if (uninstall?.identity && uninstallWorkspace !== undefined) {
-          try {
-            await options.cleanupWorkspaceSettings?.(
-              uninstall.identity.name,
-              uninstall.identity.id,
-              uninstallWorkspace,
-            );
-          } catch (error) {
-            warn('extension_private_data_cleanup_failed', error);
-          }
-        }
       }
       const committedPruned: PrunedExtensionVersion[] = [];
       let pruneError: unknown;
       for (const item of pruned) {
         const { id, name, directory } = item;
         try {
-          // Clean detached workspace settings before removing the policy so a
-          // cleanup failure keeps the detachedWorkspaces record for a later
-          // retry instead of being lost together with the removed artifact.
-          for (const workspaceDir of item.detachedWorkspaces ?? []) {
-            await options.cleanupWorkspaceSettings?.(name, id, workspaceDir);
-          }
           let deleteCredential: (() => Promise<void>) | undefined;
           try {
             if (

@@ -93,7 +93,6 @@ describe('mcp list command', () => {
   let mockExtensionManager: {
     refreshCache: Mock;
     getLoadedExtensions: Mock;
-    getRuntimeMcpServers: Mock;
   };
 
   beforeEach(() => {
@@ -109,10 +108,6 @@ describe('mcp list command', () => {
     mockExtensionManager = {
       refreshCache: vi.fn().mockResolvedValue(undefined),
       getLoadedExtensions: vi.fn().mockReturnValue([]),
-      getRuntimeMcpServers: vi.fn(
-        (extension: { config?: { mcpServers?: unknown } }) =>
-          extension.config?.mcpServers,
-      ),
     };
 
     mockedCreateMcpClient.mockReturnValue(mockClient);
@@ -138,24 +133,21 @@ describe('mcp list command', () => {
     );
   });
 
-  it.each([false, undefined])(
-    'does not resolve extension settings without explicit trust (%s)',
-    async (isTrusted) => {
-      mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
-      mockedIsWorkspaceTrusted.mockReturnValue({
-        isTrusted,
-        source: isTrusted === false ? 'file' : undefined,
-      });
+  it('passes explicit untrusted workspace state to the extension manager', async () => {
+    mockedLoadSettings.mockReturnValue({ merged: { mcpServers: {} } });
+    mockedIsWorkspaceTrusted.mockReturnValue({
+      isTrusted: false,
+      source: 'file',
+    });
 
-      await listMcpServers();
+    await listMcpServers();
 
-      expect(MockedExtensionManager).toHaveBeenCalledWith(
-        expect.objectContaining({
-          isWorkspaceTrusted: false,
-        }),
-      );
-    },
-  );
+    expect(MockedExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isWorkspaceTrusted: false,
+      }),
+    );
+  });
 
   it('should display different server types with connected status', async () => {
     mockedLoadSettings.mockReturnValue({
@@ -289,15 +281,10 @@ describe('mcp list command', () => {
         isActive: true,
         config: {
           name: 'test-extension',
-          mcpServers: { 'extension-server': { command: '/raw/server' } },
+          mcpServers: { 'extension-server': { command: '/ext/server' } },
         },
       },
     ]);
-    // Versioned extensions resolve settings into this map; the raw config keeps
-    // unresolved placeholders and must not be what this command probes.
-    mockExtensionManager.getRuntimeMcpServers.mockReturnValue({
-      'extension-server': { command: '/ext/server' },
-    });
 
     mockClient.connect.mockResolvedValue(undefined);
 
@@ -313,11 +300,6 @@ describe('mcp list command', () => {
         'extension-server: /ext/server  (stdio) - Connected',
       ),
     );
-    expect(
-      mockWriteStdoutLine.mock.calls.some(([line]) =>
-        String(line).includes('/raw/server'),
-      ),
-    ).toBe(false);
   });
 
   it('shows a pending project server without connecting', async () => {

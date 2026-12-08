@@ -172,16 +172,11 @@ export function sanitizeVersionSlotSegment(raw: string): string {
 /**
  * Produces a readable, store-valid directory slot name under
  * `<QWEN_HOME>/extension-versions/<name>/<slot>/`.
- *
- * Uses `<version>` directly when unambiguous, falling back to
- * `<label>-<id8>` when linking, when no semver tag exists, or when another
- * installed version of the same extension already claims that slot name.
  */
 export function formatVersionSlot(
   config: Pick<ExtensionConfig, 'version'>,
   installMetadata: ExtensionInstallMetadata,
   extensionId: string,
-  occupiedSlotsByOtherIds: ReadonlySet<string> = new Set(),
 ): string {
   const shortId = extensionId.slice(0, 8);
   let baseLabel: string;
@@ -198,25 +193,6 @@ export function formatVersionSlot(
       installMetadata.releaseTag ?? config.version ?? 'v',
     );
   }
-
-  const suffixedByDefault =
-    installMetadata.type === 'link' ||
-    installMetadata.type === 'local' ||
-    installMetadata.type === 'archive-url' ||
-    installMetadata.type === 'snapshot';
-
-  const candidate = suffixedByDefault ? `${baseLabel}-${shortId}` : baseLabel;
-  if (!occupiedSlotsByOtherIds.has(candidate.toLowerCase())) {
-    return candidate;
-  }
-  const shortFallback = `${baseLabel}-${shortId}`;
-  if (
-    shortFallback.toLowerCase() !== candidate.toLowerCase() &&
-    !occupiedSlotsByOtherIds.has(shortFallback.toLowerCase())
-  ) {
-    return shortFallback;
-  }
-  // The full identity id is unique per install source, so this last-resort
-  // fallback cannot collide with another identity of the same name.
-  return `${baseLabel}-${extensionId}`;
+  // ponytail: always suffix with id8 so slots never collide without store-lock reallocation
+  return `${baseLabel}-${shortId}`;
 }

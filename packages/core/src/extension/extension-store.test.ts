@@ -588,49 +588,6 @@ describe('ExtensionStore', () => {
     expect((await store.readSnapshot()).extensions[id]).toBeUndefined();
   });
 
-  it('returns committed slots for detached-workspace cleanup when a later removal fails', async () => {
-    const first = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
-    const second = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
-    const store = makeStore();
-    const workspace = workspacePath('a');
-    const firstDirectory = store.resolveVersionedDirectory(
-      first.name,
-      first.versionSlot,
-    );
-    const secondDirectory = store.resolveVersionedDirectory(
-      second.name,
-      second.versionSlot,
-    );
-    await fsp.mkdir(firstDirectory, { recursive: true });
-    await fsp.mkdir(secondDirectory, { recursive: true });
-    await store.ensureInitialized([first, second]);
-    await store.setWorkspaceActivation(first, workspace, 'enabled');
-    await store.clearWorkspaceActivation(first, workspace);
-
-    renameFault.inspect = (src) =>
-      src === secondDirectory
-        ? Object.assign(new Error('locked'), { code: 'EACCES' })
-        : undefined;
-    try {
-      const result = await store.pruneUnusedVersions();
-      expect(result.pruned.map((item) => item.id)).toEqual([first.id]);
-      expect(result.pruned[0]?.detachedWorkspaces).toEqual([workspace]);
-      expect(result.warnings).toEqual([
-        { code: 'extension_prune_failed', error: 'locked' },
-      ]);
-    } finally {
-      renameFault.inspect = undefined;
-    }
-
-    const snapshot = await store.readSnapshot();
-    expect(snapshot.extensions[first.id]).toBeUndefined();
-    expect(snapshot.extensions[second.id]?.versionSlot).toBe(
-      second.versionSlot,
-    );
-    expect(fs.existsSync(firstDirectory)).toBe(false);
-    expect(fs.existsSync(secondDirectory)).toBe(true);
-  });
-
   it('never adopts a discovered version slot as globally active', async () => {
     const identity = {
       id: 'e5'.repeat(32),
@@ -719,134 +676,6 @@ describe('ExtensionStore', () => {
     expect(
       (await store.readSnapshot()).extensions[identity.id]?.workspaceOverrides,
     ).toEqual({});
-  });
-
-  it('records the uninstalled workspace so a later prune can retry secret cleanup', async () => {
-    const identity = {
-      id: 'e8'.repeat(32),
-      name: 'demo',
-      versionSlot: '1.0.0',
-    };
-    const store = makeStore();
-    const directory = store.resolveVersionedDirectory(
-      identity.name,
-      identity.versionSlot,
-    );
-    await fsp.mkdir(directory, { recursive: true });
-    await store.ensureInitialized([identity]);
-    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
-
-    await store.pruneUnusedVersions({
-      uninstall: { identity, workspacePath: workspacePath('a') },
-    });
-
-    const uninstalled = (await store.readSnapshot()).extensions[identity.id];
-    expect(uninstalled?.workspaceOverrides).toEqual({});
-    expect(uninstalled?.detachedWorkspaces).toEqual([workspacePath('a')]);
-
-    const preview = await store.pruneUnusedVersions({ dryRun: true });
-    expect(preview.pruned[0]?.detachedWorkspaces).toEqual([workspacePath('a')]);
-  });
-
-  it('invokes the workspace-settings cleanup callback for the detached workspace on uninstall', async () => {
-    const identity = {
-      id: 'e9'.repeat(32),
-      name: 'demo',
-      versionSlot: '1.0.0',
-    };
-    const store = makeStore();
-    const directory = store.resolveVersionedDirectory(
-      identity.name,
-      identity.versionSlot,
-    );
-    await fsp.mkdir(directory, { recursive: true });
-    await store.ensureInitialized([identity]);
-    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
-
-    const cleanup = vi.fn(async () => undefined);
-    await store.pruneUnusedVersions({
-      uninstall: { identity, workspacePath: workspacePath('a') },
-      cleanupWorkspaceSettings: cleanup,
-    });
-
-    expect(cleanup).toHaveBeenCalledOnce();
-    expect(cleanup).toHaveBeenCalledWith(
-      'demo',
-      identity.id,
-      workspacePath('a'),
-    );
-  });
-
-  it('invokes the workspace-settings cleanup callback for detached workspaces when pruning', async () => {
-    const identity = {
-      id: 'f0'.repeat(32),
-      name: 'demo',
-      versionSlot: '1.0.0',
-    };
-    const store = makeStore();
-    const directory = store.resolveVersionedDirectory(
-      identity.name,
-      identity.versionSlot,
-    );
-    await fsp.mkdir(directory, { recursive: true });
-    await store.ensureInitialized([identity]);
-    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
-
-    // Detach the workspace without pruning so the slot becomes reclaimable.
-    await store.pruneUnusedVersions({
-      uninstall: { identity, workspacePath: workspacePath('a') },
-    });
-
-    const cleanup = vi.fn(async () => undefined);
-    await store.pruneUnusedVersions({ cleanupWorkspaceSettings: cleanup });
-
-    expect(cleanup).toHaveBeenCalledOnce();
-    expect(cleanup).toHaveBeenCalledWith(
-      'demo',
-      identity.id,
-      workspacePath('a'),
-    );
-  });
-
-  it('keeps the detached-workspace record when cleanup fails during final prune', async () => {
-    const identity = {
-      id: 'f1'.repeat(32),
-      name: 'demo',
-      versionSlot: '1.0.0',
-    };
-    const store = makeStore();
-    const directory = store.resolveVersionedDirectory(
-      identity.name,
-      identity.versionSlot,
-    );
-    await fsp.mkdir(directory, { recursive: true });
-    await store.ensureInitialized([identity]);
-    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
-
-    // Detach the workspace without pruning so the slot becomes reclaimable.
-    await store.pruneUnusedVersions({
-      uninstall: { identity, workspacePath: workspacePath('a') },
-    });
-
-    const cleanup = vi.fn(async () => {
-      throw new Error('secret cleanup failed');
-    });
-    await expect(
-      store.pruneUnusedVersions({ cleanupWorkspaceSettings: cleanup }),
-    ).rejects.toThrow('secret cleanup failed');
-
-    // The detached-workspace record survives so a later prune can retry it.
-    const snapshot = await store.readSnapshot();
-    expect(snapshot.extensions[identity.id]?.detachedWorkspaces).toEqual([
-      workspacePath('a'),
-    ]);
-
-    const retry = vi.fn(async () => undefined);
-    await store.pruneUnusedVersions({ cleanupWorkspaceSettings: retry });
-    expect(retry).toHaveBeenCalledWith('demo', identity.id, workspacePath('a'));
-    expect(
-      (await store.readSnapshot()).extensions[identity.id],
-    ).toBeUndefined();
   });
 
   it('rejects loaded extension names that differ only by case', async () => {
@@ -1537,10 +1366,6 @@ describe('ExtensionStore', () => {
     expect(snapshot.extensions[second.id]?.workspaceOverrides).toEqual({
       [workspace]: 'enabled',
     });
-    expect(snapshot.extensions[first.id]?.detachedWorkspaces).toEqual([
-      workspace,
-    ]);
-    expect(snapshot.extensions[parked.id]?.detachedWorkspaces).toBeUndefined();
     expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
       second.id,
     );
@@ -1572,7 +1397,7 @@ describe('ExtensionStore', () => {
     expect(preview.pruned.map((item) => item.id)).toContain(first.id);
   });
 
-  it('records detachment and clears skill overrides when clearing a versioned slot activation', async () => {
+  it('clears skill overrides when clearing a versioned slot activation', async () => {
     const slot = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
     const store = makeStore();
     const workspace = workspacePath('a');
@@ -1588,9 +1413,6 @@ describe('ExtensionStore', () => {
     const cleared = await store.clearWorkspaceActivation(slot, workspace);
 
     expect(cleared.extensions[slot.id]?.workspaceOverrides).toEqual({});
-    expect(cleared.extensions[slot.id]?.detachedWorkspaces).toEqual([
-      workspace,
-    ]);
     expect(
       cleared.extensions[slot.id]?.skillWorkspaceOverrides,
     ).toBeUndefined();
@@ -1807,117 +1629,6 @@ describe('ExtensionStore', () => {
       [workspaceB]: 'enabled',
     });
   });
-
-  it('updates the persisted slot when a missing artifact is restored into a different slot', async () => {
-    const store = makeStore();
-    const identity = { id: 'a'.repeat(64), name: 'demo' };
-    const workspace = workspacePath('a');
-    const versionSlot = '1.0.0';
-    const destinationDirectory = store.resolveVersionedDirectory(
-      identity.name,
-      versionSlot,
-    );
-
-    await install(store, identity, {
-      versionSlot,
-      destinationDirectory,
-      initialActivation: { scope: 'workspace', workspacePath: workspace },
-    });
-
-    // The persisted artifact is reported missing while the slot directory is
-    // still occupied on disk, so the restore allocates a fresh slot.
-    hidePath(store, destinationDirectory);
-
-    const restored = await install(store, identity, {
-      versionSlot,
-      destinationDirectory,
-      initialActivation: { scope: 'workspace', workspacePath: workspace },
-    });
-    const policy = restored.extensions[identity.id]!;
-    expect(policy.versionSlot).not.toBe(versionSlot);
-    expect(store.resolveArtifactDirectory(policy)).not.toBe(
-      destinationDirectory,
-    );
-  });
-
-  it('allocates a unique slot when a distinct identity already occupies the prepared slot', async () => {
-    const store = makeStore();
-    const first = { id: 'a'.repeat(64), name: 'demo' };
-    const second = { id: 'b'.repeat(64), name: 'demo' };
-    const workspace = workspacePath('a');
-    const versionSlot = '2.0.0';
-    // Both identities were prepared concurrently against an empty snapshot, so
-    // both selected the same readable slot.
-    const firstSnapshot = await install(store, first, {
-      versionSlot,
-      destinationDirectory: store.resolveVersionedDirectory(
-        first.name,
-        versionSlot,
-      ),
-      initialActivation: { scope: 'workspace', workspacePath: workspace },
-    });
-    expect(firstSnapshot.extensions[first.id]?.versionSlot).toBe(versionSlot);
-
-    const secondSnapshot = await install(store, second, {
-      versionSlot,
-      destinationDirectory: store.resolveVersionedDirectory(
-        second.name,
-        versionSlot,
-      ),
-      initialActivation: { scope: 'workspace', workspacePath: workspace },
-    });
-    expect(secondSnapshot.extensions[second.id]?.versionSlot).toBe(
-      `${versionSlot}-${second.id.slice(0, 8)}`,
-    );
-    expect(
-      store.resolveArtifactDirectory(secondSnapshot.extensions[second.id]!),
-    ).toBe(
-      store.resolveVersionedDirectory(
-        second.name,
-        `${versionSlot}-${second.id.slice(0, 8)}`,
-      ),
-    );
-  });
-
-  it.each([false, true])(
-    'preserves on-disk versions absent from the snapshot (full-id slot occupied: %s)',
-    async (fullSlotOccupied) => {
-      const store = makeStore();
-      const identity = { id: 'b'.repeat(64), name: 'demo' };
-      const versionSlot = '2.0.0';
-      const shortSlot = `${versionSlot}-${identity.id.slice(0, 8)}`;
-      const fullSlot = `${versionSlot}-${identity.id}`;
-      const directory = (slot: string) =>
-        store.resolveVersionedDirectory(identity.name, slot);
-      const occupied = fullSlotOccupied
-        ? [versionSlot, shortSlot, fullSlot]
-        : [versionSlot, shortSlot];
-      for (const slot of occupied) {
-        await fsp.mkdir(directory(slot), { recursive: true });
-        await fsp.writeFile(path.join(directory(slot), 'version'), slot);
-      }
-
-      const pending = install(store, identity, {
-        version: 'new',
-        versionSlot,
-        destinationDirectory: directory(versionSlot),
-        initialActivation: {
-          scope: 'workspace',
-          workspacePath: workspacePath('a'),
-        },
-      });
-      if (fullSlotOccupied) {
-        await expect(pending).rejects.toBeInstanceOf(ExtensionConflictError);
-      } else {
-        const snapshot = await pending;
-        expect(snapshot.extensions[identity.id]?.versionSlot).toBe(fullSlot);
-        expect(await readVersion(directory(fullSlot))).toBe('new');
-      }
-      for (const slot of occupied) {
-        expect(await readVersion(directory(slot))).toBe(slot);
-      }
-    },
-  );
 
   it('preserves other workspaces bindings when setActivationScope binds a shared slot and restores primary on clear', async () => {
     const store = makeStore();

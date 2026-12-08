@@ -29,8 +29,7 @@ async function getMcpServersFromConfig(
   const extManager =
     extensionManager ??
     new ExtensionManager({
-      isWorkspaceTrusted:
-        isWorkspaceTrusted(settings.merged).isTrusted === true,
+      isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
       telemetrySettings: settings.merged.telemetry,
       locale: getCurrentLanguage(),
     });
@@ -45,7 +44,7 @@ async function getMcpServersFromConfig(
   );
   for (const extension of extensions) {
     if (extension.isActive) {
-      Object.entries(extManager.getRuntimeMcpServers(extension) ?? {}).forEach(
+      Object.entries(extension.config.mcpServers || {}).forEach(
         ([key, server]) => {
           if (mcpServers[key]) {
             return;
@@ -104,10 +103,7 @@ async function createMinimalConfig(): Promise<Config> {
     // state. Without it `isTrustedFolder()` defaults to true here, the
     // untrusted-skip reporting below becomes unreachable, and this command
     // would attempt connections a normal session would not (issue #9944).
-    // `=== true` matches both the real session (config.ts) and the extension
-    // manager built above, so an undecided workspace is treated as untrusted
-    // on both paths rather than trusted here and untrusted there.
-    trustedFolder: isWorkspaceTrusted(settings.merged).isTrusted === true,
+    trustedFolder: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
     // Mirror loadCliConfig's usage-statistics resolution (env ?? settings ??
     // true): without it this throwaway Config defaults
     // `usageStatisticsEnabled` to true, so `initialize()` flushes a
@@ -306,7 +302,7 @@ async function reconnectMcpServer(serverName: string): Promise<void> {
 async function reconnectAllMcpServers(): Promise<void> {
   const settings = loadSettings();
   const extensionManager = new ExtensionManager({
-    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted === true,
+    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
     telemetrySettings: settings.merged.telemetry,
     locale: getCurrentLanguage(),
   });

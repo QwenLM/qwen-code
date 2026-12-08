@@ -238,68 +238,6 @@ describe('extensionSettings', () => {
       VAR1: 'user-secret',
     });
   });
-  it('isolates user secrets across install sources while sharing within a source', async () => {
-    const config = extConfig([setting(1, { sensitive: true })]);
-    const userSettingsDir = path.join(
-      tempHomeDir,
-      'extension-store',
-      'user-settings',
-      config.name,
-    );
-    const sourceA = { userSettingsDir, userSettingsKey: 'source-a' };
-    const sourceB = { userSettingsDir, userSettingsKey: 'source-b' };
-    await updateSetting(
-      config,
-      'version-a',
-      'VAR1',
-      async () => 'user-secret',
-      ExtensionSettingScope.USER,
-      sourceA,
-    );
-    expect(
-      await getScopedEnvContents(
-        config,
-        'version-a',
-        ExtensionSettingScope.USER,
-        sourceB,
-      ),
-    ).toEqual({});
-    expect(
-      await getScopedEnvContents(
-        config,
-        'version-b',
-        ExtensionSettingScope.USER,
-        sourceA,
-      ),
-    ).toEqual({ VAR1: 'user-secret' });
-  });
-  it('shares non-sensitive user settings across install sources by name', async () => {
-    const config = extConfig([setting(1)]);
-    const userSettingsDir = path.join(
-      tempHomeDir,
-      'extension-store',
-      'user-settings',
-      config.name,
-    );
-    const sourceA = { userSettingsDir, userSettingsKey: 'source-a' };
-    const sourceB = { userSettingsDir, userSettingsKey: 'source-b' };
-    await updateSetting(
-      config,
-      'version-a',
-      'VAR1',
-      async () => 'shared-value',
-      ExtensionSettingScope.USER,
-      sourceA,
-    );
-    expect(
-      await getScopedEnvContents(
-        config,
-        'version-a',
-        ExtensionSettingScope.USER,
-        sourceB,
-      ),
-    ).toEqual({ VAR1: 'shared-value' });
-  });
   /** Prepare settings into `envFile` with keychain mutations deferred until commit. */
   const stage = (
     config: ExtensionConfig,

@@ -122,7 +122,6 @@ import {
   ExtensionStore,
   ExtensionStoreInUseError,
   isExtensionVersionSlot,
-  occupiedVersionSlots,
   type ExtensionActivation,
   type ExtensionActivationResult,
   type ExtensionIdentity,
@@ -942,13 +941,7 @@ export class ExtensionManager {
   getExtensionSettingsPathOptions(
     extension: Pick<
       Extension,
-      | 'id'
-      | 'name'
-      | 'path'
-      | 'installDir'
-      | 'versionSlot'
-      | 'config'
-      | 'installMetadata'
+      'id' | 'name' | 'path' | 'installDir' | 'versionSlot'
     >,
     workspaceDir = this.workspaceDir,
   ): ExtensionSettingsPathOptions {
@@ -959,35 +952,11 @@ export class ExtensionManager {
     if (!extension.versionSlot) return options;
     return {
       ...options,
-      ...this.versionedSettingsPath(
-        extension,
-        extension.installMetadata,
-        workspaceDir,
-      ),
-    };
-  }
-
-  private versionedSettingsPath(
-    extension: Pick<Extension, 'id' | 'name' | 'config'>,
-    installMetadata: Extension['installMetadata'],
-    workspaceDir: string,
-  ): {
-    workspaceEnvFilePath: string;
-    userSettingsDir: string;
-    userSettingsKey: string;
-  } {
-    return {
       workspaceEnvFilePath: this.getWorkspaceEnvFilePath(
         extension.id,
         workspaceDir,
       ),
       userSettingsDir: this.getUserSettingsDirectory(extension.name),
-      userSettingsKey: installMetadata
-        ? getExtensionId(extension.config, {
-            ...installMetadata,
-            versionKey: undefined,
-          })
-        : extension.id,
     };
   }
 
@@ -996,17 +965,7 @@ export class ExtensionManager {
   ): Promise<PruneUnusedVersionsResult> {
     const endMutation = this.beginMutation('pruneUnusedVersions');
     try {
-      const result = await this.extensionStore.pruneUnusedVersions({
-        ...options,
-        cleanupWorkspaceSettings: (name, id, workspaceDir) =>
-          clearWorkspaceExtensionSettings(name, id, {
-            workspaceDir,
-            workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
-              id,
-              workspaceDir,
-            ),
-          }),
-      });
+      const result = await this.extensionStore.pruneUnusedVersions(options);
       if (
         !options.dryRun &&
         (result.pruned.length > 0 || result.removedWorkspaceRefs > 0)
@@ -1374,9 +1333,13 @@ export class ExtensionManager {
   }
 
   private findExtensionById(extensionId: string): Extension {
-    const extension = this.getAllLoadedExtensions().find(
-      (candidate) => candidate.id === extensionId,
-    );
+    const extension =
+      this.getAllLoadedExtensions().find(
+        (candidate) => candidate.id === extensionId,
+      ) ??
+      this.getLoadedExtensions().find(
+        (candidate) => candidate.id === extensionId,
+      );
     if (!extension) {
       throw new Error(`Extension with id ${extensionId} does not exist.`);
     }
@@ -2676,49 +2639,6 @@ export class ExtensionManager {
     return substituteHookVariables(hooks, extensionPath);
   }
 
-  /**
-   * Applies Claude/Qoder plugin variable substitution against the committed
-   * extension directory, so the substituted ${CLAUDE_PLUGIN_ROOT} is the
-   * store's final installed path. This runs after commit because the store can
-   * re-allocate the version slot under its lock, moving the staged tree away
-   * from the manager's predicted destination directory.
-   */
-  private async applyPluginVariableSubstitution(
-    extensionDir: string,
-    originSource: ExtensionOriginSource | undefined,
-    config: ExtensionConfig,
-  ): Promise<void> {
-    const usesPluginVariables =
-      originSource === 'Claude' || originSource === 'Qoder';
-    if (!usesPluginVariables) {
-      return;
-    }
-
-    const hooksDir = path.join(extensionDir, 'hooks');
-    const configHooksPath =
-      typeof config.hooks === 'string'
-        ? path.isAbsolute(config.hooks)
-          ? config.hooks
-          : path.join(extensionDir, config.hooks)
-        : null;
-
-    try {
-      replacePluginRootInMarkdown(extensionDir, extensionDir);
-    } catch (error) {
-      debugLogger.error('Plugin root markdown replacement failed', error);
-    }
-    if (
-      fs.existsSync(hooksDir) ||
-      (configHooksPath && fs.existsSync(configHooksPath))
-    ) {
-      try {
-        await performVariableReplacement(extensionDir, extensionDir);
-      } catch (error) {
-        debugLogger.error('Variable replacement failed', error);
-      }
-    }
-  }
-
   loadInstallMetadata(
     extensionDir: string,
   ): ExtensionInstallMetadata | undefined {
@@ -3225,7 +3145,10 @@ export class ExtensionManager {
               installMetadata.type !== 'link' &&
               installMetadata.credentialPersistence !== 'stored' &&
               installMetadata.type !== 'snapshot')
-              ? await computeDirectoryContentHash(localSourcePath, skipSymlinks)
+              ? await computeDirectoryContentHash(
+                  externalContent ? localSourcePath : sourceBeforeConversion,
+                  skipSymlinks,
+                )
               : undefined;
           const versionKey = computeVersionKey(
             newExtensionConfig,
@@ -3370,17 +3293,10 @@ export class ExtensionManager {
           versionSlot = previous.versionSlot;
           destinationPath = previous.installDir ?? previous.path;
         } else if (useVersionedSlot) {
-          const currentSnapshot = await this.extensionStore.readSnapshot();
-          const occupiedSlots = occupiedVersionSlots(
-            currentSnapshot,
-            newExtensionName,
-            extensionId,
-          );
           versionSlot = formatVersionSlot(
             newExtensionConfig,
             installMetadata,
             extensionId,
-            occupiedSlots,
           );
           destinationPath = this.extensionStore.resolveVersionedDirectory(
             newExtensionName,
@@ -3402,17 +3318,12 @@ export class ExtensionManager {
                 requestSetting || this.requestSetting || promptForSetting,
                 {
                   workspaceDir: initialActivation.workspacePath,
-                  ...this.versionedSettingsPath(
-                    {
-                      id: extensionId,
-                      name: newExtensionName,
-                      config: newExtensionConfig,
-                    },
-                    isIdempotentReuse && previous?.installMetadata
-                      ? previous.installMetadata
-                      : installMetadata,
+                  workspaceEnvFilePath: this.getWorkspaceEnvFilePath(
+                    extensionId,
                     initialActivation.workspacePath,
                   ),
+                  userSettingsDir:
+                    this.getUserSettingsDirectory(newExtensionName),
                 },
               )
             : undefined;
@@ -3511,9 +3422,33 @@ export class ExtensionManager {
           );
         }
 
-        // ${CLAUDE_PLUGIN_ROOT} substitution happens after commit (see
-        // applyPluginVariableSubstitution), once the store has assigned the
-        // final version slot directory.
+        const hooksDir = path.join(stagingPath, 'hooks');
+        const configHooksPath =
+          typeof newExtensionConfig.hooks === 'string'
+            ? path.isAbsolute(newExtensionConfig.hooks)
+              ? newExtensionConfig.hooks
+              : path.join(stagingPath, newExtensionConfig.hooks)
+            : null;
+        const usesPluginVariables =
+          originSource === 'Claude' || originSource === 'Qoder';
+        if (usesPluginVariables) {
+          try {
+            replacePluginRootInMarkdown(stagingPath, destinationPath);
+          } catch (error) {
+            debugLogger.error('Plugin root markdown replacement failed', error);
+          }
+        }
+        if (
+          usesPluginVariables &&
+          (fs.existsSync(hooksDir) ||
+            (configHooksPath && fs.existsSync(configHooksPath)))
+        ) {
+          try {
+            await performVariableReplacement(stagingPath, destinationPath);
+          } catch (error) {
+            debugLogger.error('Variable replacement failed', error);
+          }
+        }
 
         const metadataString = JSON.stringify(installMetadata, null, 2);
         const metadataPath = path.join(stagingPath, INSTALL_METADATA_FILENAME);
@@ -3599,11 +3534,13 @@ export class ExtensionManager {
         });
         preparedGitCredential?.commit();
         preparedGitCredential = undefined;
-        await preparedSettings?.commit().catch((error) => {
-          debugLogger.warn(
-            `Extension "${newExtensionName}" settings compatibility cleanup failed: ${getErrorMessage(error)}`,
-          );
-        });
+        await (commitWorkspaceSettings ?? preparedSettings?.commit)?.().catch(
+          (error) => {
+            debugLogger.warn(
+              `Extension "${newExtensionName}" settings compatibility cleanup failed: ${getErrorMessage(error)}`,
+            );
+          },
+        );
         preparedSettings = undefined;
         if (canReuseIdempotently && stagingPath) {
           await fs.promises
@@ -3611,26 +3548,14 @@ export class ExtensionManager {
             .catch(() => undefined);
         }
         stagingPath = undefined;
-        const committedPolicy = snapshot.extensions[extensionId];
-        const committedDestinationPath = committedPolicy
-          ? this.extensionStore.resolveArtifactDirectory(committedPolicy)
-          : destinationPath;
-        const committedVersionSlot =
-          committedPolicy?.versionSlot ?? versionSlot;
-
-        await this.applyPluginVariableSubstitution(
-          committedDestinationPath,
-          originSource,
-          newExtensionConfig,
-        );
 
         try {
           extension = await this.loadExtension(
             {
-              extensionDir: committedDestinationPath,
+              extensionDir: destinationPath,
               workspaceDir: currentDir,
             },
-            { throwOnError: true, versionSlot: committedVersionSlot },
+            { throwOnError: true, versionSlot },
           );
           if (!extension) throw new Error('Extension not found after commit.');
         } catch (reloadError) {
@@ -3916,24 +3841,13 @@ export class ExtensionManager {
       }
       let extension: Extension | undefined;
       try {
-        const committedPolicy = snapshot.extensions[prepared.identity.id];
-        const committedDestinationDirectory = committedPolicy
-          ? this.extensionStore.resolveArtifactDirectory(committedPolicy)
-          : prepared.destinationDirectory;
-        const committedVersionSlot =
-          committedPolicy?.versionSlot ?? prepared.versionSlot;
-        await this.applyPluginVariableSubstitution(
-          committedDestinationDirectory,
-          prepared.installMetadata.originSource,
-          prepared.config,
-        );
         extension =
           (await this.loadExtension(
             {
-              extensionDir: committedDestinationDirectory,
+              extensionDir: prepared.destinationDirectory,
               workspaceDir: prepared.currentDir,
             },
-            { throwOnError: true, versionSlot: committedVersionSlot },
+            { throwOnError: true, versionSlot: prepared.versionSlot },
           )) ?? undefined;
         if (!extension) throw new Error('Extension not found after commit.');
         this.extensionCache?.set(extensionCacheKey(extension), extension);
@@ -4181,6 +4095,23 @@ export class ExtensionManager {
     if (artifactRemoved) this.dropCachedExtension(identity.id);
     if (isUpdate) return uninstallSnapshot;
     const warnings = [...(pruned?.warnings ?? [])];
+    if (policy?.versionSlot && (pruned?.removedWorkspaceRefs ?? 0) > 0) {
+      // ponytail: best-effort workspace keychain cleanup on uninstall; no persisted retry queue
+      try {
+        await clearWorkspaceExtensionSettings(identity.name, identity.id, {
+          workspaceDir,
+          workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
+            identity.id,
+            workspaceDir,
+          ),
+        });
+      } catch (error) {
+        warnings.push({
+          code: 'extension_private_data_cleanup_failed',
+          error: getErrorMessage(error),
+        });
+      }
+    }
     if (artifactRemoved && deleteGitCredential) {
       try {
         await deleteGitCredential();

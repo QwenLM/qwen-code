@@ -47,6 +47,7 @@ import {
   getUserAutoMemoryRoot,
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
+  getScopedEnvContents,
   QwenOAuth2Event,
   qwenOAuth2Events,
   resolveBaseUrl,
@@ -241,7 +242,6 @@ import type {
   SetSessionModeResponse,
 } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
-import { buildExtensionEntries } from './extension-entries.js';
 import { AcpFileSystemService } from './service/filesystem.js';
 import {
   DAEMON_ACP_NDJSON_LIMITS,
@@ -8189,9 +8189,8 @@ class QwenAgent implements Agent {
     const mergedSettings = settings.merged as Record<string, unknown>;
 
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
-    let extensionManager: ExtensionManager | undefined;
     try {
-      extensionManager = new ExtensionManager({
+      const extensionManager = new ExtensionManager({
         workspaceDir: cwd,
         isWorkspaceTrusted: settings.isTrusted,
         locale: getCurrentLanguage(),
@@ -8205,9 +8204,57 @@ class QwenAgent implements Agent {
       );
     }
 
-    const extensionEntries = await buildExtensionEntries(
-      extensions,
-      extensionManager,
+    const extensionEntries = await Promise.all(
+      extensions.map(async (extension) => {
+        const userEnv = await getScopedEnvContents(
+          extension.config,
+          extension.id,
+          ExtensionSettingScope.USER,
+        );
+        const workspaceEnv = await getScopedEnvContents(
+          extension.config,
+          extension.id,
+          ExtensionSettingScope.WORKSPACE,
+        );
+        const settingDefs = extension.settings ?? [];
+        return {
+          id: extension.id,
+          name: extension.name,
+          displayName: extension.displayName,
+          version: extension.version,
+          isActive: extension.isActive,
+          path: extension.path,
+          commands: extension.commands ?? [],
+          skills: (extension.skills ?? []).map((skill) => skill.name),
+          mcpServers: Object.keys(extension.config.mcpServers ?? {}),
+          settings: settingDefs.map((setting) => {
+            const userValue = userEnv[setting.envVar];
+            const workspaceValue = workspaceEnv[setting.envVar];
+            const hasWorkspaceValue = workspaceValue !== undefined;
+            const hasUserValue = userValue !== undefined;
+            const effectiveValue = hasWorkspaceValue
+              ? workspaceValue
+              : userValue;
+            const effectiveScope = hasWorkspaceValue
+              ? 'workspace'
+              : hasUserValue
+                ? 'user'
+                : undefined;
+            return {
+              name: setting.name,
+              description: setting.description,
+              envVar: setting.envVar,
+              sensitive: !!setting.sensitive,
+              userValue: setting.sensitive ? undefined : userValue,
+              workspaceValue: setting.sensitive ? undefined : workspaceValue,
+              effectiveValue: setting.sensitive ? undefined : effectiveValue,
+              effectiveScope,
+              hasUserValue,
+              hasWorkspaceValue,
+            };
+          }),
+        };
+      }),
     );
 
     const activeExtensions = extensions.filter(
@@ -16555,7 +16602,6 @@ class QwenAgent implements Agent {
           settingKey,
           async () => value,
           extScope,
-          extensionManager.getExtensionSettingsPathOptions(extension),
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,
