@@ -7,13 +7,16 @@
 import type { Content, Part } from '@google/genai';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
+  BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,
   ChatRecord,
   GoalTurnEndRecordPayload,
+  NotificationRecordPayload,
   SlashCommandRecordPayload,
   TurnResultRecordPayload,
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
+import type { PersistedTranscriptIndex } from './session-transcript-index-cache.js';
 import { restoreUserPromptSubmitContextReceipt } from '../hooks/user-prompt-submit-context.js';
 import { isInternalCodeModeToolResult } from '../utils/transcript-records.js';
 import {
@@ -243,6 +246,32 @@ function copyContentForApiHistory(content: Content): Content {
   };
 }
 
+export function isCompletedLocalSlashCommandInput(
+  input: ChatRecord | undefined,
+  result: ChatRecord,
+): boolean {
+  const payload = result.systemPayload as SlashCommandRecordPayload | undefined;
+  const parts = input?.message?.parts;
+  return (
+    result.type === 'system' &&
+    result.subtype === 'slash_command' &&
+    payload?.phase === 'result' &&
+    payload.sentToModel !== true &&
+    Array.isArray(payload.outputHistoryItems) &&
+    payload.outputHistoryItems.length > 0 &&
+    payload.outputHistoryItems.every(
+      (item) => item?.['type'] === 'assistant',
+    ) &&
+    input?.type === 'user' &&
+    input.subtype === undefined &&
+    input.message?.role === 'user' &&
+    parts?.length === 1 &&
+    typeof parts[0].text === 'string' &&
+    Object.keys(parts[0]).length === 1 &&
+    parts[0].text === payload.rawCommand
+  );
+}
+
 function appendApiHistoryRecord(
   history: Content[],
   record: ChatRecord,
@@ -335,6 +364,66 @@ function isSystemNotificationRecord(record: ChatRecord): boolean {
   );
 }
 
+export function getBackgroundNotificationReplayTaskId(
+  record: ChatRecord,
+): string | undefined {
+  const taskId =
+    record.type === 'system' &&
+    record.subtype === 'background_notification_delivery'
+      ? (record.systemPayload as BackgroundNotificationDeliveryRecordPayload)
+          ?.taskId
+      : record.type === 'user' &&
+          record.subtype === 'notification' &&
+          record.notificationAwaitingDelivery
+        ? (record.systemPayload as NotificationRecordPayload)?.backgroundTask
+            ?.taskId
+        : undefined;
+  return typeof taskId === 'string' && taskId ? taskId : undefined;
+}
+
+export function selectApiHistoryRecordUuids({
+  runtimeUuids,
+  byUuid,
+}: Pick<PersistedTranscriptIndex, 'runtimeUuids' | 'byUuid'>): {
+  modelSet: Set<string>;
+  compressionPosition: number;
+} {
+  const modelSet = new Set<string>();
+  let compressionPosition = -1;
+  for (let position = 0; position < runtimeUuids.length; position++) {
+    if (byUuid.get(runtimeUuids[position]!)?.apiHistoryCompressionCandidate) {
+      compressionPosition = position;
+    }
+  }
+  const pendingBeforeCompression = new Map<string, string>();
+  for (let position = 0; position < runtimeUuids.length; position++) {
+    const uuid = runtimeUuids[position]!;
+    const entry = byUuid.get(uuid);
+    const taskId = entry?.backgroundNotificationReplayTaskId;
+    if (position < compressionPosition && taskId) {
+      if (entry?.subtype === 'background_notification_delivery') {
+        pendingBeforeCompression.delete(taskId);
+      } else {
+        pendingBeforeCompression.set(taskId, uuid);
+      }
+    }
+    if (
+      position === compressionPosition ||
+      ((entry?.type !== 'system' ||
+        entry?.subtype === 'memory_catalog_snapshot' ||
+        entry?.subtype === 'permission_context_snapshot' ||
+        entry?.subtype === 'goal_turn_end' ||
+        entry?.subtype === 'background_notification_delivery' ||
+        entry?.subtype === 'slash_command') &&
+        (compressionPosition < 0 || position > compressionPosition))
+    ) {
+      modelSet.add(uuid);
+    }
+  }
+  for (const uuid of pendingBeforeCompression.values()) modelSet.add(uuid);
+  return { modelSet, compressionPosition };
+}
+
 export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
   /**
@@ -348,9 +437,14 @@ export class SessionApiHistoryAccumulator {
    * can never drift out of alignment.
    */
   private systemNotificationFlags: boolean[] = [];
+  private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
+
+  constructor(
+    private readonly options: { recoverPendingNotifications?: boolean } = {},
+  ) {}
 
   add(record: ChatRecord): void {
     // Internal calls have no model-emitted function-call partner.
@@ -358,6 +452,11 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'background_notification_delivery') {
+        const taskId = getBackgroundNotificationReplayTaskId(record);
+        if (taskId) this.pendingBackgroundNotifications.delete(taskId);
+        return;
+      }
       if (record.subtype === 'permission_context_snapshot') {
         const snapshot = record.message?.parts?.[0];
         if (
@@ -393,30 +492,11 @@ export class SessionApiHistoryAccumulator {
         return;
       }
       if (record.subtype === 'slash_command') {
-        const payload = record.systemPayload as
-          | SlashCommandRecordPayload
-          | undefined;
         const previous = this.lastMaterialRecord;
-        const parts = previous?.message?.parts;
         // ACP records local command input as user and its output as a system
         // result. Neither belongs in model history. TUI invocations fence off
         // earlier input, including custom commands submitted to the model.
-        if (
-          payload?.phase === 'result' &&
-          payload.sentToModel !== true &&
-          Array.isArray(payload.outputHistoryItems) &&
-          payload.outputHistoryItems.length > 0 &&
-          payload.outputHistoryItems.every(
-            (item) => item?.['type'] === 'assistant',
-          ) &&
-          previous?.type === 'user' &&
-          previous.subtype === undefined &&
-          previous.message?.role === 'user' &&
-          parts?.length === 1 &&
-          typeof parts[0].text === 'string' &&
-          Object.keys(parts[0]).length === 1 &&
-          parts[0].text === payload.rawCommand
-        ) {
+        if (isCompletedLocalSlashCommandInput(previous, record)) {
           this.history.pop();
           this.systemNotificationFlags.pop();
         }
@@ -477,6 +557,20 @@ export class SessionApiHistoryAccumulator {
             )
           : [],
       );
+      // Pending notices were saved before admission, so the live snapshot
+      // omits them. Reopening must recover them because the live queue is gone.
+      if (!this.options.recoverPendingNotifications)
+        this.pendingBackgroundNotifications.clear();
+      for (const notification of this.pendingBackgroundNotifications.values()) {
+        appendApiHistoryRecord(
+          this.history,
+          notification,
+          this.completedToolCallIds,
+        );
+        this.systemNotificationFlags.push(
+          isSystemNotificationRecord(notification),
+        );
+      }
       this.lastMaterialRecord = undefined;
       return;
     }
@@ -488,6 +582,10 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (!record.message || record.subtype === 'realtime_message') return;
+    if (record.notificationAwaitingDelivery) {
+      const taskId = getBackgroundNotificationReplayTaskId(record);
+      if (taskId) this.pendingBackgroundNotifications.set(taskId, record);
+    }
     for (const part of record.message.parts ?? []) {
       if (part.functionCall?.id) {
         this.completedToolCallIds.delete(part.functionCall.id);
@@ -520,6 +618,10 @@ export class SessionApiHistoryAccumulator {
 
   getCompletedToolCallIds(): string[] {
     return [...this.completedToolCallIds];
+  }
+
+  getPendingBackgroundNotificationTaskIds(): string[] {
+    return [...this.pendingBackgroundNotifications.keys()];
   }
 
   finish(options: BuildApiHistoryOptions = {}): Content[] {

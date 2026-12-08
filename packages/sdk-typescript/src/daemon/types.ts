@@ -1247,7 +1247,7 @@ export interface DaemonStatusReport {
   };
   /** Present only when one daemon hosts multiple workspace runtimes. */
   workspaces?: DaemonWorkspaceCapability[];
-  runtime: {
+  runtime: import('./native-scanner-types.js').DaemonNativeScannerRuntime & {
     /** Present while the daemon runtime is still starting up. */
     loading?: boolean;
     /** Present when the daemon runtime failed to start. */
