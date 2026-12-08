@@ -78,7 +78,8 @@ export function DesktopConversationsSection() {
         const invoke = desktopInvoke();
         const picked = await invoke(command);
         if (command === 'choose_conversations_dir' && picked == null) {
-          // The picker was dismissed; nothing changed.
+          // The picker was dismissed or the selection is unchanged; nothing
+          // changed, so no restart notice.
           return;
         }
         const request = ++stateRequestRef.current;

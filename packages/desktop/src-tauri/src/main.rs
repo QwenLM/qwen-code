@@ -528,14 +528,16 @@ async fn choose_conversations_dir(
     let dir = folder
         .into_path()
         .map_err(|error| format!("Failed to read selected Conversations folder: {error}"))?;
-    apply_conversations_dir(&app, Some(dir.clone()))?;
-    Ok(Some(dir.to_string_lossy().into_owned()))
+    if apply_conversations_dir(&app, Some(dir.clone()))? {
+        return Ok(Some(dir.to_string_lossy().into_owned()));
+    }
+    Ok(None)
 }
 
 #[tauri::command]
 fn reset_conversations_dir(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_desktop_origin(&webview)?;
-    apply_conversations_dir(&app, None)
+    apply_conversations_dir(&app, None).map(|_| ())
 }
 
 #[tauri::command]
@@ -545,9 +547,7 @@ fn conversations_dir_state(
 ) -> Result<ConversationsDirState, String> {
     require_desktop_origin(&webview)?;
     let configured_dir = state.settings.conversations_dir();
-    let effective_dir = lock(&state.last_conversations_dir)
-        .clone()
-        .or_else(|| configured_dir.clone());
+    let effective_dir = lock(&state.last_conversations_dir).clone();
     Ok(ConversationsDirState {
         configured_dir: configured_dir.map(|path| path.to_string_lossy().into_owned()),
         effective_dir: effective_dir.map(|path| path.to_string_lossy().into_owned()),
@@ -557,12 +557,12 @@ fn conversations_dir_state(
 // Persists the selection before restarting so a failed start cannot lose the
 // choice, then restarts the current runtime against the new root. The daemon
 // creates the root lazily on first use; the shell must not pre-create it.
-fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<(), String> {
+fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool, String> {
     let state = app.state::<ApplicationState>();
     if state.settings.conversations_dir() == dir {
         // Re-selecting the current folder (or resetting when already on the
         // default) must not restart the runtime and interrupt live sessions.
-        return Ok(());
+        return Ok(false);
     }
     match &dir {
         Some(dir) => state.settings.set_conversations_dir(dir.clone())?,
@@ -579,7 +579,7 @@ fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<(), 
         None => initial_workspace(app)?,
     };
     start_runtime_async(app.clone(), workspace, create_if_missing);
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]
