@@ -2520,5 +2520,44 @@ describe('EventBus', () => {
       bus.close();
       expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
     });
+
+    it('defers onLastSubscriberRemoved until after publish fan-out completes on slow-client eviction', () => {
+      const order: string[] = [];
+      const onLastSubscriberRemoved = vi.fn(() => {
+        order.push('last-removed');
+        bus.close();
+      });
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const slowA = new AbortController();
+      const slowB = new AbortController();
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowA.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-a');
+          return true;
+        },
+      });
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowB.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-b');
+          return true;
+        },
+      });
+      bus.publish({ type: 'fill', data: 1 });
+      // Second publish overflows both subscribers; `onLastSubscriberRemoved`
+      // must run only after fan-out finishes evicting every subscriber so
+      // calling `bus.close()` inside it never disrupts in-flight iteration.
+      const published = bus.publish({ type: 'overflow', data: 2 });
+      expect(published?.type).toBe('overflow');
+      expect(order).toEqual(['evicted-a', 'evicted-b', 'last-removed']);
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
   });
 });

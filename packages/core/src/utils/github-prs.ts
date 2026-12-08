@@ -24,6 +24,7 @@ const debugLogger = createDebugLogger('GITHUB_PRS');
 
 const GH_TIMEOUT_MS = 10_000;
 const GH_KILL_GRACE_MS = 1_000;
+const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
 // Wire-safety bound for raw gh stderr. The route re-sanitizes workspace paths
 // and re-truncates to GITHUB_PR_ERROR_MESSAGE_MAX, so a path that straddles the
@@ -152,23 +153,39 @@ export function execTrackedGhSubprocess(
       resolveExit();
     };
 
-    const child = execFile(file, args, execOpts, (error, stdout, stderr) => {
-      const out = typeof stdout === 'string' ? stdout : '';
-      const err = typeof stderr === 'string' ? stderr : '';
-      if (aborted) {
-        void exitPromise.then(() => {
-          finish({
-            error: createAbortError(),
-            stdout: '',
-            stderr: '',
-            aborted: true,
+    let child: ReturnType<typeof execFile>;
+    try {
+      child = execFile(file, args, execOpts, (error, stdout, stderr) => {
+        const out = typeof stdout === 'string' ? stdout : '';
+        const err = typeof stderr === 'string' ? stderr : '';
+        if (aborted) {
+          // Concurrent timeout + abort precedence: once `signal` has aborted
+          // before the callback settles, surface `ABORT_ERR` rather than a
+          // racing timeout's `killed: true` so callers do not classify a
+          // cancellation as a timeout.
+          void exitPromise.then(() => {
+            finish({
+              error: createAbortError(),
+              stdout: '',
+              stderr: '',
+              aborted: true,
+            });
           });
-        });
-        return;
-      }
+          return;
+        }
+        markExited();
+        finish({ error, stdout: out, stderr: err, aborted: false });
+      });
+    } catch (error) {
       markExited();
-      finish({ error, stdout: out, stderr: err, aborted: false });
-    });
+      finish({
+        error: error as ExecFileException,
+        stdout: '',
+        stderr: '',
+        aborted: false,
+      });
+      return;
+    }
 
     const isRealChild =
       child !== null &&
@@ -261,27 +278,28 @@ export function execTrackedGhSubprocess(
         child.once('error', markExited);
         // Node's execFile timeout sends SIGTERM but never escalates to SIGKILL
         // when the child ignores SIGTERM, nor closes pipes held by a grandchild.
-        if (options.timeout > 0) {
-          timeoutEscalationTimer = setTimeout(
-            () => {
-              timeoutEscalationTimer = undefined;
-              if (
-                !exited &&
-                child.exitCode === null &&
-                child.signalCode === null
-              ) {
-                try {
-                  child.kill('SIGKILL');
-                } catch {
-                  // Already exited.
-                }
-              }
-              void exitPromise.then(() => {
-                if (!settled) destroyStdio();
-              });
-            },
+        if (Number.isFinite(options.timeout) && options.timeout > 0) {
+          const escalationDelayMs = Math.min(
+            MAX_NODE_TIMEOUT_MS,
             options.timeout + Math.max(0, killGraceMs),
           );
+          timeoutEscalationTimer = setTimeout(() => {
+            timeoutEscalationTimer = undefined;
+            if (
+              !exited &&
+              child.exitCode === null &&
+              child.signalCode === null
+            ) {
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // Already exited.
+              }
+            }
+            void exitPromise.then(() => {
+              if (!settled) destroyStdio();
+            });
+          }, escalationDelayMs);
           timeoutEscalationTimer.unref?.();
         }
       }
@@ -309,11 +327,26 @@ export function execTrackedGhSubprocess(
 export async function terminateAndReapActiveGhSubprocesses(opts?: {
   graceMs?: number;
 }): Promise<void> {
+  if (activeGhSubprocesses.size === 0) return;
+  const graceMs = Math.max(0, opts?.graceMs ?? GH_KILL_GRACE_MS);
+  const maxWaitMs = Math.max(5_000, graceMs + 2_000);
+  const deadline = Date.now() + maxWaitMs;
   for (let pass = 0; pass < 3 && activeGhSubprocesses.size > 0; pass++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
     const snapshot = [...activeGhSubprocesses];
-    await Promise.allSettled(
-      snapshot.map((entry) => entry.terminate(opts?.graceMs)),
-    );
+    let capTimer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(snapshot.map((entry) => entry.terminate(graceMs))),
+        new Promise<void>((resolve) => {
+          capTimer = setTimeout(resolve, remainingMs);
+          capTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (capTimer !== undefined) clearTimeout(capTimer);
+    }
   }
 }
 

@@ -340,4 +340,93 @@ describe('idle channel reclamation', () => {
       expect(channel.killed).toBe(true);
     });
   });
+
+  it('does not re-enter closeSession when subscribers drop during bridge.shutdown() or killAllSync()', async () => {
+    let closeCalls = 0;
+    let releaseClose!: () => void;
+    const channel1 = makeChannel({
+      extMethodImpl: async (method) => {
+        if (method === 'qwen/control/session/close') {
+          closeCalls += 1;
+          await new Promise<void>((resolve) => {
+            releaseClose = resolve;
+          });
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge1 = makeBridge({
+      channelFactory: async () => channel1.channel,
+      channelIdleTimeoutMs: 0,
+      sessionPromptSettledCloseGraceMs: 30_000,
+    });
+    bridges.push(bridge1);
+
+    const session1 = await bridge1.spawnOrAttach({ workspaceCwd: WS_A });
+    const abort1 = new AbortController();
+    bridge1.subscribeEvents(session1.sessionId, { signal: abort1.signal });
+
+    // Start explicit close, then drop the live subscriber mid-close and run shutdown:
+    // onLastSubscriberRemoved must not re-enter closeSessionImpl or arm a stray timer.
+    const closing = bridge1.closeSession(session1.sessionId);
+    await vi.waitFor(() => expect(closeCalls).toBe(1));
+    abort1.abort();
+    releaseClose();
+    await closing;
+    await bridge1.shutdown();
+    expect(closeCalls).toBe(1);
+
+    // Also verify bridge.shutdown() and bridge.killAllSync() with live subscribers
+    // do not fire extra close RPCs when tearing down buses.
+    let shutdownCloseCalls = 0;
+    const channel2 = makeChannel({
+      extMethodImpl: async (method) => {
+        if (method === 'qwen/control/session/close') {
+          shutdownCloseCalls += 1;
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge2 = makeBridge({
+      channelFactory: async () => channel2.channel,
+      channelIdleTimeoutMs: 0,
+    });
+    bridges.push(bridge2);
+    const session2 = await bridge2.spawnOrAttach({ workspaceCwd: WS_A });
+    const abort2 = new AbortController();
+    bridge2.subscribeEvents(session2.sessionId, {
+      signal: abort2.signal,
+      clientId: session2.clientId,
+    });
+    await bridge2.shutdown();
+    abort2.abort();
+    expect(shutdownCloseCalls).toBe(0);
+
+    let killSyncCloseCalls = 0;
+    const channel3 = makeChannel({
+      extMethodImpl: async (method) => {
+        if (method === 'qwen/control/session/close') {
+          killSyncCloseCalls += 1;
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge3 = makeBridge({
+      channelFactory: async () => channel3.channel,
+      channelIdleTimeoutMs: 0,
+    });
+    bridges.push(bridge3);
+    const session3 = await bridge3.spawnOrAttach({ workspaceCwd: WS_A });
+    const abort3 = new AbortController();
+    bridge3.subscribeEvents(session3.sessionId, {
+      signal: abort3.signal,
+      clientId: session3.clientId,
+    });
+    bridge3.killAllSync();
+    abort3.abort();
+    expect(killSyncCloseCalls).toBe(0);
+  });
 });

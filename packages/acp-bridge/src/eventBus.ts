@@ -794,6 +794,7 @@ export class EventBus {
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the
     // Set we're iterating.
+    let evictedSubscriber = false;
     for (const sub of Array.from(this.subs)) {
       if (sub.evicted) continue;
       const pushResult = sub.queue.push(event, getEventBytes, () => {
@@ -856,7 +857,10 @@ export class EventBus {
         // retained until the AbortSignal itself went out of scope.
         // Under attack (thousands of stalled SSE clients) this
         // amplified into significant heap retention.
-        sub.dispose();
+        // Defer `onLastSubscriberRemoved` until after the fan-out loop finishes
+        // so a teardown callback cannot re-enter `close()` mid-publish.
+        sub.dispose(false);
+        evictedSubscriber = true;
         continue;
       }
       // Backpressure warning: synthetic `slow_client_warning` frame to
@@ -934,6 +938,13 @@ export class EventBus {
           data: warningData,
         };
         sub.queue.forcePush(warningFrame);
+      }
+    }
+    if (evictedSubscriber && !this.closed && this.subs.size === 0) {
+      try {
+        this.onLastSubscriberRemoved?.();
+      } catch {
+        // Diagnostics/teardown callback must not break EventBus publish.
       }
     }
     return event;

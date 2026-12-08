@@ -7017,4 +7017,84 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await removeTempTree(watchDir);
     }
   });
+
+  it('keeps the graceful stopPrWatch window when dispose() runs before stopWatch() and deduplicates concurrent stopWatch()', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-dispose-before-stop-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    let viewStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (_url, _cwd, _env, options) => {
+          capturedSignal = options?.signal;
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'ok' as const,
+            view: {
+              number: 42,
+              url: 'https://github.com/acme/repo/pull/42',
+              title: 'PR 42',
+              state: 'open' as const,
+              headSha: 'a'.repeat(40),
+              mergeable: 'mergeable' as const,
+              checks: 'passing' as const,
+              failingChecks: [],
+            },
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Mirrors run-qwen-serve.ts where hostDrain invokes dispose() before
+      // appDrains invokes stopWatch().
+      handle!.dispose();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const p1 = handle!.stopWatch();
+      const p2 = handle!.stopWatch();
+      expect(p1).toBe(p2);
+
+      // Still inside the graceful shutdown window — observation may complete cleanly.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      releaseView();
+      await p1;
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
+      await removeTempTree(watchDir);
+    }
+  });
 });

@@ -1101,7 +1101,7 @@ export function startSessionPrRefreshTimer(deps: {
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
   let stopped = false;
-  let stopWatchInFlight = false;
+  let stopWatchPromise: Promise<void> | undefined;
   const shutdownController = new AbortController();
   // The observation holds the owner record for the whole tick, and the drain
   // state cannot see that phase, so shutdown waits on the tick itself too.
@@ -1344,11 +1344,7 @@ export function startSessionPrRefreshTimer(deps: {
     clearInterval(timer);
   };
   const dispose = (): void => {
-    stopped = true;
     stopTimers();
-    if (!stopWatchInFlight) {
-      shutdownController.abort();
-    }
   };
   return {
     dispose,
@@ -1364,10 +1360,10 @@ export function startSessionPrRefreshTimer(deps: {
      * `gh` subprocesses are terminated and reaped so nothing survives across a
      * daemon shutdown or `execve()` restart.
      */
-    async stopWatch(): Promise<void> {
+    stopWatch(): Promise<void> {
+      if (stopWatchPromise) return stopWatchPromise;
       stopped = true;
-      stopWatchInFlight = true;
-      try {
+      stopWatchPromise = (async () => {
         if (activeWatchDir === undefined) {
           stopTimers();
           shutdownController.abort();
@@ -1387,9 +1383,8 @@ export function startSessionPrRefreshTimer(deps: {
           await waitTickBounded(2_000);
         }
         await terminateAndReapActiveGhSubprocesses();
-      } finally {
-        stopWatchInFlight = false;
-      }
+      })();
+      return stopWatchPromise;
     },
     /**
      * Deliver a just-restored session's pending transitions without waiting for

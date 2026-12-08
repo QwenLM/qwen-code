@@ -71,8 +71,7 @@ import type { ShellCommandResult } from './bridgeTypes.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';
 import { channelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
-import type {
-  EventBus} from './eventBus.js';
+import type { EventBus } from './eventBus.js';
 import {
   DEFAULT_RING_SIZE,
   normalizeMaxRingBytes,
@@ -3372,6 +3371,7 @@ export function createSessionControlPlane(
    * grace window has already elapsed the session is closed immediately.
    */
   function rearmPromptSettledClose(entry: SessionEntry): void {
+    if (shuttingDown || isClosingOrAuthorizingClose(entry)) return;
     if (entry.promptSettledAt === null) return;
     if (entry.promptSettledCloseTimer !== undefined) return;
     const elapsed = Date.now() - entry.promptSettledAt;
@@ -7502,8 +7502,10 @@ export function createSessionControlPlane(
         byId.has(sessionId) || pendingRestoreEvents.has(sessionId),
       teeServeDebugLine,
       onLastSubscriberRemoved: (bus) => {
+        if (shuttingDown) return;
         const entry = byId.get(sessionId);
         if (!entry || entry.events !== bus) return;
+        if (isClosingOrAuthorizingClose(entry)) return;
         void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
         rearmPromptSettledClose(entry);
       },
