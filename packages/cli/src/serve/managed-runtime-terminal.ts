@@ -7,6 +7,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { setImmediate as afterPoll } from 'node:timers/promises';
+import { stripVTControlCharacters } from 'node:util';
 import {
   WebTerminalRegistry,
   WEB_TERMINAL_FAILURE_EXIT_CODE,
@@ -22,6 +24,8 @@ import {
   type WebTerminalWorkspaceContext,
 } from './routes/terminal.js';
 import type { ManagedRuntimeRequestIdentity } from './managed-runtime-attestation-contract.js';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { ManagedContextMount } from './managed-context-worker.js';
 
 /**
  * The user-terminal upgrade route of a terminal-capable Managed Runtime
@@ -50,6 +54,16 @@ export const MAX_MANAGED_SESSION_TERMINALS = 4;
 export const TERMINAL_RELEASE_EXIT_CODE = 143;
 
 const MAX_SELECTOR_LENGTH = 256;
+const COMMAND_START_WINDOW_MS = 60_000;
+const COMMAND_TIMEOUT_MS = 45_000;
+const COMMAND_PREVIEW_CHARS = 8192;
+
+function commandDeadline(id: string): number | undefined {
+  const timestamp = /^cmd-(\d{13})-[a-f0-9-]{36}$/.exec(id)?.[1];
+  return timestamp === undefined
+    ? undefined
+    : Number(timestamp) + COMMAND_START_WINDOW_MS;
+}
 
 function equalSecret(a: string, b: string): boolean {
   const da = createHash('sha256').update(a).digest();
@@ -131,18 +145,126 @@ function parseTerminalOperation(value: unknown): ManagedTerminalLook {
 export class ManagedRuntimeTerminals {
   private readonly registry = new WebTerminalRegistry();
   private readonly owners = new Map<string, string>();
+  private readonly commands = new Map<
+    string,
+    { owner: string; exitCode?: number }
+  >();
+  private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
   private readonly connection: (ws: WebSocket, req: IncomingMessage) => void;
   private disposed = false;
 
   constructor(
-    private readonly identity: ManagedRuntimeRequestIdentity,
+    private readonly identity: ManagedRuntimeRequestIdentity & {
+      readonly tenantId: string;
+    },
     private readonly workspaceCwd: string,
     private readonly env: Readonly<NodeJS.ProcessEnv>,
   ) {
+    this.mount = new ManagedContextMount(workspaceCwd);
     this.connection = createTerminalWsHandler(this.registry, (selector) =>
       this.resolveWorkspace(selector),
     ).onConnection;
+  }
+
+  async runCommand(
+    owner: string,
+    id: string,
+    cwdRelative: string,
+    command: string,
+    cancellation: AbortSignal,
+  ) {
+    const deadline = commandDeadline(id);
+    if (
+      this.disposed ||
+      cancellation.aborted ||
+      deadline === undefined ||
+      deadline <= Date.now() ||
+      deadline > Date.now() + COMMAND_START_WINDOW_MS + 5_000 ||
+      this.commands.has(id) ||
+      [...this.commands.values()].some(
+        (state) => state.owner === owner && state.exitCode === undefined,
+      ) ||
+      (cwdRelative !== '.' &&
+        cwdRelative
+          .split('/')
+          .some(
+            (part) =>
+              !part || part === '.' || part === '..' || /[\\\0:]/.test(part),
+          ))
+    ) {
+      throw new Error('User Shell admission refused');
+    }
+    const state: { owner: string; exitCode?: number } = { owner };
+    this.commands.set(id, state);
+    const abort = () => {
+      state.exitCode ??= TERMINAL_RELEASE_EXIT_CODE;
+      this.registry.release(id);
+    };
+    const timeout = AbortSignal.timeout(COMMAND_TIMEOUT_MS);
+    const signal = AbortSignal.any([cancellation, timeout]);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const cwd = await this.mount.resolve(cwdRelative);
+      if (!cwd || this.disposed || state.exitCode !== undefined) {
+        throw new Error('User Shell workspace unavailable');
+      }
+      const shell = getShellConfiguration();
+      const result = await this.registry.create({
+        terminalId: id,
+        workspaceCwd: cwd,
+        env: this.env,
+        command: {
+          file: shell.executable,
+          args: [...shell.argsPrefix, command],
+        },
+      });
+      if ('error' in result) {
+        throw new Error('User Shell could not start');
+      }
+      let snapshot = this.registry.readSnapshot(id);
+      if (
+        snapshot &&
+        !snapshot.exited &&
+        !snapshot.failed &&
+        state.exitCode === undefined
+      ) {
+        await new Promise<void>((resolve) => {
+          const stopped = this.registry.addExitListener(id, done);
+          const failed = this.registry.addFailureListener(id, done);
+          function done() {
+            stopped?.();
+            failed?.();
+            resolve();
+          }
+        });
+        snapshot = this.registry.readSnapshot(id);
+      }
+      if (snapshot?.exited) {
+        // Native exit can precede the last queued PTY read.
+        await afterPoll();
+        snapshot = this.registry.readSnapshot(id);
+      }
+      if (snapshot?.failed) throw new Error('User Shell terminal failed');
+      const output = stripVTControlCharacters(snapshot?.output ?? '');
+      state.exitCode ??= snapshot?.exitCode ?? TERMINAL_RELEASE_EXIT_CODE;
+      return {
+        output: output.slice(-COMMAND_PREVIEW_CHARS),
+        exitCode: state.exitCode,
+        truncated: output.length > COMMAND_PREVIEW_CHARS,
+        timedOut: timeout.aborted,
+        aborted: cancellation.aborted,
+      };
+    } finally {
+      state.exitCode ??= WEB_TERMINAL_FAILURE_EXIT_CODE;
+      this.registry.release(id);
+      this.registry.forgetExitReceipt(id);
+      signal.removeEventListener('abort', abort);
+      setTimeout(
+        () => this.commands.delete(id),
+        Math.max(0, deadline - Date.now()),
+      ).unref();
+    }
   }
 
   /** Wires the upgrade listener of the worker's private HTTP server. */
@@ -243,6 +365,7 @@ export class ManagedRuntimeTerminals {
     const selector = url.searchParams.get('cwd');
     if (
       !terminalId ||
+      terminalId.startsWith('cmd-') ||
       terminalId.length > MAX_SELECTOR_LENGTH ||
       !selector ||
       selector.length > MAX_SELECTOR_LENGTH
@@ -306,6 +429,48 @@ export class ManagedRuntimeTerminals {
     const operation = parseTerminalOperation(value);
     const terminalId = operation.targetOperationId;
     const selector = operation.sessionKey.sessionId;
+    const deadline = commandDeadline(terminalId);
+    if (deadline !== undefined) {
+      if (operation.sessionKey.tenantId !== this.identity.tenantId) {
+        return { operationId: terminalId, state: 'unknown' };
+      }
+      let command = this.commands.get(terminalId);
+      if (command && command.owner !== selector) {
+        return { operationId: terminalId, state: 'unknown' };
+      }
+      if (operation.kind === 'terminal-terminate') {
+        if (
+          !command &&
+          deadline > Date.now() &&
+          deadline <= Date.now() + COMMAND_START_WINDOW_MS + 5_000
+        ) {
+          command = { owner: selector, exitCode: TERMINAL_RELEASE_EXIT_CODE };
+          this.commands.set(terminalId, command);
+          setTimeout(
+            () => this.commands.delete(terminalId),
+            deadline - Date.now(),
+          ).unref();
+        } else if (command?.exitCode === undefined && command) {
+          command.exitCode = TERMINAL_RELEASE_EXIT_CODE;
+          this.registry.release(terminalId);
+        }
+      }
+      const exitCode =
+        command?.exitCode ??
+        (!command && deadline <= Date.now()
+          ? TERMINAL_RELEASE_EXIT_CODE
+          : undefined);
+      if (exitCode !== undefined) {
+        return {
+          operationId: terminalId,
+          state: 'exited',
+          evidence: { exitCode, exitSignal: null },
+        };
+      }
+      return command
+        ? { operationId: terminalId, state: 'running', unitName: terminalId }
+        : { operationId: terminalId, state: 'unknown' };
+    }
     const owner = this.owners.get(terminalId);
     if (owner !== undefined && owner !== selector) {
       return { operationId: terminalId, state: 'unknown' };
@@ -388,6 +553,7 @@ export class ManagedRuntimeTerminals {
     this.disposed = true;
     this.registry.dispose();
     this.owners.clear();
+    this.commands.clear();
     this.wss.close();
   }
 }

@@ -7,6 +7,9 @@ import com.alibaba.qwen.code.managedagent.api.SurfaceRegistry.RuleClass;
 import com.alibaba.qwen.code.managedagent.api.SurfaceRegistry.Surface;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketController;
+import com.alibaba.qwen.code.managedagent.api.UserShellController;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
 import com.alibaba.qwen.code.managedagent.api.ToolPublicationController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
@@ -2052,6 +2055,8 @@ public class SurfaceAdmissionAcceptanceTest {
                             + "\"idempotencyKey\":\"" + nextKey() + "\"}";
             case SESSION_TERMINAL_TICKET -> "{\"sessionId\":\"" + session
                     + "\",\"terminalId\":\"terminal-probe\"}";
+            case SESSION_USER_SHELL -> "{\"sessionId\":\"" + session
+                    + "\",\"command\":\"printf probe\"}";
             case SESSION_CONTEXT_COMPRESSION -> publicSurface
                     ? "{\"expected_compaction_revision\":0}"
                     : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\""
@@ -2507,6 +2512,15 @@ public class SurfaceAdmissionAcceptanceTest {
                             mock(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations.class),
                             settings),
                     mock(TerminalTicketStore.class));
+        }
+
+        @Bean
+        public UserShellController acceptanceUserShell(
+                com.alibaba.qwen.code.managedagent.session.ManagedAgentService sessions,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings settings) {
+            RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+            return new UserShellController(new WorkspaceUserShellService(sessions, broker,
+                    new WorkspaceTerminalRelayService(sessions, broker, settings), null));
         }
     }
 

@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTerminalTicket;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTerminalTicketRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
@@ -39,6 +40,9 @@ public class TerminalTicketController {
             @Valid @RequestBody WebShellTerminalTicketRequest request) {
         RuntimeBindingRecord binding = relay.admit(tenant.tenantId(),
                 tenant.actorId(), request.sessionId());
+        if (request.terminalId().startsWith("cmd-")) {
+            throw new ManagedAgentException(400, "invalid_input", "Terminal id uses a reserved prefix.");
+        }
         String ticket = tickets.issue(new TerminalTicketStore.Admission(
                 tenant.tenantId(), request.sessionId(), request.terminalId(),
                 binding.getBindingId(), binding.getGeneration()));

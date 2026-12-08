@@ -11,8 +11,12 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVer
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -136,6 +140,17 @@ public class RuntimeBrokerConfiguration {
     public WorkspaceRuntimeResolver workspaceRuntimeResolver(
             EmbeddedRuntimeBroker broker) {
         return broker.workspaceRuntimeResolver();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
+            name = "enabled", havingValue = "true")
+    public WorkspaceUserShellService workspaceUserShellService(
+            ManagedAgentService sessions,
+            RuntimeBrokerService broker,
+            WorkspaceTerminalRelayService terminal,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
+        return new WorkspaceUserShellService(sessions, broker, terminal, json);
     }
 
     @Bean

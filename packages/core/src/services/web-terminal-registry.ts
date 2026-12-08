@@ -742,6 +742,11 @@ export class WebTerminalRegistry {
     return this.failedCreations.has(terminalId);
   }
 
+  forgetExitReceipt(terminalId: string): void {
+    this.released.delete(terminalId);
+    this.failedCreations.delete(terminalId);
+  }
+
   write(terminalId: string, data: string): WebTerminalWriteResult {
     const session = this.sessions.get(terminalId);
     if (!session || session.exited || session.failure) return 'unavailable';

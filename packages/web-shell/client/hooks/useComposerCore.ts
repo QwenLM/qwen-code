@@ -1347,6 +1347,7 @@ export interface UseComposerCoreOptions {
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
@@ -1912,6 +1913,7 @@ export function useComposerCore(
     composerScopeKey,
     disableLegacyHistoryFallback = false,
     shellModeEnabled = true,
+    oneShotShellMode = false,
     attachmentsEnabled = true,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
@@ -2311,6 +2313,8 @@ export function useComposerCore(
   const [shellMode, setShellModeState] = useState(false);
   const shellModeEnabledRef = useRef(shellModeEnabled);
   shellModeEnabledRef.current = shellModeEnabled;
+  const oneShotShellModeRef = useRef(oneShotShellMode);
+  oneShotShellModeRef.current = oneShotShellMode;
   const setShellMode = useCallback<
     React.Dispatch<React.SetStateAction<boolean>>
   >((value) => {
@@ -2381,6 +2385,15 @@ export function useComposerCore(
     setShellMode((value) => !value);
     viewRef.current?.focus();
   }, [setShellMode]);
+  const enterShellModeFromBang = useCallback(() => {
+    if (!oneShotShellModeRef.current) {
+      toggleShellMode();
+      return;
+    }
+    onDismissFollowupRef.current?.();
+    setShellMode(true);
+    viewRef.current?.focus();
+  }, [setShellMode, toggleShellMode]);
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<string[]>([]);
@@ -4736,6 +4749,7 @@ export function useComposerCore(
         return;
       }
       historyBrowseActiveRef.current = false;
+      if (isShellMode && oneShotShellModeRef.current) setShellMode(false);
 
       saveComposerDraft(submissionIdentity.draftStorageKey, '');
       if (draftAssignment.assignedSessionId)
@@ -5515,7 +5529,7 @@ export function useComposerCore(
             view.state.doc.toString() === '' &&
             completionStatus(view.state) !== 'active'
           ) {
-            toggleShellMode();
+            enterShellModeFromBang();
             return true;
           }
           if (
@@ -6097,7 +6111,7 @@ export function useComposerCore(
         shellModeEnabledRef.current &&
         view.state.doc.toString() === ''
       ) {
-        toggleShellMode();
+        enterShellModeFromBang();
         return;
       }
       const selection = view.state.selection.main;
@@ -6130,7 +6144,7 @@ export function useComposerCore(
     searchMode,
     dialogOpen,
     refreshSlashMenuForView,
-    toggleShellMode,
+    enterShellModeFromBang,
   ]);
 
   // ---- Imperative methods ----

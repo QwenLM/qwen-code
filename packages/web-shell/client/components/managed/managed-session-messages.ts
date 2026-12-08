@@ -180,6 +180,28 @@ function appendManagedEvents(
     }
     const data = record(event.data);
     const id = `managed:${event.sessionId}:${event.turnId}:${event.id}`;
+    if (event.type === 'user_shell') {
+      if (
+        typeof data['command'] === 'string' &&
+        typeof data['output'] === 'string' &&
+        typeof data['exitCode'] === 'number'
+      ) {
+        messages.push({
+          id,
+          role: 'user_shell',
+          command: data['command'],
+          output: [
+            data['timedOut'] ? 'Timed out' : undefined,
+            data['exitCode'] !== 0 ? `Exit code: ${data['exitCode']}` : undefined,
+            data['truncated'] ? truncatedLabel : undefined,
+            data['output'],
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        });
+      }
+      continue;
+    }
     if (event.type === 'accepted') {
       const prompt = Array.isArray(data['prompt']) ? data['prompt'] : [];
       const images = prompt.flatMap((value: unknown) => {

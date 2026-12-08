@@ -557,6 +557,12 @@ final class AgentMessageProjection {
     void materializeEvent(EventRecord event, Map<String, List<ItemPartRecord>> projectedParts) {
         switch (event.type()) {
             case "turn.accepted", "item.input.added" -> materializeInput(event, projectedParts);
+            case "user_shell.completed" -> {
+                String itemId = string(event.data().get("id"));
+                if (itemId != null) {
+                    upsertItem(event, itemId, "user_shell", "user", "completed", event.data());
+                }
+            }
             case "item.output_text.delta" -> materializeText(event,
                     "output_text", projectedParts);
             case "item.reasoning.delta" -> materializeText(event,
@@ -721,7 +727,7 @@ final class AgentMessageProjection {
                             + " gmt_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]',"
                             + " ?, ?, ?, ?)",
                     event.tenantId(), event.sessionId(), itemId,
-                    event.turnId(), type, role, status,
+                    "user_shell".equals(type) ? "" : event.turnId(), type, role, status,
                     storeRows.writeJson(attributes), event.sequence(), event.sequence(),
                     event.createdAt(), event.createdAt());
         }

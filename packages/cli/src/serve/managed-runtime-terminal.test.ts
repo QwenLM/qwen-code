@@ -21,7 +21,12 @@ import {
 } from '@qwen-code/qwen-code-core/services/web-terminal-registry.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
-const IDENTITY = { token: 'test-token', leaseId: 'lease-1', epoch: 7 };
+const IDENTITY = {
+  token: 'test-token',
+  leaseId: 'lease-1',
+  epoch: 7,
+  tenantId: 'tenant-a',
+};
 const WORKSPACE_CWD = process.cwd();
 // Sampled once: the watchdogs, the ceiling and the self-test's arm must all
 // agree, and the load-average predicate can cross its threshold between

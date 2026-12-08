@@ -128,6 +128,7 @@ SESSION_LIST POST /api/agent/web-shell/v1/sessions/query webshell
 SESSION_RENAME POST /api/agent/web-shell/v1/sessions/rename webshell
 SESSION_TERMINAL_TICKET POST /api/agent/web-shell/v1/sessions/terminal-ticket webshell
 SESSION_UNARCHIVE POST /api/agent/web-shell/v1/sessions/unarchive webshell
+SESSION_USER_SHELL POST /api/agent/web-shell/v1/sessions/shell webshell
 TASK_CANCEL POST /api/agent/web-shell/v1/tasks/cancel webshell
 TASK_EVENT_LIST POST /api/agent/web-shell/v1/tasks/events/query webshell
 TASK_GET POST /api/agent/web-shell/v1/tasks/get webshell
