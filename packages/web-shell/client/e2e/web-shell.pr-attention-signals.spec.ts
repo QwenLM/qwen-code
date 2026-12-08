@@ -316,6 +316,14 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(
     badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
   ).toContainText('Checks pending');
+  expect(
+    await badgeTooltip
+      .locator('[data-pr-signal="ci_pending"]')
+      .evaluate((el) => ({
+        wrapper: getComputedStyle(el).animationName,
+        svg: getComputedStyle(el.querySelector('svg')!).animationName,
+      })),
+  ).toEqual({ wrapper: 'none', svg: 'none' });
   await expect(
     badgeTooltip.locator('[data-pr-signal="approved"]'),
   ).toBeVisible();
@@ -341,6 +349,14 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(
     detailsList.locator('[data-pr-signal="ci_pending"]'),
   ).toContainText('Checks pending');
+  expect(
+    await detailsList
+      .locator('[data-pr-signal="ci_pending"]')
+      .evaluate((el) => ({
+        wrapper: getComputedStyle(el).animationName,
+        svg: getComputedStyle(el.querySelector('svg')!).animationName,
+      })),
+  ).toEqual({ wrapper: 'none', svg: 'none' });
 
   // Clicking the badge does not clear pending CI (absolute PR state).
   await page.evaluate(() => {
