@@ -598,6 +598,145 @@ describe.skipIf(process.platform === 'win32')(
   },
 );
 
+describe.skipIf(process.platform === 'win32')(
+  'external publication channel capacity',
+  () => {
+    let executor: ManagedToolExecutor;
+    beforeEach(() => {
+      publication = new ManagedExternalPublication(root, boot);
+      const ledger = ManagedRuntimeLedger.create({
+        workFile: path.join(root, 'ledger.json'),
+        worker: {
+          pid: process.pid,
+          pgid: process.pid,
+          hostPid: process.ppid,
+          incarnation: boot.runtimeIncarnation,
+          startedAt: Date.now(),
+        },
+      });
+      executor = new ManagedToolExecutor(
+        async () => createManagedToolSet(root, 'runtime-session-a'),
+        publication,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { ledger, sshForegroundOnly: true },
+      );
+      closers.push(() => executor.close());
+    });
+
+    function shellCall(index: number, command: string) {
+      const input = { command };
+      return {
+        input,
+        toolName: 'run_shell_command',
+        reference: {
+          ...request.reference,
+          callId: `call-${index}`,
+          argsDigest: managedToolDigest(input),
+        },
+        capture: { ...request.capture, executionCallId: `execution-${index}` },
+      };
+    }
+
+    async function settle(call: ReturnType<typeof shellCall>) {
+      await executor.executeV3(call);
+      await vi.waitFor(
+        () => expect(executor.statusV3(call.reference).state).toBe('settled'),
+        { timeout: 10_000, interval: 5 },
+      );
+      return executor.statusV3(call.reference).result!;
+    }
+
+    it('keeps accepting sequential Shell calls past 64 and answers retries of reclaimed ones', async () => {
+      const total = 66;
+      const expiresAt = Date.now() + 600_000;
+      const runs = path.join(root, 'runs');
+      const command = `printf x >> '${runs}'`;
+      const ids: string[] = [];
+      for (let index = 0; index < total; index++) {
+        const call = shellCall(index, command);
+        const id = await publication!.begin(call, expiresAt, captureId);
+        ids.push(id);
+        expect((await settle(call)).capture?.captureStatus).toBe('complete');
+        for (const streamId of ['stdout', 'stderr'] as const) {
+          await publication!.read(id, streamId, 0, -1);
+          await publication!.read(id, streamId, 0, 0);
+        }
+      }
+      expect(
+        (await fs.readdir(root)).filter((name) => name.startsWith('channel-')),
+      ).toHaveLength(64);
+
+      const reclaimed = shellCall(0, command);
+      expect(await publication!.begin(reclaimed, expiresAt, captureId)).toBe(
+        ids[0],
+      );
+      await settle(reclaimed);
+      expect(await fs.readFile(runs, 'utf8')).toHaveLength(total);
+      await expect(
+        publication!.begin(
+          { ...shellCall(0, 'printf other') },
+          expiresAt,
+          captureId,
+        ),
+      ).rejects.toThrow('publication is closed');
+
+      // Every horizon has lapsed by the time a long-lived worker is stopped.
+      vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+      const drained = await publication!.stopDrained(executor);
+      if (drained.state !== 'drained') throw new Error(drained.state);
+      expect(drained.receipts.map(({ channelId }) => channelId)).toEqual(
+        ids.slice(-64),
+      );
+      const proof = JSON.parse(
+        (await publication!['proofResources'].read(drained.proof)).toString(),
+      );
+      expect(proof.channels.map(({ id }: { id: string }) => id)).toEqual(ids);
+      expect(await publication!.stopDrained(executor)).toEqual(drained);
+    }, 60_000);
+
+    it('never reclaims an undrained channel, even after its horizon lapses', async () => {
+      const expiresAt = Date.now() + 60_000;
+      const ids: string[] = [];
+      for (let index = 0; index < 64; index++)
+        ids.push(
+          await publication!.begin(shellCall(index, ':'), expiresAt, captureId),
+        );
+      vi.spyOn(Date, 'now').mockReturnValue(expiresAt + 1);
+      await expect(
+        publication!.begin(shellCall(64, ':'), expiresAt + 60_000, captureId),
+      ).rejects.toThrow('publication is closed');
+      await expect(publication!.stopDrained(executor)).rejects.toThrow(
+        'publication is closed',
+      );
+      vi.mocked(Date.now).mockReturnValue(expiresAt - 1);
+      expect(await publication!.stopDrained(executor)).toEqual({
+        state: 'undrained',
+        channels: ids,
+      });
+    });
+
+    it('releases the channel of a Shell that never started', async () => {
+      const call = shellCall(0, '');
+      const expiresAt = Date.now() + 60_000;
+      const id = await publication!.begin(call, expiresAt, captureId);
+      expect(await settle(call)).toMatchObject({
+        executionStatus: 'not_started',
+        capture: null,
+      });
+      expect(await publication!.begin(call, expiresAt, captureId)).toBe(id);
+      expect(await publication!.stopDrained(executor)).toMatchObject({
+        state: 'drained',
+        receipts: [],
+      });
+    });
+  },
+);
+
 it.skipIf(process.platform === 'win32')(
   'persists replayable drain proof after real executor capture without an acknowledgement',
   async () => {

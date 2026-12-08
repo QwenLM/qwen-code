@@ -3016,6 +3016,10 @@ export class ManagedToolExecutor {
               historyRevision: receipt.historyRevision,
             };
           }
+        } else {
+          entry.capturePublisher!.discardWorkerRun?.(
+            entry.v3Capture!.executionCallId,
+          );
         }
       } catch {
         entry.state = 'unknown';

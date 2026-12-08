@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { LocalShellResultCapture } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-capture.js';
@@ -17,6 +17,7 @@ import {
   type ToolResultEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { LocalShellCaptureRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result-store.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
@@ -38,7 +39,9 @@ import type {
 
 const PREFIX = '/internal/managed-runtime/v2/publication:';
 const READ_BYTES = 32 * 1024;
+const MAX_CHANNELS = 64;
 const CLOSED = 'Managed Runtime publication is closed.';
+const debugLogger = createDebugLogger('MANAGED_EXTERNAL_PUBLICATION');
 export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
   ['begin', 'read', 'renew', 'stop-drained'].map((key) =>
     Object.freeze({
@@ -55,6 +58,7 @@ export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
 
 type Stream = 'stdout' | 'stderr';
 interface Channel {
+  readonly directory: string;
   readonly requestDigest: string;
   /**
    * The grant's horizon, which the Broker renews for as long as it owns the
@@ -71,7 +75,19 @@ interface Channel {
   readonly acknowledged: Record<Stream, number>;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
+  /**
+   * Every stream's EOF is acknowledged. The Broker sends those only after the
+   * control plane has durably finished the publication, so the local bytes are
+   * no longer the only copy.
+   */
+  drained?: boolean;
 }
+
+/** What a retried `begin` and the stop proof still need after reclamation. */
+type ReclaimedChannel = Pick<
+  Channel,
+  'requestDigest' | 'horizon' | 'acknowledged' | 'finalReceipt'
+>;
 
 function requestDigest(
   request: LocalShellCaptureRequest,
@@ -111,6 +127,7 @@ export class ManagedExternalPublication
    */
   readonly retiresOnDrainProof = true;
   private readonly channels = new Map<string, Channel>();
+  private readonly reclaimed = new Map<string, ReclaimedChannel>();
   private readonly executions = new Map<string, string>();
   private readonly retirementId = randomUUID();
   private sealed = false;
@@ -143,6 +160,38 @@ export class ManagedExternalPublication
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }
 
+  /** Runs inside `serialize`. `executions` keeps its entry for retries. */
+  private async reclaim(id: string, channel: Channel): Promise<void> {
+    this.reclaimed.set(id, {
+      requestDigest: channel.requestDigest,
+      horizon: channel.horizon,
+      acknowledged: channel.acknowledged,
+      finalReceipt: channel.finalReceipt,
+    });
+    this.channels.delete(id);
+    try {
+      await channel.store.close();
+      await channel.lease.release();
+      await rm(channel.directory, { recursive: true, force: true });
+    } catch (error) {
+      // Leftover files must not refuse the call that needs the slot.
+      debugLogger.warn(
+        `External publication channel cleanup failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  /** A Shell that never started has no bytes to drain and no EOF to await. */
+  discardWorkerRun(executionCallId: string): void {
+    void this.serialize(async () => {
+      const id = this.executions.get(executionCallId);
+      const channel = id && this.channels.get(id);
+      if (channel && !channel.final) await this.reclaim(id, channel);
+    });
+  }
+
   async begin(
     request: LocalShellCaptureRequest,
     expiresAt: number,
@@ -162,7 +211,8 @@ export class ManagedExternalPublication
       const digest = requestDigest(request, captureId);
       const priorId = this.executions.get(request.capture.executionCallId);
       if (priorId) {
-        const prior = this.channels.get(priorId)!;
+        const prior = (this.channels.get(priorId) ??
+          this.reclaimed.get(priorId))!;
         // A lapsed horizon is not terminal on this path: the recovered
         // dispatch is the channel's owner, and its fresh `expiresAt` plus the
         // identical request digest are the authorization. The write gate and
@@ -174,7 +224,11 @@ export class ManagedExternalPublication
         prior.horizon.expiresAt = Math.max(prior.horizon.expiresAt, expiresAt);
         return priorId;
       }
-      if (this.channels.size >= 64) throw new Error(CLOSED);
+      if (this.channels.size >= MAX_CHANNELS) {
+        const oldest = [...this.channels].find(([, { drained }]) => drained);
+        if (!oldest) throw new Error(CLOSED);
+        await this.reclaim(...oldest);
+      }
       const channelId = randomUUID();
       const directory = await mkdtemp(path.join(this.directory, 'channel-'));
       // Shared with the channel so `publication:renew` moves the capture's own
@@ -244,6 +298,7 @@ export class ManagedExternalPublication
         );
         if (this.sealed || expiresAt <= Date.now()) throw new Error(CLOSED);
         this.channels.set(channelId, {
+          directory,
           requestDigest: digest,
           horizon,
           identity,
@@ -399,6 +454,11 @@ export class ManagedExternalPublication
           ),
         );
         channel.acknowledged[streamId] = acknowledgedSequence;
+        channel.drained = manifest.value.contents.every(
+          (content) =>
+            channel.acknowledged[content.streamId as Stream] ===
+            Math.ceil(content.byteLength / READ_BYTES),
+        );
       }
       const receipt = {
         channelId,
@@ -439,20 +499,13 @@ export class ManagedExternalPublication
     return this.serialize(async () => {
       const pending: string[] = [];
       for (const [id, channel] of this.channels) {
+        // A drained channel owes nothing more, so its lapsed horizon must not
+        // refuse the stop of a worker that outlived it.
+        if (channel.drained) continue;
         this.live(channel);
-        if (!channel.final) {
-          pending.push(id);
-          continue;
-        }
-        const manifest = await this.manifest(channel);
-        if (
-          manifest.value.contents.some(
-            (stream) =>
-              channel.acknowledged[stream.streamId as Stream] !==
-              Math.ceil(stream.byteLength / READ_BYTES),
-          )
-        )
-          pending.push(id);
+        // An incomplete capture can never drain: refuse, do not report pending.
+        if (channel.final) await this.manifest(channel);
+        pending.push(id);
       }
       if (pending.length)
         return { state: 'undrained' as const, channels: pending };
@@ -471,21 +524,24 @@ export class ManagedExternalPublication
               runtimeIncarnation: this.boot.runtimeIncarnation,
               registrationRevision: this.boot.storage.registrationRevision,
               retirementId: this.retirementId,
-              channels: [...this.channels].map(([id, channel]) => ({
-                id,
-                final: channel.finalReceipt,
-                acknowledged: channel.acknowledged,
-              })),
+              channels: [...this.reclaimed, ...this.channels].map(
+                ([id, channel]) => ({
+                  id,
+                  final: channel.finalReceipt,
+                  acknowledged: channel.acknowledged,
+                }),
+              ),
             }),
           ),
         );
       } catch {
         return { state: 'unknown' as const };
       }
-      for (const channel of this.channels.values()) this.live(channel);
       return {
         state: 'drained' as const,
         proof: this.drainProof,
+        // Reclaimed receipts stay in the proof: listing every call a worker
+        // ever ran would outgrow the 64 KiB response bound.
         receipts: [...this.channels].map(([channelId, channel]) => ({
           channelId,
           receipt: channel.finalReceipt,
