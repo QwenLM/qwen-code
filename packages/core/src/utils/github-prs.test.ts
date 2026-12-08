@@ -605,22 +605,102 @@ describe('aggregateChecks', () => {
         }),
       ]),
     ).toBe('pending');
-    // Reversed array order with an unstarted queued rerun still reports pending.
+    // Actions queued rerun (Go zero-time startedAt) beats an earlier completed
+    // attempt in either rollup order via Actions job ID, while an older
+    // abandoned queued job does not mask a newer failure.
     expect(
       aggregateChecks([
         run('', {
           status: 'QUEUED',
           startedAt: '0001-01-01T00:00:00Z',
           completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/200',
         }),
         run('FAILURE', {
           startedAt: '2026-11-07T10:00:00Z',
           completedAt: '2026-11-07T10:05:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
         }),
       ]),
     ).toBe('pending');
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+        }),
+        run('', {
+          status: 'QUEUED',
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/10/job/50',
+        }),
+      ]),
+    ).toBe('failing');
+    // For non-Actions checks without job-ID evidence, an older abandoned
+    // zero-time QUEUED run before a completed FAILURE does not mask the failure.
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'ext-check',
+          status: 'QUEUED',
+          conclusion: '',
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://ci.example/runs/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'ext-check',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-11-07T12:01:00Z',
+          completedAt: '2026-11-07T12:05:00Z',
+          detailsUrl: 'https://ci.example/runs/2',
+        },
+      ]),
+    ).toBe('failing');
 
-    // Actions job ID settles out-of-order attempts even when timestamps tie or are zero.
+    // Real execution timestamps beat Actions job-creation IDs when creation and
+    // execution order invert (earlier-created job queued, ran later and failed).
+    const invertedFailure = run('FAILURE', {
+      startedAt: '2026-12-08T12:10:00Z',
+      completedAt: '2026-12-08T12:15:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/800',
+    });
+    const invertedSuccess = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:40Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+    });
+    expect(aggregateChecks([invertedFailure, invertedSuccess])).toBe('failing');
+    expect(aggregateChecks([invertedSuccess, invertedFailure])).toBe('failing');
+
+    // Third-party apps without `workflowName` cannot forge Actions job URLs to
+    // outrank a genuine failure (both when timestamps differ and when tied).
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'ext-check',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T12:00:00Z',
+          detailsUrl:
+            'https://github.com/o/r/actions/runs/1/job/9999999999999999999999999999999999999999',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'ext-check',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T12:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/1/job/1',
+        },
+      ]),
+    ).toBe('failing');
+
+    // Actions job ID settles out-of-order attempts when timestamps tie or are absent.
     expect(
       aggregateChecks([
         run('SUCCESS', {
@@ -700,32 +780,25 @@ describe('aggregateChecks', () => {
     ).toBe('passing');
 
     // A later non-decisive run (`SKIPPED`, `CANCELLED`, `STALE`) never hides an
-    // earlier failure or success, even with a later timestamp and higher job ID.
+    // earlier failure or success, even with a later timestamp, higher job ID,
+    // or reversed rollup order (newer non-decisive seen first).
     for (const nonDecisive of ['SKIPPED', 'CANCELLED', 'STALE']) {
-      expect(
-        aggregateChecks([
-          run('FAILURE', {
-            startedAt: '2026-11-07T10:00:00Z',
-            detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
-          }),
-          run(nonDecisive, {
-            startedAt: '2026-11-07T11:00:00Z',
-            detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
-          }),
-        ]),
-      ).toBe('failing');
-      expect(
-        aggregateChecks([
-          run('SUCCESS', {
-            startedAt: '2026-11-07T10:00:00Z',
-            detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
-          }),
-          run(nonDecisive, {
-            startedAt: '2026-11-07T11:00:00Z',
-            detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
-          }),
-        ]),
-      ).toBe('passing');
+      const olderFailure = run('FAILURE', {
+        startedAt: '2026-11-07T10:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+      });
+      const olderSuccess = run('SUCCESS', {
+        startedAt: '2026-11-07T10:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+      });
+      const newerNonDecisive = run(nonDecisive, {
+        startedAt: '2026-11-07T11:00:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+      });
+      expect(aggregateChecks([olderFailure, newerNonDecisive])).toBe('failing');
+      expect(aggregateChecks([newerNonDecisive, olderFailure])).toBe('failing');
+      expect(aggregateChecks([olderSuccess, newerNonDecisive])).toBe('passing');
+      expect(aggregateChecks([newerNonDecisive, olderSuccess])).toBe('passing');
     }
 
     // Two non-decisive runs still resolve by recency.
@@ -855,6 +928,22 @@ describe('aggregateChecks', () => {
         },
       ]),
     ).toBe('passing');
+    // Name-only fallback (`check:\0name`) still folds retries when a third-party
+    // check omits both `workflowName` and `detailsUrl`.
+    const namelessAppFail = {
+      __typename: 'CheckRun',
+      name: 'third-party-lint',
+      conclusion: 'FAILURE',
+      startedAt: '2026-12-08T09:00:00Z',
+    };
+    const namelessAppPass = {
+      __typename: 'CheckRun',
+      name: 'third-party-lint',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-12-08T09:05:00Z',
+    };
+    expect(aggregateChecks([namelessAppFail, namelessAppPass])).toBe('passing');
+    expect(aggregateChecks([namelessAppPass, namelessAppFail])).toBe('passing');
     expect(
       aggregateChecks([
         { __typename: 'CheckRun', name: 'lint', conclusion: 'FAILURE' },

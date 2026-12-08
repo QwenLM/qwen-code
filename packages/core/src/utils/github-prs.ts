@@ -658,9 +658,13 @@ function extractActionsJobRef(
   entry: GitHubCheckRollupEntry,
 ): { repoPrefix: string; jobId: bigint } | undefined {
   if (entry.__typename === 'StatusContext') return undefined;
-  const url = (entry as GhCheckRun).detailsUrl;
-  if (typeof url !== 'string') return undefined;
-  const match = ACTIONS_JOB_URL_PATTERN.exec(url);
+  const { workflowName, detailsUrl } = entry as GhCheckRun;
+  // `workflowName` is server-derived for GitHub Actions runs; requiring it
+  // prevents third-party check apps from forging Actions job URLs to win the
+  // job-ID tie-breaker.
+  if (typeof workflowName !== 'string' || workflowName === '') return undefined;
+  if (typeof detailsUrl !== 'string') return undefined;
+  const match = ACTIONS_JOB_URL_PATTERN.exec(detailsUrl);
   if (!match) return undefined;
   return { repoPrefix: match[1]!.toLowerCase(), jobId: BigInt(match[2]!) };
 }
@@ -689,31 +693,17 @@ function isNewerRollupEntry(
   candidate: GitHubCheckRollupEntry,
   current: GitHubCheckRollupEntry,
 ): boolean {
-  const candJob = extractActionsJobRef(candidate);
-  const currJob = extractActionsJobRef(current);
-  if (
-    candJob !== undefined &&
-    currJob !== undefined &&
-    candJob.repoPrefix === currJob.repoPrefix &&
-    candJob.jobId !== currJob.jobId
-  ) {
-    return candJob.jobId > currJob.jobId;
-  }
-
   const candStart = rollupStartTimestamp(candidate);
   const currStart = rollupStartTimestamp(current);
+
+  // Real execution start timestamps win over job-creation IDs so a job created
+  // earlier but queued and executed later (and failing) is not masked by a
+  // newer-created job that ran and succeeded earlier.
   if (candStart !== undefined && currStart !== undefined) {
     if (candStart !== currStart) return candStart > currStart;
     const candPending = isPendingRollupEntry(candidate);
     const currPending = isPendingRollupEntry(current);
     if (candPending !== currPending) return candPending;
-  } else if (candStart !== undefined || currStart !== undefined) {
-    // A queued/unstarted rerun prints Go zero-time for `startedAt` while an
-    // earlier completed attempt has a real timestamp.
-    const candPending = isPendingRollupEntry(candidate);
-    const currPending = isPendingRollupEntry(current);
-    if (candStart === undefined && candPending && !currPending) return true;
-    if (currStart === undefined && currPending && !candPending) return false;
   }
 
   const candDone =
@@ -748,6 +738,20 @@ function isNewerRollupEntry(
     const candTime = candStart ?? candDone!;
     const currTime = currStart ?? currDone!;
     if (candTime !== currTime) return candTime > currTime;
+  }
+
+  // Same-repo GitHub Actions job ID settles remaining ties — including an
+  // unstarted queued rerun (Go zero-time `startedAt`/`completedAt`) vs a
+  // completed attempt, or two runs with identical/absent timestamps.
+  const candJob = extractActionsJobRef(candidate);
+  const currJob = extractActionsJobRef(current);
+  if (
+    candJob !== undefined &&
+    currJob !== undefined &&
+    candJob.repoPrefix === currJob.repoPrefix &&
+    candJob.jobId !== currJob.jobId
+  ) {
+    return candJob.jobId > currJob.jobId;
   }
 
   return true;
