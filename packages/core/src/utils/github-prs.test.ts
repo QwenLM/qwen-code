@@ -871,6 +871,22 @@ describe('aggregateChecks', () => {
       ]),
     ).toBe('passing');
 
+    // Tied `completedAt` with a zero-time `startedAt` on one side: the pair the
+    // pairwise reducer used to answer `passing` forward / `failing` reversed.
+    // `effectiveTime = startedAt ?? completedAt` ranks the completion-only
+    // SUCCESS (10:05) above the FAILURE that started at 10:00, so BOTH orders
+    // are `passing` — selecting by rollup position would flip the second one.
+    const tiedDoneFail = run('FAILURE', {
+      startedAt: '2026-11-07T10:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+    });
+    const tiedDonePass = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '2026-11-07T10:05:00Z',
+    });
+    expect(aggregateChecks([tiedDoneFail, tiedDonePass])).toBe('passing');
+    expect(aggregateChecks([tiedDonePass, tiedDoneFail])).toBe('passing');
+
     // Three-entry order-independence across all 6 permutations:
     // 1) Creation-vs-execution inversion plus a middle-ID zero-time QUEUED run:
     //    Q (job 850 < max dated job 900) must not supersede F (started 12:10);

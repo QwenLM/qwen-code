@@ -824,12 +824,14 @@ function selectLatestRollupEntry(
   }
 
   // Undated concluded entries (e.g. an undated StatusContext or a fixture
-  // omitting timestamps) without a same-repo Actions job ID only supersede
-  // `bestDated` when they appear after it in rollup order, never masking a
-  // later dated attempt. A concluded entry that does carry a same-repo Actions
-  // job URL is skipped outright: real completed runs always report timestamps,
-  // so this shape is synthetic and must not out-rank a dated failure by job ID
-  // or by rollup position.
+  // omitting timestamps) only supersede `bestDated` when they appear after it in
+  // rollup order, never masking a later dated attempt. A concluded entry whose
+  // Actions job URL shares the repo prefix of *all* dated attempts is skipped
+  // outright: real completed runs always report timestamps, so that shape is
+  // synthetic and must not out-rank a dated failure by job ID or by position.
+  // When the dated attempts share no single repo prefix there is no "same-repo"
+  // classification to apply, so such an entry falls back to the rollup-index
+  // rule above — the boundary decision 5 documents.
   let bestUndatedConcluded: IndexedRollupEntry | undefined;
   for (const item of undated) {
     if (item.pending) continue;
