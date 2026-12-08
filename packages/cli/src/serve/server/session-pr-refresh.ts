@@ -40,7 +40,10 @@ import {
 } from './session-archive.js';
 import { invalidateWorkspaceSessionListCache } from './session-list.js';
 import { pullRequestKey, samePullRequest } from './session-pr-url.js';
-import { fetchAttributionRepoKeys } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnershipSync,
@@ -74,6 +77,7 @@ import {
 } from '../routes/session-pr-bindings.js';
 import {
   createPrWatchDrainState,
+  PR_WATCH_SHUTDOWN_WAIT_MS,
   runPrWatchDrainTick,
   stopPrWatch,
   type PrWatchDrainDeps,
@@ -159,6 +163,8 @@ export interface SessionPrRefreshOptions {
     suppressTransitionFiles?: Set<string>;
     log?: (message: string) => void;
   };
+  /** Cancels in-flight `gh` subprocesses and skips further network fetches. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -576,6 +582,7 @@ export async function refreshWorkspaceSessionPrStates(
     }
   }
   if (pendingNumbers.length === 0) return { scanned, updated: 0 };
+  if (options.signal?.aborted) return { scanned, updated: 0 };
 
   assertGenerationOpen();
   // The url rides along with the snapshot: the map is keyed by number, but a
@@ -690,12 +697,19 @@ export async function refreshWorkspaceSessionPrStates(
     // sweep) forever.
     convergeMerged = true;
   } else {
+    if (options.signal?.aborted) return { scanned, updated: 0 };
     if (pendingNumbers.some((target) => target.numbers.length > 0)) {
       const result = await fetchPullRequests(
         runtime.workspaceCwd,
         runtime.env.effectiveEnv,
-        { state: 'all', limit: 500, slim: true },
+        {
+          state: 'all',
+          limit: 500,
+          slim: true,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
       );
+      if (options.signal?.aborted) return { scanned, updated: 0 };
       if (result.kind === 'ok') {
         for (const pr of result.pullRequests) {
           // The sidecar snapshot has no 'draft' variant — a draft is still
@@ -752,13 +766,21 @@ export async function refreshWorkspaceSessionPrStates(
         ),
       ),
     ];
-    if (issueNumbers.length > 0) {
+    if (issueNumbers.length > 0 && !options.signal?.aborted) {
       assertGenerationOpen();
-      const issuesResult = await fetchGitHubPullRequestIssues(
-        runtime.workspaceCwd,
-        runtime.env.effectiveEnv,
-        issueNumbers,
-      );
+      const issuesResult = options.signal
+        ? await fetchGitHubPullRequestIssues(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+            issueNumbers,
+            { signal: options.signal },
+          )
+        : await fetchGitHubPullRequestIssues(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+            issueNumbers,
+          );
+      if (options.signal?.aborted) return { scanned, updated: 0 };
       if (issuesResult.kind === 'ok') {
         convergeMerged = true;
         lookupAnswered = true;
@@ -769,10 +791,17 @@ export async function refreshWorkspaceSessionPrStates(
             target.issueEntries.some((e) => e.merged && e.issuesDropped),
           )
         ) {
-          const keys = await fetchAttributionRepoKeys(
-            runtime.workspaceCwd,
-            runtime.env.effectiveEnv,
-          );
+          const keys = options.signal
+            ? await fetchAttributionRepoKeys(
+                runtime.workspaceCwd,
+                runtime.env.effectiveEnv,
+                { signal: options.signal },
+              )
+            : await fetchAttributionRepoKeys(
+                runtime.workspaceCwd,
+                runtime.env.effectiveEnv,
+              );
+          if (options.signal?.aborted) return { scanned, updated: 0 };
           lookupRepoKey = keys.resolved;
           queriedIssueNumbers = new Set(issueNumbers);
         }
@@ -1072,6 +1101,8 @@ export function startSessionPrRefreshTimer(deps: {
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
   let stopped = false;
+  let stopWatchInFlight = false;
+  const shutdownController = new AbortController();
   // The observation holds the owner record for the whole tick, and the drain
   // state cannot see that phase, so shutdown waits on the tick itself too.
   const tickWaiters = new Set<() => void>();
@@ -1083,8 +1114,23 @@ export function startSessionPrRefreshTimer(deps: {
       }
       tickWaiters.add(resolve);
     });
+  const waitTickBounded = async (timeoutMs: number): Promise<void> => {
+    if (!running) return;
+    let timerHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        tickIdle(),
+        new Promise<void>((resolve) => {
+          timerHandle = setTimeout(resolve, timeoutMs);
+          timerHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timerHandle !== undefined) clearTimeout(timerHandle);
+    }
+  };
   const tick = async (): Promise<void> => {
-    if (running) return;
+    if (running || shutdownController.signal.aborted) return;
     running = true;
     try {
       // Anchor the watch deadline at the tick start (master §1).
@@ -1194,6 +1240,7 @@ export function startSessionPrRefreshTimer(deps: {
               onClaimed: () => {
                 activeWatchDir = watchDeps.watchDir;
               },
+              signal: shutdownController.signal,
             });
           } catch (error) {
             if (error instanceof DaemonDrainingError) return;
@@ -1205,6 +1252,7 @@ export function startSessionPrRefreshTimer(deps: {
               `[serve] PR watch observation tick failed: ${String(error)}\n`,
             );
           }
+          if (shutdownController.signal.aborted) return;
           for (const cwd of [...githubSweepOffsets.keys()]) {
             if (!liveCwds.has(cwd)) githubSweepOffsets.delete(cwd);
           }
@@ -1234,6 +1282,7 @@ export function startSessionPrRefreshTimer(deps: {
         }
       }
       for (const runtime of live) {
+        if (shutdownController.signal.aborted) return;
         if (!runtime.trusted) continue;
         const sweepStart = aoneSweepOffsets.get(runtime.workspaceCwd) ?? 0;
         try {
@@ -1246,6 +1295,7 @@ export function startSessionPrRefreshTimer(deps: {
               aoneBackend: deps.aoneBackend,
               now: deps.now,
               daemonLog: deps.daemonLog,
+              signal: shutdownController.signal,
               ...(watchSeam ? { prWatch: watchSeam } : {}),
             },
           );
@@ -1289,9 +1339,16 @@ export function startSessionPrRefreshTimer(deps: {
   first.unref();
   const timer = setInterval(() => void tick(), intervalMs);
   timer.unref();
-  const dispose = (): void => {
+  const stopTimers = (): void => {
     clearTimeout(first);
     clearInterval(timer);
+  };
+  const dispose = (): void => {
+    stopped = true;
+    stopTimers();
+    if (!stopWatchInFlight) {
+      shutdownController.abort();
+    }
   };
   return {
     dispose,
@@ -1303,20 +1360,36 @@ export function startSessionPrRefreshTimer(deps: {
      * the in-flight observation, restores and admissions settle, then release
      * the owner record. A daemon that never ran the gated block has nothing to
      * stop and reads no seam, so the off state stays inert through shutdown too.
+     * Any refresh tick still running after the graceful wait is aborted and its
+     * `gh` subprocesses are terminated and reaped so nothing survives across a
+     * daemon shutdown or `execve()` restart.
      */
     async stopWatch(): Promise<void> {
       stopped = true;
-      if (activeWatchDir === undefined) {
-        dispose();
-        return;
+      stopWatchInFlight = true;
+      try {
+        if (activeWatchDir === undefined) {
+          stopTimers();
+          shutdownController.abort();
+          await waitTickBounded(PR_WATCH_SHUTDOWN_WAIT_MS);
+          await terminateAndReapActiveGhSubprocesses();
+          return;
+        }
+        await stopPrWatch({
+          state: prDrainState,
+          watchDir: activeWatchDir,
+          stopTimer: stopTimers,
+          waitForTick: tickIdle,
+          log: (message) => process.stderr.write(`[serve] ${message}\n`),
+        });
+        shutdownController.abort();
+        if (running) {
+          await waitTickBounded(2_000);
+        }
+        await terminateAndReapActiveGhSubprocesses();
+      } finally {
+        stopWatchInFlight = false;
       }
-      await stopPrWatch({
-        state: prDrainState,
-        watchDir: activeWatchDir,
-        stopTimer: dispose,
-        waitForTick: tickIdle,
-        log: (message) => process.stderr.write(`[serve] ${message}\n`),
-      });
     },
     /**
      * Deliver a just-restored session's pending transitions without waiting for

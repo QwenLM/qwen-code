@@ -121,6 +121,12 @@ export interface SubscribeOptions {
   /** Aborts the subscription cleanly. */
   signal?: AbortSignal;
   /**
+   * Optional owning client identifier (e.g. `X-Qwen-Client-Id` on REST SSE).
+   * Lets `closeClientSubscribers(clientId)` tear down this client's stream
+   * when it explicitly detaches without disturbing anonymous or other clients.
+   */
+  clientId?: string;
+  /**
    * Per-subscriber backlog cap. When exceeded the subscriber is evicted
    * with a final `client_evicted` event. Defaults to 256.
    */
@@ -192,6 +198,13 @@ export interface EventBusOptions {
    * failures only keep the degraded flag set, silently.
    */
   onCompactionError?: (err: unknown) => void;
+  /**
+   * Invoked when the last active subscriber disconnects (transitions from
+   * non-empty to zero subscribers while the bus is still open). Used by the
+   * session control plane to re-evaluate close-on-last-detach after a
+   * trailing SSE stream finishes closing.
+   */
+  onLastSubscriberRemoved?: () => void;
 }
 
 const DEFAULT_MAX_QUEUED = 256;
@@ -364,6 +377,7 @@ function logSlowClientWarning(data: Record<string, unknown>): void {
 interface InternalSub {
   queue: BoundedAsyncQueue<BridgeEvent>;
   evicted: boolean;
+  clientId?: string;
   /** Cap remembered per subscriber so the warning ratio + reset can be
    * checked without rummaging through the queue's private state. */
   maxQueued: number;
@@ -403,7 +417,7 @@ interface InternalSub {
    * signal stay live until the AbortSignal itself goes out of scope.
    * The eviction path calls this to break that retention.
    */
-  dispose: () => void;
+  dispose: (notify?: boolean) => void;
 }
 
 function subscriberDiagnosticHandled(
@@ -453,6 +467,7 @@ export class EventBus {
   private compactionDegraded = false;
   private projectionWatermark = 0;
   private readonly onCompactionError?: (err: unknown) => void;
+  private readonly onLastSubscriberRemoved?: () => void;
   private readonly ring: Array<{ event: BridgeEvent; bytes: number }> = [];
   private ringBytes = 0;
   private ringEvictedEvents = 0;
@@ -474,6 +489,7 @@ export class EventBus {
     this.maxQueuedBytes = normalizeMaxQueuedBytes(opts.maxQueuedBytes);
     this.replayBudgetBytes = normalizeReplayBudgetBytes(opts.replayBudgetBytes);
     this.onCompactionError = opts.onCompactionError;
+    this.onLastSubscriberRemoved = opts.onLastSubscriberRemoved;
   }
 
   snapshotReplay(
@@ -965,6 +981,7 @@ export class EventBus {
     const sub: InternalSub = {
       queue,
       evicted: false,
+      ...(opts.clientId !== undefined ? { clientId: opts.clientId } : {}),
       maxQueued,
       warnThreshold: WARN_THRESHOLD_RATIO * maxQueued,
       warnResetThreshold: WARN_RESET_RATIO * maxQueued,
@@ -1171,11 +1188,18 @@ export class EventBus {
     }
 
     let disposed = false;
-    const dispose = () => {
+    const dispose = (notify = true) => {
       if (disposed) return;
       disposed = true;
-      this.subs.delete(sub);
+      const removed = this.subs.delete(sub);
       opts.signal?.removeEventListener('abort', onAbort);
+      if (notify && removed && !this.closed && this.subs.size === 0) {
+        try {
+          this.onLastSubscriberRemoved?.();
+        } catch {
+          // Diagnostics/teardown callback must not break EventBus disposal.
+        }
+      }
     };
     sub.dispose = dispose;
 
@@ -1195,11 +1219,12 @@ export class EventBus {
     // consumer.
     const onAbort = () => {
       queue.close({ drain: false });
-      dispose();
+      dispose(true);
     };
     if (opts.signal) {
       if (opts.signal.aborted) {
-        onAbort();
+        queue.close({ drain: false });
+        dispose(false);
       } else {
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
@@ -1209,16 +1234,33 @@ export class EventBus {
       [Symbol.asyncIterator]: (): AsyncIterator<BridgeEvent> => ({
         async next(): Promise<IteratorResult<BridgeEvent>> {
           const r = await queue.next();
-          if (r.done) dispose();
+          if (r.done) dispose(true);
           return r;
         },
         async return(): Promise<IteratorResult<BridgeEvent>> {
           queue.close();
-          dispose();
+          dispose(true);
           return { value: undefined as unknown as BridgeEvent, done: true };
         },
       }),
     };
+  }
+
+  /**
+   * Close and remove live subscriptions tagged with `clientId`. Anonymous
+   * subscriptions and other clients' streams are untouched. Callers are
+   * expected to re-evaluate session teardown right after, so this does not
+   * fire `onLastSubscriberRemoved`.
+   */
+  closeClientSubscribers(clientId: string): number {
+    let closedCount = 0;
+    for (const sub of [...this.subs]) {
+      if (sub.clientId !== clientId) continue;
+      sub.queue.close({ drain: false });
+      sub.dispose(false);
+      closedCount += 1;
+    }
+    return closedCount;
   }
 
   /** Close all live subscribers and prevent further `publish`/`subscribe`. */
@@ -1236,7 +1278,7 @@ export class EventBus {
       // on the close() path (DAEMON-010). Dispose is idempotent, and
       // mutating `this.subs` mid-iteration is safe for Sets when only
       // deleting the current element.
-      sub.dispose();
+      sub.dispose(false);
     }
     this.subs.clear();
     this.clearRetention();

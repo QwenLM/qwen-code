@@ -170,4 +170,174 @@ describe('idle channel reclamation', () => {
     release();
     await expect(reclaim).resolves.toBe(true);
   });
+
+  it('closes a detached client SSE stream, reclaims the idle ACP child, and restores transparently', async () => {
+    const channels = [makeChannel(), makeChannel()];
+    const factory = vi
+      .fn()
+      .mockResolvedValueOnce(channels[0].channel)
+      .mockResolvedValueOnce(channels[1].channel);
+    const bridge = makeBridge({
+      channelFactory: factory,
+      channelIdleTimeoutMs: 0,
+      sessionIdleTimeoutMs: 30 * 60_000,
+    });
+    bridges.push(bridge);
+
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const abort = new AbortController();
+    const iter = bridge
+      .subscribeEvents(session.sessionId, {
+        signal: abort.signal,
+        clientId: session.clientId,
+      })
+      [Symbol.asyncIterator]();
+
+    // Client sends detach without closing its SSE socket first.
+    await bridge.detachClient(session.sessionId, session.clientId);
+
+    expect(await iter.next()).toEqual({ value: undefined, done: true });
+    expect(bridge.sessionCount).toBe(0);
+    expect(bridge.isChannelLive()).toBe(false);
+    expect(channels[0].killed).toBe(true);
+
+    // Subsequent transparent session restore spawns a fresh ACP child cleanly.
+    const restored = await bridge.loadSession({
+      sessionId: session.sessionId,
+      workspaceCwd: WS_A,
+    });
+    expect(restored.sessionId).toBe(session.sessionId);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(bridge.isChannelLive()).toBe(true);
+    expect(channels[1].killed).toBe(false);
+    abort.abort();
+  });
+
+  it('reclaims the idle ACP child once a trailing anonymous SSE stream disconnects after detach', async () => {
+    const channels = [makeChannel(), makeChannel()];
+    const factory = vi
+      .fn()
+      .mockResolvedValueOnce(channels[0].channel)
+      .mockResolvedValueOnce(channels[1].channel);
+    const bridge = makeBridge({
+      channelFactory: factory,
+      channelIdleTimeoutMs: 0,
+      sessionIdleTimeoutMs: 30 * 60_000,
+    });
+    bridges.push(bridge);
+
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const abort = new AbortController();
+    bridge.subscribeEvents(session.sessionId, { signal: abort.signal });
+
+    // Detach arrives before the anonymous SSE socket closes.
+    await bridge.detachClient(session.sessionId, session.clientId);
+    expect(bridge.sessionCount).toBe(1);
+    expect(channels[0].killed).toBe(false);
+
+    // When the trailing SSE stream finishes closing, idle teardown runs immediately.
+    abort.abort();
+    await vi.waitFor(() => {
+      expect(bridge.sessionCount).toBe(0);
+      expect(channels[0].killed).toBe(true);
+    });
+    expect(bridge.isChannelLive()).toBe(false);
+
+    const restored = await bridge.loadSession({
+      sessionId: session.sessionId,
+      workspaceCwd: WS_A,
+    });
+    expect(restored.sessionId).toBe(session.sessionId);
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves echoed clientId ref-counts and sibling client streams on partial detach', async () => {
+    const channel = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => channel.channel,
+      channelIdleTimeoutMs: 0,
+    });
+    bridges.push(bridge);
+
+    const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    // Second attach echoing first.clientId bumps its registration ref-count to 2.
+    const second = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      clientId: first.clientId,
+    });
+    expect(second.clientId).toBe(first.clientId);
+    // Distinct sibling client also attaches.
+    const sibling = await bridge.loadSession({
+      sessionId: first.sessionId,
+      workspaceCwd: WS_A,
+    });
+    expect(sibling.clientId).not.toBe(first.clientId);
+
+    const sharedIter = bridge
+      .subscribeEvents(first.sessionId, { clientId: first.clientId })
+      [Symbol.asyncIterator]();
+    const siblingIter = bridge
+      .subscribeEvents(first.sessionId, { clientId: sibling.clientId })
+      [Symbol.asyncIterator]();
+
+    // First detach of first.clientId leaves ref-count at 1: its SSE must stay open.
+    await bridge.detachClient(first.sessionId, first.clientId);
+    expect(bridge.sessionCount).toBe(1);
+    expect(channel.killed).toBe(false);
+
+    // Second detach of first.clientId drops its ref-count to 0: closes only first.clientId's SSE.
+    await bridge.detachClient(first.sessionId, first.clientId);
+    expect(await sharedIter.next()).toEqual({ value: undefined, done: true });
+    expect(bridge.sessionCount).toBe(1);
+    expect(channel.killed).toBe(false);
+
+    // Detaching sibling closes sibling's SSE and reclaims the now-idle ACP child.
+    await bridge.detachClient(first.sessionId, sibling.clientId);
+    expect(await siblingIter.next()).toEqual({ value: undefined, done: true });
+    expect(bridge.sessionCount).toBe(0);
+    expect(channel.killed).toBe(true);
+  });
+
+  it('keeps an active prompt running after detached SSE eviction and reclaims once settled', async () => {
+    let resolvePrompt!: () => void;
+    const channel = makeChannel({
+      promptImpl: async () => {
+        await new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        });
+        return { stopReason: 'end_turn' as const };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => channel.channel,
+      channelIdleTimeoutMs: 0,
+      sessionPromptSettledCloseGraceMs: 0,
+    });
+    bridges.push(bridge);
+
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const iter = bridge
+      .subscribeEvents(session.sessionId, { clientId: session.clientId })
+      [Symbol.asyncIterator]();
+
+    const promptPromise = bridge.sendPrompt(session.sessionId, {
+      sessionId: session.sessionId,
+      prompt: [{ type: 'text', text: 'working' }],
+    });
+    await vi.waitFor(() => expect(resolvePrompt).toBeTypeOf('function'));
+
+    // Client detaches while prompt is still running: its SSE closes, session & child stay alive.
+    await bridge.detachClient(session.sessionId, session.clientId);
+    expect(await iter.next()).toEqual({ value: undefined, done: true });
+    expect(bridge.sessionCount).toBe(1);
+    expect(channel.killed).toBe(false);
+
+    // Once the prompt settles, the detached idle session closes and the ACP child is reclaimed.
+    resolvePrompt();
+    await promptPromise;
+    await vi.waitFor(() => {
+      expect(bridge.sessionCount).toBe(0);
+      expect(channel.killed).toBe(true);
+    });
+  });
 });

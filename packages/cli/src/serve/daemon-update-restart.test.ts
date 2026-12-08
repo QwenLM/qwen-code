@@ -5,11 +5,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
 
@@ -283,6 +284,102 @@ it.skipIf(!process.execve || ['win32', 'os400'].includes(process.platform))(
         closed: false,
         status: 200,
         body: 'alive',
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
+
+it.skipIf(!process.execve || ['win32', 'os400'].includes(process.platform))(
+  'reaps in-flight gh subprocesses before execve so no defunct children survive restart',
+  async () => {
+    const directory = await mkdtemp(join(os.tmpdir(), 'qwen-update-reap-'));
+    try {
+      const repoDir = join(directory, 'repo');
+      const binDir = join(directory, 'bin');
+      const marker = join(directory, 'gh-pid');
+      await mkdir(join(repoDir, '.git'), { recursive: true });
+      await mkdir(binDir, { recursive: true });
+
+      const fakeGh = join(binDir, 'gh');
+      await writeFile(
+        fakeGh,
+        `#!/bin/sh
+trap '' TERM
+echo $$ > ${JSON.stringify(marker)}
+sleep 30
+printf '[]\\n'
+`,
+      );
+      await chmod(fakeGh, 0o755);
+
+      const nextLauncher = join(directory, 'next-daemon.js');
+      await writeFile(
+        nextLauncher,
+        `
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+setTimeout(() => {
+  const ghPid = fs.readFileSync(${JSON.stringify(marker)}, 'utf8').trim();
+  let psForGh = '';
+  try {
+    psForGh = execFileSync('ps', ['-o', 'pid=,ppid=,stat=,comm=', '-p', ghPid], { encoding: 'utf8' }).trim();
+  } catch {
+    psForGh = '';
+  }
+  const defunctChildren = execFileSync('ps', ['-o', 'pid=,stat=,comm=', '--ppid', String(process.pid)], { encoding: 'utf8' })
+    .split('\\n')
+    .map((line) => line.trim())
+    .filter((line) => /\\bZ/.test(line));
+  console.log(JSON.stringify({ ghPid, psForGh, defunctChildren }));
+  process.exit(0);
+}, 200);
+`,
+      );
+
+      const githubPrsHref = pathToFileURL(
+        createRequire(import.meta.url).resolve(
+          '@qwen-code/qwen-code-core/utils/github-prs.js',
+        ),
+      ).href;
+      const driverPath = join(directory, 'driver.mjs');
+      await writeFile(
+        driverPath,
+        `
+import fs from 'node:fs';
+import { fetchGitHubPullRequests } from ${JSON.stringify(githubPrsHref)};
+import { createDaemonUpdateRestarter } from ${JSON.stringify(new URL('./daemon-update-restart.ts', import.meta.url).href)};
+
+const restart = createDaemonUpdateRestarter({
+  argv: ['serve'],
+  env: process.env,
+  getPort: () => 4170,
+  close: async () => {},
+});
+
+void fetchGitHubPullRequests(${JSON.stringify(repoDir)}, {
+  ...process.env,
+  PATH: ${JSON.stringify(binDir)} + ':' + (process.env.PATH ?? ''),
+});
+
+const deadline = Date.now() + 5_000;
+while (!fs.existsSync(${JSON.stringify(marker)}) && Date.now() < deadline) {
+  await new Promise((r) => setTimeout(r, 20));
+}
+await restart(${JSON.stringify(nextLauncher)});
+`,
+      );
+
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ['--import', createRequire(import.meta.url).resolve('tsx'), driverPath],
+        { timeout: 15_000 },
+      );
+      expect(JSON.parse(stdout.trim())).toMatchObject({
+        psForGh: '',
+        defunctChildren: [],
       });
     } finally {
       await rm(directory, { recursive: true, force: true });

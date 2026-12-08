@@ -5405,7 +5405,12 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledWith(
       trustedCwd,
       undefined,
-      { state: 'all', limit: 500, slim: true },
+      {
+        state: 'all',
+        limit: 500,
+        slim: true,
+        signal: expect.any(AbortSignal),
+      },
     );
     await vi.waitFor(async () => {
       expect((await readSessionPrs(trustedPrPath))?.[0]?.state).toBe('merged');
@@ -6891,6 +6896,125 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.stopWatch();
       handle?.dispose();
       await removeTempTree(root);
+    }
+  });
+
+  it('stopWatch aborts and awaits an in-flight refresh tick even when no PR watch was claimed', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+
+    let capturedSignal: AbortSignal | undefined;
+    let releaseFetch!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      fetchGitHubPullRequestsMock.mockImplementation(
+        async (_cwd, _env, opts) => {
+          capturedSignal = opts?.signal;
+          resolve();
+          await new Promise<void>((done) => {
+            releaseFetch = done;
+          });
+          return { kind: 'failed', message: 'aborted', gitRoot: trustedCwd };
+        },
+      );
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      observationEnabled: false,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await fetchStarted;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      let stopSettled = false;
+      const stopping = handle!.stopWatch().then(() => {
+        stopSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(stopSettled).toBe(false);
+
+      releaseFetch();
+      await stopping;
+      expect(stopSettled).toBe(true);
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch aborts an in-flight watch observation after its shutdown wait times out', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-stop-timeout-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    let viewStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (_url, _cwd, _env, options) => {
+          capturedSignal = options?.signal;
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'failed' as const,
+            reason: 'gh_failed' as const,
+            message: 'aborted',
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const stopping = handle!.stopWatch();
+      // Still within the graceful PR_WATCH_SHUTDOWN_WAIT_MS window: not aborted yet.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Once the graceful shutdown window expires, the signal aborts and no
+      // subsequent refresh sweep runs.
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(capturedSignal?.aborted).toBe(true);
+
+      releaseView();
+      await stopping;
+      expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
     }
   });
 });

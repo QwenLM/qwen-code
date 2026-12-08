@@ -4,14 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import { access, readFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import { isAbsolute } from 'node:path';
-import { promisify } from 'node:util';
 import semver from 'semver';
 import { EXTERNAL_TOOL_GUARD_TOKEN_ENV } from '@qwen-code/acp-bridge/externalToolGuard';
+import {
+  execTrackedGhSubprocess,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { normalizeServeFastPathArgv } from '../utils/serve-fast-path-argv.js';
 
 export function createDaemonUpdateRestarter(options: {
@@ -95,16 +97,26 @@ export function createDaemonUpdateRestarter(options: {
       if (header !== '#!/usr/bin/env sh') {
         throw new Error('Unsupported standalone update launcher');
       }
-      const { stdout } = await promisify(execFile)(launcher, ['--version'], {
-        env,
-        timeout: 10_000,
-      });
+      const { error, stdout } = await execTrackedGhSubprocess(
+        launcher,
+        ['--version'],
+        {
+          cwd: process.cwd(),
+          env,
+          timeout: 10_000,
+        },
+      );
+      if (error) throw error;
       if (!semver.valid(stdout.trim())) {
         throw new Error('Updated launcher did not report a valid version');
       }
     }
     const cliArgs = [...args, '--port', String(options.getPort())];
     await options.close();
+    // Reap any remaining tracked `gh`/`git` subprocesses before replacing the
+    // process image: execve() keeps this PID while resetting libuv's handle
+    // table, so any child left alive across execve() becomes permanent <defunct>.
+    await terminateAndReapActiveGhSubprocesses();
     if (npmLauncher) {
       execve(
         process.execPath,
