@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
 import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { hasAvailableSkillDetailBodies } from './available-commands-retention.js';
 import {
   DEFAULT_MAX_QUEUED_BYTES,
   EventBus,
@@ -312,6 +313,232 @@ describe('EventBus', () => {
     expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
     expect(JSON.stringify(bus.snapshotReplay())).not.toContain('private body');
     bus.close();
+  });
+
+  it('retains compact body-free skill details once without duplicate snapshot or re-serialization', async () => {
+    const engine = new TurnBoundaryCompactionEngine();
+    const bus = new EventBus(100, undefined, engine);
+    const compactUpdate = {
+      type: 'session_update',
+      data: {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'review', description: 'Review code' }],
+          _meta: {
+            availableSkills: ['review'],
+            availableSkillDetails: [
+              {
+                name: 'review',
+                description: 'Review code',
+                filePath: '/skills/review/SKILL.md',
+                level: 'project',
+                modelInvocable: true,
+              },
+            ],
+          },
+        },
+      },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const published = bus.publish(compactUpdate)!;
+    // Publish serializes the compact event once for sizing; it must not run a
+    // second stringify pass for a stripped projection copy.
+    expect(stringify).toHaveBeenCalledTimes(1);
+    stringify.mockRestore();
+
+    const expectedBytes = Buffer.byteLength(JSON.stringify(published));
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 1,
+      ringBytes: expectedBytes,
+      availableCommandsSnapshotBytes: 0,
+    });
+    expect(engine.snapshot().liveJournal[0]).toBe(published);
+    expect(bus.snapshotReplay()?.liveJournal[0]).toBe(published);
+
+    const replay = await collect(bus.subscribe({ lastEventId: 0 }), 2);
+    expect(replay[0]).toBe(published);
+
+    const plainBus = new EventBus();
+    const plainSeedStringify = vi.spyOn(JSON, 'stringify');
+    plainBus.seedReplayEvents([compactUpdate]);
+    expect(plainSeedStringify).not.toHaveBeenCalled();
+    plainSeedStringify.mockRestore();
+    expect(plainBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    plainBus.close();
+
+    const seedStringify = vi.spyOn(JSON, 'stringify');
+    const seeded = bus.seedReplayEvents([compactUpdate]);
+    // Only the compaction engine sizes the seeded frame; retainCommandSnapshot
+    // must not serialize compact body-free snapshots a second time.
+    expect(seedStringify).toHaveBeenCalledTimes(1);
+    seedStringify.mockRestore();
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(bus.snapshotReplay()?.compactedTurns[0]).toBe(seeded[0]);
+    bus.close();
+  });
+
+  it('evicts a legacy body-bearing snapshot when superseded by compact body-free skill details', () => {
+    const bus = new EventBus(10, undefined, new TurnBoundaryCompactionEngine());
+    bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: {
+            availableSkillDetails: [{ name: 'review', body: 'legacy body' }],
+          },
+        },
+      },
+    });
+    expect(
+      bus.retentionSnapshot().availableCommandsSnapshotBytes,
+    ).toBeGreaterThan(0);
+
+    const compact = bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: {
+            availableSkillDetails: [
+              { name: 'review', description: 'Review code', level: 'project' },
+            ],
+          },
+        },
+      },
+    })!;
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(JSON.stringify(bus.snapshotReplay())).not.toContain('legacy body');
+    expect(bus.snapshotReplay()?.liveJournal.at(-1)).toBe(compact);
+    bus.close();
+  });
+
+  it('evicts a legacy body-bearing snapshot in the same seedReplayEvents batch when superseded by compact or no-meta updates', () => {
+    const legacyBodyFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', body: 'seeded legacy body marker' },
+          ],
+        },
+      },
+    };
+    const compactFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', description: 'Review code', level: 'project' },
+          ],
+        },
+      },
+    };
+    const noMetaFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'help', description: 'Help' }],
+      },
+    };
+
+    const compactBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededCompact = compactBus.seedReplayEvents([
+      legacyBodyFrame,
+      compactFrame,
+    ]);
+    expect(compactBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(compactBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(compactBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(compactBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededCompact[1],
+    );
+    compactBus.close();
+
+    const noMetaBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededNoMeta = noMetaBus.seedReplayEvents([
+      legacyBodyFrame,
+      noMetaFrame,
+    ]);
+    expect(noMetaBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(noMetaBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(noMetaBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(noMetaBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededNoMeta[1],
+    );
+    noMetaBus.close();
+  });
+
+  it('classifies body-bearing vs compact availableSkillDetails shapes fail-closed', () => {
+    const wrap = (availableSkillDetails: unknown) => ({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: { availableSkillDetails },
+        },
+      },
+    });
+    expect(
+      hasAvailableSkillDetailBodies(
+        wrap([
+          {
+            name: 'review',
+            description: 'Review code',
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+            modelInvocable: true,
+          },
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      hasAvailableSkillDetailBodies(wrap({ review: { name: 'review' } })),
+    ).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap([]))).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap({}))).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap(null))).toBe(false);
+    expect(
+      hasAvailableSkillDetailBodies(wrap([{ name: 'review', body: 'md' }])),
+    ).toBe(true);
+    expect(
+      hasAvailableSkillDetailBodies(wrap({ review: { body: 'md' } })),
+    ).toBe(true);
+    expect(
+      hasAvailableSkillDetailBodies(wrap([{ name: 'review', body: null }])),
+    ).toBe(true);
+    expect(hasAvailableSkillDetailBodies(wrap(['raw-body']))).toBe(true);
+    expect(hasAvailableSkillDetailBodies(wrap('raw-string'))).toBe(true);
   });
 
   it('bounds retained bytes and preserves eviction and replay watermarks', async () => {
