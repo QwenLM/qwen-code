@@ -557,12 +557,7 @@ final class AgentMessageProjection {
     void materializeEvent(EventRecord event, Map<String, List<ItemPartRecord>> projectedParts) {
         switch (event.type()) {
             case "turn.accepted", "item.input.added" -> materializeInput(event, projectedParts);
-            case "user_shell.completed" -> {
-                String itemId = string(event.data().get("id"));
-                if (itemId != null) {
-                    upsertItem(event, itemId, "user_shell", "user", "completed", event.data());
-                }
-            }
+            case "user_shell.completed" -> UserShellAdmission.materializeUserShellCompleted(this, event);
             case "item.output_text.delta" -> materializeText(event,
                     "output_text", projectedParts);
             case "item.reasoning.delta" -> materializeText(event,

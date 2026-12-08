@@ -49,11 +49,11 @@ final class AgentSessionPolicies {
 
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
-    private final AgentStoreRows storeRows;
-    private final WorktreeFiles worktreeFiles;
+    final AgentStoreRows storeRows;
+    final WorktreeFiles worktreeFiles;
     private final HarnessRules harnessRules;
     private final JdbcManagedExtensionRecordStore configRecords;
-    private final JdbcTemplate jdbc;
+    final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final String approvalMode;
@@ -461,7 +461,7 @@ final class AgentSessionPolicies {
     boolean hasOpenExecutionOperation(String tenantId,
             String sessionId) {
         if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)
-                || hasUserShellHold(tenantId, sessionId, "")) {
+                || UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
             return true;
         }
         Integer operations = jdbc.queryForObject("SELECT COUNT(*) FROM"
@@ -505,41 +505,6 @@ final class AgentSessionPolicies {
                         excludingOperationId == null ? "" : excludingOperationId);
         return (commands != null && commands > 0)
                 || (operations != null && operations > 0);
-    }
-
-    // The Broker writes the hold before the command takes the same Session
-    // lock as Turn admission. A Turn either sees the hold or is seen here.
-    String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
-        SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        requireSessionStatus(session.status(), "ACTIVE");
-        if (session.workspace() == null) {
-            throw workspaceExecutionUnavailable();
-        }
-        WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
-        JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenantId, sessionId);
-        if (hasActiveTurn(tenantId, sessionId) || hasDecidableAction(session)
-                || hasOpenOperation(tenantId, sessionId) || hasUserShellHold(tenantId, sessionId, executionId)
-                || !jdbc.queryForList("SELECT 1 FROM ma_user_message WHERE tenant_id = ? AND session_id = ?"
-                        + " AND state IN ('queued', 'claimed', 'recovery_blocked') LIMIT 1", tenantId, sessionId).isEmpty()
-                || !jdbc.queryForList("SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                        + " AND status = 'RECOVERY_BLOCKED' LIMIT 1", tenantId, sessionId).isEmpty()
-                || !jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND session_id = ?"
-                        + " AND head_kind = 'MANAGED_SESSION' AND (state <> 'ACTIVE' OR recovery_status <> 'READY')",
-                        tenantId, sessionId).isEmpty()) {
-            throw new ManagedAgentException(409, "session_context_busy",
-                    "The Session must be idle before running a shell command.");
-        }
-        return session.workspace().getCwdRelative();
-    }
-
-    private boolean hasUserShellHold(String tenantId, String sessionId, String excludingExecutionId) {
-        return !jdbc.queryForList("SELECT 1 FROM ma_tool_execution e JOIN ma_runtime_session r"
-                + " ON r.runtime_session_id = e.runtime_session_id AND r.binding_id = e.binding_id"
-                + " AND r.runtime_generation = e.runtime_generation AND r.harness_session_id = e.harness_session_id"
-                + " WHERE r.tenant_id = ? AND e.harness_session_id = ? AND r.turn_kind = 'terminal'"
-                + " AND e.tool_call_id LIKE 'cmd-%' AND e.tool_call_id <> ?"
-                + " AND e.execution_state NOT IN ('SETTLED', 'ABANDONED') LIMIT 1",
-                tenantId, sessionId, excludingExecutionId).isEmpty();
     }
 
     WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
