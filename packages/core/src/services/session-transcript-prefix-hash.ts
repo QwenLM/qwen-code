@@ -569,10 +569,12 @@ function closeReadOnlyHandleBestEffort(handle: fsp.FileHandle): Promise<void> {
 export interface OpenRegularTranscriptFileOptions {
   signal?: AbortSignal;
   /**
-   * When true, falls back to an `lstat` + non-blocking open if `openNoFollow`
-   * cannot prove inode identity (e.g. Windows FAT/exFAT/SMB volumes that
-   * report inode 0). Static symlinks and non-regular files are still rejected
-   * by `lstat` and `handle.stat()`.
+   * When true, falls back to a check-then-open sequence (`lstat` followed by a
+   * non-blocking open) if `openNoFollow` cannot prove inode identity (e.g.
+   * Windows FAT/exFAT/SMB volumes that report inode 0). Because inode 0 cannot
+   * prove cross-syscall identity via `assertSameIdentity`, this fallback is
+   * explicitly check-then-open rather than race-proof; static symlinks and
+   * non-regular files are still rejected by `lstat` and `handle.stat()`.
    */
   allowUnverifiableIdentityFallback?: boolean;
 }
@@ -607,6 +609,7 @@ export async function openRegularTranscriptFileWithStat(
       } catch (fallbackError) {
         const fallbackCode = (fallbackError as NodeJS.ErrnoException).code;
         if (
+          fallbackCode === 'ELOOP' ||
           fallbackCode === 'ENOENT' ||
           fallbackCode === 'ENOTDIR' ||
           fallbackCode === 'EISDIR' ||

@@ -3782,9 +3782,18 @@ export class SessionService {
     const filePath = this.getSessionFilePath(sessionId, archiveState);
     let handle: FileHandle | undefined;
     try {
-      const opened = await openRegularTranscriptFileWithStat(filePath, {
-        allowUnverifiableIdentityFallback: true,
-      });
+      let opened: { handle: FileHandle; stats: fs.Stats } | undefined;
+      try {
+        opened = await openRegularTranscriptFileWithStat(filePath, {
+          allowUnverifiableIdentityFallback: true,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return undefined;
+        }
+        this.warn(`getSessionListItem: failed to read ${sessionId}: ${error}`);
+        return undefined;
+      }
       if (!opened) return undefined;
       handle = opened.handle;
       const stats = opened.stats;

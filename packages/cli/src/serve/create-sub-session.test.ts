@@ -4581,16 +4581,14 @@ describe('following up a sub-session', () => {
     );
 
     const realOpen = fs.promises.open.bind(fs.promises);
-    const noFollowFlag =
-      typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
     let injected = 0;
     const openSpy = vi
       .spyOn(fs.promises, 'open')
       .mockImplementation(async (targetPath, flags, mode) => {
         if (
+          injected === 0 &&
           String(targetPath) === transcriptPath &&
-          typeof flags === 'number' &&
-          (noFollowFlag === 0 || (flags & noFollowFlag) !== 0)
+          typeof flags === 'number'
         ) {
           injected++;
           throw Object.assign(new Error('inode 0 volume'), {

@@ -31,6 +31,7 @@ import {
 } from 'vitest';
 import { SessionService, SessionStorageEntryError } from './sessionService.js';
 import type { RemoveSessionOptions } from './sessionService.js';
+import { openRegularTranscriptFileWithStat } from './session-transcript-prefix-hash.js';
 import { SessionTranscriptIdentityUnavailableError } from './session-writer-lease.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
@@ -202,27 +203,30 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
   it('rejects a directory at the transcript path without reading it and closes the handle', async () => {
     const { service, sessionId, filePath } = createCreationMetadataHarness();
     fs.mkdirSync(filePath, { recursive: true });
-    const openSpy = vi.spyOn(fs.promises, 'open');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const readSpies: Array<{ mock: { calls: unknown[] } }> = [];
+    const openedHandles: fs.promises.FileHandle[] = [];
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        const handle = await realOpen(targetPath, flags, mode);
+        openedHandles.push(handle);
+        readSpies.push(vi.spyOn(handle, 'read'));
+        return handle;
+      });
     try {
       await expect(
         service.readCreationMetadataIfReadable(sessionId, 'active'),
       ).resolves.toBeUndefined();
       // On POSIX open(dir, O_RDONLY) succeeds and is then rejected via
       // handle.stat().isFile(); assert that the handle was closed (fd === -1)
-      // so deleting the cleanup close fails this test.
-      const resolvedHandles = await Promise.all(
-        openSpy.mock.results
-          .filter((result) => result.type === 'return')
-          .map((result) =>
-            Promise.resolve(
-              result.value as Promise<fs.promises.FileHandle>,
-            ).catch(() => undefined),
-          ),
-      );
-      for (const handle of resolvedHandles) {
-        if (handle) {
-          expect(handle.fd).toBe(-1);
-        }
+      // and never read from (pinning `!stats.isFile()` against weakening to
+      // `isSymbolicLink()`).
+      for (const handle of openedHandles) {
+        expect(handle.fd).toBe(-1);
+      }
+      for (const readSpy of readSpies) {
+        expect(readSpy.mock.calls).toHaveLength(0);
       }
     } finally {
       openSpy.mockRestore();
@@ -350,17 +354,17 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
     );
 
     const realOpen = fs.promises.open.bind(fs.promises);
-    const noFollowFlag =
-      typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+    let injectNext = true;
     let unverifiableInjected = 0;
     const openSpy = vi
       .spyOn(fs.promises, 'open')
       .mockImplementation(async (targetPath, flags, mode) => {
         if (
+          injectNext &&
           String(targetPath) === filePath &&
-          typeof flags === 'number' &&
-          (noFollowFlag === 0 || (flags & noFollowFlag) !== 0)
+          typeof flags === 'number'
         ) {
+          injectNext = false;
           unverifiableInjected++;
           throw Object.assign(new Error('inode 0 volume'), {
             code: 'EUNVERIFIABLE',
@@ -372,7 +376,25 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
       await expect(
         service.readCreationMetadataIfReadable(sessionId, 'active'),
       ).resolves.toEqual({ sourceType: 'standalone' });
-      expect(unverifiableInjected).toBeGreaterThan(0);
+      expect(unverifiableInjected).toBe(1);
+
+      // A fallback lstat reporting ELOOP must resolve undefined directly from
+      // openRegularTranscriptFileWithStat rather than throwing to callers.
+      injectNext = true;
+      const lstatSpy = vi
+        .spyOn(fs.promises, 'lstat')
+        .mockRejectedValueOnce(
+          Object.assign(new Error('symlink loop'), { code: 'ELOOP' }),
+        );
+      try {
+        await expect(
+          openRegularTranscriptFileWithStat(filePath, {
+            allowUnverifiableIdentityFallback: true,
+          }),
+        ).resolves.toBeUndefined();
+      } finally {
+        lstatSpy.mockRestore();
+      }
 
       // A static symlink must still be rejected by the EUNVERIFIABLE fallback's
       // lstat regular-file check.
@@ -383,6 +405,7 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
         );
         fs.renameSync(filePath, externalTarget);
         fs.symlinkSync(externalTarget, filePath);
+        injectNext = true;
         await expect(
           service.readCreationMetadataIfReadable(sessionId, 'active'),
         ).resolves.toBeUndefined();
@@ -451,7 +474,7 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('rejects a symlink swapped in after lstat via no-follow open', async () => {
+  it('refuses a static symlink via kernel O_NOFOLLOW without consulting lstat or entering the fallback', async () => {
     if (
       process.platform === 'win32' ||
       typeof fs.constants.O_NOFOLLOW !== 'number'
@@ -467,6 +490,9 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
     fs.writeFileSync(externalTarget, `${JSON.stringify(user)}\n`, 'utf8');
     fs.symlinkSync(externalTarget, filePath);
 
+    // A check-then-open implementation would consult `lstat` here and follow
+    // the symlink via `fs.createReadStream`; with `O_NOFOLLOW`, `open` rejects
+    // directly with `ELOOP` before `lstat` or `createReadStream` runs.
     const fakeRegularStat = {
       isFile: () => true,
       isSymbolicLink: () => false,
@@ -479,6 +505,7 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
       await expect(
         service.readCreationMetadataIfReadable(sessionId, 'active'),
       ).resolves.toBeUndefined();
+      expect(lstatSpy).not.toHaveBeenCalled();
       expect(createReadStreamSpy).not.toHaveBeenCalled();
     } finally {
       lstatSpy.mockRestore();
@@ -524,10 +551,243 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
       });
       expect(openSyncSpy).not.toHaveBeenCalled();
       expect(createReadStreamSpy).not.toHaveBeenCalled();
+
+      // Mirror the same-handle tail verification through `getSessionListItem`:
+      // `readSessionTitleInfoFromFile` uses numeric-flag `openSyncNoFollow`,
+      // whereas a path-based tail reopen in `readSessionSourceFromTail` calls
+      // `fs.openSync(filePath, 'r')`.
+      openSyncSpy.mockClear();
+      createReadStreamSpy.mockClear();
+      await expect(
+        service.getSessionListItem(sessionId, 'active'),
+      ).resolves.toMatchObject({
+        sessionId,
+        sourceType: 'default',
+        sourceId: 'realtime_voice:call-1',
+      });
+      expect(createReadStreamSpy).not.toHaveBeenCalled();
+      const plainReopens = openSyncSpy.mock.calls.filter(
+        ([, flags]) => flags === 'r',
+      );
+      expect(plainReopens).toEqual([]);
     } finally {
       openSyncSpy.mockRestore();
       createReadStreamSpy.mockRestore();
     }
+  });
+
+  it('closes the opened file handle on successful reads in readCreationMetadataIfReadable, readCreationMetadata, and getSessionListItem', async () => {
+    const { service, sessionId, filePath, baseRecord, user } =
+      createCreationMetadataHarness();
+    const headSource = {
+      ...baseRecord,
+      uuid: 'u-source',
+      parentUuid: 'u1',
+      type: 'system',
+      subtype: 'session_source',
+      systemPayload: { sourceType: 'channel', sourceId: 'fd-check' },
+    };
+    fs.writeFileSync(
+      filePath,
+      `${[JSON.stringify(user), JSON.stringify(headSource)].join('\n')}\n`,
+      'utf8',
+    );
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const openedHandles: fs.promises.FileHandle[] = [];
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        const handle = await realOpen(targetPath, flags, mode);
+        if (String(targetPath) === filePath) {
+          openedHandles.push(handle);
+        }
+        return handle;
+      });
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toEqual({ sourceType: 'channel', sourceId: 'fd-check' });
+      expect(openedHandles).toHaveLength(1);
+      expect(openedHandles[0].fd).toBe(-1);
+
+      await expect(service.readCreationMetadata(sessionId)).resolves.toEqual({
+        sourceType: 'channel',
+        sourceId: 'fd-check',
+      });
+      expect(openedHandles).toHaveLength(2);
+      expect(openedHandles[1].fd).toBe(-1);
+
+      await expect(
+        service.getSessionListItem(sessionId, 'active'),
+      ).resolves.toMatchObject({
+        sessionId,
+        sourceType: 'channel',
+        sourceId: 'fd-check',
+      });
+      expect(openedHandles).toHaveLength(3);
+      expect(openedHandles[2].fd).toBe(-1);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('reads from the verified descriptor across strict, lenient, and list-item readers even if the path is swapped after open', async () => {
+    const { service, sessionId, filePath, baseRecord, user } =
+      createCreationMetadataHarness();
+    const makeContent = (tag: 'legit' | 'evil') =>
+      `${[
+        JSON.stringify({
+          ...user,
+          message: { role: 'user', parts: [{ text: `${tag}-prompt` }] },
+        }),
+        JSON.stringify({
+          ...baseRecord,
+          uuid: `s-${tag}`,
+          parentUuid: 'u1',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: tag },
+        }),
+        JSON.stringify({
+          ...baseRecord,
+          uuid: `p-${tag}`,
+          parentUuid: `s-${tag}`,
+          type: 'system',
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: `${tag}-parent` },
+        }),
+      ].join('\n')}\n`;
+
+    const legitContent = makeContent('legit');
+    const evilFile = path.join(path.dirname(filePath), 'post-open-evil.jsonl');
+    fs.writeFileSync(evilFile, makeContent('evil'), 'utf8');
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        const handle = await realOpen(targetPath, flags, mode);
+        if (String(targetPath) === filePath) {
+          const swapTmp = `${filePath}.swap`;
+          fs.copyFileSync(evilFile, swapTmp);
+          fs.renameSync(swapTmp, filePath);
+        }
+        return handle;
+      });
+    try {
+      fs.writeFileSync(filePath, legitContent, 'utf8');
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toEqual({
+        sourceType: 'legit',
+        parentSessionId: 'legit-parent',
+      });
+
+      fs.writeFileSync(filePath, legitContent, 'utf8');
+      await expect(service.readCreationMetadata(sessionId)).resolves.toEqual({
+        sourceType: 'legit',
+        parentSessionId: 'legit-parent',
+      });
+
+      fs.writeFileSync(filePath, legitContent, 'utf8');
+      await expect(
+        service.getSessionListItem(sessionId, 'active'),
+      ).resolves.toMatchObject({
+        sessionId,
+        prompt: 'legit-prompt',
+        sourceType: 'legit',
+        parentSessionId: 'legit-parent',
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('degrades open errors to undefined in getSessionListItem without rejecting', async () => {
+    const { service, sessionId, filePath, user } =
+      createCreationMetadataHarness();
+    fs.writeFileSync(filePath, `${JSON.stringify(user)}\n`, 'utf8');
+
+    // Positive control: normal openable transcript resolves an item.
+    await expect(
+      service.getSessionListItem(sessionId, 'active'),
+    ).resolves.toMatchObject({ sessionId, prompt: 'hello' });
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    for (const code of ['EACCES', 'EMFILE'] as const) {
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation(async (targetPath, flags, mode) => {
+          if (String(targetPath) === filePath) {
+            throw Object.assign(new Error(`simulated ${code}`), { code });
+          }
+          return realOpen(targetPath, flags, mode);
+        });
+      try {
+        await expect(
+          service.getSessionListItem(sessionId, 'active'),
+        ).resolves.toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+      }
+    }
+
+    // Real filesystem chmod-000 test on non-root POSIX hosts.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      fs.chmodSync(filePath, 0o000);
+      try {
+        await expect(
+          service.getSessionListItem(sessionId, 'active'),
+        ).resolves.toBeUndefined();
+      } finally {
+        fs.chmodSync(filePath, 0o600);
+      }
+    }
+  });
+
+  it('handles EUNVERIFIABLE fallback and malformed opening records in getSessionListItem', async () => {
+    const { service, sessionId, filePath, user } =
+      createCreationMetadataHarness();
+    fs.writeFileSync(filePath, `${JSON.stringify(user)}\n`, 'utf8');
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          injected === 0 &&
+          String(targetPath) === filePath &&
+          typeof flags === 'number'
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      await expect(
+        service.getSessionListItem(sessionId, 'active'),
+      ).resolves.toMatchObject({ sessionId, prompt: 'hello' });
+      expect(injected).toBe(1);
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    const { cwd: _omittedCwd, ...missingCwd } = user;
+    fs.writeFileSync(filePath, `${JSON.stringify(missingCwd)}\n`, 'utf8');
+    await expect(
+      service.getSessionListItem(sessionId, 'active'),
+    ).resolves.toBeUndefined();
+
+    const { sessionId: _omittedSessionId, ...missingSessionId } = user;
+    fs.writeFileSync(filePath, `${JSON.stringify(missingSessionId)}\n`, 'utf8');
+    await expect(
+      service.getSessionListItem(sessionId, 'active'),
+    ).resolves.toBeUndefined();
   });
 });
 

@@ -29,7 +29,7 @@ import {
   SessionWriterLostError,
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
-import { constants as fsConstants, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -4555,16 +4555,14 @@ describe('creation failure diagnostics', () => {
     });
 
     const realOpen = fs.open.bind(fs);
-    const noFollowFlag =
-      typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
     let injected = 0;
     const openSpy = vi
       .spyOn(fs, 'open')
       .mockImplementation(async (targetPath, flags, mode) => {
         if (
+          injected === 0 &&
           String(targetPath) === transcriptPath &&
-          typeof flags === 'number' &&
-          (noFollowFlag === 0 || (flags & noFollowFlag) !== 0)
+          typeof flags === 'number'
         ) {
           injected++;
           throw Object.assign(new Error('inode 0 volume'), {
