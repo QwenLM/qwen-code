@@ -2267,7 +2267,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('restores only while the workspace keeps the generation the caller names', async () => {
-    const { app, secondaryBridge } = makeHarness();
+    const { app, secondaryBridge } = await makeHarness();
     const caps = await request(app).get('/capabilities').set('Host', host());
     const generation = (
       caps.body.workspaces as Array<{ id: string; workspaceGeneration: string }>
@@ -2293,7 +2293,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('refuses a restore naming the generation of a closed runtime', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
     guard.close();
 
