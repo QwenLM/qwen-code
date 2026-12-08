@@ -102,15 +102,7 @@ public class ActionResponseCoordinator {
         // of that attempt — Java's own projection read or completion write —
         // is not a delivery failure; the attempt keeps retrying until the
         // projection heals or the Action's own end state settles it.
-        try (var span = tracer.spanBuilder("managed_agent.operation.execute")
-                .root()
-                .link(op.traceContext())
-                .attribute("managed_agent.tenant_id", tenant)
-                .attribute("session.id", session)
-                .attribute("managed_agent.operation_id", operation)
-                .attribute("managed_agent.operation_kind", op.kind().name())
-                .attribute("managed_agent.attempt", op.attemptCount() + 1L)
-                .start()) {
+        try (var span = OperationTracing.startOperationExecute(tracer, op)) {
             deliverClaimed(op, owner, renewal, span);
         }
     }

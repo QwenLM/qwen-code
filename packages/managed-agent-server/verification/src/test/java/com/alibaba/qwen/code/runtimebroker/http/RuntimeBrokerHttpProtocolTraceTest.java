@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
@@ -24,12 +25,15 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RuntimeBrokerHttpProtocolTraceTest {
     private static final String TRACE_ID = "55555555555555555555555555555555";
@@ -125,6 +129,94 @@ class RuntimeBrokerHttpProtocolTraceTest {
                             .isEqualTo("/internal/runtime-broker/v1/executions/{id}:resolve");
                     assertThat(brokerSpan.getAttributes().get(AttributeKey.longKey("http.response.status_code")))
                             .isEqualTo(501L);
+                });
+    }
+
+    @Test
+    void closesAndMarksUnavailableSpansWhenDrainedOrShutDown() {
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class, ManagedTelemetryConfiguration.class)
+                .withBean("testSpanExporter", SpanExporter.class, () -> exporter)
+                .withPropertyValues(
+                        "qwen.managed-agent.telemetry.enabled=true",
+                        "qwen.managed-agent.telemetry.otlp-endpoint=")
+                .run(context -> {
+                    ManagedTracer tracer = context.getBean(ManagedTracer.class);
+                    RuntimeBrokerService service = mock(RuntimeBrokerService.class);
+                    CountDownLatch entered = new CountDownLatch(1);
+                    when(service.warm(any(), any())).thenAnswer(invocation -> {
+                        entered.countDown();
+                        return new CompletableFuture<>();
+                    });
+                    RuntimeBrokerHttpProtocol protocol = new RuntimeBrokerHttpProtocol(
+                            "broker-secret", service, tracer);
+                    CountDownLatch closed = new CountDownLatch(1);
+                    AtomicInteger status = new AtomicInteger();
+                    ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
+                    Map<String, String> headers = Map.of(
+                            "Authorization", "Bearer broker-secret",
+                            TraceContext.TRACEPARENT, "00-" + TRACE_ID + "-" + PARENT_SPAN_ID + "-01");
+                    byte[] body = ("{\"protocolVersion\":1,\"requestId\":\"req-1\","
+                            + "\"harnessSessionId\":\"sess-1\"}").getBytes(StandardCharsets.UTF_8);
+                    BrokerHttpExchange exchange = new BrokerHttpExchange() {
+                        @Override
+                        public URI getRequestURI() {
+                            return URI.create("/internal/runtime-broker/v1/runtimes:warm");
+                        }
+
+                        @Override
+                        public String getRequestMethod() {
+                            return "POST";
+                        }
+
+                        @Override
+                        public String getRequestHeader(String name) {
+                            return headers.get(name);
+                        }
+
+                        @Override
+                        public void setResponseHeader(String name, String value) {
+                        }
+
+                        @Override
+                        public InputStream getRequestBody() {
+                            return new ByteArrayInputStream(body);
+                        }
+
+                        @Override
+                        public OutputStream getResponseBody() {
+                            return responseBody;
+                        }
+
+                        @Override
+                        public void sendResponseHeaders(int code, long contentLength) {
+                            status.set(code);
+                        }
+
+                        @Override
+                        public void close() {
+                            closed.countDown();
+                        }
+                    };
+
+                    protocol.accept(exchange);
+                    assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+                    protocol.unavailableExchange(exchange);
+                    protocol.close();
+                    assertThat(closed.await(5, TimeUnit.SECONDS)).isTrue();
+                    assertThat(status.get()).isEqualTo(503);
+
+                    context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
+                    List<SpanData> spans = exporter.getFinishedSpanItems().stream()
+                            .filter(s -> "managed_agent.runtime.broker_request".equals(s.getName()))
+                            .toList();
+                    assertThat(spans).hasSize(1);
+                    SpanData span = spans.getFirst();
+                    assertThat(span.getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(span.getAttributes().get(AttributeKey.longKey("http.response.status_code")))
+                            .isEqualTo(503L);
+                    assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
                 });
     }
 

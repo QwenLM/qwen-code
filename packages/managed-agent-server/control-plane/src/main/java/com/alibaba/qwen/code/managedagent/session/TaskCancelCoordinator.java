@@ -274,15 +274,7 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                         operationId, owner, claimed.claimGeneration(),
                         dispatch.getLeaseDuration()),
                 ignored -> {});
-        try (renewal; var span = tracer.spanBuilder("managed_agent.operation.execute")
-                .root()
-                .link(claimed.traceContext())
-                .attribute("managed_agent.tenant_id", tenantId)
-                .attribute("session.id", sessionId)
-                .attribute("managed_agent.operation_id", operationId)
-                .attribute("managed_agent.operation_kind", claimed.kind().name())
-                .attribute("managed_agent.attempt", claimed.attemptCount() + 1L)
-                .start()) {
+        try (renewal; var span = OperationTracing.startOperationExecute(tracer, claimed)) {
             deliverClaimed(claimed, span);
         }
     }

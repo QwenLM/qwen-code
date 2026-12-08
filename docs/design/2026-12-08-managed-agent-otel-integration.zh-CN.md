@@ -256,15 +256,15 @@ MA 独有 Span 统一使用 `managed_agent.*` 命名空间，并按需附加低�
 
 ## 7. 约束、风险与缓解措施
 
-| 风险                                                           | 缓解措施                                                                                                                                                                                                               |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Collector 不可用或导出变慢阻塞控制面线程**                   | 使用有界队列与短超时的 `BatchSpanProcessor`，队列满时直接丢弃；任何遥测异常均在内部捕获，绝不影响业务与数据库事务。                                                                                                    |
-| **虚拟线程 / `CompletableFuture` 上下文丢失或串线**            | 通过 `ManagedTracer.wrap(Executor)` 包装托管执行器；异步边界显式传递或从 DB 恢复 `TraceContext`；`SpanScope` 统一使用 `try-with-resources` 关闭。                                                                      |
-| **破坏幂等摘要或 journal 哈希链**                              | `traceparent`/`tracestate` 独立存放在可空列，完全不进入 `payload_digest`、`request_digest` 和 `ma_session_journal_tx`；单测验证携带不同 `traceparent` 时摘要与幂等重放行为完全一致。                                   |
-| **20s 轮询、健康检查或 50ms 定时扫描制造海量噪音 Span**        | 过滤 `/actuator/health*`、`/internal/managed-harness-work/v1/poll` 与心跳的 HTTP Server Span，只对真实业务交互（`managed_agent.harness.exchange`）和有效 claim/dispatch 打点。                                         |
-| **向第三方 LLM 泄露 `traceparent` 或向 Worker 泄露 OTLP 凭证** | Hosted Harness 对第三方 LLM 的传播继续受 `outboundCorrelation.propagateTraceContext=false` 控制；仅在第一方 Broker/Session Store 客户端显式注头；保留 `LocalProcessRuntimeProvisioner.removeControlPlaneEnvironment`。 |
-| **滚动升级期间 Java 与 Hosted Harness 版本错配**               | 传播头纯增量且向后兼容：旧版 Harness 忽略或透传未知头，旧版 Java 允许 DB 列为 `NULL`，不会拒绝请求。                                                                                                                   |
-| **嵌入式宿主未引入可选 OTel JAR 时启动失败**                   | 所有 OTel/Micrometer Tracing Bean 均受 `@ConditionalOnClass` 与 `@ConditionalOnProperty` 保护，缺省回退至 `ManagedTracer.NOOP`，并在 embedding-host 夹具中回归验证。                                                   |
+| 风险                                                           | 缓解措施                                                                                                                                                                                                                                         |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Collector 不可用或导出变慢阻塞控制面线程**                   | 使用有界队列与短超时的 `BatchSpanProcessor`，队列满时直接丢弃；任何遥测异常均在内部捕获，绝不影响业务与数据库事务。                                                                                                                              |
+| **虚拟线程 / `CompletableFuture` 上下文丢失或串线**            | 通过 `ManagedTracer.wrap(Executor)` 包装托管执行器；异步边界显式传递或从 DB 恢复 `TraceContext`；`SpanScope` 统一使用 `try-with-resources` 关闭。                                                                                                |
+| **破坏幂等摘要或 journal 哈希链**                              | `traceparent`/`tracestate` 独立存放在可空列，完全不进入 `payload_digest`、`request_digest` 和 `ma_session_journal_tx`；单测验证携带不同 `traceparent` 时摘要与幂等重放行为完全一致。                                                             |
+| **20s 轮询、健康检查或 50ms 定时扫描制造海量噪音 Span**        | 过滤 `/actuator/health*`、`/internal/managed-harness-work/v1/poll` 与心跳的 HTTP Server Span，只对真实业务交互（`managed_agent.harness.exchange`）和有效 claim/dispatch 打点。                                                                   |
+| **向第三方 LLM 泄露 `traceparent` 或向 Worker 泄露 OTLP 凭证** | Hosted Harness 对第三方 LLM 的传播继续受 `outboundCorrelation.propagateTraceContext=false` 控制；仅在第一方 Broker/Session Store 客户端显式注头；保留 `LocalProcessRuntimeProvisioner.removeControlPlaneEnvironment`。                           |
+| **滚动升级期间 Java 与 Hosted Harness 版本错配**               | 传播头纯增量且向后兼容：旧版 Harness 忽略或透传未知头，旧版 Java 允许 DB 列为 `NULL`，不会拒绝请求。同一条 pull 队列消息被重新拉取或重试投递时，会有意复用持久化在 `headers_json` 中的 `traceparent`，确保重试执行与原始派发 Span 保持因果关联。 |
+| **嵌入式宿主未引入可选 OTel JAR 时启动失败**                   | 所有 OTel/Micrometer Tracing Bean 均受 `@ConditionalOnClass` 与 `@ConditionalOnProperty` 保护，缺省回退至 `ManagedTracer.NOOP`，并在 embedding-host 夹具中回归验证。                                                                             |
 
 ## 8. 验证计划与验收标准
 

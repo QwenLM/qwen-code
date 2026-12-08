@@ -58,7 +58,7 @@ public final class RuntimeBrokerHttpController implements AutoCloseable {
     public void close() {
         closing.set(true);
         for (BrokerHttpExchange exchange : exchanges) {
-            RuntimeBrokerHttpProtocol.unavailable(exchange);
+            protocol.unavailableExchange(exchange);
         }
         protocol.close();
     }

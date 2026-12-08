@@ -29,6 +29,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -55,6 +56,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final byte[] authorization;
     private final ExecutorService executor;
     private final ManagedTracer tracer;
+    private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges =
+            new ConcurrentHashMap<>();
 
     RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service) {
         this(token, service, ManagedTracer.NOOP);
@@ -93,7 +96,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 .attribute("http.request.method", exchange.getRequestMethod())
                 .attribute("http.route", route)
                 .startDetached();
-        BrokerHttpExchange traced = new TracedExchange(exchange, span);
+        TracedExchange traced = new TracedExchange(exchange, span, activeExchanges);
+        activeExchanges.put(exchange, traced);
         try {
             executor.execute(() -> {
                 try (var ignored = span.makeCurrent()) {
@@ -105,6 +109,11 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                     "runtime_broker_overloaded",
                     "Runtime Broker request capacity is exhausted.", true));
         }
+    }
+
+    void unavailableExchange(BrokerHttpExchange exchange) {
+        TracedExchange traced = activeExchanges.get(exchange);
+        unavailable(traced != null ? traced : exchange);
     }
 
     static void unavailable(BrokerHttpExchange exchange) {
@@ -120,6 +129,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     @Override
     public void close() {
         executor.shutdownNow();
+        for (TracedExchange traced : activeExchanges.values()) {
+            unavailable(traced);
+        }
     }
 
     private void handle(BrokerHttpExchange exchange) {
@@ -1117,15 +1129,22 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private static final class TracedExchange implements BrokerHttpExchange {
         private final BrokerHttpExchange delegate;
         private final ManagedTracer.SpanHandle span;
+        private final ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges;
         private final AtomicBoolean ended = new AtomicBoolean();
 
-        private TracedExchange(BrokerHttpExchange delegate, ManagedTracer.SpanHandle span) {
+        private TracedExchange(
+                BrokerHttpExchange delegate,
+                ManagedTracer.SpanHandle span,
+                ConcurrentHashMap<BrokerHttpExchange, TracedExchange> activeExchanges) {
             this.delegate = delegate;
             this.span = span;
+            this.activeExchanges = activeExchanges;
         }
 
         void recordFailure(Throwable error) {
-            span.recordError(error);
+            if (!ended.get()) {
+                span.recordError(error);
+            }
         }
 
         @Override
@@ -1160,12 +1179,15 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
 
         @Override
         public void sendResponseHeaders(int status, long contentLength) throws IOException {
-            span.setAttribute("http.response.status_code", (long) status);
+            if (!ended.get()) {
+                span.setAttribute("http.response.status_code", (long) status);
+            }
             delegate.sendResponseHeaders(status, contentLength);
         }
 
         @Override
         public void close() {
+            activeExchanges.remove(delegate, this);
             if (ended.compareAndSet(false, true)) {
                 span.end();
             }

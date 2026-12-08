@@ -6014,6 +6014,12 @@ export class HostedWorkspaceToolTurn {
       } catch (cause) {
         throw new HostedToolRecoveryRequiredError(cause);
       }
+      for (const [index, request] of requests.entries())
+        this.toolSpans.finishToolSpan(request.call.callId, {
+          success: false,
+          cancelled: signal.aborted,
+          error: refusals[index],
+        });
       this.uncertain = false;
       signal.throwIfAborted();
       return responses;
