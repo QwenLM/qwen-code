@@ -615,6 +615,7 @@ function normalizeQuestionOption(
   return {
     label,
     ...(description ? { description } : {}),
+    ...(option['recommended'] === true ? { recommended: true } : {}),
     raw: option,
   };
 }
