@@ -34122,7 +34122,7 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
     }
   });
 
-  it('skips reloadEnvironment on immediate foreign worktree session publish', async () => {
+  it('skips loadEnvironment when publishing a foreign worktree session', async () => {
     const worktreeCwd = '/tmp/worktree-immediate-env';
     mockConfig.getTargetDir = vi.fn().mockReturnValue('/tmp');
     const settings = {
@@ -34154,7 +34154,10 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
         consumeCorruptionEnvVars: true,
         skipLoadEnvironment: true,
       });
-      expect(reloadEnvironment).not.toHaveBeenCalled();
+      // No `reloadEnvironment` assertion here: `session/new` defers workspace
+      // activation, so that spy stays silent for every workspace and would
+      // make the check vacuous. The deferred path is covered by the
+      // loadSession tests above.
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
