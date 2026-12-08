@@ -14,6 +14,7 @@ import { DaemonTransportClosedError } from './DaemonTransport.js';
 import { consumeFrames } from './sse.js';
 import {
   denormalizeAcpNotification,
+  permissionRequestToEvent,
   type JsonRpcNotification,
 } from './AcpEventDenormalizer.js';
 import {
@@ -93,42 +94,6 @@ interface PendingRequest {
    * the session stream is about to resolve, and vice-versa.
    */
   sessionId?: string;
-}
-
-/**
- * Map a `session/request_permission` JSON-RPC request (as the daemon sends it
- * on the session-scoped `/acp` stream) to a `permission_request` DaemonEvent,
- * mirroring what the REST surface emits so consumers handle it identically.
- * The agent-stamped `requestId` (in `_meta.qwen.requestId`) is the correlator
- * the eventual vote must echo (§1.7). Returns `undefined` if it can't be read.
- */
-function permissionRequestToEvent(
-  msg: Record<string, unknown>,
-  busId: number | undefined,
-): DaemonEvent | undefined {
-  const params = isRecord(msg['params']) ? msg['params'] : {};
-  const meta = isRecord(params['_meta']) ? params['_meta'] : undefined;
-  const qwenMeta = meta && isRecord(meta['qwen']) ? meta['qwen'] : undefined;
-  const requestId =
-    qwenMeta && typeof qwenMeta['requestId'] === 'string'
-      ? qwenMeta['requestId']
-      : undefined;
-  if (!requestId) return undefined;
-  return {
-    id: busId,
-    v: 1,
-    type: 'permission_request',
-    data: {
-      requestId,
-      sessionId:
-        typeof params['sessionId'] === 'string'
-          ? params['sessionId']
-          : undefined,
-      toolCall: params['toolCall'],
-      options: params['options'],
-    },
-    _meta: meta,
-  };
 }
 
 // ---------------------------------------------------------------------------

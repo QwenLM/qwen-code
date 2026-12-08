@@ -834,11 +834,13 @@ export function ChatPane({
     [voiceTarget, voiceUserRevision, voiceWorkspaceRevisions],
   );
   const isResponding = streamingState !== 'idle';
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
       hidden: readOnly,
       disabled:
+        composerSubmitBlocked ||
         approvalActive ||
         connection.runtimeStopped ||
         shouldBlockComposerSubmit({
@@ -2613,6 +2615,7 @@ export function ChatPane({
                       reasoning: connection.reasoning,
                       onSelectReasoningEffort: handleSelectReasoningEffort,
                       disabled: approvalActive,
+                      onSubmitBlockedChange: setComposerSubmitBlocked,
                       voiceTarget: hidden ? undefined : voiceTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,

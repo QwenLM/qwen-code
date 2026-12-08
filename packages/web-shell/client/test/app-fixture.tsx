@@ -466,7 +466,7 @@ type MockComposerHandle = {
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   insertText: (text: string) => void;
-  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
+  selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
   restoreImages: (
@@ -1225,6 +1225,7 @@ const {
       } | null,
       latestSettingsWorkspaceControl: null as ReactNode,
       latestSettingsWorkspaceDirectoriesSection: null as ReactNode,
+      latestSettingsDesktopConversationsSection: null as ReactNode,
       artifactPanelExtra: null as ReactNode,
       captureArtifactPanelOnly: false,
       latestArtifactPanelProps: null as React.ComponentProps<
@@ -1766,13 +1767,13 @@ vi.mock('../components/ChatEditor', async () => {
             addTags: editorAddTags,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
-              const accepted = latestPropsRef.current.onSubmit(
+              latestPropsRef.current.onSubmit(
                 text,
                 undefined,
                 undefined,
                 commitAccepted,
               );
-              if (accepted) commitAccepted();
+              return true;
             },
             getText: () => testState.prompt,
             setText: (text) => {
@@ -1995,6 +1996,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       presentation?: WebShellSettingsOptions;
       workspaceControl?: ReactNode;
       workspaceDirectoriesSection?: ReactNode;
+      desktopConversationsSection?: ReactNode;
       onSubDialog?: (key: string, scope: 'user' | 'workspace') => void;
       onLanguageChange?: (
         language: string,
@@ -2019,6 +2021,8 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       testState.latestSettingsWorkspaceControl = props.workspaceControl ?? null;
       testState.latestSettingsWorkspaceDirectoriesSection =
         props.workspaceDirectoriesSection ?? null;
+      testState.latestSettingsDesktopConversationsSection =
+        props.desktopConversationsSection ?? null;
       testState.latestModelManagement =
         props.modelManagementSectionProps ?? null;
       return React.createElement(
@@ -4279,6 +4283,7 @@ beforeEach(() => {
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;
+  testState.latestSettingsDesktopConversationsSection = null;
   testState.latestSettingsInitialCategory = undefined;
   testState.latestSettingsPresentation = undefined;
   testState.latestModelManagement = null;
