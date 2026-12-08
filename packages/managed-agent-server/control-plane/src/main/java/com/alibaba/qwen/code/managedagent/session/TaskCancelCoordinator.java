@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.session.AcceptanceEvidence;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -165,6 +166,13 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
         return attemptDeadline;
     }
 
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
     public void dispatch(String tenantId, String sessionId,
             String operationId) {
         runner.dispatchOnce(
@@ -266,12 +274,20 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                         operationId, owner, claimed.claimGeneration(),
                         dispatch.getLeaseDuration()),
                 ignored -> {});
-        try (renewal) {
-            deliverClaimed(claimed);
+        try (renewal; var span = tracer.spanBuilder("managed_agent.operation.execute")
+                .root()
+                .link(claimed.traceContext())
+                .attribute("managed_agent.tenant_id", tenantId)
+                .attribute("session.id", sessionId)
+                .attribute("managed_agent.operation_id", operationId)
+                .attribute("managed_agent.operation_kind", claimed.kind().name())
+                .attribute("managed_agent.attempt", claimed.attemptCount() + 1L)
+                .start()) {
+            deliverClaimed(claimed, span);
         }
     }
 
-    private void deliverClaimed(OperationRecord claimed) {
+    private void deliverClaimed(OperationRecord claimed, ManagedTracer.SpanScope span) {
         String tenantId = claimed.tenantId();
         String sessionId = claimed.sessionId();
         String operationId = claimed.operationId();
@@ -298,6 +314,7 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                 verdict = new Verdict(null, null);
             }
             if (verdict.live()) {
+                span.recordError(error);
                 String failure = error.getClass().getSimpleName() + ": "
                         + error.getMessage();
                 if (runtimeNotHere(error)) {

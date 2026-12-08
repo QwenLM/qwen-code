@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.adapter;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -146,8 +147,14 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private ExtensionPreparation extensionPreparation;
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private java.util.function.Supplier<Map<String, Object>> privateRoot =
             () -> { throw WorkspaceExecutionProfile.confinementUnavailable(); };
+
+    public HttpRuntimeTransport withTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+        return this;
+    }
 
     public void withPrivateRoot(java.util.function.Supplier<Map<String, Object>> recipe) {
         privateRoot = Objects.requireNonNull(recipe, "recipe");
@@ -576,7 +583,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private HttpRequest externalPublicationRequest(RuntimeLease lease, RuntimeProvisionSeed seed,
             long registrationRevision, String path, byte[] body) {
-        return HttpRequest.newBuilder(lease.getEndpoint().resolve(path))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(lease.getEndpoint().resolve(path))
                 .timeout(requestTimeout)
                 .header("Authorization", "Bearer " + lease.getToken())
                 .header("Cache-Control", "no-store")
@@ -584,7 +591,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
                 .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()))
                 .header("X-Qwen-Managed-Storage-Revision", Long.toString(registrationRevision))
-                .header("X-Qwen-Managed-Runtime-Incarnation", seed.getGatewayIncarnation())
+                .header("X-Qwen-Managed-Runtime-Incarnation", seed.getGatewayIncarnation());
+        tracer.inject(builder::header);
+        return builder
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
                 .build();
     }
@@ -612,7 +621,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, HttpRequest exchangeRequest,
             int responseLimit, Function<byte[], T> parse) {
         // Pin the attestation too: a resolver must not switch origins between the two requests.
-        var pinned = new HttpRuntimeTransport(client, requestTimeout);
+        var pinned = new HttpRuntimeTransport(client, requestTimeout).withTracer(tracer);
         if (managedExtensionCacheDirectory != null) {
             pinned.withManagedExtensionCacheDirectory(managedExtensionCacheDirectory, managedExtensionCgroupRoot);
         }
@@ -1559,15 +1568,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             return CompletableFuture.failedFuture(unavailable(error));
         }
         RuntimeLease lease = runtime.getLease();
-        HttpRequest request = HttpRequest.newBuilder(endpoint(lease).resolve(
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(endpoint(lease).resolve(
                         "/internal/managed-runtime/v3/extensions/packages/" + digest))
                 .timeout(Duration.ofMinutes(5))
                 .header("Authorization", "Bearer " + lease.getToken())
                 .header("Cache-Control", "no-store")
                 .header("Content-Type", "application/gzip")
                 .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
-                .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()))
-                .PUT(body).build();
+                .header("X-Qwen-Managed-Lease-Epoch", Long.toString(lease.getEpoch()));
+        tracer.inject(requestBuilder::header);
+        HttpRequest request = requestBuilder.PUT(body).build();
         var exchange = client.sendAsync(request, info -> new BoundedBodySubscriber(BODY_LIMIT_BYTES));
         var result = exchange.orTimeout(5, TimeUnit.MINUTES).thenApply(response -> {
             if (response.statusCode() == 413) {
@@ -2009,26 +2019,43 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private CompletionStage<byte[]> post(RuntimeLease lease, String path,
             byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout) {
-        HttpRequest httpRequest = HttpRequest.newBuilder(
-                endpoint(lease).resolve(path))
-                .timeout(timeout)
-                .header("Authorization", "Bearer " + lease.getToken())
-                .header("Cache-Control", "no-store")
-                .header("Content-Type", "application/json")
-                .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
-                .header("X-Qwen-Managed-Lease-Epoch",
-                        Long.toString(lease.getEpoch()))
-                .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))
-                .build();
+        URI target = endpoint(lease).resolve(path);
+        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.worker_call")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("http.request.method", "POST")
+                .attribute("http.route", path)
+                .attribute("managed_agent.runtime.lease_id", lease.getLeaseId())
+                .startDetached();
+        CompletableFuture<HttpResponse<BoundedBody>> exchange;
+        try {
+            HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(target)
+                    .timeout(timeout)
+                    .header("Authorization", "Bearer " + lease.getToken())
+                    .header("Cache-Control", "no-store")
+                    .header("Content-Type", "application/json")
+                    .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
+                    .header("X-Qwen-Managed-Lease-Epoch",
+                            Long.toString(lease.getEpoch()));
+            try (var ignored = span.makeCurrent()) {
+                tracer.inject(requestBuilder::header);
+            }
+            HttpRequest httpRequest = requestBuilder
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))
+                    .build();
+            exchange = client.sendAsync(httpRequest,
+                    info -> new BoundedBodySubscriber(responseLimit));
+        } catch (RuntimeException error) {
+            span.recordError(error);
+            span.end();
+            throw error;
+        }
         CompletableFuture<byte[]> result = new CompletableFuture<>();
-        CompletableFuture<HttpResponse<BoundedBody>> exchange = client
-                .sendAsync(httpRequest,
-                        info -> new BoundedBodySubscriber(responseLimit));
         exchange.whenComplete((response, error) -> {
             if (error != null) {
                 result.completeExceptionally(unavailable(unwrap(error)));
                 return;
             }
+            span.setAttribute("http.response.status_code", (long) response.statusCode());
             BoundedBody responseBody = response.body();
             String operation = path.substring(path.lastIndexOf('/') + 1);
             if (response.statusCode() != 200) {
@@ -2072,9 +2099,19 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             }
             result.complete(responseBody.bytes());
         });
+        AtomicBoolean spanEnded = new AtomicBoolean();
         CompletableFuture<byte[]> returned = result
                 .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
                 .handle((value, error) -> {
+                    if (spanEnded.compareAndSet(false, true)) {
+                        try {
+                            if (error != null) {
+                                span.recordError(unwrap(error));
+                            }
+                        } finally {
+                            span.end();
+                        }
+                    }
                     if (error == null) {
                         return value;
                     }
@@ -2089,6 +2126,15 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         // the caller's completion path and off the timer thread.
         returned.whenCompleteAsync((value, error) -> {
             if (error != null || returned.isCancelled()) {
+                if (spanEnded.compareAndSet(false, true)) {
+                    try {
+                        if (error != null) {
+                            span.recordError(unwrap(error));
+                        }
+                    } finally {
+                        span.end();
+                    }
+                }
                 exchange.cancel(true);
                 result.cancel(false);
             }
@@ -2233,14 +2279,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private HttpRequest request(RuntimeLease lease, Map<String, Object> body) {
         URI target = endpoint(lease).resolve(PATH);
-        return HttpRequest.newBuilder(target)
+        HttpRequest.Builder builder = HttpRequest.newBuilder(target)
                 .timeout(requestTimeout)
                 .header("Authorization", "Bearer " + lease.getToken())
                 .header("Cache-Control", "no-store")
                 .header("Content-Type", "application/json")
                 .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
                 .header("X-Qwen-Managed-Lease-Epoch",
-                        Long.toString(lease.getEpoch()))
+                        Long.toString(lease.getEpoch()));
+        tracer.inject(builder::header);
+        return builder
                 .POST(HttpRequest.BodyPublishers.ofByteArray(
                         JsonCodec.encode(body)))
                 .build();

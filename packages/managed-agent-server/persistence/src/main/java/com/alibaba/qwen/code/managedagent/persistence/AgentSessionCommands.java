@@ -471,14 +471,16 @@ final class AgentSessionCommands {
         String operationId = AgentStoreRows.publicId("op");
         String operationRef = ManagedIdentityRefs.operationRef(
                 kind.name(), tenantId, "SESSION", sessionId, turnOperationTarget(turnId), operationId);
+        var trace = storeRows.currentTraceContext();
         jdbc.update(
                 "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
                     + " target_kind, target_id, phase, request_json,"
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_id, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, available_at, gmt_create,"
-                    + " gmt_modified) VALUES (?, 'SESSION', ?, 'TURN', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
-                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?)",
+                    + " gmt_modified, traceparent, tracestate) VALUES (?, 'SESSION', ?, 'TURN', ?,"
+                    + " 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING',"
+                    + " ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(operationRef),
                 ManagedSchemaKeys.identity(sessionId),
                 ManagedSchemaKeys.identity(turnOperationTarget(turnId)),
@@ -496,7 +498,9 @@ final class AgentSessionCommands {
                 sessionStatus,
                 now,
                 now,
-                now);
+                now,
+                trace == null ? null : trace.traceparent(),
+                trace == null ? null : trace.tracestate());
         ManagedReceipts.linkCommandOperation(jdbc, tenantId, command,
                 idempotencyKey, operationRef);
         return operationId;
@@ -659,10 +663,12 @@ final class AgentSessionCommands {
     void insertTurn(String tenantId, String sessionId,
             String turnId, String promptId, List<Map<String, Object>> input,
             String payloadDigest, long now) {
+        var trace = storeRows.currentTraceContext();
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id,"
                         + " turn_id, prompt_id, input_json, payload_digest,"
-                        + " status, gmt_create, gmt_modified, model_id, model_revision, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
-                        + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, model_id,"
+                        + " status, gmt_create, gmt_modified, traceparent, tracestate,"
+                        + " model_id, model_revision, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
+                        + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, ?, ?, model_id,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_revision END,"
                         + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN COALESCE(selected_approval_mode, approval_mode) ELSE NULL END,"
@@ -674,7 +680,10 @@ final class AgentSessionCommands {
                         + " THEN permission_rules_json ELSE NULL END"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 tenantId, sessionId, turnId, promptId, storeRows.writeJson(input),
-                payloadDigest, now, now, "qwen-code",
+                payloadDigest, now, now,
+                trace == null ? null : trace.traceparent(),
+                trace == null ? null : trace.tracestate(),
+                "qwen-code",
                 "qwen-code", "qwen-code",
                 "qwen-code", "qwen-code",
                 "qwen-code", "qwen-code",

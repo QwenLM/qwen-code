@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHostedRec
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedUserQuestions;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
@@ -22,6 +23,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptS
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.support.DataAccessUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -52,10 +54,16 @@ public class JdbcManagedActionStore
         implements ManagedActionStore {
     private final JdbcTemplate jdbc;
     private final AgentStateStore sessions;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public JdbcManagedActionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, AgentStateStore sessions) {
         this.jdbc = jdbc;
         this.sessions = sessions;
+    }
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     public String approvalMode(String tenantId, String sessionId) {
@@ -721,10 +729,13 @@ public class JdbcManagedActionStore
         String op = "op_" + UUID.randomUUID().toString().replace("-", "");
         String operationRef = ManagedIdentityRefs.operationRef(OperationKind.ACTION_RESPONSE.name(),
                 tenantId, "SESSION", sessionId, sessionId, op);
+        var trace = tracer.currentContext().orElse(null);
         jdbc.update(
-                "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind, target_id, tenant_id, session_id, operation_id, operation_kind, actor_digest, idempotency_key, idempotency_digest, request_digest, request_json, phase, state, admission_stage, delivery_state, session_status_before, available_at, gmt_create, gmt_modified, action_id) VALUES (?, ?, ?, 'SESSION', ?, ?, ?, ?, 'ACTION_RESPONSE', ?, ?, ?, ?, ?, 'PENDING', 'PENDING', 'JAVA_DURABLE', 'PENDING', 'ACTIVE', ?, ?, ?, ?)",
+                "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind, target_id, tenant_id, session_id, operation_id, operation_kind, actor_digest, idempotency_key, idempotency_digest, request_digest, request_json, phase, state, admission_stage, delivery_state, session_status_before, available_at, gmt_create, gmt_modified, action_id, traceparent, tracestate) VALUES (?, ?, ?, 'SESSION', ?, ?, ?, ?, 'ACTION_RESPONSE', ?, ?, ?, ?, ?, 'PENDING', 'PENDING', 'JAVA_DURABLE', 'PENDING', 'ACTIVE', ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(operationRef), "SESSION", ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(sessionId), tenantId, sessionId, op,
-                actorDigest, key, ManagedSchemaKeys.key(key), requestDigest, body.toString(), now, now, now, actionId);
+                actorDigest, key, ManagedSchemaKeys.key(key), requestDigest, body.toString(), now, now, now, actionId,
+                trace == null ? null : trace.traceparent(),
+                trace == null ? null : trace.tracestate());
         jdbc.update(
                 "INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id, idempotency_key, idempotency_digest, request_digest, state, session_id, action_id, action_version, result_operation_ref, gmt_create, gmt_modified) VALUES (?, 'ACTION_DECISION', ?, 'SESSION', ?, ?, ?, ?, ?, 'ADMITTED', ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.receiptKey(ReceiptNamespace.ACTION_DECISION, tenantId, ReceiptScope.SESSION, actionScope, actionId),

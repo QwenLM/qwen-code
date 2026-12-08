@@ -21,6 +21,7 @@ import java.util.Locale;
  * An ordinary immutable object — Spring wiring stays on the facade.
  */
 final class ManagedStoreAssembly {
+    private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
     private final AgentMessageProjection messageProjection;
@@ -64,6 +65,7 @@ final class ManagedStoreAssembly {
         }
 
         AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper);
+        this.storeRows = storeRows;
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
@@ -77,6 +79,10 @@ final class ManagedStoreAssembly {
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
         this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks);
+    }
+
+    AgentStoreRows storeRows() {
+        return storeRows;
     }
 
     AgentEventJournal eventJournal() {

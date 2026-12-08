@@ -91,7 +91,8 @@ final class AgentLifecycleOperations {
                         // against the creator-keyed facts alone.
                         AgentStoreRows.hasColumn(result, "actor_id")
                                 ? actorBytes(result.getString("actor_id")) : null,
-                        AgentStoreRows.additiveString(result, "task_id"));
+                        AgentStoreRows.additiveString(result, "task_id"),
+                        AgentStoreRows.readTraceContext(result));
         this.operationTargetMapper = (result, row) -> new OperationTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -467,15 +468,17 @@ final class AgentLifecycleOperations {
                 "operationId", operationId);
         // Java is the only authority an archive needs, so it completes here.
         boolean archive = kind == OperationKind.ARCHIVE;
+        var trace = storeRows.currentTraceContext();
         jdbc.update(
                 "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
                     + " target_kind, target_id, phase, request_json,"
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
                     + " actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, receipt_id, available_at,"
-                    + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version) VALUES"
+                    + " gmt_create, gmt_modified, completed_at, lifecycle_protocol_version,"
+                    + " traceparent, tracestate) VALUES"
                     + " (?, 'SESSION', ?, 'SESSION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'JAVA_DURABLE',"
-                    + " ?, ?, ?, ?, ?, ?, ?, ?)",
+                    + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(
                         AgentStoreRows.sessionOperationKey(tenantId, sessionId, kind, operationId)),
                 ManagedSchemaKeys.identity(sessionId),
@@ -510,7 +513,9 @@ final class AgentLifecycleOperations {
                 now,
                 now,
                 archive ? now : null,
-                protocolVersion);
+                protocolVersion,
+                trace == null ? null : trace.traceparent(),
+                trace == null ? null : trace.tracestate());
         if (resumed && WorkspaceToolProfiles.lifecycleProtocol(protocolVersion)) {
             // failOperation kept the fence row and released the dead
             // operation's claim on it, so the re-admitted operation rebinds
