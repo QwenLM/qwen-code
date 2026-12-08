@@ -527,8 +527,7 @@ if (rendererDelegateIdentity) {
     .split('-')[0]
     .split('.')
     .map(Number);
-  const belowFloor =
-    major === 0 && (minor < 23 || (minor === 23 && patch < 3));
+  const belowFloor = major === 0 && (minor < 23 || (minor === 23 && patch < 3));
   const aboveCeiling =
     major > 0 || (major === 0 && (minor > 29 || (minor === 29 && patch > 7)));
   if (belowFloor || aboveCeiling) {
