@@ -93,8 +93,14 @@ describe('CreateSubSessionTool on a linked daemon', () => {
         daemon: 'devbox',
       }),
     );
-    expect(res.llmContent).toContain('Sub-session child-1 on daemon "devbox"');
+    const link =
+      '[child-1](qwen-remote-session://devbox/child-1?workspace=repo-b&generation=generation-b) on daemon "devbox"';
+    // Web Shell shows this text as the tool result, so it carries the link.
+    expect(res.llmContent).toContain(`Sub-session ${link}`);
     expect(String(res.llmContent)).not.toContain('qwen-session://');
+    expect(res.returnDisplay).toBe(
+      '[child-1](qwen-remote-session://devbox/child-1?workspace=repo-b&generation=generation-b) on daemon "devbox" completed',
+    );
   });
 
   it('applies daemon rules to launches there only', async () => {
