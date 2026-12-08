@@ -15,6 +15,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { AcpHttpTransport } from '@qwen-code/sdk/daemon/transports';
 import {
+  createAcceptedPermissionTracker,
+  type AcceptedPermissionTracker,
+} from './accepted-permissions.js';
+import {
   createDaemonSessionActions,
   getConnectionAfterSessionClear,
   getWorkspaceModelsAfterSessionClear,
@@ -8496,7 +8500,12 @@ function createActionsHarness(
       current: DaemonActivePromptState | undefined;
     };
     flushTranscript?: ReturnType<typeof vi.fn>;
-    getSnapshot?: () => { activeAssistantBlockId: string | undefined };
+    getSnapshot?: () => {
+      blocks?: readonly unknown[];
+      activeAssistantBlockId: string | undefined;
+    };
+    isEventStreamLive?: (sessionId: string) => boolean;
+    acceptedPermissions?: AcceptedPermissionTracker;
     hasSessionActivePrompt?: () => boolean;
     manualSessionClearRef?: { current: boolean };
     onPromptAdmitted?: ReturnType<typeof vi.fn>;
@@ -8604,6 +8613,8 @@ function createActionsHarness(
     hasSessionActivePrompt: opts.hasSessionActivePrompt ?? (() => false),
     resetCurrentSessionActivePrompt: vi.fn(),
     restartEventStream: opts.restartEventStream ?? vi.fn(),
+    isEventStreamLive: opts.isEventStreamLive,
+    acceptedPermissions: opts.acceptedPermissions,
     addNotice: opts.addNotice ?? vi.fn(),
     clearLiveJournalRepair: opts.clearLiveJournalRepair,
     onPromptAdmitted: opts.onPromptAdmitted,
@@ -10614,5 +10625,195 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     } finally {
       completion.resolve(undefined);
     }
+  });
+
+  it('resolves a pending permission locally and wakes SSE reconnect when accepted while disconnected', async () => {
+    const respondToSessionPermission = vi.fn(async () => true);
+    const session = Object.assign(createMockSession('session-disc'), {
+      clientId: 'client-disc',
+      respondToSessionPermission,
+    });
+    const flushTranscript = vi.fn();
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-disc',
+        workspaceCwd: '/workspace',
+      },
+      flushTranscript,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-1',
+            kind: 'permission',
+            requestId: 'ask-1',
+            title: 'Ask user 1 question',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    await expect(
+      actions.submitPermission('ask-1', 'allow-once', { '0': 'Option A' }),
+    ).resolves.toBe(true);
+
+    expect(flushTranscript).toHaveBeenCalledTimes(1);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'ask-1',
+      outcome: 'selected:allow-once',
+      voterClientId: 'client-disc',
+    });
+    expect(restartEventStream).toHaveBeenCalledWith('session-disc');
+  });
+
+  it('wakes SSE reconnect without resolving locally when a disconnected permission vote returns 404 (false)', async () => {
+    const respondToSessionPermission = vi.fn(async () => false);
+    const session = Object.assign(createMockSession('session-404'), {
+      clientId: 'client-404',
+      respondToSessionPermission,
+    });
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-404',
+        workspaceCwd: '/workspace',
+      },
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-1',
+            kind: 'permission',
+            requestId: 'ask-stale',
+            title: 'Ask user 1 question',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    await expect(
+      actions.submitPermission('ask-stale', 'allow-once', { '0': 'A' }),
+    ).resolves.toBe(false);
+
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).toHaveBeenCalledWith('session-404');
+  });
+
+  it('records accepted permission without local dispatch while SSE is live and skips local resolve on session switch', async () => {
+    const first = createDeferred<boolean>();
+    const sessionA = Object.assign(createMockSession('session-live'), {
+      clientId: 'client-live',
+      respondToSessionPermission: vi.fn(() => first.promise),
+    });
+    const restartEventStream = vi.fn();
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    const pendingBlocks = [
+      {
+        id: 'perm-block-1',
+        kind: 'permission',
+        requestId: 'ask-live',
+        title: 'Ask user 1 question',
+        options: [],
+      },
+    ];
+    const { actions, store, sessionRef } = createActionsHarness({
+      session: sessionA,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-live',
+        workspaceCwd: '/workspace',
+      },
+      isEventStreamLive: () => true,
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: pendingBlocks,
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    const liveSubmit = actions.respondToPermission('ask-live', {
+      outcome: { outcome: 'cancelled' },
+    });
+    first.resolve(true);
+    await expect(liveSubmit).resolves.toBe(true);
+
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).not.toHaveBeenCalled();
+
+    // If SSE later drops without delivering permission_resolved, reconcile resolves it.
+    expect(acceptedPermissions.reconcile('session-live', store as never)).toBe(
+      1,
+    );
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'ask-live',
+      outcome: 'cancelled',
+      voterClientId: 'client-live',
+    });
+
+    // Session switch while POST is in flight must not mutate the new session.
+    store.dispatch.mockClear();
+    const second = createDeferred<boolean>();
+    sessionA.respondToSessionPermission.mockReturnValueOnce(second.promise);
+    const inFlight = actions.submitPermission('ask-live', 'allow-once');
+    sessionRef.current = createMockSession('session-other') as never;
+    second.resolve(true);
+    await expect(inFlight).resolves.toBe(true);
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).not.toHaveBeenCalled();
+  });
+
+  it('does not resolve a disconnected permission vote already flagged as a consensus partial vote', async () => {
+    const session = Object.assign(createMockSession('session-consensus'), {
+      clientId: 'client-consensus',
+      respondToSessionPermission: vi.fn(async () => true),
+    });
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    acceptedPermissions.observeEvent('session-consensus', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-q', votesReceived: 1, votesNeeded: 1 },
+    } as never);
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-consensus',
+        workspaceCwd: '/workspace',
+      },
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-q',
+            kind: 'permission',
+            requestId: 'perm-q',
+            title: 'Consensus approval',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    await expect(
+      actions.submitPermission('perm-q', 'allow-once'),
+    ).resolves.toBe(true);
+
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(restartEventStream).toHaveBeenCalledWith('session-consensus');
   });
 });

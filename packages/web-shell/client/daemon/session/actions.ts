@@ -68,6 +68,13 @@ import {
   selectGoalStateFromRead,
 } from './mappers.js';
 import {
+  formatPermissionResponseOutcome,
+  hasPendingPermissionInStore,
+  resolvePendingPermissionInStore,
+  type AcceptedPermissionEntry,
+  type AcceptedPermissionTracker,
+} from './accepted-permissions.js';
+import {
   beginSessionConfigMutation,
   beginSessionConfigRead,
   getSessionConfigSync,
@@ -322,6 +329,8 @@ export interface CreateDaemonSessionActionsArgs {
   hasSessionActivePrompt: () => boolean;
   resetCurrentSessionActivePrompt: () => void;
   restartEventStream: (sessionId: string) => void;
+  isEventStreamLive?: (sessionId: string) => boolean;
+  acceptedPermissions?: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>;
   setPromptStatus: Dispatch<SetStateAction<DaemonPromptStatus>>;
@@ -536,6 +545,8 @@ export function createDaemonSessionActions({
   hasSessionActivePrompt,
   resetCurrentSessionActivePrompt,
   restartEventStream,
+  isEventStreamLive,
+  acceptedPermissions,
   addNotice,
   setConnection,
   setPromptStatus,
@@ -1343,6 +1354,59 @@ export function createDaemonSessionActions({
       }
       throw error;
     });
+  }
+
+  async function submitPermissionResponse(
+    requestId: string,
+    response: PermissionResponse,
+  ): Promise<boolean> {
+    const session = requireSessionForAction(
+      addNotice,
+      sessionRef.current,
+      'Permission response failed',
+      'submit_permission',
+    );
+    let applied: boolean;
+    try {
+      applied = await withActionTimeout(
+        session.respondToSessionPermission(requestId, response),
+        'Permission response timed out',
+      );
+    } catch (error) {
+      throw dispatchActionError(
+        addNotice,
+        'Permission response failed',
+        error,
+        'submit_permission',
+      );
+    }
+    if (sessionRef.current === session) {
+      const streamLive = isEventStreamLive
+        ? isEventStreamLive(session.sessionId)
+        : getConnection().status === 'connected';
+      if (applied) {
+        flushTranscript();
+        const entry: AcceptedPermissionEntry = {
+          sessionId: session.sessionId,
+          requestId,
+          outcome: formatPermissionResponseOutcome(response),
+          ...(session.clientId ? { voterClientId: session.clientId } : {}),
+        };
+        if (!streamLive) {
+          if (
+            !acceptedPermissions?.isPartialVote(session.sessionId, requestId)
+          ) {
+            resolvePendingPermissionInStore(store, entry);
+          }
+        } else if (hasPendingPermissionInStore(store, requestId)) {
+          acceptedPermissions?.record(entry);
+        }
+      }
+      if (!streamLive && !getSessionAdapter?.()) {
+        restartEventStream(session.sessionId);
+      }
+    }
+    return applied;
   }
 
   return {
@@ -2936,35 +3000,11 @@ export function createDaemonSessionActions({
     },
 
     async respondToPermission(requestId, response) {
-      const session = requireSessionForAction(
-        addNotice,
-        sessionRef.current,
-        'Permission response failed',
-        'submit_permission',
-      );
-      try {
-        return await withActionTimeout(
-          session.respondToSessionPermission(requestId, response),
-          'Permission response timed out',
-        );
-      } catch (error) {
-        throw dispatchActionError(
-          addNotice,
-          'Permission response failed',
-          error,
-          'submit_permission',
-        );
-      }
+      return submitPermissionResponse(requestId, response);
     },
 
     async submitPermission(requestId, optionId, answers) {
-      const session = requireSessionForAction(
-        addNotice,
-        sessionRef.current,
-        'Permission response failed',
-        'submit_permission',
-      );
-      const response =
+      const response: PermissionResponse =
         optionId !== undefined && optionId.length > 0
           ? {
               outcome: { outcome: 'selected' as const, optionId },
@@ -2974,19 +3014,7 @@ export function createDaemonSessionActions({
               outcome: { outcome: 'cancelled' as const },
               ...(answers ? { answers } : {}),
             };
-      try {
-        return await withActionTimeout(
-          session.respondToSessionPermission(requestId, response),
-          'Permission response timed out',
-        );
-      } catch (error) {
-        throw dispatchActionError(
-          addNotice,
-          'Permission response failed',
-          error,
-          'submit_permission',
-        );
-      }
+      return submitPermissionResponse(requestId, response);
     },
 
     async heartbeat() {
