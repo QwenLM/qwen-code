@@ -51,6 +51,7 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
 // shared loop, so the unified switch no longer applies to them.
 export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
+  'ink',
   'agent-core',
 ]);
 

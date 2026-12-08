@@ -6,13 +6,14 @@
 
 /**
  * The TUI that `QWEN_E2E_RENDERER` selects, Ink or OpenTUI, runs each
- * scripted scenario twice, with `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced
- * to `0` and to `1` per arm, and the two runs must send the model the same
- * requests and record the same session. Each scenario runs a third time with
- * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set as well, which must match the
- * run on the shared loop. Every arm pins the switches explicitly because the
- * nightly legs export them and InteractiveSession forwards them into the
- * isolated child env. Scenarios with an expected screen message check for it
+ * scripted scenario on the shared loop and again with
+ * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set, and the kernel run must send
+ * the model the same requests and record the same session. OpenTUI, which
+ * still has its own loop, runs each scenario a third time with
+ * `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced to `0`, which must match the
+ * run on the shared loop; the Ink TUI always runs the shared loop. Every
+ * arm pins the switches explicitly because the nightly legs export them and
+ * InteractiveSession forwards them into the isolated child env. Scenarios with an expected screen message check for it
  * in each run. Full screens repaint on timers and are not compared.
  */
 
@@ -650,7 +651,10 @@ const hooks = (event: string, script: string) => ({
 
 const renderer = pickE2eRenderer();
 const describeTui = IS_CONTAINER_SANDBOX ? describe.skip : describe;
-const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop parity (experimental.unifiedAgentLoop)`;
+const SUITE =
+  renderer === 'ink'
+    ? 'Ink TUI agent loop parity (experimental.eventBusAgentLoop)'
+    : 'OpenTUI TUI agent loop parity (experimental.unifiedAgentLoop)';
 
 describeTui(SUITE, () => {
   let server: FakeOpenAIServer | undefined;
@@ -1614,28 +1618,7 @@ describeTui(SUITE, () => {
   });
 
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
-    const current = await run(scenario, false);
-    const shared = await run(scenario, true);
-    const kernel = await run(scenario, true, true);
-    // Only the run with the setting on sends its rounds on the shared loop.
-    expect(current.sharedRounds).toBe(0);
-    expect(shared.sharedRounds).toBe(scenario.rounds);
-    expect(current.sharedBatches).toBe(0);
-    expect(shared.sharedBatches).toBe(scenario.batches);
-    // Subagents always run the shared loop, whatever the TUI runs.
-    for (const run of [current, shared])
-      expect(run.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
-    expect(current.kernelRounds).toBe(0);
-    expect(shared.kernelRounds).toBe(0);
-    // Each round also runs on the event-bus kernel, which must send and
-    // record what the shared loop does.
-    expect(kernel.kernelRounds).toBe(scenario.rounds);
-    expect(kernel.sharedRounds).toBe(shared.sharedRounds);
-    expect(kernel.sharedBatches).toBe(shared.sharedBatches);
-    expect(kernel.requests).toEqual(shared.requests);
-    expect(kernel.sideRequests).toEqual(shared.sideRequests);
-    expect(kernel.records).toEqual(shared.records);
-    for (const run of [current, shared, kernel]) {
+    const checkRun = (run: Run) => {
       expect(run.requests).toHaveLength(scenario.requests);
       if (scenario.sideRequests !== undefined)
         expect(run.sideRequests).toHaveLength(scenario.sideRequests);
@@ -1645,8 +1628,34 @@ describeTui(SUITE, () => {
         expect(JSON.stringify(run.records)).toContain(scenario.recorded);
       if (scenario.sent)
         expect(JSON.stringify(run.requests)).toContain(scenario.sent);
-    }
-    if (renderer === 'opentui' && scenario.openTuiSends) {
+    };
+    const shared = await run(scenario, true);
+    const kernel = await run(scenario, true, true);
+    expect(shared.sharedRounds).toBe(scenario.rounds);
+    expect(shared.sharedBatches).toBe(scenario.batches);
+    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+    expect(shared.kernelRounds).toBe(0);
+    // Each round also runs on the event-bus kernel, which must send and
+    // record what the shared loop does.
+    expect(kernel.kernelRounds).toBe(scenario.rounds);
+    expect(kernel.sharedRounds).toBe(shared.sharedRounds);
+    expect(kernel.sharedBatches).toBe(shared.sharedBatches);
+    expect(kernel.requests).toEqual(shared.requests);
+    expect(kernel.sideRequests).toEqual(shared.sideRequests);
+    expect(kernel.records).toEqual(shared.records);
+    checkRun(shared);
+    checkRun(kernel);
+    // The Ink TUI always runs the shared loop; OpenTUI still has its own,
+    // which must send and record what the shared loop does.
+    if (renderer === 'ink') return;
+    const current = await run(scenario, false);
+    expect(current.sharedRounds).toBe(0);
+    expect(current.sharedBatches).toBe(0);
+    // Subagents always run the shared loop, whatever the TUI runs.
+    expect(current.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+    expect(current.kernelRounds).toBe(0);
+    checkRun(current);
+    if (scenario.openTuiSends) {
       expect(JSON.stringify(shared.requests)).toContain(scenario.openTuiSends);
       expect(JSON.stringify(current.requests)).not.toContain(
         scenario.openTuiSends,
