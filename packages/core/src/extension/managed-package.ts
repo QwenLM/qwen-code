@@ -701,13 +701,18 @@ export async function compileManagedExtensionPackage(
     };
     contributions.mcpServers = Object.fromEntries(
       Object.entries(contributions.mcpServers).map(([name, recipe]) => {
-        const { description, ...transport } = object(recipe, 'mcpServer');
+        const { description, includeTools, ...transport } = object(
+          recipe,
+          'mcpServer',
+        );
         const hydrated = hydrate(transport) as Record<string, unknown>;
         return [
           name,
-          parseManagedMcpRecipe(
-            description !== undefined ? { ...hydrated, description } : hydrated,
-          ),
+          parseManagedMcpRecipe({
+            ...hydrated,
+            ...(description === undefined ? {} : { description }),
+            ...(includeTools === undefined ? {} : { includeTools }),
+          }),
         ];
       }),
     );

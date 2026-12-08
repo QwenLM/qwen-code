@@ -1199,7 +1199,7 @@ describe('GET /sessions/pr-bindings', () => {
     expect(body.bindings[0]?.prs[0]).not.toHaveProperty('watching');
   });
 
-  it('keeps bindings complete and emits one deduped daemonLog warning on malformed derived snapshots', async () => {
+  it('keeps bindings complete and emits one deduped daemonLog warning on malformed sidecar fields', async () => {
     const cwd = await makeWorkspace();
     await seedTranscript(cwd, SESSION_A);
     const prPath = await seedBinding(cwd, SESSION_A, []);
@@ -1235,7 +1235,7 @@ describe('GET /sessions/pr-bindings', () => {
     );
     expect(daemonLog.warn).toHaveBeenCalledTimes(1);
     expect(daemonLog.warn).toHaveBeenCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       { sessionId: SESSION_A, dropped: '#19134 (issues)' },
     );
     // The durable marker is sidecar bookkeeping, never a published field.
@@ -1277,8 +1277,17 @@ describe('GET /sessions/pr-bindings', () => {
     await request(app).get('/sessions/pr-bindings');
     expect(daemonLog.warn).toHaveBeenCalledTimes(3);
     expect(daemonLog.warn).toHaveBeenLastCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       { sessionId: SESSION_A, dropped: '#19134 (activity)' },
+    );
+
+    // Off-vocabulary non-routing metadata flows through the same channel.
+    await fsp.writeFile(prPath, entryOf({ source: 'manual' }), 'utf-8');
+    await request(app).get('/sessions/pr-bindings');
+    expect(daemonLog.warn).toHaveBeenCalledTimes(4);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed field',
+      { sessionId: SESSION_A, dropped: '#19134 (source)' },
     );
   });
 });

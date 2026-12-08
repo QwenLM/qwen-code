@@ -143,7 +143,7 @@ class ManagedStoreDecompositionTest {
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
-                deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- isHarnessSettledPrompt/3:-
+                deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
                 claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5::REQUIRED:READ_COMMITTED:false releaseTurnLease/4::REQUIRED:READ_COMMITTED:false
                 markTurnRecoveryBlocked/6::REQUIRED:DEFAULT:false markTurnFailureRecovery/5::REQUIRED:DEFAULT:false requestRecoveryRecheck/3::REQUIRED:DEFAULT:false
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
@@ -169,7 +169,7 @@ class ManagedStoreDecompositionTest {
                 readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false
                 publishAgentSkills/4::REQUIRED:READ_COMMITTED:false publishInheritedExtensionResource/4::REQUIRED:READ_COMMITTED:false publishToolResult/4::REQUIRED:READ_COMMITTED:false
                 publishToolResult/5::REQUIRED:READ_COMMITTED:false toolResultLimit/1:-
-                hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7::REQUIRED:DEFAULT:true
+                hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7:-
                 commandKeyHash/2:- journalCorrupt/0:- journalPacks/0:-
                 """);
     }

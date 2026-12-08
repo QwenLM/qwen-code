@@ -513,7 +513,7 @@ describe('readSessionPrs', () => {
     });
   });
 
-  it('still fails closed when another entry violates core fields alongside a malformed derived snapshot', async () => {
+  it('still fails closed when another entry violates identity or role alongside a malformed field', async () => {
     await fs.writeFile(
       filePath,
       JSON.stringify({
@@ -545,6 +545,24 @@ describe('readSessionPrs', () => {
       status: 'invalid',
     });
     expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the post-sanitization re-check rejects a surviving strict-only field', async () => {
+    for (const malformed of [
+      { ...entry(1), state: 'draft', issuesDropped: false },
+      { ...entry(1), source: 'manual', issuesDropped: false },
+    ]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({ prs: [malformed] }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      expect(await readSessionPrsDetailed(filePath)).toEqual({
+        status: 'invalid',
+      });
+      expect(loggerMocks.warn).not.toHaveBeenCalled();
+    }
   });
 
   it('overwrites a core-invalid multi-entry sidecar with the new binding on explicit upsert recovery', async () => {
