@@ -631,9 +631,11 @@ export interface BridgeRestoreSessionRequest {
   /** Hold cold-restored automatic work until the route reconciles cwd. */
   deferAutomaticWorkUntilCwdRestore?: boolean;
   /**
-   * When `false`, the resumed client is not marked as an interactive viewer
-   * for `unattachedPermissionTimeoutMs` (used by daemon-internal model
-   * follow-ups). Does not change `attachCount` or attach-ref accounting.
+   * Pass `false` when the daemon resumes a session without an attached
+   * user, such as for a model's sub-session follow-up, delivery of a
+   * `sent` completion notification, or live and scheduled task recovery.
+   * This keeps the unattended permission timer eligible while work
+   * resumes in the background.
    */
   interactiveClient?: boolean;
   /**
