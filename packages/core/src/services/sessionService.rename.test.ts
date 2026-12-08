@@ -122,6 +122,14 @@ describe('SessionService - rename and custom title', () => {
           isFile: () => true,
         }) as unknown as fs.Stats,
     );
+    // The async directory walk delegates to the sync spies above so these
+    // cases keep configuring a single stat/readdir surface.
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (p, o) =>
+      fs.statSync(p, o as never),
+    );
+    vi.spyOn(fs.promises, 'readdir').mockImplementation(
+      async (p) => fs.readdirSync(p) as never,
+    );
     vi.spyOn(fs, 'openSync').mockReturnValue(42);
     readSyncSpy = vi.spyOn(fs, 'readSync').mockReturnValue(0);
     vi.spyOn(fs, 'closeSync').mockImplementation(() => undefined);

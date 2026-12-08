@@ -3241,8 +3241,8 @@ export class SessionService {
 
     let files: Array<{ name: string; mtime: number }> = [];
     // Stat each batch concurrently: awaiting one file at a time serializes a
-    // thread-pool round trip per entry and is slower than the sync walk it
-    // replaces. The batch boundary is also the cancellation/yield point.
+    // thread-pool round trip per entry. The batch boundary is also the
+    // cancellation/yield point, so a cancelled walk stops after one batch.
     for (
       let start = 0;
       start < fileNames.length;

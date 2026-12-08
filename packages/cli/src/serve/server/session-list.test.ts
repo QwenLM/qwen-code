@@ -20,6 +20,7 @@ import {
   setSessionTranscriptCooperativeReadBudgetForTest,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
@@ -323,7 +324,9 @@ describe('merged session catalog pagination', () => {
   });
 
   it('asks the paged persisted read for the catalog fast path', async () => {
-    await persist(summary(0));
+    // Above RUST_SESSION_SCAN_DEFAULT_MIN_FILES so the fast path is reachable,
+    // not merely requested: a single session would pass on wiring alone.
+    for (let i = 0; i < 40; i++) await persist(summary(i));
     const { bridge } = bridgeFor([]);
     const listSessions = vi.spyOn(SessionService.prototype, 'listSessions');
 
@@ -334,12 +337,20 @@ describe('merged session catalog pagination', () => {
       { runtimeBaseDir },
     );
 
-    // Without forCatalog the paged read stats every transcript on the main
-    // thread instead of taking the Rust catalog path.
     const pagedCall = listSessions.mock.calls.find(
       ([options]) => options?.size === 10,
     );
     expect(pagedCall?.[0]).toMatchObject({ forCatalog: true });
+    listSessions.mockRestore();
+
+    // Only the helper-served read reports a fallback count, so this pins that
+    // the flag actually reaches the fast path rather than the JS walk.
+    const served = await new SessionService(workspaceCwd, {
+      runtimeBaseDir,
+    }).listSessions({ size: 10, archiveState: 'active', forCatalog: true });
+    if (resolveSessionScanner()) {
+      expect(typeof served.catalogReadFallbacks).toBe('number');
+    }
   });
 
   it('sorts archived sessions by their archived question time, not activity', async () => {

@@ -2407,12 +2407,19 @@ async function listWorkspaceSessionsForResponseInRuntime(
     cursor: persistedCursor,
     size: pageSize,
     archiveState,
-    // Paged reads take the same Rust catalog fast path as the organized view;
-    // without it every request stats the whole chats dir on the main thread.
+    // Take the same catalog fast path as the organized view. Both paths scan
+    // the whole directory regardless of page size; this one does it in the
+    // helper instead of the JS fallback walk.
     forCatalog: true,
     excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
     ...(readOptions.signal ? { signal: readOptions.signal } : {}),
   });
+  // The organized path accumulates this count across every scanned page and
+  // omits it on a cache hit, so the view has to travel with the number.
+  addDaemonRequestAttribute(
+    'qwen-code.daemon.session_list.query_kind',
+    'paged',
+  );
   addDaemonRequestAttribute(
     'qwen-code.daemon.session_list.catalog_read_fallbacks',
     persisted.catalogReadFallbacks ?? 0,

@@ -797,6 +797,33 @@ describe('SessionService', () => {
       expect(statPromiseSpy).toHaveBeenCalledTimes(129);
     });
 
+    it('keeps every entry across batches and stats each batch concurrently', async () => {
+      manyFiles();
+      vi.mocked(jsonl.readLines).mockImplementation(
+        async (filePath: string) => {
+          const id = path.basename(filePath, '.jsonl');
+          return [msgLine(id, 'u1', null, 'user', 0, 'hello')];
+        },
+      );
+      let inFlight = 0;
+      let maxInFlight = 0;
+      statPromiseSpy.mockImplementation(async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        inFlight -= 1;
+        return { mtimeMs: Date.now(), isFile: () => true } as fs.Stats;
+      });
+
+      const result = await sessionService.listSessions({ size: 200 });
+
+      // 129 entries span two batches: dropping a batch must not stay green.
+      expect(result.items).toHaveLength(129);
+      // A sequential await per file never overlaps, so this pins concurrency
+      // without depending on wall-clock timing.
+      expect(maxInFlight).toBeGreaterThan(1);
+    });
+
     it('does not yield during directory enumeration without a signal', async () => {
       manyFiles();
       const setImmediateSpy = vi.spyOn(globalThis, 'setImmediate');

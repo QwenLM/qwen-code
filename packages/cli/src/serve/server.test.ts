@@ -25194,6 +25194,7 @@ describe('createServeApp', () => {
           cursor: 1000123.456,
           size: 20,
           archiveState: 'active',
+          forCatalog: true,
           excludeSourceTypes: ['agent-host', 'agent'],
         });
       } finally {
