@@ -279,8 +279,8 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
   return files;
 }
 
-// A click that follows an activating click on a composer button within this
-// window is ignored. It covers the second click of a double-click and the
+// A stop click within this window of an activating click on the same composer
+// button is ignored. It covers the second click of a double-click and the
 // clicks key auto-repeat produces, and lets a deliberate later click through
 // even while the browser still counts it as part of the same multi-click.
 export const COMPOSER_CLICK_WINDOW_MS = 500;
@@ -2876,12 +2876,12 @@ export const ChatEditor = memo(
     };
     // `event.detail > 1` would drop every click of a rapid burst, so the
     // duplicate-activation guard is a short window after the last activating
-    // click on either composer button.
+    // click on the same composer button.
     const lastActivationAtRef = useRef<number | null>(null);
-    const withinClickWindow = () =>
-      lastActivationAtRef.current !== null &&
-      performance.now() - lastActivationAtRef.current <
-        COMPOSER_CLICK_WINDOW_MS;
+    const lastStopActivationAtRef = useRef<number | null>(null);
+    const withinClickWindow = (lastActivationAt: number | null) =>
+      lastActivationAt !== null &&
+      performance.now() - lastActivationAt < COMPOSER_CLICK_WINDOW_MS;
     const [mobileFocused, setMobileFocused] = useState(false);
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
@@ -4819,8 +4819,9 @@ export const ChatEditor = memo(
                   }}
                   onClick={(event) => {
                     event.stopPropagation();
-                    if (withinClickWindow()) return;
-                    lastActivationAtRef.current = performance.now();
+                    if (withinClickWindow(lastStopActivationAtRef.current))
+                      return;
+                    lastStopActivationAtRef.current = performance.now();
                     onCancel?.();
                   }}
                 >
@@ -4857,7 +4858,12 @@ export const ChatEditor = memo(
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (submitLoading || withinClickWindow()) {
+                // A retained draft must remain retryable after a refused send.
+                if (
+                  submitLoading ||
+                  (stopAffordance &&
+                    withinClickWindow(lastActivationAtRef.current))
+                ) {
                   return;
                 }
                 lastActivationAtRef.current = performance.now();
