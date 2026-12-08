@@ -261,6 +261,76 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     );
   });
 
+  it('keeps showing the confirmed answer when a custom draft is edited', async () => {
+    const questions: Question[] = [
+      {
+        question: 'Pick a database?',
+        header: 'DB',
+        options: [
+          {
+            label: 'PostgreSQL',
+            description: 'Relational',
+            recommended: true,
+          },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: false,
+      },
+      {
+        question: 'Pick a cache?',
+        header: 'Cache',
+        options: [
+          { label: 'Redis', description: 'In-memory' },
+          { label: 'Memcached', description: 'Simple' },
+        ],
+        multiSelect: false,
+      },
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Confirm a custom answer, then return and extend the draft without
+    // confirming it: the review must keep the confirmed text, undecorated.
+    for (const key of [
+      '\x1b[B',
+      '\x1b[B',
+      'Confirmed response',
+      '\r',
+      '\x1b[Z',
+      '\x1b[B',
+      '\x1b[B',
+      ' edited',
+      '\x1b[A',
+      '\t',
+      '\t',
+    ]) {
+      writeKey(result.stdin, key);
+      await result.waitUntilReady();
+    }
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('Confirmed response');
+    expect(frame).not.toContain('Confirmed response edited');
+    expect(frame).not.toContain('PostgreSQL (Recommended)');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        'Pick a database?': 'Confirmed response',
+      }),
+    );
+  });
+
   it('never decorates typed custom text that equals a recommended label', async () => {
     const questions: Question[] = [
       {

@@ -341,14 +341,18 @@ interface ReviewViewProps {
  * ', ' (so an exact-label lookup would drop every badge), and typed custom text
  * can equal a recommended label (so a lookup would decorate it wrongly).
  * Mirrors choiceAnswer's index convention: options.length is the custom row.
+ *
+ * choiceStates holds the live draft, which runs ahead of the confirmed answer
+ * on single-select questions. Only decorate while the two agree; otherwise the
+ * review must keep showing the confirmed answer, not the edited draft.
  */
 function reviewAnswerDisplay(
   question: Question,
   answer: string,
   state: ChoiceState | undefined,
 ): string {
-  if (!state) return answer;
-  const parts = state.selected
+  if (!state || choiceAnswer(question, state) !== answer) return answer;
+  return state.selected
     .map((index) =>
       index === question.options.length
         ? state.text
@@ -357,8 +361,8 @@ function reviewAnswerDisplay(
             question.options[index]?.recommended,
           ),
     )
-    .filter((value) => !!value?.trim());
-  return parts.length > 0 ? parts.join(', ') : answer;
+    .filter((value) => !!value?.trim())
+    .join(', ');
 }
 
 const ReviewView: React.FC<ReviewViewProps> = ({
