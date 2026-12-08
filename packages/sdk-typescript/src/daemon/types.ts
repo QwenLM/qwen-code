@@ -17,6 +17,13 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
+import type {
+  DaemonExtensionInstallType,
+  DaemonExtensionOriginSource,
+  DaemonExtensionCapabilities,
+  DaemonExtensionUpdateState,
+  DaemonExtensionDetails,
+} from './extension-status-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 
@@ -6613,53 +6620,13 @@ export interface DaemonSessionHooksStatus {
 // Workspace extensions diagnostic surface.
 // ---------------------------------------------------------------------------
 
-export type DaemonExtensionInstallType =
-  | 'git'
-  | 'local'
-  | 'link'
-  | 'archive-url'
-  | 'github-release'
-  | 'npm'
-  | 'snapshot';
-
-export type DaemonExtensionOriginSource =
-  | 'QwenCode'
-  | 'Claude'
-  | 'Gemini'
-  | 'Qoder'
-  | 'AgentPlugins';
-
-export interface DaemonExtensionCapabilities {
-  mcpServerCount: number;
-  skillCount: number;
-  agentCount: number;
-  hookCount: number;
-  commandCount: number;
-  contextFileCount: number;
-  channelCount: number;
-  hasSettings: boolean;
-}
-
-export type DaemonExtensionUpdateState =
-  | 'checking for updates'
-  | 'updated, needs restart'
-  | 'updated with warnings'
-  | 'updating'
-  | 'updated'
-  | 'update available'
-  | 'up to date'
-  | 'error'
-  | 'not updatable'
-  | 'unknown';
-
-export interface DaemonExtensionDetails {
-  mcpServers: string[];
-  commands: string[];
-  skills: string[];
-  agents: string[];
-  contextFiles: string[];
-  settings: string[];
-}
+export type {
+  DaemonExtensionInstallType,
+  DaemonExtensionOriginSource,
+  DaemonExtensionCapabilities,
+  DaemonExtensionUpdateState,
+  DaemonExtensionDetails,
+} from './extension-status-types.js';
 
 export interface DaemonExtensionEntry {
   /** SHA-256 of the last verified local replacement ZIP. */

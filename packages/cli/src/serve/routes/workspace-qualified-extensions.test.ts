@@ -2475,6 +2475,7 @@ describe('extension management v2 REST', () => {
 
   it.each([
     'update',
+    'late-abort',
     'digest',
     'name',
     'version',
@@ -2505,10 +2506,16 @@ describe('extension management v2 REST', () => {
       const identity = { id: extensionId, name: extension.name };
       const prepare = vi
         .spyOn(ExtensionManager.prototype, 'prepareLocalArchiveUpdate')
-        .mockImplementation(async ({ archivePath, archiveSha256 }) => {
+        .mockImplementation(async ({ archivePath, archiveSha256, signal }) => {
           expect(archivePath).not.toBe(source);
           expect(await fsp.readFile(archivePath)).toEqual(bytes);
           expect(archiveSha256).toBe(digest);
+          if (scenario === 'late-abort') {
+            // Simulate expiration after staging, at the controller's post-task check.
+            vi.spyOn(signal!, 'throwIfAborted').mockImplementationOnce(() => {
+              throw new Error('Preparation expired');
+            });
+          }
           return {
             identity:
               scenario === 'name' ? { ...identity, name: 'wrong' } : identity,
@@ -2553,7 +2560,9 @@ describe('extension management v2 REST', () => {
           );
         }
         expect(commit).toHaveBeenCalledTimes(scenario === 'update' ? 1 : 0);
-        const staged = ['name', 'version', 'update'].includes(scenario);
+        const staged = ['name', 'version', 'update', 'late-abort'].includes(
+          scenario,
+        );
         expect(prepare).toHaveBeenCalledTimes(staged ? 1 : 0);
         expect(dispose).toHaveBeenCalledTimes(staged ? 1 : 0);
         if (staged) {

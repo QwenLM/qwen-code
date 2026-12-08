@@ -2417,24 +2417,28 @@ export function registerWorkspaceExtensionRoutes(
               'Installed local extension does not match the expected version.',
             );
           }
-          const prepared = await context!.prepare(async (signal) => {
-            const directory = await fs.mkdtemp(
-              path.join(os.tmpdir(), 'qwen-extension-update-'),
-            );
-            try {
-              const archivePath = path.join(directory, 'archive.zip');
-              await snapshotLocalZip(source, digest, archivePath, signal);
-              return await manager.prepareLocalArchiveUpdate({
-                extension,
-                archivePath,
-                archiveSha256: digest,
-                signal,
-              });
-            } finally {
-              await fs.rm(directory, { recursive: true, force: true });
-            }
-          });
+          let staged:
+            | Awaited<ReturnType<ExtensionManager['prepareLocalArchiveUpdate']>>
+            | undefined;
           try {
+            const prepared = await context!.prepare(async (signal) => {
+              const directory = await fs.mkdtemp(
+                path.join(os.tmpdir(), 'qwen-extension-update-'),
+              );
+              try {
+                const archivePath = path.join(directory, 'archive.zip');
+                await snapshotLocalZip(source, digest, archivePath, signal);
+                staged = await manager.prepareLocalArchiveUpdate({
+                  extension,
+                  archivePath,
+                  archiveSha256: digest,
+                  signal,
+                });
+                return staged;
+              } finally {
+                await fs.rm(directory, { recursive: true, force: true });
+              }
+            });
             if (
               prepared.identity.name !== extension.name ||
               prepared.identity.id !== extensionId ||
@@ -2455,7 +2459,7 @@ export function registerWorkspaceExtensionRoutes(
               version: committed.version,
             };
           } finally {
-            await manager.disposePreparedExtension(prepared);
+            if (staged) await manager.disposePreparedExtension(staged);
           }
         },
         {
