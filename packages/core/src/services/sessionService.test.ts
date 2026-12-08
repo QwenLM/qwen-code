@@ -36,6 +36,7 @@ import {
   buildApiHistoryFromConversation,
   computeUniqueBranchTitle,
   getApiHistoryPromptId,
+  markApiHistoryPrompt,
   normalizeDerivedBranchTitle,
   getResumePromptTokenCount,
   getResumeTokenCounts,
@@ -67,6 +68,10 @@ import {
   removeSessionPromptTimeSidecar,
 } from './session-prompt-time-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   content,
   fnCall,
@@ -4142,6 +4147,55 @@ describe('SessionService', () => {
 
       expect(approvalRecords).toHaveLength(1);
       expect(approvalRecords[0].systemPayload).toEqual({ mode: 'default' });
+    });
+
+    it('replays cleared images and files in forks of the session', async () => {
+      const image = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+      const media = [
+        image,
+        {
+          fileData: { mimeType: 'application/pdf', fileUri: 'file:///old.pdf' },
+        },
+        image,
+      ];
+      const prompts = media.map((part, index): Content => {
+        const message: Content = { role: 'user', parts: [part] };
+        markApiHistoryPrompt(message, `${oldId}########${index + 2}`);
+        return message;
+      });
+      const compacted = microcompactHistory(
+        prompts,
+        null,
+        { toolResultsNumToKeep: 1 },
+        { force: true },
+      ).history;
+      const edits = collectMicrocompactionEdits(prompts, compacted);
+      const { file } = seedSession([
+        ...prompts.map((message, index) =>
+          msg(
+            `media-${index}`,
+            index === 0 ? 'u2' : `media-${index - 1}`,
+            'user',
+            index + 2,
+            '',
+            { message, promptId: getApiHistoryPromptId(message) },
+          ),
+        ),
+        sys('clear-media', 'media-2', 'microcompaction', 5, { edits }),
+      ]);
+      const firstFork = await fork();
+      const secondFork = await service.forkSession(newId, nestedId);
+
+      for (const filePath of [file, firstFork.filePath, secondFork.filePath]) {
+        const history = buildApiHistoryFromConversation({
+          messages: readJsonl(filePath),
+        });
+        expect(history.slice(-3).map(({ parts }) => parts)).toEqual([
+          [{ text: '[Old inline media cleared: image/png]' }],
+          [{ text: '[Old inline media cleared: application/pdf]' }],
+          [image],
+        ]);
+      }
     });
 
     it('remaps persisted telemetry prompt ids into the fork', async () => {

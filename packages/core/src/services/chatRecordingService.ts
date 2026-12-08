@@ -33,7 +33,6 @@ import {
   isManagedExecutionTranscriptSync,
   readManagedExecutionEvidenceSync,
 } from '../utils/sessionStorageUtils.js';
-import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import {
   collectMicrocompactionEdits,
   type MicrocompactionEdit,
@@ -126,11 +125,9 @@ import {
   prepareTranscriptRecords,
 } from '../utils/transcript-records.js';
 import {
-  getApiHistoryPromptId,
-  isApiHistoryDirectoryContext,
-} from '../utils/api-history-metadata.js';
-import { getStartupContextLength } from '../core/environmentContext.js';
-import { getRecordRewindId } from './session-api-history.js';
+  buildChatCompressionRecordPayload,
+  getRecordRewindId,
+} from './session-api-history.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -4901,53 +4898,18 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
-      // Own the containers before hook rescue replaces parts on live entries;
-      // spread preserves the symbol metadata used to derive prompt identities.
-      const compressedHistory = withoutCompactionTranscriptHint(
-        payload.compressedHistory,
-      ).map((content) => ({
-        ...content,
-        ...(content.parts ? { parts: [...content.parts] } : {}),
-      }));
       const previous = this.activeBranchRecords.findLast(
         (record) => record.subtype === 'chat_compression',
       )?.systemPayload as ChatCompressionRecordPayload | undefined;
-      const previousPrefix = previous?.summaryPrefixLength ?? 0;
-      const summaryPrefixLength =
-        payload.summaryPrefixLength ??
-        (previous &&
-        isDeepStrictEqual(
-          compressedHistory.slice(0, previousPrefix),
-          previous.compressedHistory.slice(0, previousPrefix),
-        )
-          ? previousPrefix
-          : 0);
-      const promptIds = compressedHistory.map(
-        (content) => getApiHistoryPromptId(content) ?? null,
+      const systemPayload = buildChatCompressionRecordPayload(
+        payload,
+        previous,
       );
-      const directoryContextIndices = compressedHistory.flatMap(
-        (content, index) =>
-          isApiHistoryDirectoryContext(content) ? [index] : [],
-      );
-      const record: ChatRecord = {
+      this.appendRecord({
         ...this.createBaseRecord('system'),
-        type: 'system',
         subtype: 'chat_compression',
-        systemPayload: {
-          ...payload,
-          compressedHistory,
-          contextPrefixLength: getStartupContextLength(compressedHistory, {
-            includeCompressed: true,
-          }),
-          summaryPrefixLength,
-          ...(promptIds.some(Boolean) ? { promptIds } : {}),
-          ...(directoryContextIndices.length
-            ? { directoryContextIndices }
-            : {}),
-        },
-      };
-
-      this.appendRecord(record);
+        systemPayload,
+      });
     } catch (error) {
       debugLogger.error('Error saving chat compression record:', error);
     }

@@ -326,9 +326,15 @@ type PartKind = 'tool' | 'media' | 'nested-media';
 
 export interface MicrocompactionEdit {
   source: string;
+  promptId?: string;
   occurrence: number;
   kind: PartKind;
 }
+
+type MicrocompactionEditSource = Pick<
+  MicrocompactionEdit,
+  'source' | 'promptId'
+>;
 
 /** Pointer to a single compactable part. */
 interface PartRef {
@@ -522,22 +528,29 @@ function editSource(
   content: Content,
   part: Part,
   includeAnonymousParts: boolean,
-): string | undefined {
+): MicrocompactionEditSource | undefined {
   if (part.functionResponse?.id) {
-    return `call:${part.functionResponse.id}`;
+    return { source: `call:${part.functionResponse.id}` };
   }
   if (includeAnonymousParts) {
     const payload = part.functionResponse ?? part.inlineData ?? part.fileData;
     if (payload) {
-      const owner = part.functionResponse
-        ? undefined
-        : getApiHistoryPromptId(content);
-      return `part:${createHash('sha256')
-        .update(JSON.stringify([owner, payload]))
-        .digest('hex')}`;
+      return {
+        source: `part:${createHash('sha256')
+          .update(JSON.stringify(payload))
+          .digest('hex')}`,
+        promptId: part.functionResponse
+          ? undefined
+          : getApiHistoryPromptId(content),
+      };
     }
   }
   return undefined;
+}
+
+function editSourceKey(identity: MicrocompactionEditSource): string {
+  const { source, promptId } = identity;
+  return typeof promptId === 'string' ? `${source}:${promptId}` : source;
 }
 
 export function collectMicrocompactionEdits(
@@ -559,15 +572,16 @@ export function collectMicrocompactionEdits(
     for (const [offset, part] of content.parts.entries()) {
       const source = editSource(content, part, includeAnonymousParts);
       if (source === undefined) continue;
-      const occurrence = occurrences.get(source) ?? 0;
-      occurrences.set(source, occurrence + 1);
+      const key = editSourceKey(source);
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
       const replacement = after[index]?.parts?.[offset];
       if (replacement === undefined || replacement === part) continue;
       let kind: PartKind = 'media';
       if (part.functionResponse) {
         kind = isAlreadyCleared(replacement) ? 'tool' : 'nested-media';
       }
-      edits.push({ source, occurrence, kind });
+      edits.push({ ...source, occurrence, kind });
     }
   }
   return edits;
@@ -580,10 +594,11 @@ export function replayMicrocompactionEdits(
   const bySource = new Map<string, Map<number, PartKind>>();
   for (const edit of edits) {
     if (!edit || typeof edit.source !== 'string') continue;
-    let occurrences = bySource.get(edit.source);
+    const key = editSourceKey(edit);
+    let occurrences = bySource.get(key);
     if (!occurrences) {
       occurrences = new Map();
-      bySource.set(edit.source, occurrences);
+      bySource.set(key, occurrences);
     }
     occurrences.set(edit.occurrence, edit.kind);
   }
@@ -597,10 +612,11 @@ export function replayMicrocompactionEdits(
     for (const [offset, part] of content.parts.entries()) {
       const source = editSource(content, part, includeAnonymousParts);
       if (source === undefined) continue;
-      const targets = bySource.get(source);
+      const key = editSourceKey(source);
+      const targets = bySource.get(key);
       if (!targets) continue;
-      const occurrence = occurrences.get(source) ?? 0;
-      occurrences.set(source, occurrence + 1);
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
       const kind = targets.get(occurrence);
       if (kind === undefined) continue;
       replacementParts ??= [...content.parts];
@@ -968,6 +984,36 @@ export interface MicrocompactMeta {
   unresolvedEvictedReads: number;
   /** Count of blanked search_memory results whose body refs could not be recovered. */
   unresolvedEvictedMemoryBodies: number;
+}
+
+export function formatMicrocompactionLog(meta: MicrocompactMeta): string {
+  if (meta.triggerReason === 'size') {
+    const pendingNote =
+      meta.pendingToolResultChars && meta.pendingToolResultChars > 0
+        ? ` (+${meta.pendingToolResultChars} pending)`
+        : '';
+    const virtualAfter =
+      (meta.toolResultCharsAfter ?? 0) + (meta.pendingToolResultChars ?? 0);
+    const targetNote =
+      meta.toolResultsLowWatermark !== undefined
+        ? `, target ${meta.toolResultsLowWatermark}` +
+          (virtualAfter > meta.toolResultsLowWatermark
+            ? ' (soft-exceeded)'
+            : '')
+        : '';
+    return (
+      `[TOOL-RESULT MC] tool result chars ${meta.toolResultCharsBefore} > ` +
+      `${meta.toolResultsTotalCharsThreshold}, cleared ${meta.toolsCleared} ` +
+      `tool result(s) (~${meta.tokensSaved} tokens), history now ` +
+      `${meta.toolResultCharsAfter}${pendingNote}${targetNote}, kept ` +
+      `${meta.toolsKept} tool result(s)`
+    );
+  }
+  return (
+    `[TIME-BASED MC] gap ${meta.gapMinutes}min > ${meta.thresholdMinutes}min, ` +
+    `cleared ${meta.toolsCleared} tool result(s) + ${meta.mediaCleared} media (~${meta.tokensSaved} tokens), ` +
+    `kept ${meta.toolsKept} tool / ${meta.mediaKept} media`
+  );
 }
 
 /**
