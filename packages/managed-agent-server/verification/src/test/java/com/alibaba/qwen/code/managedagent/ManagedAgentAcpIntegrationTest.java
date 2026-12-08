@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpController;
 import com.alibaba.qwen.code.managedagent.api.ManagedAcpWebSocketHandler;
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -25,12 +26,14 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApprova
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +44,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.http.server.ServletServerHttpRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -58,6 +65,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -70,8 +78,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -81,6 +91,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -2540,10 +2551,398 @@ class ManagedAgentAcpIntegrationTest {
         }
     }
 
+    @Test
+    void sdkInteropOptionalMcpServersWorkspaceCwdListAndSingleReaderTakeover() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        PublicWorkspace otherWs = new PublicWorkspace("other-ws", ".", 1, "active");
+        PublicSession matching = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_100L, Map.of("title", "Matching"), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
+        PublicSession other = new PublicSession("s-other", "agent.session", "qwen-code", null, null, "active",
+                1_700_000_000L, 1_700_000_100L, Map.of("title", "Other"), null, 0L, 0L, 0L, null, otherWs,
+                null, null, null, null, null, null);
+        when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(matching);
+        when(sessions.listPublicSessions(eq(TENANT), eq(ACTOR), any(), anyInt(), any(), any()))
+                .thenReturn(new PublicList<>("list", List.of(matching, other), false, null));
+        when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        when(sessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.queryWebShellSessionModels(TENANT, ACTOR, SESSION)).thenReturn(new WebShellSessionModels(
+                List.of(new WebShellModelOption("qwen-max", "Qwen Max")),
+                new WebShellModelSelection("qwen-max", 0L), true));
+        when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                new WebShellSessionApproval("default", 0L, List.of("default", "auto-edit", "yolo"),
+                        true, true, true, true, false, null));
+        when(sessions.changeWebShellSessionModel(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                eq("qwen-max"), eq(0L)))
+                .thenReturn(mock(WebShellModelChangeResult.class));
+        when(sessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                eq("auto-edit"), eq(0L), isNull()))
+                .thenReturn(mock(WebShellApprovalChangeResult.class));
+
+        String connection = initialize();
+        try {
+            // Non-empty or non-array mcpServers still return 400 acp_invalid_params.
+            var nonEmptyMcp = post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/new",
+                     "params":{"cwd":"/workspaces/ws","mcpServers":[{"name":"ext"}]}}
+                    """, 400);
+            assertThat(json.readTree(nonEmptyMcp.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+            var invalidMcp = post(connection, null, """
+                    {"jsonrpc":"2.0","id":3,"method":"session/new",
+                     "params":{"cwd":"/workspaces/ws","mcpServers":"bad"}}
+                    """, 400);
+            assertThat(json.readTree(invalidMcp.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
+
+            // session/new, session/resume, session/load all accept omitted or null mcpServers.
+            try (BufferedReader control1 = stream(connection, null)) {
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                        """, 202);
+                assertThat(next(control1).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+                // session/list accepts workspaceCwd (SDK GET /workspace/:cwd/sessions) and rejects conflicts.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":5,"method":"session/list","params":{"workspaceCwd":"/workspaces/ws"}}
+                        """, 202);
+                JsonNode listed = next(control1);
+                assertThat(listed.at("/result/sessions")).hasSize(1);
+                assertThat(listed.at("/result/sessions/0/sessionId").asText()).isEqualTo(SESSION);
+
+                var mismatch = post(connection, null, """
+                        {"jsonrpc":"2.0","id":6,"method":"session/list",
+                         "params":{"cwd":"/workspaces/ws","workspaceCwd":"/workspaces/other-ws"}}
+                        """, 400);
+                assertThat(json.readTree(mismatch.body()).at("/error/data/code").asText())
+                        .isEqualTo("acp_invalid_params");
+
+                // Single-reader Control SSE takeover without Last-Event-ID supersedes control1 cleanly.
+                try (BufferedReader control2 = stream(connection, null)) {
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":7,"method":"session/resume",
+                             "params":{"sessionId":"s1","cwd":"/workspaces/ws","mcpServers":null}}
+                            """, 202);
+                    assertThat(next(control2).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":8,"method":"session/load",
+                             "params":{"sessionId":"s1","cwd":"/workspaces/ws"}}
+                            """, 202);
+                    assertThat(next(control2).path("id").asInt()).isEqualTo(8);
+                }
+
+                // Single-reader Session SSE takeover without Last-Event-ID (matching AcpHttpTransport
+                // sessionReplyPump release + immediate follow-up RPC / subscribeEvents).
+                try (BufferedReader session1 = stream(connection, SESSION)) {
+                    post(connection, null, """
+                            {"jsonrpc":"2.0","id":9,"method":"session/set_model",
+                             "params":{"sessionId":"s1","modelId":"qwen-max"}}
+                            """, 202);
+                    assertThat(next(session1).path("id").asInt()).isEqualTo(9);
+
+                    // Immediately open a replacement Session SSE without Last-Event-ID while session1 is open.
+                    try (BufferedReader session2 = stream(connection, SESSION)) {
+                        post(connection, null, """
+                                {"jsonrpc":"2.0","id":10,"method":"session/set_config_option",
+                                 "params":{"sessionId":"s1","configId":"mode","value":"auto-edit"}}
+                                """, 202);
+                        JsonNode modeReply = next(session2);
+                        assertThat(modeReply.path("id").asInt()).isEqualTo(10);
+                        assertThat(modeReply.at("/result/configOptions")).isNotEmpty();
+                    }
+                }
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sessionPermissionSucceedsWhilePreAttachSessionLoadIsPendingOnControlStream() throws Exception {
+        stubApproval();
+        PublicSession session2 = mock(PublicSession.class);
+        when(session2.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
+        SessionRecord record2 = mock(SessionRecord.class);
+        when(record2.lastSequence()).thenReturn(0L);
+        when(sessions.requireReadableSession(TENANT, ACTOR, "s2")).thenReturn(record2);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s2")).thenReturn(session2);
+        when(sessions.listPublicItems(TENANT, ACTOR, "s2", null, 0, 50))
+                .thenReturn(new PublicItemList("list", List.of(), false, null, 0L));
+        when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
+                .thenReturn(new PublicList<>("list", List.of(), false, null));
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Approved"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        String connection = initialize();
+        try {
+            // Create s1 before opening Control SSE; control stream remains detached.
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                    """, 202);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, null, PROMPT, 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Before");
+                assertThat(next(output).at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+                JsonNode approval = next(output);
+                assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+                String requestId = approval.at("/params/_meta/qwen/requestId").asText();
+                assertThat(requestId).isEqualTo(ACTION);
+
+                // Queue an unrelated pre-attach session/load that remains PENDING until Control SSE opens.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/load",
+                         "params":{"sessionId":"s2","cwd":"/workspaces/ws"}}
+                        """, 202);
+
+                // Synchronous session/permission must NOT fail with 409 acp_busy while session/load is PENDING.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":5,"method":"session/permission","params":{
+                         "requestId":"%s","sessionId":"s1",
+                         "outcome":{"outcome":"selected","optionId":"allow"}}}
+                        """.formatted(requestId), 202);
+                assertThat(next(output).at("/params/update/content/text").asText()).isEqualTo("Approved");
+                JsonNode terminal = next(output);
+                assertThat(terminal.path("id").asInt()).isEqualTo(3);
+                assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+
+            // Attaching Control SSE later drains session/new, session/load, and session/permission in order.
+            try (BufferedReader control = stream(connection, null)) {
+                assertThat(next(control).path("id").asInt()).isEqualTo(2);
+                assertThat(next(control).path("id").asInt()).isEqualTo(4);
+                JsonNode permReply = next(control);
+                assertThat(permReply.path("id").asInt()).isEqualTo(5);
+                assertThat(permReply.path("result").isObject()).isTrue();
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void webSocketPreInitAdmissionCapEnforces503AndReleasesExactOnce() throws Exception {
+        String capTenant = "ws-cap-tenant";
+        List<WebSocket> opened = new ArrayList<>();
+        List<WsCollector> collectors = new ArrayList<>();
+        Object originalTimeout = ReflectionTestUtils.getField(wsHandler, "initTimeout");
+        try {
+            // Fill all 32 per-tenant pre-init slots with uninitialized WebSockets.
+            for (int i = 0; i < 32; i++) {
+                WsCollector c = new WsCollector();
+                collectors.add(c);
+                opened.add(connectWs(c, capTenant, ACTOR));
+            }
+
+            // 33rd uninitialized upgrade on the same tenant is rejected with 503 + Retry-After: 5.
+            WsCollector rejected = new WsCollector();
+            assertThatThrownBy(() -> connectWs(rejected, capTenant, ACTOR))
+                    .hasCauseInstanceOf(WebSocketHandshakeException.class)
+                    .satisfies(error -> {
+                        WebSocketHandshakeException handshake = (WebSocketHandshakeException) error.getCause();
+                        assertThat(handshake.getResponse().statusCode()).isEqualTo(503);
+                        assertThat(handshake.getResponse().headers().firstValue("Retry-After")).contains("5");
+                    });
+
+            // A different tenant is not blocked by capTenant's per-tenant quota.
+            WsCollector otherTenantCollector = new WsCollector();
+            WebSocket otherTenantWs = connectWs(otherTenantCollector, "ws-cap-other", ACTOR);
+            otherTenantWs.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            otherTenantCollector.awaitCloseCode();
+
+            // 1. Initializing one socket releases its pre-init slot -> one more upgrade succeeds.
+            opened.getFirst().sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collectors.getFirst().nextJson(json).at("/result/protocolVersion").asInt()).isEqualTo(1);
+            WsCollector afterInitCollector = new WsCollector();
+            opened.add(connectWs(afterInitCollector, capTenant, ACTOR));
+            collectors.add(afterInitCollector);
+
+            // 2. Failed upgrade path in AcpHandshakeInterceptor.afterHandshake releases exact-once.
+            var interceptor = new ManagedAcpWebSocketHandler.AcpHandshakeInterceptor(wsHandler);
+            HttpServletRequest servletReq = mock(HttpServletRequest.class);
+            Map<String, Object> reqAttrs = new HashMap<>();
+            TenantContext ctx = new TenantContext(capTenant, ACTOR);
+            when(servletReq.getAttribute(TenantContextFilter.ATTRIBUTE)).thenReturn(ctx);
+            when(servletReq.getAttribute(anyString())).thenAnswer(inv -> {
+                String name = inv.getArgument(0);
+                return TenantContextFilter.ATTRIBUTE.equals(name) ? ctx : reqAttrs.get(name);
+            });
+            doAnswer(inv -> {
+                reqAttrs.put(inv.getArgument(0), inv.getArgument(1));
+                return null;
+            }).when(servletReq).setAttribute(anyString(), any());
+            ServerHttpResponse serverResp = mock(ServerHttpResponse.class);
+            HttpHeaders respHeaders = new HttpHeaders();
+            when(serverResp.getHeaders()).thenReturn(respHeaders);
+            // At capacity -> beforeHandshake returns false with 503 + Retry-After: 5.
+            assertThat(interceptor.beforeHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, new HashMap<>())).isFalse();
+            verify(serverResp).setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(respHeaders.getFirst("Retry-After")).isEqualTo("5");
+
+            // Free one slot by closing one uninitialized socket, acquire via beforeHandshake, fail via afterHandshake.
+            WebSocket victim = opened.removeLast();
+            WsCollector victimCollector = collectors.removeLast();
+            victim.sendClose(WebSocket.NORMAL_CLOSURE, "free").get(5, TimeUnit.SECONDS);
+            victimCollector.awaitCloseCode();
+            Map<String, Object> wsAttrs = new HashMap<>();
+            assertThat(interceptor.beforeHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, wsAttrs)).isTrue();
+            interceptor.afterHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, new IOException("upgrade failed"));
+            // Second call is a no-op (exact-once release) and slot is now free for a real WebSocket upgrade.
+            interceptor.afterHandshake(new ServletServerHttpRequest(servletReq),
+                    serverResp, wsHandler, new IOException("upgrade failed again"));
+
+            // 3. Init-timeout close releases its slot cleanly so a subsequent upgrade succeeds.
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", Duration.ofMillis(120));
+            WsCollector timedOutCollector = new WsCollector();
+            connectWs(timedOutCollector, capTenant, ACTOR);
+            assertThat(timedOutCollector.awaitCloseCode()).isEqualTo(1008);
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+
+            WsCollector recoveredCollector = new WsCollector();
+            WebSocket recovered = connectWs(recoveredCollector, capTenant, ACTOR);
+            opened.add(recovered);
+            collectors.add(recoveredCollector);
+        } finally {
+            ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+            for (int i = 0; i < opened.size(); i++) {
+                try {
+                    opened.get(i).sendClose(WebSocket.NORMAL_CLOSURE, "cleanup").get(2, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    opened.get(i).abort();
+                }
+            }
+            for (WsCollector c : collectors) {
+                try {
+                    c.awaitCloseCode();
+                } catch (Exception ignored) {
+                    // Best-effort wait so pre-init slots release before subsequent tests.
+                }
+            }
+        }
+    }
+
+    @Test
+    void webSocketDetachedSessionPumpReattachesOnSessionMethodAndPermissionReply() throws Exception {
+        AtomicBoolean failNextPoll = new AtomicBoolean(false);
+        AtomicInteger pollFailures = new AtomicInteger(0);
+        stubApproval();
+        when(sessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                new WebShellSessionApproval("default", 0L, List.of("default", "auto-edit", "yolo"),
+                        true, false, true, true, false, null));
+        when(sessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                eq("auto-edit"), eq(0L), isNull()))
+                .thenReturn(mock(WebShellApprovalChangeResult.class));
+        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
+                .thenAnswer(inv -> {
+                    if (failNextPoll.compareAndSet(true, false)) {
+                        pollFailures.incrementAndGet();
+                        throw new ManagedAgentException(503, "transient_poll", "Transient event poll failure.");
+                    }
+                    long after = inv.getArgument(3);
+                    return new PublicList<>("list",
+                            events.stream().filter(e -> e.sequence() > after).toList(), false, null);
+                });
+        when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
+                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                    events.add(event(3, TURN, "item.output_text.delta", "message-1",
+                            Map.of("text", "After reattach"), false));
+                    events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
+                    return null;
+                });
+
+        WsCollector collector = new WsCollector();
+        WebSocket ws = connectWs(collector);
+        try {
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/protocolVersion").asInt()).isEqualTo(1);
+
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/workspaces/ws"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/result/sessionId").asText()).isEqualTo(SESSION);
+
+            // Start Turn 1 and wait until session/request_permission arrives.
+            ws.sendText(PROMPT, true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/params/update/content/text").asText()).isEqualTo("Before");
+            assertThat(collector.nextJson(json).at("/params/update/sessionUpdate").asText()).isEqualTo("tool_call");
+            JsonNode approval = collector.nextJson(json);
+            assertThat(approval.path("method").asText()).isEqualTo("session/request_permission");
+            String approvalRpcId = approval.path("id").asText();
+
+            // Force the WS session pump to exit on a transient 503 poll error while the SQL binding stays open.
+            failNextPoll.set(true);
+            awaitCondition(() -> pollFailures.get() == 1 && countActiveSessionPumps() == 0);
+
+            // 1. Direct JSON-RPC permission reply frame (no method) re-attaches the detached pump and completes Turn 1.
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":"%s","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+                    """.formatted(approvalRpcId), true).get(5, TimeUnit.SECONDS);
+            assertThat(collector.nextJson(json).at("/params/update/content/text").asText()).isEqualTo("After reattach");
+            JsonNode terminal = collector.nextJson(json);
+            assertThat(terminal.path("id").asInt()).isEqualTo(3);
+            assertThat(terminal.at("/result/stopReason").asText()).isEqualTo("end_turn");
+
+            // 2. Force another transient pump exit, then send session/set_mode -> pump re-attaches and delivers reply.
+            failNextPoll.set(true);
+            awaitCondition(() -> pollFailures.get() == 2 && countActiveSessionPumps() == 0);
+
+            ws.sendText("""
+                    {"jsonrpc":"2.0","id":10,"method":"session/set_mode",
+                     "params":{"sessionId":"s1","modeId":"auto-edit"}}
+                    """, true).get(5, TimeUnit.SECONDS);
+            JsonNode modeReply = collector.nextJson(json);
+            assertThat(modeReply.path("id").asInt()).isEqualTo(10);
+            assertThat(modeReply.path("result").isObject()).isTrue();
+        } finally {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+            collector.awaitCloseCode();
+        }
+    }
+
+    private int countActiveSessionPumps() {
+        Map<?, ?> sockets = (Map<?, ?>) ReflectionTestUtils.getField(wsHandler, "sockets");
+        if (sockets == null) {
+            return 0;
+        }
+        int total = 0;
+        for (Object state : sockets.values()) {
+            Map<?, ?> pumps = (Map<?, ?>) ReflectionTestUtils.getField(state, "sessionPumps");
+            if (pumps != null) {
+                total += pumps.size();
+            }
+        }
+        return total;
+    }
+
+    private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!condition.getAsBoolean()) {
+            assertThat(System.nanoTime()).as("Timed out waiting for condition").isLessThan(deadline);
+            Thread.sleep(20L);
+        }
+    }
+
     private WebSocket connectWs(WsCollector collector) throws Exception {
+        return connectWs(collector, TENANT, ACTOR);
+    }
+
+    private WebSocket connectWs(WsCollector collector, String tenant, String actor) throws Exception {
         return http.newWebSocketBuilder()
-                .header("X-Qwen-Tenant-Id", TENANT)
-                .header("X-Qwen-Actor-Id", ACTOR)
+                .header("X-Qwen-Tenant-Id", tenant)
+                .header("X-Qwen-Actor-Id", actor)
                 .buildAsync(URI.create("ws://127.0.0.1:" + port + "/acp"), collector)
                 .get(5, TimeUnit.SECONDS);
     }

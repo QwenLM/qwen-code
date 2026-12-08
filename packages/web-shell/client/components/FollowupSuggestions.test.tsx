@@ -183,7 +183,7 @@ describe('useFollowupTranscriptTail', () => {
   type TailResult = ReturnType<typeof useFollowupTranscriptTail>;
   let result: TailResult;
   const editor = {
-    selectFollowupChip: vi.fn(),
+    selectFollowupChip: vi.fn(() => true),
     focus: vi.fn(),
   };
   const editorRef = { current: editor as never };
@@ -285,5 +285,52 @@ describe('useFollowupTranscriptTail', () => {
     act(() => chip.click());
     expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
     expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
+  it('does not refocus the editor when keyboard activation is refused by submit guards', () => {
+    editor.selectFollowupChip.mockReturnValueOnce(false);
+    mount({ suggestions: ['A'] });
+    const chip = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    )!;
+    chip.focus();
+    act(() => chip.click());
+    expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
+    expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it('updates tailContent when only leadingTail or only suggestions changes', () => {
+    const leadV1 = <div data-lead="v1" />;
+    const leadV2 = <div data-lead="v2" />;
+    const suggestionsV1 = ['A'];
+    const suggestionsV2 = ['B'];
+    const rerender = mount({
+      leadingTail: leadV1,
+      suggestions: suggestionsV1,
+    });
+    expect(container!.querySelector('[data-lead="v1"]')).not.toBeNull();
+    expect(chipText()).toBe('A');
+
+    // Change only suggestions while holding leadingTail reference fixed.
+    rerender({ leadingTail: leadV1, suggestions: suggestionsV2 });
+    expect(container!.querySelector('[data-lead="v1"]')).not.toBeNull();
+    expect(chipText()).toBe('B');
+
+    // Change only leadingTail while holding suggestions reference fixed.
+    rerender({ leadingTail: leadV2, suggestions: suggestionsV2 });
+    expect(container!.querySelector('[data-lead="v2"]')).not.toBeNull();
+    expect(chipText()).toBe('B');
+  });
+
+  it('keeps leading-tail tailContent referentially stable when disabled flips without suggestions', () => {
+    const lead = <div data-lead="stable" />;
+    const rerender = mount({
+      leadingTail: lead,
+      suggestions: [],
+      disabled: false,
+    });
+    const first = result.tailContent;
+    rerender({ leadingTail: lead, suggestions: [], disabled: true });
+    expect(result.tailContent).toBe(first);
   });
 });

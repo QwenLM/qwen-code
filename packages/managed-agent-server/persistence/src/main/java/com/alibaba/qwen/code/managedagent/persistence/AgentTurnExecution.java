@@ -33,6 +33,7 @@ final class AgentTurnExecution {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final JdbcJournalPacks packs;
+    private final Duration leaseDuration;
 
     AgentTurnExecution(AgentEventJournal eventJournal,
             AgentMessageProjection messageProjection,
@@ -41,7 +42,8 @@ final class AgentTurnExecution {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock,
-            JdbcJournalPacks packs) {
+            JdbcJournalPacks packs,
+            Duration leaseDuration) {
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.sessionCommands = sessionCommands;
@@ -50,6 +52,7 @@ final class AgentTurnExecution {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.packs = packs;
+        this.leaseDuration = leaseDuration;
     }
 
     long databaseNow() {
@@ -618,17 +621,22 @@ final class AgentTurnExecution {
         // retry budget restarts: it counts consecutive failures without
         // progress. retry_count is not reset — it paces the backoff (review
         // round 8, R8-3).
+        // A Harness that pushes its events has no renewal timer, so the
+        // write that records a push also renews its lease.
         return jdbc.update("UPDATE ma_turn SET"
                         + " harness_event_epoch = ?,"
                         + " harness_last_event_id = ?, consecutive_failures = 0,"
                         + " budget_exempt_failures = 0,"
+                        + " dispatch_lease_until = CASE WHEN dispatch_owner LIKE '"
+                        + AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + "%' THEN "
+                        + ManagedSchemaTime.SQL_NOW + " + ? ELSE dispatch_lease_until END,"
                         + " gmt_modified = ?,"
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
                         + " >= " + ManagedSchemaTime.SQL_NOW,
-                eventEpoch, lastSourceId, now, tenantId, sessionId, turnId,
-                owner);
+                eventEpoch, lastSourceId, leaseDuration.toMillis(), now,
+                tenantId, sessionId, turnId, owner);
     }
 
     int completeHarnessTurn(String tenantId, String sessionId,

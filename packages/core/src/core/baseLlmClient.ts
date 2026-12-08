@@ -38,6 +38,7 @@ import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
 import { getResponseText } from '../utils/partUtils.js';
+import { SchemaValidator } from '../utils/schemaValidator.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
@@ -439,6 +440,34 @@ function parseLooseJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+// Fast models under `tool_choice: 'required'` occasionally misspell the sole
+// synthetic `respond_in_schema` tool name (e.g. `response_in_schema`) while
+// still returning schema-valid arguments. Accept that sole call only when the
+// arguments satisfy the declared schema and name at least one declared property.
+function matchesSchemaFallbackArgs(
+  schema: Record<string, unknown>,
+  args: unknown,
+): boolean {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return false;
+  }
+  if (SchemaValidator.validateStrict(schema, args) !== null) {
+    return false;
+  }
+  const properties = schema['properties'];
+  if (
+    typeof properties === 'object' &&
+    properties !== null &&
+    !Array.isArray(properties) &&
+    Object.keys(properties).length > 0
+  ) {
+    return Object.keys(args).some((key) =>
+      Object.prototype.hasOwnProperty.call(properties, key),
+    );
+  }
+  return true;
+}
+
 /**
  * Options for the generateJson utility function.
  */
@@ -608,9 +637,13 @@ export class BaseLlmClient {
 
       const functionCalls = getFunctionCalls(result);
       if (functionCalls && functionCalls.length > 0) {
-        const functionCall = functionCalls.find(
-          (call) => call.name === 'respond_in_schema',
-        );
+        const functionCall =
+          functionCalls.find((call) => call.name === 'respond_in_schema') ??
+          (functionCalls.length === 1 &&
+          functionCalls[0]?.args &&
+          matchesSchemaFallbackArgs(schema, functionCalls[0].args)
+            ? functionCalls[0]
+            : undefined);
         if (functionCall && functionCall.args) {
           return functionCall.args as Record<string, unknown>;
         }
