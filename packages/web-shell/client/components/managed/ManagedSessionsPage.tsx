@@ -907,9 +907,16 @@ function ManagedSessionsContent({
     [provider, sessionId],
   );
   const truncatedLabel = t('managed.truncated');
+  const userShellLabels = useMemo(
+    () => ({
+      timedOut: t('managed.userShell.timedOut'),
+      exitCode: (code: number) => t('managed.userShell.exitCode', { code }),
+    }),
+    [t],
+  );
   const transcriptMessages = useMemo(
-    () => messageProjector(detail.events, truncatedLabel),
-    [messageProjector, detail.events, truncatedLabel],
+    () => messageProjector(detail.events, truncatedLabel, userShellLabels),
+    [messageProjector, detail.events, truncatedLabel, userShellLabels],
   );
   const failureMessage = summary?.failure
     ? ((language === 'ar'
