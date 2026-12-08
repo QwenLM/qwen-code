@@ -6,10 +6,23 @@
 
 import { once } from 'node:events';
 import { createServer, request as httpRequest, type Server } from 'node:http';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  getSubagentSessionDir,
+  Storage,
+  type ChatRecord,
+} from '@qwen-code/qwen-code-core';
+import { createVirtualSubagentSessionId } from '../virtual-subagent-sessions.js';
 import {
   AgentSideConnection,
   type Agent,
@@ -306,5 +319,386 @@ describe('HTTP SSE + /detach idle ACP child reclamation', () => {
     expect(bridge.sessionCount).toBe(0);
     expect(bridge.isChannelLive()).toBe(false);
     expect(spawned[0]!.getKilled()).toBe(true);
+  });
+
+  it('closes a detaching virtual subagent SSE stream over HTTP and frees its global SSE slot under maxSseConnections=1', async () => {
+    const agent = new FakeWorkspaceAgent();
+    bridge = createAcpSessionBridge({
+      boundWorkspace: root,
+      channelFactory: async () => makeTrackedChannel(agent).channel,
+      channelIdleTimeoutMs: 0,
+      sessionIdleTimeoutMs: 30 * 60_000,
+    });
+
+    const parentSessionId = '11111111-2222-4333-8444-555555555551';
+    const agentId = 'agent-vs-cap';
+    const projectDir = Storage.runWithResolvedRuntimeBaseDir(
+      Storage.getRuntimeBaseDir(),
+      () => new Storage(root).getProjectDir(),
+    );
+    const chatsDir = path.join(projectDir, 'chats');
+    await mkdir(chatsDir, { recursive: true });
+    await writeFile(
+      path.join(chatsDir, `${parentSessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'p1',
+        parentUuid: null,
+        sessionId: parentSessionId,
+        timestamp: new Date(500).toISOString(),
+        type: 'user',
+        cwd: root,
+        version: 'test',
+        message: { role: 'user', parts: [{ text: 'parent turn' }] },
+      })}\n`,
+    );
+    const subagentDir = getSubagentSessionDir(projectDir, parentSessionId);
+    await mkdir(subagentDir, { recursive: true });
+    const chatRec: ChatRecord = {
+      uuid: 'u1',
+      parentUuid: null,
+      sessionId: parentSessionId,
+      timestamp: new Date(1_000).toISOString(),
+      type: 'user',
+      cwd: root,
+      version: 'test',
+      message: { role: 'user', parts: [{ text: 'hello subagent' }] },
+    };
+    await writeFile(
+      path.join(subagentDir, `agent-${agentId}.jsonl`),
+      `${JSON.stringify(chatRec)}\n`,
+    );
+    await writeFile(
+      path.join(subagentDir, `agent-${agentId}.meta.json`),
+      JSON.stringify({
+        agentId,
+        toolUseId: 'tool-1',
+        description: 'Inspect cap',
+        agentType: 'Explore',
+        parentSessionId,
+        parentAgentId: null,
+        isBackgrounded: true,
+        status: 'running',
+        createdAt: new Date(1_000).toISOString(),
+        lastUpdatedAt: new Date(1_500).toISOString(),
+      }),
+    );
+
+    server = createServer();
+    await new Promise<void>((resolve) =>
+      server!.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    const app = createServeApp(
+      {
+        hostname: '127.0.0.1',
+        port,
+        workspace: root,
+        requireAuth: false,
+        mode: 'http-bridge',
+        maxSseConnections: 1,
+      },
+      undefined,
+      { bridge },
+    );
+    server.on('request', app);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const virtualId = createVirtualSubagentSessionId(parentSessionId, agentId);
+
+    try {
+      const loadRes = await fetch(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/load`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Qwen-Client-Id': 'subagent-detail:one',
+          },
+          body: JSON.stringify({}),
+        },
+      );
+      expect(loadRes.status).toBe(200);
+
+      // Client 1 opens the single allowed SSE slot and keeps its TCP socket open
+      // (modeling a proxy that keeps ACKing without propagating FIN).
+      const sseReq1 = httpRequest(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/events`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            'X-Qwen-Client-Id': 'subagent-detail:one',
+          },
+        },
+      );
+      sseReq1.end();
+      const [sseRes1] = await once(sseReq1, 'response');
+      expect(sseRes1.statusCode).toBe(200);
+      const sse1Ended = new Promise<void>((resolve) => {
+        sseRes1.once('end', () => resolve());
+        sseRes1.once('close', () => resolve());
+      });
+      sseRes1.resume();
+
+      // Confirm the 1-slot SSE cap is saturated while client 1 is connected.
+      const rejectedRes = await fetch(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/events`,
+        {
+          headers: {
+            Accept: 'text/event-stream',
+            'X-Qwen-Client-Id': 'subagent-detail:two',
+          },
+        },
+      );
+      expect(rejectedRes.status).toBe(503);
+      expect((await rejectedRes.json()) as { code?: string }).toMatchObject({
+        code: 'sse_connection_limit_exceeded',
+      });
+
+      // Client 1 detaches WITHOUT closing its TCP socket.
+      const detachRes = await fetch(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/detach`,
+        {
+          method: 'POST',
+          headers: { 'X-Qwen-Client-Id': 'subagent-detail:one' },
+        },
+      );
+      expect(detachRes.status).toBe(204);
+
+      let timer: NodeJS.Timeout | undefined;
+      const closedPromptly = await Promise.race([
+        sse1Ended.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), 3_000);
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      if (!closedPromptly) sseReq1.destroy();
+      expect(
+        closedPromptly,
+        'expected virtual subagent SSE response to end promptly after /detach',
+      ).toBe(true);
+
+      // The freed slot must immediately admit client 2 with HTTP 200.
+      const sseReq2 = httpRequest(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/events`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            'X-Qwen-Client-Id': 'subagent-detail:two',
+          },
+        },
+      );
+      sseReq2.end();
+      const [sseRes2] = await once(sseReq2, 'response');
+      expect(sseRes2.statusCode).toBe(200);
+      sseReq2.destroy();
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('closes only the detaching virtual subagent SSE client over HTTP while sibling subscribers stay live', async () => {
+    const agent = new FakeWorkspaceAgent();
+    bridge = createAcpSessionBridge({
+      boundWorkspace: root,
+      channelFactory: async () => makeTrackedChannel(agent).channel,
+      channelIdleTimeoutMs: 0,
+      sessionIdleTimeoutMs: 30 * 60_000,
+    });
+
+    const parentSessionId = '11111111-2222-4333-8444-555555555552';
+    const agentId = 'agent-vs-sibling';
+    const projectDir = Storage.runWithResolvedRuntimeBaseDir(
+      Storage.getRuntimeBaseDir(),
+      () => new Storage(root).getProjectDir(),
+    );
+    const chatsDir = path.join(projectDir, 'chats');
+    await mkdir(chatsDir, { recursive: true });
+    await writeFile(
+      path.join(chatsDir, `${parentSessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'p1',
+        parentUuid: null,
+        sessionId: parentSessionId,
+        timestamp: new Date(500).toISOString(),
+        type: 'user',
+        cwd: root,
+        version: 'test',
+        message: { role: 'user', parts: [{ text: 'parent turn' }] },
+      })}\n`,
+    );
+    const subagentDir = getSubagentSessionDir(projectDir, parentSessionId);
+    await mkdir(subagentDir, { recursive: true });
+    const jsonlPath = path.join(subagentDir, `agent-${agentId}.jsonl`);
+    const firstRec: ChatRecord = {
+      uuid: 'u1',
+      parentUuid: null,
+      sessionId: parentSessionId,
+      timestamp: new Date(1_000).toISOString(),
+      type: 'user',
+      cwd: root,
+      version: 'test',
+      message: { role: 'user', parts: [{ text: 'initial prompt' }] },
+    };
+    await writeFile(jsonlPath, `${JSON.stringify(firstRec)}\n`);
+    await writeFile(
+      path.join(subagentDir, `agent-${agentId}.meta.json`),
+      JSON.stringify({
+        agentId,
+        toolUseId: 'tool-2',
+        description: 'Sibling check',
+        agentType: 'Explore',
+        parentSessionId,
+        parentAgentId: null,
+        isBackgrounded: true,
+        status: 'running',
+        createdAt: new Date(1_000).toISOString(),
+        lastUpdatedAt: new Date(1_500).toISOString(),
+      }),
+    );
+
+    server = createServer();
+    await new Promise<void>((resolve) =>
+      server!.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    const app = createServeApp(
+      {
+        hostname: '127.0.0.1',
+        port,
+        workspace: root,
+        requireAuth: false,
+        mode: 'http-bridge',
+      },
+      undefined,
+      { bridge },
+    );
+    server.on('request', app);
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const virtualId = createVirtualSubagentSessionId(parentSessionId, agentId);
+
+    try {
+      const sseReqA = httpRequest(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/events`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            'X-Qwen-Client-Id': 'subagent-detail:A',
+          },
+        },
+      );
+      sseReqA.end();
+      const [sseResA] = await once(sseReqA, 'response');
+      expect(sseResA.statusCode).toBe(200);
+      const sseAEnded = new Promise<void>((resolve) => {
+        sseResA.once('end', () => resolve());
+        sseResA.once('close', () => resolve());
+      });
+      sseResA.resume();
+
+      const sseReqB = httpRequest(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/events`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            'X-Qwen-Client-Id': 'subagent-detail:B',
+          },
+        },
+      );
+      sseReqB.end();
+      const [sseResB] = await once(sseReqB, 'response');
+      expect(sseResB.statusCode).toBe(200);
+      let bChunks = '';
+      sseResB.setEncoding('utf8');
+      sseResB.on('data', (chunk: string) => {
+        bChunks += chunk;
+      });
+      const sseBEnded = new Promise<void>((resolve) => {
+        sseResB.once('end', () => resolve());
+        sseResB.once('close', () => resolve());
+      });
+
+      // Headerless detach must not close either client.
+      const anonDetach = await fetch(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/detach`,
+        { method: 'POST' },
+      );
+      expect(anonDetach.status).toBe(204);
+
+      // Detach client A only.
+      const detachA = await fetch(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/detach`,
+        {
+          method: 'POST',
+          headers: { 'X-Qwen-Client-Id': 'subagent-detail:A' },
+        },
+      );
+      expect(detachA.status).toBe(204);
+
+      let timerA: NodeJS.Timeout | undefined;
+      const aClosed = await Promise.race([
+        sseAEnded.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timerA = setTimeout(() => resolve(false), 3_000);
+        }),
+      ]).finally(() => {
+        if (timerA !== undefined) clearTimeout(timerA);
+      });
+      if (!aClosed) sseReqA.destroy();
+      expect(aClosed).toBe(true);
+
+      // Client B must still receive live appended subagent transcript records.
+      const secondRec: ChatRecord = {
+        uuid: 'a2',
+        parentUuid: 'u1',
+        sessionId: parentSessionId,
+        timestamp: new Date(2_000).toISOString(),
+        type: 'assistant',
+        cwd: root,
+        version: 'test',
+        message: {
+          role: 'model',
+          parts: [{ text: 'sibling-b-still-live-token' }],
+        },
+      };
+      await appendFile(jsonlPath, `${JSON.stringify(secondRec)}\n`);
+
+      const deadline = Date.now() + 4_000;
+      while (
+        !bChunks.includes('sibling-b-still-live-token') &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      expect(bChunks).toContain('sibling-b-still-live-token');
+
+      // Detach client B and confirm its stream also ends cleanly.
+      const detachB = await fetch(
+        `${baseUrl}/session/${encodeURIComponent(virtualId)}/detach`,
+        {
+          method: 'POST',
+          headers: { 'X-Qwen-Client-Id': 'subagent-detail:B' },
+        },
+      );
+      expect(detachB.status).toBe(204);
+
+      let timerB: NodeJS.Timeout | undefined;
+      const bClosed = await Promise.race([
+        sseBEnded.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timerB = setTimeout(() => resolve(false), 3_000);
+        }),
+      ]).finally(() => {
+        if (timerB !== undefined) clearTimeout(timerB);
+      });
+      if (!bClosed) sseReqB.destroy();
+      expect(bClosed).toBe(true);
+    } finally {
+      await rm(projectDir, { recursive: true, force: true });
+    }
   });
 });
