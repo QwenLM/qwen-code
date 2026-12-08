@@ -101,7 +101,6 @@ export function createDaemonUpdateRestarter(options: {
         launcher,
         ['--version'],
         {
-          cwd: process.cwd(),
           env,
           timeout: 10_000,
         },

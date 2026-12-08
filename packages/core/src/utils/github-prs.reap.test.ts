@@ -250,6 +250,18 @@ printf 'ok\\n'
       expect(clamped.error).toBeNull();
       expect(clamped.stdout.trim()).toBe('ok');
 
+      // Non-finite killGraceMs falls back to GH_KILL_GRACE_MS instead of
+      // producing NaN (which Node's setTimeout coerces to a 1ms kill), and
+      // omitting cwd works without invoking process.cwd().
+      const nanGrace = await execTrackedGhSubprocess(script, [], {
+        timeout: 5_000,
+        killGraceMs: Number.NaN,
+        env: process.env,
+      });
+      expect(nanGrace.aborted).toBe(false);
+      expect(nanGrace.error).toBeNull();
+      expect(nanGrace.stdout.trim()).toBe('ok');
+
       // Synchronous execFile validation errors resolve cleanly as result.error
       // even when an AbortSignal is attached (no TDZ ReferenceError on onAbort).
       const controller = new AbortController();

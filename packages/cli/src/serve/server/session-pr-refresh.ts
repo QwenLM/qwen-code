@@ -679,10 +679,11 @@ export async function refreshWorkspaceSessionPrStates(
       // Aggregate budget: stop STARTING views once spent (the view in
       // flight may still finish out its own per-call timeout); the
       // remainder degrades like a per-number failure.
-      if (now() > deadline) break;
+      if (options.signal?.aborted || now() > deadline) break;
       consumed += 1;
       try {
         const view = await backend.view(aoneRepo.repoPath, number);
+        if (options.signal?.aborted) break;
         numberToFetch.set(view.number, { state: view.state, url: view.url });
       } catch {
         // Skip this entry; the rotation retries it on a later sweep.

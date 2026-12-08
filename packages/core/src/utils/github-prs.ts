@@ -62,7 +62,7 @@ function createAbortError(): ExecFileException {
 }
 
 export interface TrackedGhExecOptions {
-  cwd: string;
+  cwd?: string;
   timeout: number;
   maxBuffer?: number;
   env: NodeJS.ProcessEnv;
@@ -96,9 +96,12 @@ export function execTrackedGhSubprocess(
       aborted: true,
     });
   }
-  const killGraceMs = options.killGraceMs ?? GH_KILL_GRACE_MS;
+  const killGraceMs =
+    options.killGraceMs !== undefined && Number.isFinite(options.killGraceMs)
+      ? Math.min(MAX_NODE_TIMEOUT_MS, Math.max(0, options.killGraceMs))
+      : GH_KILL_GRACE_MS;
   const execOpts = {
-    cwd: options.cwd,
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     timeout: options.timeout,
     ...(options.maxBuffer !== undefined
       ? { maxBuffer: options.maxBuffer }
