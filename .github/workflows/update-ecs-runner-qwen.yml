@@ -93,11 +93,15 @@ jobs:
         # dedicated ecs-update-hz-N label on one of its runners (added via
         # the labels API — no re-registration, pool labels intact). The
         # static array keeps every label visible to actionlint. The fleet
-        # is hz7-hz16 (hz7-hz13 general/review/release + hz14-hz16 dedicated
-        # ecs-verify-pr); the former hk and hz1-hz6 hosts have no registered
-        # runners left. A leg whose label matches no registered runner
+        # is hz7-hz14 and hz16 (hz7-hz13 general/review/release + hz14/hz16
+        # dedicated ecs-verify-pr); the former hk, hz1-hz6 and hz15 hosts
+        # have no registered runners left — hz15 was repurposed to ephemeral
+        # container runners, which install qwen per run and so have no host
+        # CLI to update. A leg whose label matches no registered runner
         # never runs and is never reported — every leg of the 0.29.0
-        # dispatch (run 46133058496) stuck queued exactly that way.
+        # dispatch (run 46133058496) stuck queued exactly that way, and the
+        # hz-15 leg did the same from run 46782707619 onward, holding run
+        # 47331313788 open for over a day.
         runner:
           - 'ecs-update-hz-7'
           - 'ecs-update-hz-8'
@@ -107,13 +111,12 @@ jobs:
           - 'ecs-update-hz-12'
           - 'ecs-update-hz-13'
           - 'ecs-update-hz-14'
-          - 'ecs-update-hz-15'
           - 'ecs-update-hz-16'
       fail-fast: false
     # Single-label routing: the dedicated per-host label already pins the
-    # exact machine, and the hz14-hz16 verify pool runners were registered
+    # exact machine, and the hz14/hz16 verify pool runners were registered
     # without the default self-hosted/Linux/X64 labels (so requiring
-    # `self-hosted` or `linux` here would leave hz14-hz16 legs queued forever).
+    # `self-hosted` or `linux` here would leave hz14/hz16 legs queued forever).
     runs-on: ['${{ matrix.runner }}']
     concurrency:
       group: 'update-ecs-runner-qwen-${{ matrix.runner }}'

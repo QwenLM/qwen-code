@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -38,7 +39,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import * as worktreeSessionService from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import type { WorkspaceRuntime } from './workspace-registry.js';
+import {
+  createWorkspaceGenerationGuard,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
 import type { DaemonLink } from './daemon-links.js';
 import { registerDaemonLinkRoutes } from './routes/daemon-link.js';
 
@@ -4270,6 +4274,18 @@ describe('sub-session workspace index', () => {
     });
   });
 
+  it("reports the runtime's own generation, as GET /capabilities lists it", () => {
+    const guarded = {
+      ...runtime('/tmp/ws-a', true),
+      generationGuard: createWorkspaceGenerationGuard(),
+    };
+    const { index } = indexOf([guarded]);
+    expect(index.resolve('id-ws-a')).toMatchObject({
+      kind: 'found',
+      workspaceGeneration: guarded.generationGuard.id,
+    });
+  });
+
   it('does not interpret a relative selector against the daemon cwd', () => {
     const { index } = indexOf([runtime(process.cwd(), true)]);
     expect(index.resolve('.')).toMatchObject({ kind: 'refused' });
@@ -4538,6 +4554,88 @@ describe('following up a sub-session', () => {
     } finally {
       read.mockRestore();
       resolve.mockRestore();
+    }
+  });
+
+  it('resumes an existing cold session when creation-metadata open reports EUNVERIFIABLE', async () => {
+    const tmpDir = await mkdtemp(path.join(tmpdir(), 'sub-eunverifiable-'));
+    const workspaceDir = path.join(tmpDir, 'workspace');
+    const runtimeBaseDir = path.join(tmpDir, 'runtime');
+    await mkdir(workspaceDir, { recursive: true });
+    const sessionId = randomUUID();
+    const diskService = new SessionService(workspaceDir, { runtimeBaseDir });
+    const transcriptPath = diskService.getSessionTranscriptPath(sessionId);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    const nowIso = new Date().toISOString();
+    await writeFile(
+      transcriptPath,
+      `${[
+        JSON.stringify({
+          uuid: 'u-1',
+          parentUuid: null,
+          sessionId,
+          timestamp: nowIso,
+          type: 'user',
+          cwd: workspaceDir,
+          version: '1.0.0',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+        }),
+        JSON.stringify({
+          uuid: 'p-1',
+          parentUuid: 'u-1',
+          sessionId,
+          timestamp: nowIso,
+          type: 'system',
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'caller' },
+          cwd: workspaceDir,
+          version: '1.0.0',
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          injected === 0 &&
+          String(targetPath) === transcriptPath &&
+          typeof flags === 'number'
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      const fake = makeFakeBridge({
+        notLive: [sessionId],
+        resumable: [sessionId],
+        defaultMode: 'default',
+        events: (pid) => [chunkFor(pid, 'ok'), turnComplete(pid)],
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: workspaceDir,
+        runtimeBaseDir,
+        getArchiveCoordinator,
+      });
+      await expect(
+        followUp(launcher, 'first-turn', sessionId),
+      ).resolves.toMatchObject({ sessionId, result: 'ok' });
+      expect(injected).toBeGreaterThan(0);
+      expect(fake.resumes).toEqual([
+        { sessionId, workspaceCwd: workspaceDir, parentSessionId: 'caller' },
+      ]);
+      launcher.stop();
+    } finally {
+      openSpy.mockRestore();
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 
@@ -5497,7 +5595,7 @@ describe('launches on a linked daemon', () => {
     );
   });
 
-  it('delivers one sent completion that links to nothing here', async () => {
+  it('delivers one sent completion that links to the session there, not here', async () => {
     const { url } = await linkedTarget({
       events: (pid) => [
         chunk(`Comparison: a < b & c > d, "quoted" and 'literal &lt;'.`),
@@ -5517,7 +5615,8 @@ describe('launches on a linked daemon', () => {
     expect(notification).toMatchObject({
       taskId: 'sub-1',
       status: 'completed',
-      displayText: 'Sub-session sub-1 on daemon "devbox": completed.',
+      displayText:
+        'Sub-session [sub-1](qwen-remote-session://devbox/sub-1?workspace=ws-b&generation=generation-b) on daemon "devbox": completed.',
     });
     expect(notification).not.toHaveProperty('fromSession');
     expect(notification.modelText).toContain('<daemon>devbox</daemon>');
@@ -5525,6 +5624,7 @@ describe('launches on a linked daemon', () => {
       '<result>Comparison: a &lt; b &amp; c &gt; d, &quot;quoted&quot; and &apos;literal &amp;lt;&apos;.</result>',
     );
     expect(notification.modelText).not.toContain('qwen-session://');
+    expect(notification.modelText).not.toContain('qwen-remote-session://');
   });
 
   it('refuses a launch whose workspace changed since approval, before sending it', async () => {
@@ -5574,7 +5674,8 @@ describe('launches on a linked daemon', () => {
     expect(a.notifications[0]!.notification).toMatchObject({
       taskId: 'child',
       status: 'failed',
-      displayText: 'Sub-session child on daemon "devbox": lost contact.',
+      displayText:
+        'Sub-session [child](qwen-remote-session://devbox/child?workspace=ws-b&generation=generation-b) on daemon "devbox": lost contact.',
     });
     expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
       status: 'failed',

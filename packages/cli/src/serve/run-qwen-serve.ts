@@ -252,7 +252,12 @@ import {
   type DaemonStatusResponse,
 } from './daemon-status.js';
 import { getSseOccupancy } from './sse-occupancy.js';
-import { DaemonMetricsRing } from './daemon-metrics-ring.js';
+import {
+  buildDaemonPerfSnapshot,
+  createDaemonPerfCounters,
+  DaemonMetricsRing,
+} from './daemon-metrics-ring.js';
+import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '../runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
 import type {
@@ -5908,11 +5913,14 @@ async function runQwenServeImpl(
       ),
     );
     core.initializeDaemonMetrics();
+    const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
     daemonEventLoopMonitor = core.startEventLoopLagMonitor({
-      onNewMaxStall: (maxMs) => {
-        daemonLog.warn('daemon event loop stall detected', { maxMs });
-      },
+      onNewMaxStall: (maxMs) =>
+        daemonLog.warn(
+          'daemon event loop stall detected',
+          inFlightTracker.stallLogContext(maxMs),
+        ),
     });
     const currentDaemonEventLoopMonitor = daemonEventLoopMonitor;
     core.registerDaemonEventLoopLagGauge(() =>
@@ -5929,16 +5937,7 @@ async function runQwenServeImpl(
     const metricsRing = new DaemonMetricsRing({
       capacity: DAEMON_METRICS_CAPACITY,
     });
-    const pipeStats: DaemonPerfSnapshot['pipe'] = {
-      inbound: { count: 0, totalBytes: 0, maxBytes: 0 },
-      outbound: { count: 0, totalBytes: 0, maxBytes: 0 },
-    };
-    const promptQueueWaitStats = {
-      count: 0,
-      totalMs: 0,
-      maxMs: 0,
-      lastMs: null as number | null,
-    };
+    const { pipeStats, promptQueueWaitStats } = createDaemonPerfCounters();
     const recordPipeMessage = (
       direction: keyof DaemonPerfSnapshot['pipe'],
       bytes: number,
@@ -6078,6 +6077,7 @@ async function runQwenServeImpl(
       secondary: boundWorkspaces.slice(1),
       ideEnvPresent: !!process.env['QWEN_CODE_IDE_WORKSPACE_PATH'],
     });
+    core.warnIfNativeSessionScannerUnavailable(daemonLog);
     const primaryGenerationGuard = runtime.createWorkspaceGenerationGuard();
     const primaryTrustMaterialization = JSON.stringify({
       trusted: trustedWorkspace,
@@ -8039,8 +8039,8 @@ async function runQwenServeImpl(
           let createPrWatchDeps:
             | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
             | undefined;
-          let releaseOwnedPrWatchSync:
-            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatchSync
+          let releaseOwnedPrWatch:
+            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatch
             | undefined;
           let readHostedGithubChannels:
             | (() => ReadonlyArray<
@@ -8099,7 +8099,15 @@ async function runQwenServeImpl(
               previousWatchDir &&
               previousWatchDir !== prWatchDeps.watch.watchDir
             ) {
-              releaseOwnedPrWatchSync?.(previousWatchDir);
+              void releaseOwnedPrWatch?.(
+                previousWatchDir,
+                () => prWatchDeps?.watch.watchDir !== previousWatchDir,
+              ).catch((error) => {
+                daemonLog.warn(
+                  'PR watch: failed to release previous watch dir',
+                  { watchDir: previousWatchDir, error: String(error) },
+                );
+              });
             }
             return prWatchDeps;
           };
@@ -8120,7 +8128,7 @@ async function runQwenServeImpl(
               ]);
               if (refreshGeneration !== sessionPrRefreshGeneration) return;
               createPrWatchDeps = depsMod.createPrWatchDeps;
-              releaseOwnedPrWatchSync = storeMod.releaseOwnedPrWatchSync;
+              releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
               const resolveChannelWatchHost =
@@ -8308,6 +8316,7 @@ async function runQwenServeImpl(
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
             daemonLog,
+            trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
             // Coordinator lives on the serve app built below; read per tick.
             getArchiveCoordinator: () =>
               (
@@ -9565,22 +9574,12 @@ async function runQwenServeImpl(
       channelDeliveryAuthorizations,
       reloadChannelWorker,
       channelManagementService,
-      getPerfSnapshot: () => ({
-        eventLoop: currentDaemonEventLoopMonitor.snapshot(),
-        promptQueueWait: {
-          count: promptQueueWaitStats.count,
-          meanMs:
-            promptQueueWaitStats.count === 0
-              ? 0
-              : promptQueueWaitStats.totalMs / promptQueueWaitStats.count,
-          maxMs: promptQueueWaitStats.maxMs,
-          lastMs: promptQueueWaitStats.lastMs,
-        },
-        pipe: {
-          inbound: { ...pipeStats.inbound },
-          outbound: { ...pipeStats.outbound },
-        },
-      }),
+      getPerfSnapshot: () =>
+        buildDaemonPerfSnapshot(
+          currentDaemonEventLoopMonitor.snapshot(),
+          promptQueueWaitStats,
+          pipeStats,
+        ),
       getMetricsSeries: () => metricsRing.snapshot(),
       getSlowRoutes: () => metricsRing.slowRoutesSnapshot(),
       getTotalSessionAdmissionSnapshot: totalSessionAdmission.snapshot,
@@ -9600,6 +9599,7 @@ async function runQwenServeImpl(
         : {}),
       recordDaemonRequest: (durationMs, statusCode, route) =>
         metricsRing.recordRequest(durationMs, statusCode, route),
+      inFlightTracker,
       workspace: workspaceService,
       // Reverse tool channel (#5626): the SAME registry wired into `bridge` above,
       // so the WS provider and the child-answering bridge share one sender map.

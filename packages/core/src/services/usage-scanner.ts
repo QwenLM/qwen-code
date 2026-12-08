@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  MAX_EMPTY_STDOUT_LINES,
+  createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
@@ -18,9 +20,7 @@ const RUST_USAGE_REPLAY_DEFAULT_MIN_FILES = 16;
 const RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES = 1024 * 1024;
 const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
 
-const USAGE_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
-const MAX_EMPTY_STDOUT_LINES = 1024;
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
   'ENOENT',
   'EACCES',
@@ -43,42 +43,6 @@ function retireUsageBinary(binary: string, reason: string): void {
 export type UsageScannerSpawn = typeof spawn;
 let spawnImpl: UsageScannerSpawn = spawn;
 let resolveBinaryImpl: () => string | undefined = resolveSessionScanner;
-
-function createInactivityWatchdog(
-  label: string,
-  child: ReturnType<UsageScannerSpawn>,
-  onTimeout: () => void,
-): { reset: () => void; clear: () => void } {
-  let cleared = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const arm = (): void => {
-    timer = setTimeout(() => {
-      if (cleared) return;
-      cleared = true;
-      timer = undefined;
-      debugLogger.warn(
-        `Rust ${label} stalled for ${USAGE_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
-      );
-      child.kill('SIGKILL');
-      onTimeout();
-    }, USAGE_SCAN_INACTIVITY_TIMEOUT_MS);
-  };
-  arm();
-  return {
-    reset: () => {
-      if (cleared) return;
-      if (timer !== undefined) clearTimeout(timer);
-      arm();
-    },
-    clear: () => {
-      cleared = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    },
-  };
-}
 
 export function setUsageScannerSpawnForTesting(
   fn: UsageScannerSpawn | undefined,
@@ -724,10 +688,15 @@ export async function summarizeUsageTranscriptsWithRust(
       crlfDelay: Infinity,
     });
 
-    const watchdog = createInactivityWatchdog('summarize-usage', child, () => {
-      timedOut = true;
-      finish(null);
-    });
+    const watchdog = createSessionScanInactivityWatchdog(
+      'summarize-usage',
+      child,
+      () => {
+        timedOut = true;
+        finish(null);
+      },
+      debugLogger,
+    );
 
     const finish = (value: Map<string, RustUsageFileOutcome> | null): void => {
       if (settled) return;
@@ -1076,13 +1045,14 @@ export async function aggregateTokenUsageMonthWithRust(
       windowsHide: true,
     });
 
-    const watchdog = createInactivityWatchdog(
+    const watchdog = createSessionScanInactivityWatchdog(
       'aggregate-token-ledger',
       child,
       () => {
         timedOut = true;
         finish(null);
       },
+      debugLogger,
     );
 
     const finish = (value: RustTokenLedgerResult | null): void => {

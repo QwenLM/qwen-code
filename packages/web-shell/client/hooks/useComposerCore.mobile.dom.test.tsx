@@ -2025,6 +2025,58 @@ describe('touch editing-row keys', () => {
     expect(commitAccepted).toHaveBeenCalledOnce();
   });
 
+  it('preserves staged file and image attachments across selectFollowupChip without forwarding them', async () => {
+    mockTouchDevice();
+    const onSubmit = vi.fn(
+      (
+        _text: string,
+        _images?: unknown,
+        _files?: unknown,
+        commitAccepted?: () => void,
+      ) => {
+        commitAccepted?.();
+        return true;
+      },
+    );
+    await mount({ sessionId: 'chip-attachments', onSubmit });
+    act(() => {
+      latest!.handle.restoreFiles([
+        {
+          id: 'file-1',
+          name: 'notes.txt',
+          path: 'notes.txt',
+          mediaType: 'text/plain',
+        },
+      ]);
+      latest!.handle.restoreImages([
+        {
+          id: 'img-1',
+          data: 'AAAA',
+          mediaType: 'image/png',
+        },
+      ]);
+    });
+    expect(latest!.handle.hasAttachments()).toBe(true);
+
+    const commitAccepted = vi.fn();
+    let submitted = false;
+    act(() => {
+      submitted = latest!.selectFollowupChip('suggested text', commitAccepted);
+    });
+
+    expect(submitted).toBe(true);
+    expect(onSubmit).toHaveBeenCalledWith(
+      'suggested text',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    expect(commitAccepted).toHaveBeenCalledOnce();
+    expect(latest!.handle.hasAttachments()).toBe(true);
+    expect(latest!.pastedImages).toHaveLength(1);
+    expect(latest!.pastedFiles).toHaveLength(1);
+  });
+
   it('cycles prompt history and restores the unsent draft via touch up/down keys', async () => {
     mockTouchDevice();
     localStorage.setItem(
