@@ -4715,6 +4715,7 @@ describe('Session', () => {
           { ...invocation, promptId: 'disabled-turn' },
         ),
       ).toEqual(expect.objectContaining({ stopReason: 'end_turn' }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
       expect(generateMock).toHaveBeenCalledOnce();
 
       await session.prompt(prompt, { ...invocation, promptId: 'default-turn' });
@@ -4780,6 +4781,46 @@ describe('Session', () => {
           expect.any(AbortSignal),
           options,
         );
+      },
+    );
+
+    it('keeps the workspace follow-up opt-out for plain ACP prompts', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: false,
+      };
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+        _meta: { 'qwen.daemon.followupSuggestionCount': 2 },
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(generateMock).not.toHaveBeenCalled();
+    });
+
+    it.each([4, 1.5, '2', -1])(
+      'uses the workspace follow-up opt-out for an invalid daemon count (%j)',
+      async (count) => {
+        (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+          enableFollowupSuggestions: false,
+        };
+
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+            _meta: { 'qwen.daemon.followupSuggestionCount': count },
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'invalid-override-turn',
+          },
+        );
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(generateMock).not.toHaveBeenCalled();
       },
     );
 
