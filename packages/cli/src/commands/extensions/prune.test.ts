@@ -48,6 +48,19 @@ describe('extensions prune command', () => {
     });
   });
 
+  it('parses the missing-workspaces flag', async () => {
+    mockPruneUnusedVersions.mockResolvedValue({
+      pruned: [],
+      removedWorkspaceRefs: 0,
+    });
+    const parser = yargs([]).command(pruneCommand).fail(false).locale('en');
+    await parser.parseAsync('prune --missing-workspaces');
+    expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
+      dryRun: false,
+      pruneMissingWorkspaces: true,
+    });
+  });
+
   it('prints dry-run summary without mutating store', async () => {
     mockPruneUnusedVersions.mockResolvedValueOnce({
       pruned: [

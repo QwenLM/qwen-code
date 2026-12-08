@@ -941,7 +941,13 @@ export class ExtensionManager {
   getExtensionSettingsPathOptions(
     extension: Pick<
       Extension,
-      'id' | 'name' | 'path' | 'installDir' | 'versionSlot'
+      | 'id'
+      | 'name'
+      | 'path'
+      | 'installDir'
+      | 'versionSlot'
+      | 'config'
+      | 'installMetadata'
     >,
     workspaceDir = this.workspaceDir,
   ): ExtensionSettingsPathOptions {
@@ -957,6 +963,12 @@ export class ExtensionManager {
         workspaceDir,
       ),
       userSettingsDir: this.getUserSettingsDirectory(extension.name),
+      userSettingsKey: extension.installMetadata
+        ? getExtensionId(extension.config, {
+            ...extension.installMetadata,
+            versionKey: undefined,
+          })
+        : extension.id,
     };
   }
 
@@ -970,10 +982,22 @@ export class ExtensionManager {
         !options.dryRun &&
         (result.pruned.length > 0 || result.removedWorkspaceRefs > 0)
       ) {
+        const warnings = [...(result.warnings ?? [])];
         for (const item of result.pruned) {
+          try {
+            await clearWorkspaceExtensionSettings(item.name, item.id);
+          } catch (error) {
+            warnings.push({
+              code: 'extension_private_data_cleanup_failed',
+              error: getErrorMessage(error),
+            });
+          }
           this.dropCachedExtension(item.id);
         }
         this.applyStoreActivation(result.snapshot);
+        if (warnings.length > 0) {
+          return { ...result, warnings };
+        }
       }
       return result;
     } finally {
@@ -1905,9 +1929,7 @@ export class ExtensionManager {
     } catch {
       return 'dir:-';
     }
-    const parts: string[] = [];
-    for (const entry of entries) {
-      const extensionRoot = path.join(this.configDir, entry);
+    const stampExtensionRoot = (extensionRoot: string): string => {
       const installMetadata = this.loadInstallMetadata(extensionRoot);
       const effectiveRoot =
         installMetadata?.type === 'link' &&
@@ -1931,14 +1953,13 @@ export class ExtensionManager {
           followManifestSymlink = false;
         }
       }
-      const stamp = ExtensionManager.stampPath(
-        manifestPath,
-        followManifestSymlink,
-      );
+      return ExtensionManager.stampPath(manifestPath, followManifestSymlink);
+    };
+    const parts: string[] = [];
+    for (const entry of entries) {
+      const stamp = stampExtensionRoot(path.join(this.configDir, entry));
       // Entries with no manifest are not extensions — notably the enablement
       // file, which lives in this directory and is created lazily by the store.
-      // Counting them would make the store's own bookkeeping look like an
-      // install and cost one spurious refresh.
       if (stamp === '-') continue;
       parts.push(`ext:${entry}:${stamp}`);
     }
@@ -1957,21 +1978,7 @@ export class ExtensionManager {
         continue;
       }
       for (const slot of slots) {
-        const extensionRoot = path.join(extDir, slot);
-        const installMetadata = this.loadInstallMetadata(extensionRoot);
-        const effectiveRoot =
-          installMetadata?.type === 'link' &&
-          typeof installMetadata.source === 'string' &&
-          installMetadata.source.length > 0
-            ? installMetadata.source
-            : extensionRoot;
-        const manifestName =
-          getAgentPluginSchemaStatus(effectiveRoot) === 'unrelated'
-            ? EXTENSIONS_CONFIG_FILENAME
-            : AGENT_PLUGIN_MANIFEST;
-        const stamp = ExtensionManager.stampPath(
-          path.join(effectiveRoot, manifestName),
-        );
+        const stamp = stampExtensionRoot(path.join(extDir, slot));
         if (stamp === '-') continue;
         parts.push(`ver:${extName}/${slot}:${stamp}`);
       }
@@ -2467,26 +2474,13 @@ export class ExtensionManager {
             Object.fromEntries(
               Object.entries(loadedManifest.config.mcpServers).map(
                 ([name, server]) => {
-                  const resolved = config.mcpServers![name]!;
+                  const hydrated = resolveEnvVarsInObject(server, values);
                   return [
                     name,
                     {
-                      ...resolved,
+                      ...hydrated,
                       ...(server.command
-                        ? {
-                            env: {
-                              ...values,
-                              ...resolveEnvVarsInObject(server.env, values),
-                            },
-                          }
-                        : {}),
-                      ...(server.headers
-                        ? {
-                            headers: resolveEnvVarsInObject(
-                              server.headers,
-                              values,
-                            ),
-                          }
+                        ? { env: { ...values, ...hydrated.env } }
                         : {}),
                     },
                   ];
@@ -3310,6 +3304,10 @@ export class ExtensionManager {
             `Extension "${newExtensionName}" changed its stable id during update.`,
           );
         }
+        const settingsMetadata =
+          isIdempotentReuse && previous?.installMetadata
+            ? previous.installMetadata
+            : installMetadata;
         const commitWorkspaceSettings =
           initialActivation.scope === 'workspace' && useVersionedSlot
             ? await prepareWorkspaceExtensionSettings(
@@ -3324,6 +3322,10 @@ export class ExtensionManager {
                   ),
                   userSettingsDir:
                     this.getUserSettingsDirectory(newExtensionName),
+                  userSettingsKey: getExtensionId(newExtensionConfig, {
+                    ...settingsMetadata,
+                    versionKey: undefined,
+                  }),
                 },
               )
             : undefined;

@@ -44,8 +44,8 @@
 │   └── <name>/
 ├── extension-versions/               # 平级树状版本库，存放工作区级多版本槽位
 │   └── <name>/
-│       ├── 2.0.0/                    # 可读版本号目录（撞名 / link / 本地包时补 -<8位ID>）
-│       └── link-feature-a1b2c3d4/
+│       ├── 2.0.0-a1b2c3d4/           # 版本槽位目录（<标签>-<8位ID>）
+│       └── link-feature-e5f6a7b8/
 └── extension-store/                  # 唯一事务型 V2 Store（1 把锁、1 份 state.json、1 套 generation）
     ├── lock
     ├── state.json                    # 可选 policy.versionSlot 指向 extension-versions/
@@ -85,7 +85,7 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 
 ### 按 Workspace 隔离配置
 
-由于多个工作区可能共享 `extension-versions/<name>/<slot>/` 下的同一份不可变代码产物，版本化扩展的安装提示和工作区设置使用 `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`，敏感配置 Keychain 命名空间绑定 `(extensionName, extensionId, canonicalWorkspaceDir)`。工作区复用既有产物时，可在安装过程中填写自己尚未设置的配置。
+由于多个工作区可能共享 `extension-versions/<name>/<slot>/` 下的同一份不可变代码产物，版本化扩展的安装提示和工作区设置使用 `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`，敏感配置收拢到按版本槽位命名的单一 Keychain Service（`Qwen Code Extensions <name> <extensionId> workspace`）并以 `<sha256(canonicalWorkspace)>:<envVar>` 作为键名：卸载单个工作区只删对应前缀，回收槽位时直接清空整个 Service。工作区复用既有产物时，可在安装过程中填写自己尚未设置的配置。
 
 复制版本化产物时会跳过源目录根部的设置文件和安装元数据。对内容寻址的来源，如果安装会复制符号链接指向的内容，就将这些内容纳入摘要。
 
@@ -100,15 +100,15 @@ CLI 设置命令对版本槽位使用这套隔离存储。
 ### 版本保留与显式清理
 
 - **不自动回收**：切换版本或移除最后一个工作区绑定后，共享产物仍保留。工作区卸载只移除该工作区的绑定和配置。全局主安装保留原有卸载行为。
-- **显式清理**：`qwen extensions prune [--dry-run]` 回收完全无引用的版本目录及其私有数据。工作区禁用当前选定的唯一版本时会保留引用，之后仍可重新启用该版本。缺失路径的引用会保留，因为工作区可能只是暂时未挂载。
+- **显式清理**：`qwen extensions prune [--dry-run] [--missing-workspaces]` 回收完全无引用的版本目录及其私有数据。工作区禁用当前选定的唯一版本时会保留引用，之后仍可重新启用该版本。默认保留缺失路径的引用（防止临时未挂载磁盘误删）；传入 `--missing-workspaces` 可显式清除目录已删除的工作区绑定再回收。
 
 ### CLI 接口
 
 - `qwen extensions install <source> --scope workspace`：安装到版本槽位（若完全同版已存在则幂等复用），并仅为当前工作区互斥激活。
 - `qwen extensions link <path> --scope workspace`：将本地源码分支链接到当前工作区专属的版本槽位。
-- `qwen extensions list [--all]`：默认显示全局主安装与当前工作区激活的版本。`--all` 显示所有已安装的版本及其槽位名。
+- `qwen extensions list [--all]`：默认显示全局主安装与当前工作区激活的版本。`--all` 显示所有已安装的版本、槽位名及绑定的工作区路径。
 - `qwen extensions uninstall <name> [--slot <slot|primary>]`：移除当前工作区的版本绑定。可用 `list --all` 显示的精确槽位名（或 `primary` 指定被遮蔽的全局主安装）显式选择目标。版本化产物在最后一个引用移除后仍保留，需通过 `prune` 回收。卸载全局主安装仍会删除其产物。
-- `qwen extensions prune [--dry-run]`：回收无引用的版本槽位。
+- `qwen extensions prune [--dry-run] [--missing-workspaces]`：回收无引用的版本槽位（可选先清除已删除工作区的失效绑定）。
 
 ## 约束与风险
 

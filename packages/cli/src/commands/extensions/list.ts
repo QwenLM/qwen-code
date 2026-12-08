@@ -45,11 +45,28 @@ export async function handleList(args: ListArgs = {}) {
       return;
     }
 
+    const snapshot =
+      args.all && extensions.some((extension) => extension.versionSlot)
+        ? await extensionManager.getExtensionStoreSnapshot?.()
+        : undefined;
+
     writeStdoutLine(
       extensions
-        .map((extension) =>
-          extensionToOutputString(extension, extensionManager, cwd),
-        )
+        .map((extension) => {
+          const boundWorkspaces =
+            extension.versionSlot && snapshot
+              ? Object.keys(
+                  snapshot.extensions[extension.id]?.workspaceOverrides ?? {},
+                )
+              : undefined;
+          return extensionToOutputString(
+            extension,
+            extensionManager,
+            cwd,
+            false,
+            boundWorkspaces,
+          );
+        })
         .join('\n\n'),
     );
   } catch (error) {

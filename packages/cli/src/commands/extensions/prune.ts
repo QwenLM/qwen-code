@@ -12,6 +12,7 @@ import { t } from '../../i18n/index.js';
 
 interface PruneArgs {
   dryRun?: boolean;
+  missingWorkspaces?: boolean;
 }
 
 export async function handlePrune(args: PruneArgs = {}) {
@@ -19,6 +20,7 @@ export async function handlePrune(args: PruneArgs = {}) {
     const extensionManager = await getExtensionManager();
     const result = await extensionManager.pruneUnusedVersions({
       dryRun: args.dryRun === true,
+      ...(args.missingWorkspaces ? { pruneMissingWorkspaces: true } : {}),
     });
     for (const warning of result.warnings ?? []) {
       writeStderrLine(`${warning.code}: ${warning.error}`);
@@ -48,16 +50,25 @@ export const pruneCommand: CommandModule = {
   command: 'prune',
   describe: t('Removes unreferenced versioned extensions.'),
   builder: (yargs) =>
-    yargs.option('dry-run', {
-      describe: t(
-        'Show what would be pruned without modifying disk or store state.',
-      ),
-      type: 'boolean',
-      default: false,
-    }),
+    yargs
+      .option('dry-run', {
+        describe: t(
+          'Show what would be pruned without modifying disk or store state.',
+        ),
+        type: 'boolean',
+        default: false,
+      })
+      .option('missing-workspaces', {
+        describe: t(
+          'Drop version bindings whose workspace directory no longer exists on disk before pruning.',
+        ),
+        type: 'boolean',
+        default: false,
+      }),
   handler: async (argv) => {
     await handlePrune({
       dryRun: argv['dryRun'] as boolean | undefined,
+      missingWorkspaces: argv['missingWorkspaces'] as boolean | undefined,
     });
   },
 };

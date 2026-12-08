@@ -21,6 +21,7 @@ import {
   ExtensionSettingScope,
   type ExtensionSetting,
   getScopedEnvContents,
+  updateSetting,
 } from './extensionSettings.js';
 
 // User-scope activation is recorded as a recursive rule rooted at the home
@@ -369,6 +370,14 @@ describe('single-store multi-version extensions', () => {
     expect(result.pruned).toEqual([]);
     expect(result.snapshot).toEqual(beforePrune);
     expect(fsSync.existsSync(v3.path)).toBe(true);
+
+    // Explicit --missing-workspaces drops deleted-worktree bindings and prunes v3.
+    const cleaned = await mgrB.pruneUnusedVersions({
+      pruneMissingWorkspaces: true,
+    });
+    expect(cleaned.removedWorkspaceRefs).toBe(2);
+    expect(cleaned.pruned.map((item) => item.id)).toEqual([v3.id]);
+    expect(fsSync.existsSync(v3.path)).toBe(false);
   });
 
   it('supports concurrent workspace link branches and per-workspace .env isolation for shared versions', async () => {
@@ -424,7 +433,14 @@ describe('single-store multi-version extensions', () => {
       '1.0.0',
       {
         settings: [{ name: 'Mode', description: 'Mode', envVar: 'APP_MODE' }],
-        mcpServers: { demo: { command: 'node', env: { MODE: '${APP_MODE}' } } },
+        mcpServers: {
+          demo: {
+            command: 'node',
+            args: ['--mode=${APP_MODE}'],
+            url: 'https://api.example.com/${APP_MODE}',
+            env: { MODE: '${APP_MODE}' },
+          },
+        },
       },
     );
     const sharedA = await installWorkspaceVersion(
@@ -470,13 +486,15 @@ describe('single-store multi-version extensions', () => {
     const activeB = freshB
       .getLoadedExtensions()
       .find((extension) => extension.id === sharedA.id)!;
-    expect(freshA.getRuntimeMcpServers(activeA)?.['demo']?.env).toEqual({
-      APP_MODE: 'alpha',
-      MODE: 'alpha',
+    expect(freshA.getRuntimeMcpServers(activeA)?.['demo']).toMatchObject({
+      args: ['--mode=alpha'],
+      url: 'https://api.example.com/alpha',
+      env: { APP_MODE: 'alpha', MODE: 'alpha' },
     });
-    expect(freshB.getRuntimeMcpServers(activeB)?.['demo']?.env).toEqual({
-      APP_MODE: 'beta',
-      MODE: 'beta',
+    expect(freshB.getRuntimeMcpServers(activeB)?.['demo']).toMatchObject({
+      args: ['--mode=beta'],
+      url: 'https://api.example.com/beta',
+      env: { APP_MODE: 'beta', MODE: 'beta' },
     });
     expect(activeA.config.mcpServers?.['demo']?.env?.['MODE']).not.toBe(
       'alpha',
@@ -572,6 +590,61 @@ describe('single-store multi-version extensions', () => {
           )
         )['API_TOKEN'],
       ).toBe('secret-b');
+
+      // USER-scope secrets stay isolated across distinct sources of the same name,
+      // and switching + pruning reclaims detached workspace secrets while keeping USER secrets.
+      await updateSetting(
+        installedA.config,
+        installedA.id,
+        'API_TOKEN',
+        async () => 'user-secret-v1',
+        ExtensionSettingScope.USER,
+        optsB,
+      );
+      const otherSrc = await createLocalExtensionSource(
+        path.join(sourcesDir, 'other'),
+        'secret-ext',
+        '2.0.0',
+        { settings: installedA.config.settings },
+      );
+      const installedV2 = await installWorkspaceVersion(
+        mgrB,
+        wsB,
+        { type: 'local', source: otherSrc },
+        async () => 'secret-v2',
+      );
+      const optsV2 = mgrB.getExtensionSettingsPathOptions(installedV2, wsB);
+      expect(optsV2.userSettingsKey).not.toBe(optsB.userSettingsKey);
+      expect(
+        await getScopedEnvContents(
+          installedV2.config,
+          installedV2.id,
+          ExtensionSettingScope.USER,
+          optsV2,
+        ),
+      ).toEqual({});
+
+      await mgrB.pruneUnusedVersions();
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.WORKSPACE,
+            optsB,
+          )
+        )['API_TOKEN'],
+      ).toBeUndefined();
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.USER,
+            optsB,
+          )
+        )['API_TOKEN'],
+      ).toBe('user-secret-v1');
     } finally {
       vi.unstubAllEnvs();
     }

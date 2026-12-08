@@ -10,7 +10,6 @@ import { randomUUID } from 'node:crypto';
 import * as dotenv from 'dotenv';
 import * as path from 'node:path';
 import { ExtensionStorage } from './storage.js';
-import { canonicalizeWorkspacePath } from './extension-store.js';
 import type { ExtensionConfig } from './extensionManager.js';
 import prompts from 'prompts';
 import { EXTENSION_SETTINGS_FILENAME } from './variables.js';
@@ -163,7 +162,15 @@ export interface ExtensionSettingsPathOptions {
   extensionDir?: string;
   workspaceEnvFilePath?: string;
   userSettingsDir?: string;
+  userSettingsKey?: string;
 }
+
+const versionedWorkspaceKeyPrefix = (
+  options?: ExtensionSettingsPathOptions,
+): string | undefined =>
+  options?.workspaceEnvFilePath
+    ? `${path.basename(options.workspaceEnvFilePath, '.env')}:`
+    : undefined;
 
 const getKeychainStorageName = (
   extensionName: string,
@@ -172,12 +179,17 @@ const getKeychainStorageName = (
   options?: ExtensionSettingsPathOptions,
 ): string => {
   if (scope === ExtensionSettingScope.USER && options?.userSettingsDir) {
-    return `Qwen Code Extensions ${extensionName} user ${path.resolve(options.userSettingsDir)}`;
+    return `Qwen Code Extensions ${options.userSettingsKey ?? extensionName} user ${path.resolve(options.userSettingsDir)}`;
   }
   const base = `Qwen Code Extensions ${extensionName} ${extensionId}`;
   if (scope === ExtensionSettingScope.WORKSPACE) {
+    if (options?.workspaceEnvFilePath) {
+      // ponytail: one Keychain service per version slot keyed by <wsHash>:<envVar>
+      // so uninstall deletes one workspace prefix and prune wipes the whole service.
+      return `${base} workspace`;
+    }
     const workspaceDir = options?.workspaceDir ?? process.cwd();
-    return `${base} ${options?.workspaceEnvFilePath ? canonicalizeWorkspacePath(workspaceDir) : workspaceDir}`;
+    return `${base} ${workspaceDir}`;
   }
   return base;
 };
@@ -470,8 +482,15 @@ export async function getScopedEnvContents(
     const bundle = bundleContent
       ? parseSensitiveSettingsBundle(bundleContent)
       : undefined;
+    const workspacePrefix =
+      scope === ExtensionSettingScope.WORKSPACE
+        ? versionedWorkspaceKeyPrefix(options)
+        : undefined;
     for (const setting of extensionConfig.settings) {
       if (!setting.sensitive) continue;
+      const secretKey = workspacePrefix
+        ? `${workspacePrefix}${setting.envVar}`
+        : setting.envVar;
       const override = selector
         ? await settingsStorage.getSecret(
             `${selector.bundleKey}:override:${setting.envVar}`,
@@ -481,7 +500,7 @@ export async function getScopedEnvContents(
         override ??
         (selector
           ? bundle?.[setting.envVar]
-          : await settingsStorage.getSecret(setting.envVar));
+          : await settingsStorage.getSecret(secretKey));
       if (secret) {
         customEnv[setting.envVar] = secret;
       }
@@ -575,7 +594,14 @@ export async function updateSetting(
         );
       }
     } else {
-      await settingsStorage.setSecret(settingToUpdate.envVar, newValue);
+      const workspacePrefix =
+        scope === ExtensionSettingScope.WORKSPACE
+          ? versionedWorkspaceKeyPrefix(options)
+          : undefined;
+      const secretKey = workspacePrefix
+        ? `${workspacePrefix}${settingToUpdate.envVar}`
+        : settingToUpdate.envVar;
+      await settingsStorage.setSecret(secretKey, newValue);
     }
     return;
   }
@@ -641,12 +667,16 @@ function getSettingsChanges(
   };
 }
 
-async function clearKeychainSettings(keychain: HybridTokenStorage) {
+async function clearKeychainSettings(
+  keychain: HybridTokenStorage,
+  keyPrefix?: string,
+) {
   if (!(await keychain.isAvailable())) {
     return;
   }
   const secrets = await keychain.listSecrets();
   for (const secret of secrets) {
+    if (keyPrefix && !secret.startsWith(keyPrefix)) continue;
     await keychain.deleteSecret(secret);
   }
   return;
@@ -655,18 +685,18 @@ async function clearKeychainSettings(keychain: HybridTokenStorage) {
 export async function clearWorkspaceExtensionSettings(
   extensionName: string,
   extensionId: string,
-  options: ExtensionSettingsPathOptions,
+  options?: ExtensionSettingsPathOptions,
 ): Promise<void> {
-  // Clear the dedicated version/workspace secret namespace rather than only
-  // the sensitive keys the current manifest declares: a linked extension can
-  // drop a sensitive declaration after its secret was stored, and cleanup
-  // must still remove that secret on uninstall or prune.
-  const serviceName = getKeychainStorageName(
-    extensionName,
-    extensionId,
-    ExtensionSettingScope.WORKSPACE,
-    options,
-  );
+  // Without options, clear the entire versioned slot workspace service (used by prune).
+  // With workspaceEnvFilePath, clear only that workspace's <wsHash>: prefix (used by uninstall).
+  const serviceName = options
+    ? getKeychainStorageName(
+        extensionName,
+        extensionId,
+        ExtensionSettingScope.WORKSPACE,
+        options,
+      )
+    : `Qwen Code Extensions ${extensionName} ${extensionId} workspace`;
   const keychain = new HybridTokenStorage(serviceName);
-  await clearKeychainSettings(keychain);
+  await clearKeychainSettings(keychain, versionedWorkspaceKeyPrefix(options));
 }

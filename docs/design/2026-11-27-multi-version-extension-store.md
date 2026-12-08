@@ -44,8 +44,8 @@ An earlier proposal in `#18339` suggested installing extensions physically insid
 │   └── <name>/
 ├── extension-versions/               # Sibling tree for workspace-scoped versioned slots
 │   └── <name>/
-│       ├── 2.0.0/                    # Readable semver slot (or <label>-<id8> on collision/link/local)
-│       └── link-feature-a1b2c3d4/
+│       ├── 2.0.0-a1b2c3d4/           # Version slot (<label>-<id8>)
+│       └── link-feature-e5f6a7b8/
 └── extension-store/                  # Single transactional V2 store (1 lock, 1 state.json, 1 generation)
     ├── lock
     ├── state.json                    # Optional policy.versionSlot points into extension-versions/
@@ -85,7 +85,7 @@ To upgrade a workspace, install the new version with `--scope workspace`. In-pla
 
 ### Per-Workspace Settings Isolation
 
-Because multiple workspaces can share an immutable version slot under `extension-versions/<name>/<slot>/`, initial setup prompts and workspace-scoped settings use `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env` and a Keychain namespace keyed by `(extensionName, extensionId, canonicalWorkspaceDir)`. A workspace reusing an existing artifact supplies any settings it has not set yet.
+Because multiple workspaces can share an immutable version slot under `extension-versions/<name>/<slot>/`, initial setup prompts and workspace-scoped settings use `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env` and a single per-slot Keychain service (`Qwen Code Extensions <name> <extensionId> workspace`) keyed by `<sha256(canonicalWorkspace)>:<envVar>`. Uninstalling one workspace deletes only its key prefix; pruning the slot clears the entire service. A workspace reusing an existing artifact supplies any settings it has not set yet.
 
 Copied versioned artifacts omit the source's root settings and install sidecars. For content-addressed sources, symlink targets contribute to the digest when the install copies their contents.
 
@@ -100,15 +100,15 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 ### Version Pruning and Garbage Collection
 
 - **No automatic reclamation**: Switching versions and removing the last workspace binding retain the shared artifact. Workspace uninstall removes only that workspace's binding and settings. Primary installs keep their existing uninstall behavior.
-- **Explicit pruning**: `qwen extensions prune [--dry-run]` reclaims fully unreferenced version slots and their private data. A workspace that disables its only selected version retains a reference so it can enable that version again. References to missing paths are retained because a workspace may be temporarily unmounted.
+- **Explicit pruning**: `qwen extensions prune [--dry-run] [--missing-workspaces]` reclaims fully unreferenced version slots and their private data. A workspace that disables its only selected version retains a reference so it can enable that version again. References to missing paths are retained by default because a workspace may be temporarily unmounted; pass `--missing-workspaces` to drop bindings whose directories no longer exist on disk before pruning.
 
 ### CLI Surface
 
 - `qwen extensions install <source> --scope workspace`: Installs into a versioned slot (or idempotently reuses an existing identical slot) and activates it exclusively for the current workspace.
 - `qwen extensions link <path> --scope workspace`: Links a local branch into a versioned slot scoped to the current workspace.
-- `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace. `--all` shows all installed versions and their slot names.
+- `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace. `--all` shows all installed versions, their slot names, and their bound workspace paths.
 - `qwen extensions uninstall <name> [--slot <slot|primary>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` (or `primary` for a shadowed global install) to choose a copy explicitly. Versioned artifacts remain on disk even after the last reference is removed; use `prune` to reclaim them. Uninstalling the primary still removes its artifact.
-- `qwen extensions prune [--dry-run]`: Reclaims unreferenced versioned slots.
+- `qwen extensions prune [--dry-run] [--missing-workspaces]`: Reclaims unreferenced versioned slots (and optionally drops bindings for deleted workspace directories first).
 
 ## Constraints and Risks
 

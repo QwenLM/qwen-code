@@ -151,6 +151,7 @@ export interface PrunedExtensionVersion {
 
 export interface PruneUnusedVersionsOptions {
   dryRun?: boolean;
+  pruneMissingWorkspaces?: boolean;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
 }
 
@@ -390,8 +391,10 @@ function normalizeRulePath(workspacePath: string): string {
 
 export function canonicalizeWorkspacePath(workspacePath: string): string {
   const resolved = path.resolve(workspacePath);
+  const realpath = fs.realpathSync?.native ?? fs.realpathSync;
+  if (!realpath) return resolved;
   try {
-    return fs.realpathSync.native(resolved);
+    return realpath(resolved);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return resolved;
     throw error;
@@ -1996,7 +1999,7 @@ export class ExtensionStore {
         ? canonicalizeWorkspacePath(uninstall.workspacePath)
         : undefined;
       let removedWorkspaceRefs = 0;
-      let detachedWorkspaceEnv: string | undefined;
+      const detachedWorkspaceEnvs: string[] = [];
 
       if (uninstall && uninstallWorkspace !== undefined) {
         const { id, name } = uninstall.identity;
@@ -2028,7 +2031,27 @@ export class ExtensionStore {
             delete policy.workspaceOverrides[workspace];
             delete policy.skillWorkspaceOverrides?.[workspace];
             removedWorkspaceRefs = 1;
-            detachedWorkspaceEnv = this.workspaceEnvFilePath(id, workspace);
+            detachedWorkspaceEnvs.push(
+              this.workspaceEnvFilePath(id, workspace),
+            );
+          }
+        }
+      } else if (options.pruneMissingWorkspaces) {
+        for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
+          if (!policy.versionSlot || policy.declarationOnly) continue;
+          const workspaces = new Set([
+            ...Object.keys(policy.workspaceOverrides),
+            ...Object.keys(policy.skillWorkspaceOverrides ?? {}),
+          ]);
+          for (const workspace of workspaces) {
+            if (!(await this.pathExists(workspace))) {
+              delete policy.workspaceOverrides[workspace];
+              clearSkillWorkspaceOverrides(policy, workspace);
+              removedWorkspaceRefs += 1;
+              detachedWorkspaceEnvs.push(
+                this.workspaceEnvFilePath(id, workspace),
+              );
+            }
           }
         }
       }
@@ -2085,7 +2108,9 @@ export class ExtensionStore {
         targetSnapshot.generation = snapshot.generation + 1;
         await this.writeSnapshotUnlocked(targetSnapshot);
         committedSnapshot = targetSnapshot;
-        if (detachedWorkspaceEnv) await cleanPrivateData(detachedWorkspaceEnv);
+        for (const envPath of detachedWorkspaceEnvs) {
+          await cleanPrivateData(envPath);
+        }
       }
       const committedPruned: PrunedExtensionVersion[] = [];
       let pruneError: unknown;

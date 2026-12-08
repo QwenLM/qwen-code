@@ -80,12 +80,12 @@ export function extensionToOutputString(
   extensionManager: ExtensionManager,
   workspaceDir: string,
   inline = false,
+  boundWorkspaces?: readonly string[],
 ): string {
   const cwd = workspaceDir;
-  const userEnabled = extensionManager.isEnabled(
-    extension.config.name,
-    os.homedir(),
-  );
+  const userEnabled = extension.versionSlot
+    ? false
+    : extensionManager.isEnabled(extension.config.name, os.homedir());
   const workspaceEnabled =
     typeof extension.isActive === 'boolean'
       ? extension.isActive
@@ -117,6 +117,9 @@ export function extensionToOutputString(
   }
   output += `\n ${t('Enabled (User):')} ${userEnabled}`;
   output += `\n ${t('Enabled (Workspace):')} ${workspaceEnabled}`;
+  if (extension.versionSlot && boundWorkspaces && boundWorkspaces.length > 0) {
+    output += `\n ${t('Workspaces:')} ${boundWorkspaces.join(', ')}`;
+  }
   if (extension.contextFiles.length > 0) {
     output += `\n ${t('Context files:')}`;
     extension.contextFiles.forEach((contextFile) => {
