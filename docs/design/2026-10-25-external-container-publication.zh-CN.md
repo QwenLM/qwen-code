@@ -44,6 +44,8 @@ external 准入成功后，在容器内启动普通 worker 监听端口 `43190` 
 
 读取遇到未知 channel、过期 publication lease、冲突输入或过时 Runtime 域时关闭式拒绝。worker 最多保留 64 路 capture，需要腾出空间时，只能回收所有 stream 的 EOF 均已确认的 capture；到期本身不构成 drain 证明。以 `not_started` 结束的前台 Shell 没有需要排空的字节，其 channel 会立即回收；已启动的执行（包括失败或未产出完整 capture 的执行）在排空前会保留其 channel。回收后，相同的 `begin` 仍返回原 channel ID，但不会重新打开 capture，也不能再读取原始字节。worker 本地的 stop 证明包含已回收的回执，大小受限的回包只列仍驻留的回执。重启会创建新的私有 publication 目录，不能证明旧 channel 已排空。不会回退为无 capture 执行。
 
+在外部前台 Shell 尚未正式上线、仍受其 capability digest 门控期间，Broker 与 Worker 镜像按此 v2 契约同步发布与同步回滚；刻意不支持跨版本混跑，遇不匹配直接关闭式失败，而不协商回退到旧块大小或旧空 EOF 布局。
+
 ## 存储与失败语义
 
 publication 复用本地前台 capture、segment store、Session resource store 和 writer lease。begin、final、read、acknowledgement 与 stop 回执持久化在 boot 同级、workspace 之外的 worker 私有 `0700` 目录中；资源文件为私有文件，回执被确认前先完成同步写入。原始字节沿用现有本地 capture 上限。经认证的 read 端点会按契约交付捕获字节，不做脱敏或过滤。publication 元数据与错误响应不包含凭据、注册描述符或私有文件系统路径。

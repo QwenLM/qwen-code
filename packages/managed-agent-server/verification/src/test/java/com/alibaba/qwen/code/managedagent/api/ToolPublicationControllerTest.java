@@ -95,6 +95,8 @@ class ToolPublicationControllerTest {
                 mock(ToolPublicationAdmissionStore.class), properties);
         var pending = new ObjectMapper().createObjectNode().put("state", "PENDING");
         var succeeded = new ObjectMapper().createObjectNode().put("state", "SUCCEEDED");
+        var failed = new ObjectMapper().createObjectNode().put("state", "FAILED");
+        failed.putObject("error").put("status", 409).put("code", "managed_tool_publication_failed");
         when(data.hasActiveVerifier()).thenReturn(true);
         when(data.publishSegment(any(), eq("publication"), eq("token"), eq("op-fast"),
                 eq("stdout"), eq(0), any(), eq(null))).thenReturn(pending);
@@ -107,12 +109,21 @@ class ToolPublicationControllerTest {
         assertThat(ok.getStatusCode().value()).isEqualTo(200);
         assertThat(ok.getBody()).isSameAs(succeeded);
 
-        when(data.publishSegment(any(), eq("publication"), eq("token"), eq("op-fallback"),
+        when(data.publishSegment(any(), eq("publication"), eq("token"), eq("op-failed"),
                 eq("stdout"), eq(1), any(), eq(null))).thenReturn(pending);
+        when(data.awaitVerification(any(), eq("publication"), eq("token"), eq("op-failed"), eq(100L)))
+                .thenReturn(failed);
+        var terminalRefusal = controller.segment(new TenantContext("tenant", null), "session", "publication",
+                "stdout", 1, "workspace", "token", "op-failed", null, request);
+        assertThat(terminalRefusal.getStatusCode().value()).isEqualTo(200);
+        assertThat(terminalRefusal.getBody()).isSameAs(failed);
+
+        when(data.publishSegment(any(), eq("publication"), eq("token"), eq("op-fallback"),
+                eq("stdout"), eq(2), any(), eq(null))).thenReturn(pending);
         when(data.awaitVerification(any(), eq("publication"), eq("token"), eq("op-fallback"), eq(100L)))
                 .thenThrow(new IllegalStateException("transient"));
         var accepted = controller.segment(new TenantContext("tenant", null), "session", "publication",
-                "stdout", 1, "workspace", "token", "op-fallback", null, request);
+                "stdout", 2, "workspace", "token", "op-fallback", null, request);
         assertThat(accepted.getStatusCode().value()).isEqualTo(202);
         assertThat(accepted.getBody()).isSameAs(pending);
     }

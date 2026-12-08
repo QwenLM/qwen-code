@@ -187,7 +187,8 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                             UUID.nameUUIDFromBytes(session.getRuntimeSessionId().getBytes(StandardCharsets.UTF_8)).toString(),
                             context.binding())
                             .thenCompose(installed -> delegate.activateWorkspace(context.runtime(), context.session(), context.binding(), true))
-                            .thenAccept(activated -> {
+                            .thenCompose(activated -> verifyExternalAcquisition.apply(context.runtime()))
+                            .thenAccept(verified -> {
                                 context(lease, session, true);
                                 assertHeld(context);
                             }).exceptionally(error -> { throw acquireUncertain(error); });
@@ -778,11 +779,6 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         Context context = context(lease, session, false);
         if (external(context)) {
             ownership.requireExternalExecution(context.binding());
-            if (isHeld(context)) {
-                context(lease, session, true);
-                assertHeld(context);
-                return CompletableFuture.completedFuture(null);
-            }
             return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
                 context(lease, session, true);
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
