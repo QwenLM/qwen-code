@@ -399,7 +399,12 @@ const ReviewView: React.FC<ReviewViewProps> = ({
               <Text color={theme.text.primary}>{q.question}</Text>
               <Box marginLeft={2}>
                 <Text color={theme.status.success}>
-                  → {answers[q.question]}
+                  →{' '}
+                  {formatRecommendedLabel(
+                    answers[q.question],
+                    q.options.find((o) => o.label === answers[q.question])
+                      ?.recommended,
+                  )}
                 </Text>
               </Box>
             </Box>
