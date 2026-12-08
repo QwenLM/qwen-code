@@ -206,6 +206,7 @@ import {
 import { MANAGED_WORKSPACE_CONTEXT_FILES } from './managed-runtime-provider-protocol.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
 import type { HostedClientFilesSession } from './hosted-client-files-session.js';
+import { clientFilesResultParts } from './hosted-client-files-result.js';
 import type {
   HostedHookSession,
   HostedPromptHookRunner,
@@ -2029,35 +2030,6 @@ function convertToFunctionResponse(
 ): ReturnType<typeof baseFunctionResponse> {
   const parts = baseFunctionResponse(...args);
   for (const part of parts) diagnosticResults.set(part, 'success');
-  return parts;
-}
-
-/** Converts an MCP tool result's content array into model response parts. */
-function clientFilesResultParts(result: { content?: unknown[] }): Part[] {
-  const parts: Part[] = [];
-  for (const item of result.content ?? []) {
-    if (!item || typeof item !== 'object') continue;
-    const entry = item as {
-      type?: string;
-      text?: string;
-      data?: string;
-      mimeType?: string;
-    };
-    if (entry.type === 'text' && typeof entry.text === 'string') {
-      parts.push({ text: entry.text });
-    } else if (
-      entry.type === 'image' &&
-      typeof entry.data === 'string' &&
-      typeof entry.mimeType === 'string'
-    ) {
-      parts.push({
-        inlineData: { mimeType: entry.mimeType, data: entry.data },
-      });
-    } else {
-      parts.push({ text: JSON.stringify(item) });
-    }
-  }
-  if (parts.length === 0) parts.push({ text: '' });
   return parts;
 }
 
