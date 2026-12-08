@@ -324,6 +324,54 @@ process.exit(n < 2 ? 1 : 0);
     expect(probedUrls).toContain(manifest.assets[1].url);
   });
 
+  it('retries immediately when retry-delay is 0 instead of failing on the first probe', async () => {
+    const { manifestPath, manifest, jsBytes, cssBytes } = createTempFixture();
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--verify-only',
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '0',
+    ]);
+    // Each asset's first probe fails (404) and the immediate retry succeeds.
+    const probeCounts = new Map();
+    const fetchImpl = vi.fn(async (url) => {
+      const count = probeCounts.get(url) ?? 0;
+      probeCounts.set(url, count + 1);
+      if (count === 0) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const body = url.endsWith('.js') ? jsBytes : cssBytes;
+      return new Response(body, {
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+    let nowMs = 0;
+    const sleepAsync = vi.fn(async (ms) => {
+      nowMs += ms;
+    });
+    await expect(
+      publishOrVerifyExportRenderer(args, {
+        fetchImpl,
+        sleepAsync,
+        now: () => nowMs,
+      }),
+    ).resolves.toBeUndefined();
+
+    // A zero wait is an immediate retry, not budget exhaustion: the first 404
+    // was retried (four probes total) with two zero-length sleeps.
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      manifest.assets[0].url,
+      manifest.assets[0].url,
+      manifest.assets[1].url,
+      manifest.assets[1].url,
+    ]);
+    expect(sleepAsync.mock.calls).toEqual([[0], [0]]);
+  });
+
   it('wires OSS publish in release.yml before GitHub Release and short OSS verification in release-vscode-companion.yml', () => {
     const releaseYml = parse(
       readFileSync('.github/workflows/release.yml', 'utf8'),

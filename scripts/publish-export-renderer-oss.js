@@ -303,12 +303,13 @@ async function verifyRemoteAssetWithRetry(
       return;
     }
     lastReason = result.reason;
-    const waitMs = Math.min(retryDelaySec * 1000, deadline - now());
-    if (waitMs <= 0) {
+    const remainingAfterAttempt = deadline - now();
+    if (remainingAfterAttempt <= 0) {
       fail(
         `Failed to verify published export renderer ${url} after ${attempt} attempt(s): ${lastReason}`,
       );
     }
+    const waitMs = Math.min(retryDelaySec * 1000, remainingAfterAttempt);
     console.warn(
       `Verification attempt ${attempt} for ${url} failed (${lastReason}); retrying in ${(waitMs / 1000).toFixed(1)}s...`,
     );
