@@ -2023,6 +2023,45 @@ describe('ExtensionStore', () => {
     ).rejects.toThrow('conflicts with an installed extension');
   });
 
+  it('rejects a second primary even when a versioned slot precedes the first primary', async () => {
+    const slot = { id: 'a'.repeat(64), name: 'demo' };
+    const primary = { id: 'b'.repeat(64), name: 'demo' };
+    const secondPrimary = { id: 'c'.repeat(64), name: 'demo' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+
+    await install(store, slot, {
+      versionSlot: '1.0.0',
+      destinationDirectory: store.resolveVersionedDirectory('demo', '1.0.0'),
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+    await install(store, primary, { version: '2.0.0' });
+
+    // The persisted format splits versioned slots into `versionedExtensions`,
+    // which re-orders primaries first on read. Re-order the persisted map so a
+    // versioned slot precedes the primary, proving the commit path enforces
+    // the single-primary invariant without depending on that read order.
+    const persisted = JSON.parse(await fsp.readFile(statePath, 'utf8'));
+    const { versionedExtensions, ...rest } = persisted;
+    await fsp.writeFile(
+      statePath,
+      JSON.stringify({
+        ...rest,
+        extensions: {
+          [slot.id]: versionedExtensions[slot.id],
+          [primary.id]: rest.extensions[primary.id],
+        },
+      }),
+    );
+
+    await expect(
+      install(store, secondPrimary, {
+        version: '3.0.0',
+        destinationDirectory: path.join(extensionsDir, 'demo-c'),
+      }),
+    ).rejects.toThrow('conflicts with an installed extension');
+  });
+
   it('re-keys across a case mismatch and normalizes the stored name', async () => {
     const { store, identity: oldIdentity } = newStore('a'.repeat(64), 'DotNet');
     const newIdentity = { id: 'b'.repeat(64), name: 'dotnet' };
