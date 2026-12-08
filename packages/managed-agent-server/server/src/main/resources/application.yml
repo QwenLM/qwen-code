@@ -144,7 +144,6 @@ qwen:
       batch-max-bytes: 65536
     runtime-broker:
       retention:
-        enabled: '${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED:false}'
         max-age: '${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_MAX_AGE:30d}'
         batch-size: '${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_BATCH_SIZE:100}'
         scan-delay: '${QWEN_MANAGED_AGENT_RUNTIME_RETENTION_SCAN_DELAY:1m}'
