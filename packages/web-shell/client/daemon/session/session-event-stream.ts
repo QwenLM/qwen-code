@@ -131,9 +131,14 @@ export function abortSessionEventStream(opts: {
   return aborted;
 }
 
+export interface SessionEndpoint {
+  baseUrl: string | undefined;
+  token: string | undefined;
+}
+
 export interface SessionPageHideState {
   effectAbort: AbortController | undefined;
-  inFlightSessions: Set<DaemonSessionClient>;
+  inFlightSessions: Map<DaemonSessionClient, SessionEndpoint>;
   pageHidden: boolean;
   baseUrl: string | undefined;
   token: string | undefined;
@@ -145,7 +150,7 @@ export function createSessionPageHideState(
 ): SessionPageHideState {
   return {
     effectAbort: undefined,
-    inFlightSessions: new Set(),
+    inFlightSessions: new Map(),
     pageHidden: false,
     baseUrl,
     token,
@@ -199,6 +204,7 @@ export function createSessionEventStreamControls(opts: {
         adapterOwnedSessions: opts.adapterOwnedSessions,
         baseUrl: opts.teardownRef.current.baseUrl,
         token: opts.teardownRef.current.token,
+        keepalive: true,
       }),
   };
 }
@@ -209,14 +215,25 @@ export function detachDaemonSessionBestEffort(opts: {
   baseUrl: string | undefined;
   token: string | undefined;
   warnOnFailure?: boolean;
+  keepalive?: boolean;
 }): void {
-  const { session, adapterOwnedSessions, baseUrl, token, warnOnFailure } = opts;
+  const {
+    session,
+    adapterOwnedSessions,
+    baseUrl,
+    token,
+    warnOnFailure,
+    keepalive,
+  } = opts;
   if (
     'detach' in session &&
     typeof session.detach === 'function' &&
     adapterOwnedSessions.has(session)
   ) {
-    void session.detach({ keepalive: true }).catch((err) => {
+    const detachPromise = keepalive
+      ? session.detach({ keepalive: true })
+      : session.detach();
+    void detachPromise.catch((err) => {
       if (warnOnFailure) {
         console.warn('[DaemonSessionProvider] detach failed:', err);
       }
@@ -241,12 +258,16 @@ export function detachDaemonSessionBestEffort(opts: {
 export function createInFlightSessionGuard(
   teardown: SessionPageHideState,
   adapterOwnedSessions: WeakSet<DaemonSessionClient>,
+  endpoint: SessionEndpoint = {
+    baseUrl: teardown.baseUrl,
+    token: teardown.token,
+  },
 ) {
   let owned: DaemonSessionClient | undefined;
   return {
     set(session: DaemonSessionClient) {
       owned = session;
-      teardown.inFlightSessions.add(session);
+      teardown.inFlightSessions.set(session, endpoint);
     },
     take(expectedSession: DaemonSessionClient): boolean {
       if (owned === expectedSession) owned = undefined;
@@ -256,13 +277,15 @@ export function createInFlightSessionGuard(
       const target = expectedSession ?? owned;
       if (!target) return false;
       if (owned === target) owned = undefined;
+      const recordedEndpoint = teardown.inFlightSessions.get(target);
       if (!teardown.inFlightSessions.delete(target)) return false;
       detachDaemonSessionBestEffort({
         session: target,
         adapterOwnedSessions,
-        baseUrl: teardown.baseUrl,
-        token: teardown.token,
+        baseUrl: recordedEndpoint?.baseUrl ?? endpoint.baseUrl,
+        token: recordedEndpoint?.token ?? endpoint.token,
         warnOnFailure: true,
+        keepalive: teardown.pageHidden,
       });
       return true;
     },
@@ -293,6 +316,7 @@ function rejectPendingLoadOnPageHide(opts: {
       adapterOwnedSessions: opts.adapterOwnedSessions,
       baseUrl: opts.baseUrl,
       token: opts.token,
+      keepalive: true,
     });
   }
   pending.reject(
@@ -325,16 +349,17 @@ export function registerSessionPageHideRelease(opts: {
     });
     const session = opts.sessionRef.current;
     opts.sessionRef.current = undefined;
-    const inFlight = [...state.inFlightSessions];
+    const inFlight = [...state.inFlightSessions.entries()];
     state.inFlightSessions.clear();
     state.effectAbort?.abort();
-    for (const pendingSession of inFlight) {
+    for (const [pendingSession, endpoint] of inFlight) {
       if (pendingSession === session) continue;
       detachDaemonSessionBestEffort({
         session: pendingSession,
         adapterOwnedSessions: opts.adapterOwnedSessions,
-        baseUrl: state.baseUrl,
-        token: state.token,
+        baseUrl: endpoint.baseUrl,
+        token: endpoint.token,
+        keepalive: true,
       });
     }
     if (session) {
@@ -343,6 +368,7 @@ export function registerSessionPageHideRelease(opts: {
         adapterOwnedSessions: opts.adapterOwnedSessions,
         baseUrl: state.baseUrl,
         token: state.token,
+        keepalive: true,
       });
     }
   };

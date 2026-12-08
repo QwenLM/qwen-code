@@ -219,6 +219,8 @@ describe('session-event-stream helpers', () => {
       } as unknown as DaemonSessionClient;
       adapterOwned.add(adapterSession);
 
+      // Live-page teardown (keepalive omitted) keeps the 0-arg session.detach()
+      // call shape so adapter-owned sessions preserve their default timeout.
       detachDaemonSessionBestEffort({
         session: adapterSession,
         adapterOwnedSessions: adapterOwned,
@@ -228,15 +230,15 @@ describe('session-event-stream helpers', () => {
       });
       await Promise.resolve();
       expect(adapterDetach).toHaveBeenCalledOnce();
-      expect(adapterDetach).toHaveBeenCalledWith({ keepalive: true });
+      expect(adapterDetach).toHaveBeenCalledWith();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledWith(
         '[DaemonSessionProvider] detach failed:',
         expect.any(Error),
       );
 
-      // Real SDK DaemonSessionClient registered as adapter-owned (e.g. standaloneAdapter)
-      // must transmit keepalive: true over fetch on pagehide teardown.
+      // Pagehide teardown (keepalive: true) forwards { keepalive: true } to
+      // adapter-owned sessions while live-page teardown leaves keepalive unset.
       const sdkFetch = vi
         .fn<typeof globalThis.fetch>()
         .mockResolvedValue(new Response(null, { status: 204 }));
@@ -255,6 +257,7 @@ describe('session-event-stream helpers', () => {
         },
       });
       adapterOwned.add(realAdapterSession);
+
       detachDaemonSessionBestEffort({
         session: realAdapterSession,
         adapterOwnedSessions: adapterOwned,
@@ -262,11 +265,28 @@ describe('session-event-stream helpers', () => {
         token: 'tok',
       });
       await vi.waitFor(() => {
-        expect(sdkFetch).toHaveBeenCalledWith(
-          'http://localhost:4170/session/sa-real-1/detach',
-          expect.objectContaining({ method: 'POST', keepalive: true }),
-        );
+        expect(sdkFetch).toHaveBeenCalledTimes(1);
       });
+      expect(sdkFetch.mock.calls[0]?.[0]).toBe(
+        'http://localhost:4170/session/sa-real-1/detach',
+      );
+      expect(sdkFetch.mock.calls[0]?.[1]?.keepalive).toBeUndefined();
+
+      detachDaemonSessionBestEffort({
+        session: realAdapterSession,
+        adapterOwnedSessions: adapterOwned,
+        baseUrl: 'http://localhost:4170',
+        token: 'tok',
+        keepalive: true,
+      });
+      await vi.waitFor(() => {
+        expect(sdkFetch).toHaveBeenCalledTimes(2);
+      });
+      expect(sdkFetch.mock.calls[1]?.[0]).toBe(
+        'http://localhost:4170/session/sa-real-1/detach',
+      );
+      expect(sdkFetch.mock.calls[1]?.[1]?.keepalive).toBe(true);
+      expect(sdkFetch.mock.calls[1]?.[1]?.signal).toBeUndefined();
 
       const daemonSession = {
         sessionId: 'sess-1',
@@ -409,7 +429,11 @@ describe('session-event-stream helpers', () => {
           'AbortError',
         );
         expect(fetchMock).toHaveBeenCalledTimes(3);
-        for (const sid of ['sess-restored', 'sess-inflight', 'sess-active']) {
+        expect(fetchMock).toHaveBeenCalledWith(
+          'http://localhost:4170/session/sess-inflight/detach',
+          expect.objectContaining({ method: 'POST', keepalive: true }),
+        );
+        for (const sid of ['sess-restored', 'sess-active']) {
           expect(fetchMock).toHaveBeenCalledWith(
             `http://localhost:4171/session/${sid}/detach`,
             expect.objectContaining({ method: 'POST', keepalive: true }),
@@ -436,8 +460,14 @@ describe('session-event-stream helpers', () => {
         'tok',
       );
       const adapterOwned = new WeakSet<DaemonSessionClient>();
-      const guard1 = createInFlightSessionGuard(teardown, adapterOwned);
-      const guard2 = createInFlightSessionGuard(teardown, adapterOwned);
+      const guard1 = createInFlightSessionGuard(teardown, adapterOwned, {
+        baseUrl: 'http://localhost:4170',
+        token: 'tok-1',
+      });
+      const guard2 = createInFlightSessionGuard(teardown, adapterOwned, {
+        baseUrl: 'http://localhost:4172',
+        token: 'tok-2',
+      });
       const s1 = {
         sessionId: 'sess-overlap-1',
         clientId: 'client-1',
@@ -450,6 +480,10 @@ describe('session-event-stream helpers', () => {
       } as unknown as DaemonSessionClient;
 
       guard1.set(s1);
+      // Even after teardown moves to a newer endpoint, releasing guard1 must
+      // detach s1 against the endpoint snapshot recorded when guard1 started.
+      teardown.baseUrl = 'http://localhost:4172';
+      teardown.token = 'tok-2';
       guard2.set(s2);
 
       // Releasing guard1 (unscoped catch or expected s1) only detaches s1; s2 remains tracked.
@@ -464,6 +498,83 @@ describe('session-event-stream helpers', () => {
       expect(teardown.inFlightSessions.has(s2)).toBe(true);
       expect(guard2.take(s2)).toBe(true);
       expect(guard2.release()).toBe(false);
+    });
+
+    it('passes { keepalive: true } to adapter-owned active, in-flight, and restored sessions on terminal pagehide, but omits it on live-page inFlight release', async () => {
+      const adapterOwned = new WeakSet<DaemonSessionClient>();
+      const activeDetach = vi.fn(async () => undefined);
+      const inFlightDetach = vi.fn(async () => undefined);
+      const restoredDetach = vi.fn(async () => undefined);
+      const liveReleaseDetach = vi.fn(async () => undefined);
+
+      const makeAdapterSession = (
+        id: string,
+        detach: ReturnType<typeof vi.fn>,
+      ) => {
+        const s = {
+          sessionId: id,
+          clientId: `client-${id}`,
+          detach,
+        } as unknown as DaemonSessionClient;
+        adapterOwned.add(s);
+        return s;
+      };
+
+      const active = makeAdapterSession('sa-active', activeDetach);
+      const inFlight = makeAdapterSession('sa-inflight', inFlightDetach);
+      const restored = makeAdapterSession('sa-restored', restoredDetach);
+      const liveInFlight = makeAdapterSession('sa-live', liveReleaseDetach);
+
+      const teardownRef = {
+        current: createSessionPageHideState('http://localhost:4170', 'tok'),
+      };
+      const liveGuard = createInFlightSessionGuard(
+        teardownRef.current,
+        adapterOwned,
+      );
+      liveGuard.set(liveInFlight);
+      expect(liveGuard.release(liveInFlight)).toBe(true);
+      expect(liveReleaseDetach).toHaveBeenCalledOnce();
+      expect(liveReleaseDetach).toHaveBeenCalledWith();
+
+      const pageHideGuard = createInFlightSessionGuard(
+        teardownRef.current,
+        adapterOwned,
+      );
+      pageHideGuard.set(inFlight);
+
+      const sessionRef: { current: DaemonSessionClient | undefined } = {
+        current: active,
+      };
+      const eventStreamRef: { current: SessionEventStreamHandle | undefined } =
+        { current: undefined };
+      const reconnectAbortRef: { current: AbortController | undefined } = {
+        current: undefined,
+      };
+      const pendingSessionLoadRef: {
+        current: PageHidePendingLoad | undefined;
+      } = {
+        current: { restoredSession: restored, reject: vi.fn() },
+      };
+
+      const unregister = registerSessionPageHideRelease({
+        sessionRef,
+        teardownRef,
+        eventStreamRef,
+        reconnectAbortRef,
+        pendingSessionLoadRef,
+        adapterOwnedSessions: adapterOwned,
+      });
+
+      try {
+        window.dispatchEvent(new Event('pagehide'));
+        await Promise.resolve();
+        expect(activeDetach).toHaveBeenCalledWith({ keepalive: true });
+        expect(inFlightDetach).toHaveBeenCalledWith({ keepalive: true });
+        expect(restoredDetach).toHaveBeenCalledWith({ keepalive: true });
+      } finally {
+        unregister();
+      }
     });
   });
 });

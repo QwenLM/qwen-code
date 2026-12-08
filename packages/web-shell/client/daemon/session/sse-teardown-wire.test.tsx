@@ -18,6 +18,7 @@ import { Response as UndiciResponse } from 'undici';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import {
   DaemonSessionProvider,
   useDaemonActions,
@@ -26,6 +27,7 @@ import {
 import type { DaemonConnectionState, DaemonSessionActions } from './types.js';
 
 interface WireServerOptions {
+  token?: string;
   createdSessionId?: string;
   eventsStatus?: 200 | 503;
   createDelayMs?: number;
@@ -35,6 +37,7 @@ interface WireServerOptions {
 interface DetachRecord {
   sessionId: string;
   clientId: string | undefined;
+  authorization: string | undefined;
 }
 
 interface WireServerHandle {
@@ -71,7 +74,7 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
 async function startTeardownWireServer(
   opts: WireServerOptions = {},
 ): Promise<WireServerHandle> {
-  const token = 'wire-teardown-token';
+  const token = opts.token ?? 'wire-teardown-token';
   const workspaceCwd = '/tmp/wire-teardown-workspace';
   const createdSessionId = opts.createdSessionId ?? 'sess-created-1';
   const eventsStatus = opts.eventsStatus ?? 200;
@@ -110,6 +113,7 @@ async function startTeardownWireServer(
             'session_events',
             'client_identity',
             'multi_workspace_sessions',
+            'standalone_sessions',
           ],
           modelServices: [],
           workspaceCwd,
@@ -216,6 +220,10 @@ async function startTeardownWireServer(
       detaches.push({
         sessionId: decodeURIComponent(detachMatch[1]!),
         clientId: clientIdHeader,
+        authorization:
+          typeof req.headers['authorization'] === 'string'
+            ? req.headers['authorization']
+            : undefined,
       });
       // Intentionally do NOT close open SSE sockets on /detach here: the tests
       // verify that the client itself aborts its own HTTP stream even against a
@@ -583,6 +591,7 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     expect(wireServer.detaches[0]).toEqual({
       sessionId: 'sess-pagehide-1',
       clientId: expect.any(String),
+      authorization: `Bearer ${wireServer.token}`,
     });
     const detachCall = fetchLog.find(
       (entry) =>
@@ -902,5 +911,281 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     ).toHaveLength(0);
     expect(wireServer.eventRequests).toHaveLength(0);
     expect(wireServer.openStreamCount()).toBe(0);
+  });
+
+  it('detaches the outgoing session against its own endpoint and token when baseUrl/token props change', async () => {
+    wireServer = await startTeardownWireServer({
+      token: 'tok-endpoint-1',
+      eventsStatus: 200,
+    });
+    const server2 = await startTeardownWireServer({
+      token: 'tok-endpoint-2',
+      eventsStatus: 200,
+    });
+    globalThis.fetch = createLoopbackFetch();
+
+    try {
+      const harness = await mountProvider(wireServer, {
+        sessionId: 'sess-endpoint-1',
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(harness.getConnection().sessionId).toBe('sess-endpoint-1');
+          expect(wireServer!.openStreamCount('sess-endpoint-1')).toBe(1);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Re-render the same provider onto a new daemon endpoint + token.
+      await act(async () => {
+        root!.render(
+          <DaemonSessionProvider
+            baseUrl={server2.baseUrl}
+            token={server2.token}
+            workspaceCwd={server2.workspaceCwd}
+            sessionId="sess-endpoint-2"
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+            reconnectDelayMs={50}
+            maxReconnectDelayMs={100}
+            heartbeatIntervalMs={0}
+          >
+            {null}
+          </DaemonSessionProvider>,
+        );
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(wireServer!.openStreamCount('sess-endpoint-1')).toBe(0);
+          expect(
+            wireServer!.detaches.filter(
+              (d) => d.sessionId === 'sess-endpoint-1',
+            ),
+          ).toHaveLength(1);
+          expect(server2.openStreamCount('sess-endpoint-2')).toBe(1);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Detach for sess-endpoint-1 MUST hit server1 with server1's token, never server2.
+      expect(wireServer.detaches[0]).toEqual({
+        sessionId: 'sess-endpoint-1',
+        clientId: expect.any(String),
+        authorization: 'Bearer tok-endpoint-1',
+      });
+      expect(
+        server2.detaches.filter((d) => d.sessionId === 'sess-endpoint-1'),
+      ).toHaveLength(0);
+    } finally {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+        root = null;
+      }
+      await server2.close();
+    }
+  });
+
+  it('releases an in-flight session in catch when pre-adoption replay fails, without keepalive on live page or duplicate detach on later pagehide', async () => {
+    wireServer = await startTeardownWireServer({ eventsStatus: 200 });
+    const fetchLog: Array<{
+      method: string;
+      pathname: string;
+      keepalive: boolean | undefined;
+    }> = [];
+    globalThis.fetch = createLoopbackFetch((info) => fetchLog.push(info));
+
+    const adapterDetachCalls: Array<unknown[]> = [];
+    let loadCalls = 0;
+    const throwingAdapter = {
+      createClient(
+        opts: { baseUrl: string; token?: string },
+        ClientCtor: new (o: { baseUrl: string; token?: string }) => unknown,
+      ) {
+        return new ClientCtor(opts);
+      },
+      async create() {
+        throw new Error('unexpected create');
+      },
+      async load(
+        client: Parameters<typeof DaemonSessionClient.load>[0],
+        sessionId: string,
+        opts: Parameters<typeof DaemonSessionClient.load>[2],
+        clientId: string | undefined,
+        SessionCtor: typeof DaemonSessionClient,
+      ) {
+        loadCalls += 1;
+        const real = await SessionCtor.load(client, sessionId, opts, clientId);
+        const origDetach = real.detach.bind(real);
+        real.detach = ((...args: unknown[]) => {
+          adapterDetachCalls.push(args);
+          return (origDetach as (...a: unknown[]) => Promise<void>)(...args);
+        }) as typeof real.detach;
+        // Let hydrateReplaySnapshot succeed, then throw on replaySnapshot access
+        // between inFlight.set (2827) and inFlight.take (3027) so execution enters
+        // the catch block at inFlight.release().
+        if (loadCalls === 1) {
+          real.hydrateReplaySnapshot = async () => {};
+          Object.defineProperty(real, 'replaySnapshot', {
+            configurable: true,
+            get() {
+              throw new Error('corrupt replay snapshot before adoption');
+            },
+          });
+        }
+        return real;
+      },
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <DaemonSessionProvider
+          baseUrl={wireServer!.baseUrl}
+          token={wireServer!.token}
+          sessionContext={{ kind: 'standalone' }}
+          sessionId="sess-catch-release"
+          sessionAdapter={throwingAdapter as never}
+          autoReconnect={false}
+          prefetchGitBranch={false}
+          prefetchSkills={false}
+          heartbeatIntervalMs={0}
+        >
+          {null}
+        </DaemonSessionProvider>,
+      );
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.detaches.filter(
+            (d) => d.sessionId === 'sess-catch-release',
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    // Live-page catch release must NOT pass keepalive to adapter-owned session.detach().
+    expect(adapterDetachCalls).toEqual([[]]);
+    const detachCall = fetchLog.find(
+      (entry) =>
+        entry.method === 'POST' &&
+        entry.pathname === '/session/sess-catch-release/detach',
+    );
+    expect(detachCall?.keepalive).toBeUndefined();
+
+    // A later terminal pagehide must NOT double-detach the already-released session.
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    expect(
+      wireServer.detaches.filter((d) => d.sessionId === 'sess-catch-release'),
+    ).toHaveLength(1);
+  });
+
+  it('detaches a standalone adapter session once with keepalive when pagehide fires during hydrateReplaySnapshot', async () => {
+    wireServer = await startTeardownWireServer({ eventsStatus: 200 });
+    const fetchLog: Array<{
+      method: string;
+      pathname: string;
+      keepalive: boolean | undefined;
+    }> = [];
+    globalThis.fetch = createLoopbackFetch((info) => fetchLog.push(info));
+
+    let hydrateStarted!: () => void;
+    const hydrateReady = new Promise<void>((resolve) => {
+      hydrateStarted = resolve;
+    });
+    const slowHydrateAdapter = {
+      createClient(
+        opts: { baseUrl: string; token?: string },
+        ClientCtor: new (o: { baseUrl: string; token?: string }) => unknown,
+      ) {
+        return new ClientCtor(opts);
+      },
+      async create() {
+        throw new Error('unexpected create');
+      },
+      async load(
+        client: Parameters<typeof DaemonSessionClient.load>[0],
+        sessionId: string,
+        opts: Parameters<typeof DaemonSessionClient.load>[2],
+        clientId: string | undefined,
+        SessionCtor: typeof DaemonSessionClient,
+      ) {
+        const real = await SessionCtor.load(client, sessionId, opts, clientId);
+        real.hydrateReplaySnapshot = (signal?: AbortSignal) =>
+          new Promise<void>((resolve, reject) => {
+            hydrateStarted();
+            if (signal?.aborted) {
+              reject(new DOMException('Aborted', 'AbortError'));
+              return;
+            }
+            signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+        return real;
+      },
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <DaemonSessionProvider
+          baseUrl={wireServer!.baseUrl}
+          token={wireServer!.token}
+          sessionContext={{ kind: 'standalone' }}
+          sessionId="sess-hydrate-hide"
+          sessionAdapter={slowHydrateAdapter as never}
+          autoReconnect={false}
+          prefetchGitBranch={false}
+          prefetchSkills={false}
+          heartbeatIntervalMs={0}
+        >
+          {null}
+        </DaemonSessionProvider>,
+      );
+    });
+
+    await hydrateReady;
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.detaches.filter(
+            (d) => d.sessionId === 'sess-hydrate-hide',
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    const detachCall = fetchLog.find(
+      (entry) =>
+        entry.method === 'POST' &&
+        entry.pathname === '/session/sess-hydrate-hide/detach',
+    );
+    expect(detachCall?.keepalive).toBe(true);
+    expect(wireServer.openStreamCount()).toBe(0);
+    expect(wireServer.eventRequests).toHaveLength(0);
   });
 });

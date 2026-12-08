@@ -2020,7 +2020,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       sessionRef.current === skipNextCleanupDetachSessionRef.current;
     const effectPendingSessionLoad = pendingSessionLoadRef.current;
     const adapterOwnedSessions = adapterOwnedSessionsRef.current;
-    const inFlight = createInFlightSessionGuard(teardown, adapterOwnedSessions);
+    const inFlight = createInFlightSessionGuard(
+      teardown,
+      adapterOwnedSessions,
+      { baseUrl: resolvedBaseUrl, token: resolvedToken },
+    );
     let runnerSession = sessionRef.current;
     let generatedUiSubscriptionOwner: DaemonSessionClient | undefined;
     let unsubscribeGeneratedUiRevocation: (() => void) | undefined;
@@ -2171,6 +2175,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           DaemonSessionClient,
         );
         adapterOwnedSessions.add(loaded);
+        inFlight.set(loaded);
         await loaded.hydrateReplaySnapshot(abort.signal);
         return loaded;
       };
@@ -5474,12 +5479,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           abort.signal,
           reconnectAbortRef,
         );
-        if (
-          disposed ||
-          abort.signal.aborted ||
-          manualSessionClearRef.current ||
-          (session !== undefined && sessionRef.current !== session)
-        ) {
+        if (disposed || abort.signal.aborted || manualSessionClearRef.current) {
           return;
         }
       }
@@ -5563,7 +5563,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         detachDaemonSessionBestEffort({
           session,
           adapterOwnedSessions,
-          ...teardown,
+          baseUrl: resolvedBaseUrl,
+          token: resolvedToken,
           warnOnFailure: true,
         });
         sessionRef.current = undefined;
