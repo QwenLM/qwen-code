@@ -38,7 +38,7 @@ import { SettingScope } from '../../config/settings.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type { LoadedSettings } from '../../config/settings.js';
 
-import { CommandKind, type SlashCommand } from '../../ui/commands/types.js';
+import { CommandKind } from '../../ui/commands/types.js';
 import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
 
 describe('Session', () => {
@@ -2231,7 +2231,7 @@ describe('Session', () => {
       });
     });
 
-    it('derives compact skill details without body from skill slash commands', async () => {
+    it('derives compact skill details from skill slash commands', async () => {
       getAvailableCommandsSpy.mockResolvedValueOnce([
         {
           name: 'batch',
@@ -2241,9 +2241,8 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
-          } as unknown as NonNullable<SlashCommand['skillDetail']>,
+          },
         },
       ]);
       mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
@@ -2284,7 +2283,7 @@ describe('Session', () => {
       });
     });
 
-    it('omits large skill bodies from both skillManager and slash commands and suppresses body-only changes', async () => {
+    it('omits large skill bodies from skillManager and suppresses body-only changes', async () => {
       let currentBody = 'x'.repeat(250_000);
       getAvailableCommandsSpy.mockImplementation(async () => [
         {
@@ -2295,10 +2294,9 @@ describe('Session', () => {
           skillDetail: {
             name: 'review',
             description: 'Review code changes',
-            body: currentBody,
             filePath: '/skills/review/SKILL.md',
             level: 'project',
-          } as unknown as NonNullable<SlashCommand['skillDetail']>,
+          },
         },
       ]);
       mockConfig.getSkillManager = vi.fn().mockReturnValue({
@@ -2363,7 +2361,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2411,7 +2408,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-command',
             description: 'Disabled slash skill',
-            body: 'Hidden instructions',
             level: 'project',
           },
         },
@@ -2547,7 +2543,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-extension-skill',
             description: 'Disabled extension skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2619,7 +2614,6 @@ describe('Session', () => {
             name: 'disabled-ext:pdf',
             authoredName: 'pdf',
             description: 'Inactive skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2663,7 +2657,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'review',
             description: 'Active review skill',
-            body: 'Visible instructions',
             level: 'extension',
             extensionName: 'active-ext',
           },

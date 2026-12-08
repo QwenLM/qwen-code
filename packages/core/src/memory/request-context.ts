@@ -10,6 +10,16 @@ import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
 
 export { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
 
+export const AUTO_MEMORY_RECALL_METADATA = 'qwen-code:auto-memory-recall';
+
+export function autoMemoryRecallPart(text: string): Part {
+  return { text, partMetadata: { [AUTO_MEMORY_RECALL_METADATA]: true } };
+}
+
+export function isAutoMemoryRecallPart(part: Part): boolean {
+  return part.partMetadata?.[AUTO_MEMORY_RECALL_METADATA] === true;
+}
+
 // Keep an empty legacy catalog distinct from a disabled catalog so a live
 // session can supersede the entries it already received.
 export const EMPTY_AUTO_MEMORY_CATALOG =
