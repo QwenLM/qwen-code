@@ -9337,7 +9337,7 @@ describe('qwen-triage verify hardening round 2', () => {
       'retrying prepare at the original round and completing there recovers `H` with no release',
     );
     expect(manualSlice).toContain(
-      "The restarted round's number (`<r>` after the requested restart, or `<r+1>`) becomes this round's number — repeat that value in `--complete`",
+      "The restarted round's number (`<r>` after a release and start at the same round, `<r+1>` after the atomic `--restart` above, which refuses an equal or lower round) becomes this round's number — repeat that value in `--complete`",
     );
     // R3-1: the manual inconclusive-recovery prohibition (colon variant).
     expect(manualSlice).toContain(
@@ -9678,7 +9678,7 @@ describe('qwen-triage verify hardening round 2', () => {
     // Completion repeats the restart's actual round; after release, the
     // marker is re-issued for that new registration at r or r+1.
     expect(promptSlice).toContain(
-      "The restarted round's number (`<r>` after the requested restart, or `<r+1>`) becomes this round's number — repeat that value in `--complete`",
+      "The restarted round's number (`<r>` after a release and start at the same round, `<r+1>` after the atomic `--restart` above, which refuses an equal or lower round) becomes this round's number — repeat that value in `--complete`",
     );
     expect(flat).toContain(
       'A non-comment container restart needs no marked approval',

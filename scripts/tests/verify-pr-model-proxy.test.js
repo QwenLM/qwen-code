@@ -1069,8 +1069,11 @@ describe('local container recipe pins', () => {
         const release = exact(
           String.raw` <n> --release --head ${head}(?: --round ${round})?(?: --registration-nonce <nonce>)? --repo ${repo}(?:${stateRoot})?`,
         );
+        // --round must be STRICTLY higher than --from-round: restartRound
+        // refuses an equal or lower round, so a recipe that regressed to one
+        // must not stay green here.
         const restart = exact(
-          String.raw` <n> --restart --head ${head}(?: --from-round ${round})? --round (?:<r\+1>|${round})(?: --registration-nonce <nonce>)?(?: --artifact-dir (${pathValue}))? --repo ${repo}(?:${stateRoot})?`,
+          String.raw` <n> --restart --head ${head}(?: --from-round (<r>|[1-9][0-9]*))? --round (<r\+1>|[1-9][0-9]*)(?: --registration-nonce <nonce>)?(?: --artifact-dir (${pathValue}))? --repo ${repo}(?:${stateRoot})?`,
         );
         if (start.test(text)) return 'start';
         const completed = text.match(complete);
@@ -1082,11 +1085,20 @@ describe('local container recipe pins', () => {
         }
         if (release.test(text)) return 'release';
         const restarted = text.match(restart);
-        if (
-          restarted &&
-          (restarted[1] === undefined || validDocumentedPath(restarted[1]))
-        ) {
-          return 'restart';
+        if (restarted) {
+          const from = restarted[1];
+          const to = restarted[2];
+          const higher =
+            to === '<r+1>'
+              ? from === undefined || from === '<r>'
+              : from === undefined ||
+                (/^[0-9]+$/.test(from) && Number(to) > Number(from));
+          if (
+            higher &&
+            (restarted[3] === undefined || validDocumentedPath(restarted[3]))
+          ) {
+            return 'restart';
+          }
         }
         return false;
       }
@@ -9116,7 +9128,30 @@ describe('local container recipe pins', () => {
     const completeCall = helperCalls.find(
       ([family]) => family === 'watch-state complete',
     )[1];
+    const restartCall = helperCalls.find(
+      ([family]) => family === 'watch-state restart',
+    )[1];
     for (const [label, document] of [
+      [
+        'restart equal round',
+        skill.replace(
+          restartCall,
+          restartCall.replace(
+            '--from-round <r> --round <r+1>',
+            '--from-round <r> --round <r>',
+          ),
+        ),
+      ],
+      [
+        'restart lower round',
+        skill.replace(
+          restartCall,
+          restartCall.replace(
+            '--from-round <r> --round <r+1>',
+            '--from-round 5 --round 3',
+          ),
+        ),
+      ],
       [
         'checker artifact parent traversal',
         skill.replace(
@@ -9158,6 +9193,13 @@ describe('local container recipe pins', () => {
           '--context-out ../../forged.json',
         ),
       ],
+      [
+        'restart artifact parent traversal',
+        skill.replace(
+          restartCall,
+          `${restartCall.slice(0, restartCall.indexOf(' --repo'))} --artifact-dir ../../outside${restartCall.slice(restartCall.indexOf(' --repo'))}`,
+        ),
+      ],
     ]) {
       expect(await onlyDocumentedPrepareCalls(document), label).toBe(false);
     }
@@ -9184,6 +9226,23 @@ describe('local container recipe pins', () => {
         skill.replace(
           basic.trim(),
           '<n> --repo <owner>/<repo> --execution host --trust-pr-head --round 2 --reason .. --context-out /tmp/pr.json',
+        ),
+      ],
+      [
+        'numeric restart rounds strictly higher',
+        skill.replace(
+          restartCall,
+          restartCall.replace(
+            '--from-round <r> --round <r+1>',
+            '--from-round 5 --round 6',
+          ),
+        ),
+      ],
+      [
+        'restart artifact absolute path',
+        skill.replace(
+          restartCall,
+          `${restartCall.slice(0, restartCall.indexOf(' --repo'))} --artifact-dir /tmp/pr1-verify-1${restartCall.slice(restartCall.indexOf(' --repo'))}`,
         ),
       ],
     ]) {

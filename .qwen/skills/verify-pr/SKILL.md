@@ -1265,7 +1265,8 @@ which replaces the dead marker in one lock acquisition and allocates and prints
 a fresh `registrationNonce` (so a comment-backed retry still needs a fresh
 marked approval carrying that new value). `--repo` is required on both: `--start` recorded it, and every verb
 refuses an omitted `--repo` once a repo is recorded. The restarted round's
-number (`<r>` after the requested restart, or `<r+1>`) becomes this
+number (`<r>` after a release and start at the same round, `<r+1>` after the
+atomic `--restart` above, which refuses an equal or lower round) becomes this
 round's number — repeat that value in `--complete`. Do not recover with
 `--complete inconclusive` instead — only that verdict increments the retry
 counter whose cap is the terminal not-covered state, so two transient prepare
@@ -1591,7 +1592,8 @@ ambiguous rather than verify a guessed PR. Then, in order:
    `node <clone>/scripts/verify-pr-watch-state.mjs <n> --restart --head <H> --from-round <r> --round <r+1> --registration-nonce <nonce> --repo <owner>/<repo> --state-root "<trusted-dir>"`
    replaces the marker in one lock acquisition with no unregistered window and
    allocates and prints a fresh `registrationNonce`. The restarted
-   round's number (`<r>` after the requested restart, or `<r+1>`)
+   round's number (`<r>` after a release and start at the same round, `<r+1>`
+   after the atomic `--restart` above, which refuses an equal or lower round)
    becomes this round's number — repeat that value in `--complete`. Do not
    recover with `--complete inconclusive` instead: it increments the retry
    counter whose cap is the terminal not-covered state. If prepare refuses because the head it names is
