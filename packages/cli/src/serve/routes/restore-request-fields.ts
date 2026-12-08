@@ -47,25 +47,6 @@ export const RESTORE_RESUME_REQUEST_FIELDS: readonly string[] = [
   ...RESTORE_SHARED_REQUEST_FIELDS,
 ].sort();
 
-export function parseTranscriptTurnAnchorQuery(
-  rawAnchor: unknown,
-  res: Response,
-): string | undefined | null {
-  if (rawAnchor === undefined) return undefined;
-  if (
-    typeof rawAnchor !== 'string' ||
-    rawAnchor.trim() === '' ||
-    rawAnchor.length > 200
-  ) {
-    res.status(400).json({
-      error: '`atRecordId` must be a non-empty record id',
-      code: 'invalid_turn_anchor',
-    });
-    return null;
-  }
-  return rawAnchor;
-}
-
 export function parseHistoryPageSize(
   body: Record<string, unknown>,
   res: Response,
@@ -85,28 +66,6 @@ export function parseHistoryPageSize(
     return null;
   }
   return value as number;
-}
-
-export function parseReplayMode(
-  body: Record<string, unknown>,
-  res: Response,
-  key: 'liveReplayMode' | 'compactedReplayMode' | 'eventDetailMode',
-): 'full' | 'summary' | undefined | null {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (value !== 'full' && value !== 'summary') {
-    res.status(400).json({
-      error: `\`${key}\` must be \`full\` or \`summary\``,
-      code:
-        key === 'liveReplayMode'
-          ? 'invalid_live_replay_mode'
-          : key === 'compactedReplayMode'
-            ? 'invalid_compacted_replay_mode'
-            : 'invalid_event_detail_mode',
-    });
-    return null;
-  }
-  return value;
 }
 
 export interface ParsedSessionRestoreFields {
