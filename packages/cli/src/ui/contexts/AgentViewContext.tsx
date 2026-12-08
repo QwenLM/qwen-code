@@ -24,12 +24,12 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  AgentStatus,
-  type AgentInteractive,
-  type ApprovalMode,
-  type Config,
+import type {
+  AgentInteractive,
+  ApprovalMode,
+  Config,
 } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { useArenaInProcess } from '../hooks/useArenaInProcess.js';
 import { useAgentStreamingState } from '../hooks/useAgentStreamingState.js';
 import { useTeamInProcess } from '../hooks/useTeamInProcess.js';

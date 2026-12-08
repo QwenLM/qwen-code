@@ -1138,4 +1138,327 @@ describe('useWorkspaceSessionLiveState', () => {
     expect(getLiveState).not.toHaveBeenCalled();
     expect(listSessions).not.toHaveBeenCalled();
   });
+
+  describe('batched multi-workspace live-state polling', () => {
+    function batchSnapshot(
+      cwd: string,
+      revision: number,
+      hasActivePrompt = false,
+    ) {
+      return {
+        workspace: cwd,
+        workspaceId: `ws-${cwd}`,
+        cwd,
+        ...liveState(revision, hasActivePrompt),
+      };
+    }
+
+    it('sends one batched POST /sessions/live-state per periodic interval across multiple workspaces and updates catalog live state', async () => {
+      const cwds = ['/work/a', '/work/b', '/work/c'];
+      let activeOnB = false;
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) =>
+          batchSnapshot(cwd, 1, cwd === '/work/b' ? activeOnB : false),
+        ),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+        workspaceByCwd: vi.fn((cwd: string) => ({
+          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+            sessions: [
+              {
+                sessionId: 'session-a',
+                workspaceCwd: cwd,
+                displayName: 'Session A',
+                clientCount: 0,
+                hasActivePrompt: false,
+              },
+            ],
+          }),
+          listSessionGroups: listGroups,
+        })),
+      } as unknown as DaemonClient;
+
+      const queryB: SessionCatalogQuery = {
+        routeKind: 'qualified',
+        workspaceCwd: '/work/b',
+        options: { pageSize: 100, archiveState: 'active' },
+      };
+      let latestActive = false;
+
+      function MultiProbe() {
+        const snap = useSessionCatalogQuery(batchClient, queryB);
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        latestActive = snap.sessions[0]?.hasActivePrompt ?? false;
+        return <div>{String(latestActive)}</div>;
+      }
+
+      await act(async () => {
+        root.render(<MultiProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getSessionsLiveState).toHaveBeenCalledWith({ workspaces: cwds });
+      expect(latestActive).toBe(false);
+      const singleCallsAfterMount = getLiveState.mock.calls.length;
+
+      // Steady-state periodic polls must use a single batch POST and zero per-workspace GETs,
+      // and apply updated live state into SessionCatalogStore.
+      activeOnB = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(2);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterMount);
+      expect(latestActive).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(3);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterMount);
+    });
+
+    it('chunks batches past 20 workspaces and uses single GET for a 1-workspace tail', async () => {
+      const cwds = Array.from(
+        { length: 21 },
+        (_, i) => `/work/ws-${String(i + 1).padStart(2, '0')}`,
+      );
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) => batchSnapshot(cwd, 1)),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function ManyProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<ManyProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getSessionsLiveState.mock.calls[0]?.[0]).toEqual({
+        workspaces: cwds.slice(0, 20),
+      });
+      expect(getLiveState).toHaveBeenCalledWith(cwds[20]);
+    });
+
+    it('falls back to single GET for a batch member returning 413 live_state_response_too_large without disabling batching', async () => {
+      const cwds = ['/work/a', '/work/huge'];
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) =>
+          cwd === '/work/huge'
+            ? {
+                workspace: cwd,
+                workspaceId: 'ws-huge',
+                cwd,
+                error: {
+                  code: 'live_state_response_too_large',
+                  message: 'Member exceeds 512 KiB batch cap.',
+                  status: 413,
+                },
+              }
+            : batchSnapshot(cwd, 1),
+        ),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function OversizedMemberProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<OversizedMemberProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getLiveState).toHaveBeenCalledWith('/work/huge');
+
+      const singleCallsAfterMount = getLiveState.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      // Next tick still batches both workspaces and falls back only for /work/huge.
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(2);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterMount + 1);
+      expect(getLiveState).toHaveBeenLastCalledWith('/work/huge');
+    });
+
+    it('isolates per-member batch errors so healthy workspaces keep polling while the failing one backs off', async () => {
+      const cwds = ['/work/a', '/work/b', '/work/c'];
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) =>
+          cwd === '/work/b'
+            ? {
+                workspace: cwd,
+                workspaceId: 'ws-b',
+                cwd,
+                error: {
+                  code: 'workspace_runtime_unavailable',
+                  message: 'Workspace runtime is not active.',
+                  status: 503,
+                },
+              }
+            : batchSnapshot(cwd, 1),
+        ),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function PartialFailureProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<PartialFailureProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getSessionsLiveState).toHaveBeenLastCalledWith({
+        workspaces: cwds,
+      });
+
+      // Next 5s tick skips /work/b while it is in 30s error backoff, still batching /work/a and /work/c.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(2);
+      expect(getSessionsLiveState).toHaveBeenLastCalledWith({
+        workspaces: ['/work/a', '/work/c'],
+      });
+
+      // Once the 30s error retry window elapses (5s already elapsed above), /work/b rejoins the batch.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          SESSION_LIVE_STATE_ERROR_RETRY_MS - SESSION_LIVE_STATE_POLL_MS,
+        );
+      });
+      expect(getSessionsLiveState).toHaveBeenLastCalledWith({
+        workspaces: cwds,
+      });
+    });
+
+    it('falls back to per-workspace GET when POST /sessions/live-state returns 404', async () => {
+      const cwds = ['/work/a', '/work/b'];
+      const notFound = Object.assign(new Error('Not Found'), { status: 404 });
+      const getSessionsLiveState = vi.fn().mockRejectedValue(notFound);
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function FallbackProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<FallbackProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Batch attempted once, immediately fell back to per-workspace GET.
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getLiveState).toHaveBeenCalledWith('/work/a');
+      expect(getLiveState).toHaveBeenCalledWith('/work/b');
+
+      const singleCallsAfterFallback = getLiveState.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      // Subsequent ticks stay on single-workspace GET without re-hitting 404.
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterFallback + 2);
+    });
+
+    it('keeps per-workspace GET when batchEnabled is false', async () => {
+      const cwds = ['/work/a', '/work/b'];
+      const getSessionsLiveState = vi.fn();
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function LegacyProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: false,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<LegacyProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).not.toHaveBeenCalled();
+      expect(getLiveState).toHaveBeenCalledWith('/work/a');
+      expect(getLiveState).toHaveBeenCalledWith('/work/b');
+    });
+  });
 });

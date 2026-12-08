@@ -1,4 +1,17 @@
 {
+  "qwen-code.displayName": "Qwen Code 扩展",
+  "qwen-code.description": "在 VS Code 工作区中直接使用 Qwen Code。",
+  "qwen-code.command.acceptDiff": "Qwen Code: 接受当前差异",
+  "qwen-code.command.closeDiff": "Qwen Code: 关闭差异编辑器",
+  "qwen-code.command.run": "Qwen Code: 运行",
+  "qwen-code.command.showNotices": "Qwen Code: 查看第三方声明",
+  "qwen-code.command.open": "Qwen Code: 打开",
+  "qwen-code.command.auth": "Qwen Code: 登录",
+  "qwen-code.command.logout": "Qwen Code: 退出登录",
+  "qwen-code.command.upgrade": "Qwen Code: 升级",
+  "qwen-code.command.focusChat": "Qwen Code: 聚焦聊天视图",
+  "qwen-code.command.newConversation": "Qwen Code: 新建会话",
+  "qwen-code.command.showLogs": "Qwen Code: 显示日志",
   "qwen-code.copyMessage.title": "复制消息",
   "qwen-code.copyAllMessages.title": "复制全部消息",
   "qwen-code.copyLastReply.title": "复制最后回复"

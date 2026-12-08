@@ -4637,9 +4637,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         this: PersistedSessionListCache,
         ...args: Parameters<typeof originalLookup>
       ) {
-        const lookup = originalLookup.apply(this, args);
-        lookupStatuses.push(lookup.status);
-        return lookup;
+        const lookupPromise = originalLookup.apply(this, args);
+        void lookupPromise.then(
+          (lookup) => {
+            lookupStatuses.push(lookup.status);
+          },
+          () => {},
+        );
+        return lookupPromise;
       });
 
     try {
@@ -9555,9 +9560,9 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   it('keeps availableSkillDetails verbatim on pumped session_update frames (#9234)', async () => {
     // Mirror of the SSE redaction tests: the SDK/browser surface strips
-    // `_meta.availableSkillDetails`, but the /acp surface must keep
-    // delivering it untouched — desktop clients parse the skill bodies
-    // for display/editing.
+    // `_meta.availableSkillDetails`, while the /acp surface passes it through
+    // verbatim (compact metadata from current CLIs, or legacy body-bearing
+    // details from older/third-party ACP agents).
     const connId = await initialize();
     await newSession(connId);
     const sess = await openStream(connId, 'sess-1');

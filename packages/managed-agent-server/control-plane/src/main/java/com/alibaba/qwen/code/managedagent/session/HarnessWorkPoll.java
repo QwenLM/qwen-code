@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredent
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -27,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +40,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -92,24 +95,33 @@ public class HarnessWorkPoll {
      * {@code capabilities} is the poller's own capabilities document.
      * {@code preparationSlots}: how many package preparations it can take now.
      * {@code startedClaims}: its claims whose load it has started; null from a Harness that sends none.
+     * {@code turnSlots}: how many more Turns it can start now; null from a Harness without a Turn limit, which
+     * receives its prompts as they come.
      */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
             int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
-            List<StartedClaim> startedClaims) {
+            List<StartedClaim> startedClaims, Integer turnSlots) {
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null, 0, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities) {
-            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null);
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities, 0, null, null);
         }
 
         public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
                 int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots) {
             this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
                     preparationSlots, null);
+        }
+
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis, JsonNode capabilities, int preparationSlots,
+                List<StartedClaim> startedClaims) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, capabilities,
+                    preparationSlots, startedClaims, null);
         }
     }
 
@@ -240,6 +252,7 @@ public class HarnessWorkPoll {
                         && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS
                         && poll.preparationSlots() >= 0 && poll.preparationSlots() <= MAX_SLOTS
                         && (poll.startedClaims() == null || poll.startedClaims().size() <= MAX_SLOTS)
+                        && (poll.turnSlots() == null || poll.turnSlots() >= 0 && poll.turnSlots() <= MAX_SLOTS)
                         && capabilities != null && capabilities.length <= MAX_CAPABILITIES_BYTES);
         return capabilities;
     }
@@ -272,8 +285,9 @@ public class HarnessWorkPoll {
 
     /**
      * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
-     * item, and one reads the unreserved claim demand, whose change wakes every waiter, since any may claim it.
-     * Demand that stays unclaimable leaves the mark unchanged, so it wakes no one again.
+     * item, other than a Turn start for a boot that reported no free Turn slot, and one reads the unreserved claim
+     * demand, whose change wakes every waiter, since any may claim it. Demand that stays unclaimable leaves the mark
+     * unchanged, so it wakes no one again.
      */
     private void tick() {
         if (waiters.isEmpty()) {
@@ -281,8 +295,14 @@ public class HarnessWorkPoll {
         }
         try {
             Set<String> boots = new HashSet<>();
-            waiters.values().forEach(waiter -> boots.add(waiter.key().bootId()));
-            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots);
+            Set<String> full = new HashSet<>();
+            waiters.values().forEach(waiter -> {
+                boots.add(waiter.key().bootId());
+                if (Integer.valueOf(0).equals(waiter.poll().turnSlots())) {
+                    full.add(waiter.key().bootId());
+                }
+            });
+            Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots, full);
             boolean preparations = waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
                     && requests.hasPendingUnaddressed();
             DemandMark mark = placements.unreservedDemand();
@@ -456,7 +476,8 @@ public class HarnessWorkPoll {
     }
 
     private List<Request> deliver(Poll poll) {
-        List<Request> delivered = new ArrayList<>(requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES));
+        List<Request> delivered = new ArrayList<>(requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES,
+                poll.turnSlots()));
         if (preparing(poll)) {
             try {
                 delivered.addAll(requests.deliverUnaddressed(poll.bootId(),
@@ -488,8 +509,10 @@ public class HarnessWorkPoll {
 
     /** The channel stored each body without its credentials; the writer token is issued for the delivering placement. */
     private List<RequestItem> items(Poll poll, List<Request> delivered) {
-        List<RequestItem> items = new ArrayList<>();
-        for (Request request : delivered) {
+        List<RequestItem> items = new ArrayList<>(delivered.size());
+        var workspaces = new AtomicReference<Map<SessionKey, String>>();
+        for (int index = 0; index < delivered.size(); index++) {
+            Request request = delivered.get(index);
             if (request.sessionId() == null) {
                 byte[] body;
                 try {
@@ -508,9 +531,11 @@ public class HarnessWorkPoll {
                         request.deadline()));
                 continue;
             }
+            int from = index;
             byte[] body = bodyCredentials.restore(request.tenantId(), request.sessionId(), request.exchange().path(),
-                    request.exchange().body(), () -> credentials.issue(request.tenantId(), workspace(request),
-                            request.sessionId(), poll.instanceId(), poll.bootId(), request.placementEpoch()));
+                    request.exchange().body(), () -> credentials.issue(request.tenantId(),
+                            workspace(request, delivered, from, workspaces), request.sessionId(),
+                            poll.instanceId(), poll.bootId(), request.placementEpoch()));
             items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
                     request.placementEpoch(), request.exchange().method(), request.exchange().path(),
                     request.exchange().headers(), body, request.deadline()));
@@ -518,10 +543,22 @@ public class HarnessWorkPoll {
         return items;
     }
 
-    private String workspace(Request request) {
-        Placement placement = placements.get(request.tenantId(), request.sessionId());
-        return placement == null || placement.workspaceId() == null
-                ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
+    private String workspace(Request request, List<Request> delivered, int from,
+            AtomicReference<Map<SessionKey, String>> cache) {
+        Map<SessionKey, String> resolved = cache.get();
+        if (resolved == null) {
+            Set<SessionKey> sessions = new LinkedHashSet<>();
+            for (int index = from; index < delivered.size(); index++) {
+                Request candidate = delivered.get(index);
+                if (candidate.sessionId() != null) {
+                    sessions.add(new SessionKey(candidate.tenantId(), candidate.sessionId()));
+                }
+            }
+            resolved = placements.findPlacedWorkspaces(sessions);
+            cache.set(resolved);
+        }
+        String workspace = resolved.get(new SessionKey(request.tenantId(), request.sessionId()));
+        return workspace == null ? settings.getSessionStore().getWorkspaceId() : workspace;
     }
 
     private boolean serves(Placement placement, Candidate candidate) {

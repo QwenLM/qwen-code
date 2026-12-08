@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { nativePlatformPackageName } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
 import {
   activateManagedNpmUpdate,
   cleanupManagedNpmUpdate,
@@ -29,7 +30,43 @@ function makeTemporaryDirectory(): string {
   return directory;
 }
 
-function writeInstallation(prefix: string, version: string): void {
+function writeNativePlatformPackage(
+  prefix: string,
+  packageName: string,
+  version: string,
+  options?: { withBinaries?: boolean },
+): string {
+  const pkgRoot = path.join(prefix, 'node_modules', ...packageName.split('/'));
+  fs.mkdirSync(pkgRoot, { recursive: true });
+  fs.writeFileSync(
+    path.join(pkgRoot, 'package.json'),
+    JSON.stringify({ name: packageName, version }),
+  );
+  if (options?.withBinaries) {
+    const vendorDir = `${process.arch}-${process.platform}`;
+    for (const [tool, bin] of [
+      ['ripgrep', 'rg'],
+      ['session-scan', 'qwen-session-scan'],
+      ['landlock-run', 'qwen-landlock-run'],
+    ] as const) {
+      const filePath = path.join(pkgRoot, 'vendor', tool, vendorDir, bin);
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, '#!/bin/sh\n');
+      fs.chmodSync(filePath, 0o644);
+    }
+  }
+  return pkgRoot;
+}
+
+function writeInstallation(
+  prefix: string,
+  version: string,
+  options?: {
+    declareNativeVersion?: string;
+    installNativeVersion?: string;
+    withNativeBinaries?: boolean;
+  },
+): void {
   const packageRoot = path.join(
     prefix,
     'node_modules',
@@ -37,15 +74,35 @@ function writeInstallation(prefix: string, version: string): void {
     'qwen-code',
   );
   fs.mkdirSync(packageRoot, { recursive: true });
+  const nativePkg = nativePlatformPackageName();
+  const manifest: Record<string, unknown> = {
+    name: '@qwen-code/qwen-code',
+    version,
+  };
+  if (options?.declareNativeVersion && nativePkg) {
+    manifest['optionalDependencies'] = {
+      [nativePkg]: options.declareNativeVersion,
+    };
+  }
   fs.writeFileSync(
     path.join(packageRoot, 'package.json'),
-    JSON.stringify({ name: '@qwen-code/qwen-code', version }),
+    JSON.stringify(manifest),
   );
   fs.writeFileSync(path.join(packageRoot, 'cli.js'), '');
   fs.writeFileSync(
     path.join(packageRoot, 'cli-entry.js'),
     `if (process.argv.includes('--version')) process.stdout.write('${version}\\n'); else await import('./cli.js');\n`,
   );
+  if (options?.installNativeVersion && nativePkg) {
+    writeNativePlatformPackage(
+      prefix,
+      nativePkg,
+      options.installNativeVersion,
+      {
+        withBinaries: options.withNativeBinaries,
+      },
+    );
+  }
 }
 
 function writeBaseInstallation(root: string, version = '1.0.0'): string {
@@ -301,6 +358,74 @@ describe('managed npm update', () => {
       expectExecBit(path.join(activatedRipgrep, binary));
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'restores exec bits on split @qwen-code/native-* package binaries during activation',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+      );
+      writeInstallation(update.stagingDir, '2.0.0');
+      const nativePkg = `@qwen-code/native-${process.platform}-${process.arch}`;
+      const vendorDir = `${process.arch}-${process.platform}`;
+      const binaries = [
+        path.join(
+          update.stagingDir,
+          'node_modules',
+          nativePkg,
+          'vendor',
+          'ripgrep',
+          vendorDir,
+          'rg',
+        ),
+        path.join(
+          update.stagingDir,
+          'node_modules',
+          nativePkg,
+          'vendor',
+          'session-scan',
+          vendorDir,
+          'qwen-session-scan',
+        ),
+        path.join(
+          update.stagingDir,
+          'node_modules',
+          nativePkg,
+          'vendor',
+          'landlock-run',
+          vendorDir,
+          'qwen-landlock-run',
+        ),
+      ];
+      for (const filePath of binaries) {
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, '#!/bin/sh\n');
+        fs.chmodSync(filePath, 0o644);
+      }
+
+      await activateManagedNpmUpdate(update, '2.0.0', bootstrap);
+
+      for (const rel of [
+        ['ripgrep', vendorDir, 'rg'],
+        ['session-scan', vendorDir, 'qwen-session-scan'],
+        ['landlock-run', vendorDir, 'qwen-landlock-run'],
+      ]) {
+        expectExecBit(
+          path.join(
+            update.versionDir,
+            'node_modules',
+            nativePkg,
+            'vendor',
+            ...rel,
+          ),
+        );
+      }
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'still activates when chmod fails on a vendored binary',
@@ -739,6 +864,300 @@ describe('managed npm update', () => {
       kill.mockRestore();
     }
   });
+
+  const currentNativePkg = nativePlatformPackageName();
+
+  it.skipIf(!currentNativePkg)(
+    'does not retry when the declared platform native package lands on the initial install',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const spawnFn = vi.fn(
+        (
+          _command: string,
+          args: readonly string[],
+        ): ReturnType<typeof spawn> => {
+          const prefix = args[args.indexOf('--prefix') + 1]!;
+          writeInstallation(prefix, '2.0.0', {
+            declareNativeVersion: '2.0.0',
+            installNativeVersion: '2.0.0',
+          });
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit('close', 0));
+          return child as ReturnType<typeof spawn>;
+        },
+      );
+
+      const update = await stageManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+        spawnFn as unknown as typeof spawn,
+      );
+
+      expect(spawnFn).toHaveBeenCalledTimes(1);
+      await activateManagedNpmUpdate(update, '2.0.0', bootstrap);
+      expect(
+        fs.existsSync(
+          path.join(
+            update.versionDir,
+            'node_modules',
+            ...currentNativePkg!.split('/'),
+            'package.json',
+          ),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'retries explicitly with --prefer-online when npm silently skips the declared native package',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const calls: Array<readonly string[]> = [];
+      const spawnFn = vi.fn(
+        (
+          _command: string,
+          args: readonly string[],
+        ): ReturnType<typeof spawn> => {
+          calls.push([...args]);
+          const prefix = args[args.indexOf('--prefix') + 1]!;
+          if (calls.length === 1) {
+            writeInstallation(prefix, '2.0.0', {
+              declareNativeVersion: '2.0.0',
+            });
+          } else {
+            writeInstallation(prefix, '2.0.0', {
+              declareNativeVersion: '2.0.0',
+              installNativeVersion: '2.0.0',
+            });
+          }
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit('close', 0));
+          return child as ReturnType<typeof spawn>;
+        },
+      );
+
+      const update = await stageManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+        spawnFn as unknown as typeof spawn,
+      );
+
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual([
+        expect.stringMatching(/npm-cli\.js$/),
+        'install',
+        '--globalconfig',
+        path.resolve('/global/npmrc'),
+        '--prefix',
+        update.stagingDir,
+        '--global=false',
+        '--no-save',
+        '--package-lock=false',
+        '--no-audit',
+        '--no-fund',
+        '--prefer-online',
+        '@qwen-code/qwen-code@2.0.0',
+        `${currentNativePkg}@2.0.0`,
+      ]);
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'fails staging and cleans up when the explicit native package retry exits non-zero',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      let stagingDir = '';
+      let attempts = 0;
+      const spawnFn = vi.fn(
+        (
+          _command: string,
+          args: readonly string[],
+        ): ReturnType<typeof spawn> => {
+          attempts += 1;
+          stagingDir = args[args.indexOf('--prefix') + 1]!;
+          if (attempts === 1) {
+            writeInstallation(stagingDir, '2.0.0', {
+              declareNativeVersion: '2.0.0',
+            });
+          }
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit('close', attempts === 1 ? 0 : 1));
+          return child as ReturnType<typeof spawn>;
+        },
+      );
+
+      await expect(
+        stageManagedNpmUpdate(
+          '2.0.0',
+          bootstrap,
+          path.join(root, 'updates'),
+          spawnFn as unknown as typeof spawn,
+        ),
+      ).rejects.toThrow(`${currentNativePkg}@2.0.0 could not be installed`);
+      expect(attempts).toBe(2);
+      expect(fs.existsSync(stagingDir)).toBe(false);
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'rejects staging when retry exits 0 without landing the matching native package version',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      let stagingDir = '';
+      let attempts = 0;
+      const spawnFn = vi.fn(
+        (
+          _command: string,
+          args: readonly string[],
+        ): ReturnType<typeof spawn> => {
+          attempts += 1;
+          stagingDir = args[args.indexOf('--prefix') + 1]!;
+          writeInstallation(stagingDir, '2.0.0', {
+            declareNativeVersion: '2.0.0',
+            ...(attempts === 2 ? { installNativeVersion: '1.9.9' } : {}),
+          });
+          const child = new EventEmitter();
+          queueMicrotask(() => child.emit('close', 0));
+          return child as ReturnType<typeof spawn>;
+        },
+      );
+
+      await expect(
+        stageManagedNpmUpdate(
+          '2.0.0',
+          bootstrap,
+          path.join(root, 'updates'),
+          spawnFn as unknown as typeof spawn,
+        ),
+      ).rejects.toThrow(
+        `missing platform native package ${currentNativePkg}@2.0.0`,
+      );
+      expect(attempts).toBe(2);
+      expect(fs.existsSync(stagingDir)).toBe(false);
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'rejects direct activation when a staged payload omits its declared native package',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+      );
+      writeInstallation(update.stagingDir, '2.0.0', {
+        declareNativeVersion: '2.0.0',
+      });
+
+      await expect(
+        activateManagedNpmUpdate(update, '2.0.0', bootstrap),
+      ).rejects.toThrow(
+        `missing platform native package ${currentNativePkg}@2.0.0`,
+      );
+      expect(fs.existsSync(path.join(update.launcherRoot, 'active.json'))).toBe(
+        false,
+      );
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'adopts the missing native package when colliding with an existing same-version directory',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const updateRoot = path.join(root, 'updates');
+      const existing = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
+      writeInstallation(existing.versionDir, '2.0.0', {
+        declareNativeVersion: '2.0.0',
+      });
+      const existingCliPath = path.join(
+        existing.versionDir,
+        'node_modules',
+        '@qwen-code',
+        'qwen-code',
+        'cli.js',
+      );
+      fs.writeFileSync(existingCliPath, '// live session chunk\n');
+
+      const staged = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
+      writeInstallation(staged.stagingDir, '2.0.0', {
+        declareNativeVersion: '2.0.0',
+        installNativeVersion: '2.0.0',
+        withNativeBinaries: true,
+      });
+
+      await activateManagedNpmUpdate(staged, '2.0.0', bootstrap);
+
+      expect(fs.existsSync(staged.stagingDir)).toBe(false);
+      expect(fs.readFileSync(existingCliPath, 'utf8')).toBe(
+        '// live session chunk\n',
+      );
+      const adoptedRoot = path.join(
+        existing.versionDir,
+        'node_modules',
+        ...currentNativePkg!.split('/'),
+      );
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(adoptedRoot, 'package.json'), 'utf8'),
+        ),
+      ).toMatchObject({ name: currentNativePkg, version: '2.0.0' });
+      const vendorDir = `${process.arch}-${process.platform}`;
+      expectExecBit(
+        path.join(
+          adoptedRoot,
+          'vendor',
+          'session-scan',
+          vendorDir,
+          'qwen-session-scan',
+        ),
+      );
+    },
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'does not downgrade a higher active version whose payload lacks the native package',
+    async () => {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const updateRoot = path.join(root, 'updates');
+      const newer = prepareManagedNpmUpdate('3.0.0', bootstrap, updateRoot);
+      writeInstallation(newer.versionDir, '3.0.0', {
+        declareNativeVersion: '3.0.0',
+      });
+      fs.writeFileSync(
+        path.join(newer.launcherRoot, 'active.json'),
+        JSON.stringify({
+          version: '3.0.0',
+          bootstrap: fs.realpathSync(bootstrap),
+          baseVersion: newer.baseVersion,
+          bootstrapCtimeMs: newer.bootstrapCtimeMs,
+        }),
+      );
+
+      const older = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
+      writeInstallation(older.stagingDir, '2.0.0', {
+        declareNativeVersion: '2.0.0',
+        installNativeVersion: '2.0.0',
+      });
+
+      await activateManagedNpmUpdate(older, '2.0.0', bootstrap);
+
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(older.launcherRoot, 'active.json'), 'utf8'),
+        ),
+      ).toMatchObject({ version: '3.0.0' });
+    },
+  );
 });
 
 describe('global npm configuration', () => {

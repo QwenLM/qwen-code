@@ -37,6 +37,7 @@ import {
   withWatchLock,
   writeState,
   type AutofixPrPaths,
+  type AutofixPrSavedWatchOptions,
   type AutofixPrState,
 } from './state.js';
 import { assertNoFixInFlight } from './fix.js';
@@ -292,10 +293,22 @@ export function runCleanup(
       // Taken over meanwhile: the watch is the new owner's, and goes on.
       if (!force) assertStoppable(current);
       assertNoFixInFlight(paths, prNumber);
-      const { watch: _ended, ...rest } = current;
-      // Ended under this session, as a stop of its own would.
+      const { watch: endedWatch, ...rest } = current;
+      const savedWatch: AutofixPrSavedWatchOptions | undefined = endedWatch
+        ? {
+            every: endedWatch.every,
+            reply: endedWatch.reply,
+            ...(endedWatch.resolve !== undefined
+              ? { resolve: endedWatch.resolve }
+              : {}),
+            instructions: endedWatch.instructions,
+          }
+        : current.lastWatch;
+      // Ended under this session, as a stop of its own would. Preserve the
+      // user's restart settings apart from the ended task id.
       writeState(paths.statePath, {
         ...rest,
+        ...(savedWatch ? { lastWatch: savedWatch } : {}),
         sessionId: currentSessionId(),
         ended: { at: new Date().toISOString(), reason },
       });
