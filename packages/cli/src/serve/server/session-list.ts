@@ -2403,6 +2403,16 @@ async function listWorkspaceSessionsForResponseInRuntime(
       : {}),
   });
   const archiveState = options?.archiveState ?? 'active';
+  // Label the request before the read, like the cached path does: a rejected or
+  // aborted read is the one an operator most needs to attribute.
+  addDaemonRequestAttribute(
+    'qwen-code.daemon.session_list.query_kind',
+    'paged',
+  );
+  addDaemonRequestAttribute(
+    'qwen-code.daemon.session_list.archive_state',
+    archiveState,
+  );
   const persisted = await sessionService.listSessions({
     cursor: persistedCursor,
     size: pageSize,
@@ -2414,12 +2424,9 @@ async function listWorkspaceSessionsForResponseInRuntime(
     excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
     ...(readOptions.signal ? { signal: readOptions.signal } : {}),
   });
-  // The organized path accumulates this count across every scanned page and
-  // omits it on a cache hit, so the view has to travel with the number.
-  addDaemonRequestAttribute(
-    'qwen-code.daemon.session_list.query_kind',
-    'paged',
-  );
+  // Only the count stays after the read, since its value depends on it. The
+  // organized path accumulates it across pages and omits it on a cache hit,
+  // which is why query_kind above has to distinguish the two.
   addDaemonRequestAttribute(
     'qwen-code.daemon.session_list.catalog_read_fallbacks',
     persisted.catalogReadFallbacks ?? 0,

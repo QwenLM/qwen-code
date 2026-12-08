@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { trace, type Span } from '@opentelemetry/api';
 import {
   SessionOrganizationService,
   GROUP_COLOR_OPTIONS,
@@ -20,6 +21,7 @@ import {
   setSessionTranscriptCooperativeReadBudgetForTest,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import * as sessionScanner from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   sessionArtifactSummarySidecarPath,
@@ -343,14 +345,51 @@ describe('merged session catalog pagination', () => {
     expect(pagedCall?.[0]).toMatchObject({ forCatalog: true });
     listSessions.mockRestore();
 
-    // Only the helper-served read reports a fallback count, so this pins that
-    // the flag actually reaches the fast path rather than the JS walk.
-    const served = await new SessionService(workspaceCwd, {
-      runtimeBaseDir,
-    }).listSessions({ size: 10, archiveState: 'active', forCatalog: true });
+    // catalogReadFallbacks is a number on both readers, so it cannot tell them
+    // apart. Key on which function ran, and on the page the fixture asked for.
+    const scan = vi.spyOn(sessionScanner, 'scanCatalogWithRust');
+    const page = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 10 },
+      { runtimeBaseDir },
+    );
+    expect(page.sessions).toHaveLength(10);
     if (resolveSessionScanner()) {
-      expect(typeof served.catalogReadFallbacks).toBe('number');
+      expect(scan).toHaveBeenCalled();
     }
+  });
+
+  it('labels a paged request even when the read rejects', async () => {
+    const { bridge } = bridgeFor([]);
+    const error = new Error('catalog read failed');
+    vi.spyOn(SessionService.prototype, 'listSessions').mockRejectedValueOnce(
+      error,
+    );
+    const setAttribute = vi.fn();
+    vi.spyOn(trace, 'getSpan').mockReturnValue({
+      setAttribute,
+    } as unknown as Span);
+
+    await expect(
+      listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 10 },
+        { runtimeBaseDir },
+      ),
+    ).rejects.toThrow(error);
+
+    // The failed read is the one an operator most needs to attribute, so the
+    // labels cannot depend on the read completing.
+    expect(setAttribute).toHaveBeenCalledWith(
+      'qwen-code.daemon.session_list.query_kind',
+      'paged',
+    );
+    expect(setAttribute).toHaveBeenCalledWith(
+      'qwen-code.daemon.session_list.archive_state',
+      'active',
+    );
   });
 
   it('sorts archived sessions by their archived question time, not activity', async () => {
