@@ -45,8 +45,8 @@ import {
   prWatchOwnerPath,
   buildPrWatchOwnerRecord,
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
   PR_WATCH_PENDING_CAP,
 } from './pr-watch-store.js';
 import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
@@ -2934,18 +2934,18 @@ describe('refreshWorkspaceSessionPrStates', () => {
             'github.com/o/r#44',
           ]),
         );
-        const closed = readPrWatchStateSync(watchDir, identity42);
+        const closed = await readPrWatchState(watchDir, identity42);
         expect(closed.kind).toBe('state');
         if (closed.kind !== 'state') throw new Error('unreachable');
         expect(closed.state.state).toBe('closed');
         expect(closed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
         // A draft is still open in the watch snapshot.
-        const draft = readPrWatchStateSync(watchDir, {
+        const draft = await readPrWatchState(watchDir, {
           ...identity42,
           number: 43,
         });
         expect(draft.kind === 'state' && draft.state.state).toBe('open');
-        const merged = readPrWatchStateSync(watchDir, {
+        const merged = await readPrWatchState(watchDir, {
           ...identity42,
           number: 44,
         });
@@ -2958,7 +2958,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('projects full-detail activity without confusing listing and detail freshness', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3002,7 +3002,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             author: 'octocat',
           },
         });
-        const listed = readPrWatchStateSync(watchDir, identity42);
+        const listed = await readPrWatchState(watchDir, identity42);
         expect(listed.kind).toBe('state');
         if (listed.kind === 'state') {
           expect(listed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
@@ -3025,7 +3025,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('projects watch activity even when the open PR is absent from gh pr list', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3069,7 +3069,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'merged',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3115,7 +3115,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         state: 'closed',
       });
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, foreignIdentity, {
+        await writePrWatchState(watchDir, foreignIdentity, {
           pr: foreignIdentity,
           state: 'open',
           observedAt: '2026-11-10T00:00:00.000Z',
@@ -3151,7 +3151,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'merged',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3211,7 +3211,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         state: 'open',
       });
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, foreignIdentity, {
+        await writePrWatchState(watchDir, foreignIdentity, {
           pr: foreignIdentity,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3245,7 +3245,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       const watchDir = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'pr-watch-listing-'),
       );
-      writePrWatchStateSync(watchDir, identity42, {
+      await writePrWatchState(watchDir, identity42, {
         pr: identity42,
         state: 'open',
         headSha: 'b'.repeat(40),
@@ -3267,7 +3267,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         await refreshWorkspaceSessionPrStates(runtime, undefined, {
           prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -3324,7 +3324,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The keys are still reported: they describe what the listing saw,
         // not what this daemon was allowed to write.
         expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
       } finally {
         await removeTempTree(watchDir);
       }
@@ -3383,11 +3385,15 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The identity is the watch file path, not the logical key.
         expect(attempts).toEqual([prWatchFilePath(watchDir, identity42)]);
         // The lock is held by someone else, so the write must still be waiting.
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
         openGate();
         await held;
         await pending;
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
       } finally {
         openGate();
         await held;
@@ -3423,7 +3429,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             log: (m) => logged.push(m),
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -3455,11 +3461,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(result.listedKeys).toEqual(
           new Set(['github.com/o/r#42', 'github.com/o/r#43']),
         );
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
         // But the unbound one gets no file: the drain deletes unbound files on
         // a complete scan, so writing it would churn every tick.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 43 }))
+            .kind,
         ).toBe('absent');
       } finally {
         await removeTempTree(watchDir);
@@ -3495,11 +3504,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(result.listedKeys).toEqual(
           new Set(['github.com/o/r#42', 'github.com/o/r#43']),
         );
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
         // The binder scan the observation and drain share excludes archived
         // sessions, so this PR is unbound to them despite having a sidecar.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 43 }))
+            .kind,
         ).toBe('absent');
       } finally {
         await removeTempTree(watchDir);
@@ -3509,7 +3521,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('fires the state_change the skipped view would have fired', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3527,7 +3539,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -3554,7 +3566,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       // transition it implies.
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3573,7 +3585,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -3587,7 +3599,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       // transition the first one filtered.
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3607,7 +3619,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -3620,7 +3632,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await withWatchDir(async (watchDir) => {
         // Seed a baselined open watch file with headSha so an accidental
         // subscription would actually emit a state_change into `pending`.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-09T00:00:00.000Z',
           state: 'open',
@@ -3640,7 +3652,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const stored = readPrWatchStateSync(watchDir, identity42);
+        const stored = await readPrWatchState(watchDir, identity42);
         expect(stored.kind).toBe('state');
         if (stored.kind === 'state') {
           expect(stored.state.state).toBe('merged');
@@ -3656,7 +3668,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-09T00:00:00.000Z',
           state: 'open',
@@ -3711,7 +3723,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         ]),
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-10T00:00:00.000Z',
           detailObservedAt: '2026-11-10T00:00:00.000Z',
@@ -3744,7 +3756,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(saved?.[0]?.activity?.latestComment?.id).toBe('IC_newer');
 
         // Contrastive arm: a newer watch snapshot IS projected.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-14T00:00:00.000Z',
           detailObservedAt: '2026-11-14T00:00:00.000Z',
@@ -3773,7 +3785,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await withWatchDir(async (watchDir) => {
         // A slim file: state and observedAt only, exactly what a previous
         // listing write leaves. The view path initialises silently on it too.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -3789,7 +3801,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             allowedHosts,
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -3800,7 +3812,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('does not fire again for a PR already recorded as closed', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'closed',
           headSha: 'c'.repeat(40),
@@ -3817,7 +3829,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             allowedHosts,
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.pending).toBeUndefined();
@@ -3854,7 +3866,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The shared scan drops hidden-catalog sessions, so the drain would
         // delete this file on every complete scan.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 47 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 47 }))
+            .kind,
         ).toBe('absent');
       });
     });
@@ -3881,7 +3894,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // delivers pending with no host check, so writing here would deliver
         // an event for a host the observation refuses to view.
         expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
       });
     });
 
@@ -3908,7 +3923,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             // Still unreadable: the write goes through temp-file-and-rename,
             // which succeeds over an unreadable target, so without the
             // fail-closed return this file would have been replaced.
-            expect(readPrWatchStateSync(watchDir, identity42).kind).toBe(
+            expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
               'error',
             );
           } finally {
@@ -3927,7 +3942,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           summary: 'CI failed',
           detectedAt: '2026-11-09T00:00:00.000Z',
         }));
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3947,7 +3962,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             log: (m) => logged.push(m),
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
@@ -4081,7 +4096,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // workspace, so every other workspace's bindings are absent from the rows:
     // declaring the coverage complete would delete this file as unbound.
     const orphan = { host: 'github.com', repo: 'other/repo', number: 99 };
-    writePrWatchStateSync(watchDir, orphan, {
+    await writePrWatchState(watchDir, orphan, {
       pr: orphan,
       state: 'open',
       headSha: 'a'.repeat(40),
@@ -4113,7 +4128,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     try {
       await handle?.drainNow(trustedCwd);
-      expect(readPrWatchStateSync(watchDir, orphan).kind).toBe('state');
+      expect((await readPrWatchState(watchDir, orphan)).kind).toBe('state');
     } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
@@ -4132,8 +4147,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // entry would have to claim and write, and this would redden.
     const getPrDrainDeps = vi.fn(() => undefined);
     const store = await import('./pr-watch-store.js');
-    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
-    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnership');
+    const write = vi.spyOn(store, 'writePrWatchState');
     const handle = startSessionPrRefreshTimer({
       workspaceRegistry: registry,
       env: {},
@@ -4336,7 +4351,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -4433,7 +4448,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     const key = 'k-leader-other-workspace';
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -4503,19 +4518,18 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     try {
       await handle?.drainNow(cwdA);
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
       // The transition goes to the leader, not to the live local binder. With
       // a one-workspace row set the leader is invisible and this admission
       // would name S_alt instead, consuming what the leader is owed.
-      expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
-      expect(admitPrompt).toHaveBeenCalledTimes(1);
-      expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
-      const after = readPrWatchStateSync(watchDir, identity);
-      expect(after.kind).toBe('state');
-      if (after.kind !== 'state') throw new Error('unreachable');
-      expect(after.state.delivered ?? []).toContain(key);
+      await vi.waitFor(async () => {
+        expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
+        expect(admitPrompt).toHaveBeenCalledTimes(1);
+        expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
+        const after = await readPrWatchState(watchDir, identity);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.delivered ?? []).toContain(key);
+      });
     } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
@@ -4538,7 +4552,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     const now = () => Date.parse('2026-11-08T00:00:00.000Z');
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       state: 'open',
       headSha: 'a'.repeat(40),
@@ -4667,8 +4681,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     const getPrWatchDeps = vi.fn(() => undefined);
     const store = await import('./pr-watch-store.js');
-    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
-    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnership');
+    const write = vi.spyOn(store, 'writePrWatchState');
     vi.useFakeTimers();
 
     const handle = startSessionPrRefreshTimer({
@@ -4715,7 +4729,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrWatchDeps.mockClear();
       getPrDrainDeps.mockClear();
       const store = await import('./pr-watch-store.js');
-      const release = vi.spyOn(store, 'releaseOwnedPrWatchSync');
+      const release = vi.spyOn(store, 'releaseOwnedPrWatch');
       await handle?.stopWatch();
       // Shutdown must not read a seam the off state never reads, nor even
       // attempt to release an owner record this daemon never claimed.
@@ -4798,13 +4812,15 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     try {
       await vi.advanceTimersByTimeAsync(60_000);
       // The observation claimed the watch; shutdown must hand it back.
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         expect(
-          readPrWatchStateSync(watchDir, {
-            host: 'github.com',
-            repo: 'o/r',
-            number: 42,
-          }).kind,
+          (
+            await readPrWatchState(watchDir, {
+              host: 'github.com',
+              repo: 'o/r',
+              number: 42,
+            })
+          ).kind,
         ).toBe('state');
       });
       await handle?.stopWatch();
@@ -4915,7 +4931,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const now = () => clock;
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -5079,7 +5095,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     // The transition the observation queues; the view below reports the same
     // head, so the observation preserves it and the drain delivers it.
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -5164,6 +5180,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(admitPrompt).toHaveBeenCalledTimes(1);
       });
+      await handle?.whenIdle();
       expect(admitPrompt.mock.calls[0][3]).toBe('k-timer-drain');
       // The drain sees the covered list (trusted plus primary), never the
       // untrusted non-primary workspace the timer filters out.
@@ -5171,7 +5188,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       expect(scannedCwds).toContain(trustedCwd);
       expect(scannedCwds).toContain(untrustedCwd);
       expect(scannedCwds).not.toContain(unCwd);
-      const stored = readPrWatchStateSync(watchDir, identity);
+      const stored = await readPrWatchState(watchDir, identity);
       expect(stored.kind).toBe('state');
       if (stored.kind === 'state') {
         expect(stored.state.pending).toBeUndefined();
@@ -5928,7 +5945,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // because registry coverage is partial (draining entry), an
     // observation-only tick must NOT prune it.
     const watchIdentity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, watchIdentity, {
+    await writePrWatchState(watchDirA, watchIdentity, {
       pr: watchIdentity,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5968,7 +5985,9 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.whenIdle();
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
       // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
-      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
+      expect((await readPrWatchState(watchDirA, watchIdentity)).kind).toBe(
+        'state',
+      );
 
       // Contrastive check: once the draining entry finishes (full coverage),
       // the very next tick prunes the unbound watch file in watchDirA.
@@ -5981,7 +6000,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
+      expect((await readPrWatchState(watchDirA, watchIdentity)).kind).toBe(
         'absent',
       );
 
@@ -6027,7 +6046,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
     // Seed a frozen baselined file in watchDirA (open, head 'a', passing).
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6102,7 +6121,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      const afterSwitchBack = await readPrWatchState(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
         expect(afterSwitchBack.state.headSha).toBe('b'.repeat(40));
@@ -6121,7 +6140,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
+      const afterNextTick = await readPrWatchState(watchDirA, pr42);
       expect(afterNextTick.kind).toBe('state');
       if (afterNextTick.kind === 'state') {
         expect(afterNextTick.state.headSha).toBe('c'.repeat(40));
@@ -6194,7 +6213,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // then a live foreign record appears before shutdown, so stopWatch DOES
       // attempt a release and DOES log the refusal. Without this arm the
       // negative assertion below would silently disarm if the log line were
-      // ever reworded, because `releaseOwnedPrWatchSync` refuses to remove a
+      // ever reworded, because `releaseOwnedPrWatch` refuses to remove a
       // live foreign record either way.
       const owning = makeHandle();
       await owning?.drainNow(trustedCwd);
@@ -6254,7 +6273,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6338,7 +6357,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       );
       await handle?.whenIdle();
 
-      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      const afterSwitchBack = await readPrWatchState(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
         expect(afterSwitchBack.state.state).toBe('closed');
@@ -6377,7 +6396,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
     const pr43 = { host: 'github.com', repo: 'o/r', number: 43 };
     for (const identity of [pr42, pr43]) {
-      writePrWatchStateSync(watchDirA, identity, {
+      await writePrWatchState(watchDirA, identity, {
         pr: identity,
         observedAt: '2026-11-10T00:00:00.000Z',
         state: 'open',
@@ -6460,13 +6479,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       currentDir = watchDirA;
       failViewFor43 = true;
       await advanceTick(3);
-      const refreshed42 = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed42 = await readPrWatchState(watchDirA, pr42);
       expect(refreshed42.kind).toBe('state');
       if (refreshed42.kind === 'state') {
         expect(refreshed42.state.headSha).toBe('b'.repeat(40));
         expect(refreshed42.state.pending ?? []).toEqual([]);
       }
-      const stillFrozen43 = readPrWatchStateSync(watchDirA, pr43);
+      const stillFrozen43 = await readPrWatchState(watchDirA, pr43);
       expect(stillFrozen43.kind).toBe('state');
       if (stillFrozen43.kind === 'state') {
         expect(stillFrozen43.state.headSha).toBe('a'.repeat(40));
@@ -6476,7 +6495,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // still be silent — a one-tick flag would replay the gap's head_change.
       failViewFor43 = false;
       await advanceTick(4);
-      const lateRefresh43 = readPrWatchStateSync(watchDirA, pr43);
+      const lateRefresh43 = await readPrWatchState(watchDirA, pr43);
       expect(lateRefresh43.kind).toBe('state');
       if (lateRefresh43.kind === 'state') {
         expect(lateRefresh43.state.headSha).toBe('b'.repeat(40));
@@ -6487,7 +6506,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // so suppression ended with that key's own refresh rather than never.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr43);
+      const afterNewChange = await readPrWatchState(watchDirA, pr43);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(afterNewChange.state.headSha).toBe('c'.repeat(40));
@@ -6527,12 +6546,12 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await fsp.mkdir(watchDirA, { recursive: true });
     await fsp.mkdir(watchDirB, { recursive: true });
     // A regular file in the parent path makes readdirSync throw ENOTDIR, which
-    // `listPrWatchStateFilesSync` rethrows (only ENOENT is swallowed).
+    // `listPrWatchStateFiles` rethrows (only ENOENT is swallowed).
     const blocker = path.join(root, 'blocker');
     await fsp.writeFile(blocker, 'not a directory', 'utf8');
     const unlistableDir = path.join(blocker, 'sub');
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6605,7 +6624,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await advanceTick(3);
       const logged = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
       expect(logged).toContain('failed to list');
-      const untouched = readPrWatchStateSync(watchDirA, pr42);
+      const untouched = await readPrWatchState(watchDirA, pr42);
       expect(untouched.kind).toBe('state');
       if (untouched.kind === 'state') {
         expect(untouched.state.headSha).toBe('a'.repeat(40));
@@ -6616,7 +6635,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // gap's head change is absorbed silently rather than replayed.
       currentDir = watchDirA;
       await advanceTick(4);
-      const recovered = readPrWatchStateSync(watchDirA, pr42);
+      const recovered = await readPrWatchState(watchDirA, pr42);
       expect(recovered.kind).toBe('state');
       if (recovered.kind === 'state') {
         expect(recovered.state.headSha).toBe('b'.repeat(40));
@@ -6626,7 +6645,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Contrastive arm: a later genuine change is detected normally.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      const afterNewChange = await readPrWatchState(watchDirA, pr42);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(
@@ -6665,7 +6684,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6742,7 +6761,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       currentDir = watchDirA;
       failView = true;
       await advanceTick(3);
-      const carried = readPrWatchStateSync(watchDirA, pr42);
+      const carried = await readPrWatchState(watchDirA, pr42);
       expect(carried.kind).toBe('state');
       if (carried.kind === 'state') {
         expect(carried.state.headSha).toBe('a'.repeat(40));
@@ -6752,7 +6771,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // The first successful view after the switch must still be silent.
       failView = false;
       await advanceTick(4);
-      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed = await readPrWatchState(watchDirA, pr42);
       expect(refreshed.kind).toBe('state');
       if (refreshed.kind === 'state') {
         expect(refreshed.state.headSha).toBe('b'.repeat(40));
@@ -6762,7 +6781,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Contrastive arm: a later genuine change is detected normally.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      const afterNewChange = await readPrWatchState(watchDirA, pr42);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(
@@ -6800,7 +6819,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await fsp.writeFile(blocker, 'not a directory', 'utf8');
     const unlistableDir = path.join(blocker, 'sub');
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -6868,7 +6887,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Tick 3 switches BACK to A. The wildcard must not survive into A.
       currentDir = watchDirA;
       await advanceTick(3);
-      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed = await readPrWatchState(watchDirA, pr42);
       expect(refreshed.kind).toBe('state');
       if (refreshed.kind === 'state') {
         expect(refreshed.state.headSha).toBe('b'.repeat(40));
@@ -6879,7 +6898,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // unscoped wildcard used to swallow every one of them forever.
       currentHead = 'c'.repeat(40);
       await advanceTick(4);
-      const after = readPrWatchStateSync(watchDirA, pr42);
+      const after = await readPrWatchState(watchDirA, pr42);
       expect(after.kind).toBe('state');
       if (after.kind === 'state') {
         expect(after.state.headSha).toBe('c'.repeat(40));
@@ -6891,6 +6910,117 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.stopWatch();
       handle?.dispose();
       await removeTempTree(root);
+    }
+  });
+
+  it('stopWatch waits for an in-flight drainNow claim via isBusy and releases owner.pid (R1-8)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-isbusy-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let releaseClaimGate: (() => void) | undefined;
+    let enteredClaim: (() => void) | undefined;
+    const claimEntered = new Promise<void>((resolve) => {
+      enteredClaim = resolve;
+    });
+    const claimGate = new Promise<void>((resolve) => {
+      releaseClaimGate = resolve;
+    });
+    const realClaim = store.claimPrWatchOwnership;
+    const claimSpy = vi
+      .spyOn(store, 'claimPrWatchOwnership')
+      .mockImplementationOnce(async (dir, log) => {
+        enteredClaim?.();
+        await claimGate;
+        return realClaim(dir, log);
+      });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      // Start drainNow and pause it inside the async claim before onClaimed
+      // has set activeWatchDir. `running` is false, so `isBusy` is the only
+      // signal stopping stopWatch from returning early without releasing.
+      const drainPromise = handle!.drainNow(trustedCwd);
+      await claimEntered;
+      const stopPromise = handle!.stopWatch();
+      releaseClaimGate?.();
+      await Promise.all([drainPromise, stopPromise]);
+      expect(existsSync(path.join(watchDir, 'owner.pid'))).toBe(false);
+    } finally {
+      claimSpy.mockRestore();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('tracks and releases pr-refresh-tick and pr-watch-drain via trackBackgroundTask (R1-9)', async () => {
+    vi.useFakeTimers();
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-track-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const active = new Map<string, number>();
+    const started: string[] = [];
+    const released: string[] = [];
+    const trackBackgroundTask = vi.fn((name: string) => {
+      started.push(name);
+      active.set(name, (active.get(name) ?? 0) + 1);
+      return () => {
+        released.push(name);
+        const next = (active.get(name) ?? 1) - 1;
+        if (next <= 0) active.delete(name);
+        else active.set(name, next);
+      };
+    });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      trackBackgroundTask,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle?.whenIdle();
+      expect(started).toContain('pr-refresh-tick');
+      expect(released).toContain('pr-refresh-tick');
+      expect(active.size).toBe(0);
+
+      await handle?.drainNow(trustedCwd);
+      expect(started).toContain('pr-watch-drain');
+      expect(released).toContain('pr-watch-drain');
+      expect(active.size).toBe(0);
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDir);
     }
   });
 });

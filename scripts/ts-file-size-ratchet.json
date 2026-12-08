@@ -1,6 +1,6 @@
 {
   "largeFileThreshold": 5000,
-  "globalMaxLines": 31447,
+  "globalMaxLines": 31414,
   "pins": {
     "packages/acp-bridge/src/session-control-plane.ts": 18364,
     "packages/channels/base/src/ChannelBase.ts": 8667,
@@ -12,7 +12,7 @@
     "packages/cli/src/config/settingsSchema.ts": 5840,
     "packages/cli/src/serve/acp-http/dispatch.ts": 6755,
     "packages/cli/src/serve/hosted-workspace-tool-turn.ts": 11215,
-    "packages/cli/src/serve/routes/session.ts": 14487,
+    "packages/cli/src/serve/routes/session.ts": 14446,
     "packages/cli/src/serve/run-qwen-serve.ts": 12435,
     "packages/cli/src/serve/server.ts": 5023,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
@@ -28,14 +28,14 @@
     "packages/core/src/services/sessionService.ts": 7473,
     "packages/core/src/tools/agent/agent.ts": 5602,
     "packages/core/src/tools/shell.ts": 7311,
-    "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11173,
-    "packages/sdk-typescript/src/daemon/types.ts": 7045,
-    "packages/web-shell/client/App.tsx": 31447,
+    "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11143,
+    "packages/sdk-typescript/src/daemon/types.ts": 7030,
+    "packages/web-shell/client/App.tsx": 31414,
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,
-    "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5754,
+    "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5751,
     "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12129,
-    "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7665,
+    "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7647,
     "packages/web-shell/client/hooks/useComposerCore.ts": 7482
   }
 }

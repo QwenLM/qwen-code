@@ -68,7 +68,8 @@ public class HarnessEventIngest {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_CURSOR_MISMATCH,
                     "The batch does not continue the recorded cursor.", cursor);
         }
-        if (request.throughSequence() > cursor) {
+        boolean recorded = request.throughSequence() > cursor;
+        if (recorded) {
             try {
                 if (record(turn, owner, request, events, cursor)) {
                     harness.observeTerminal(tenantId, sessionId, request.writerId(), turn.promptId());
@@ -85,7 +86,8 @@ public class HarnessEventIngest {
             end(turn, owner, request, committedSequence);
             return receipt(cursor, false);
         }
-        if (!store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
+        // Recording the push already renewed the lease.
+        if (!recorded && !store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }
@@ -95,7 +97,7 @@ public class HarnessEventIngest {
     private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
             List<SourceEvent> events, long cursor) {
         HarnessEventRecorder recorder = new HarnessEventRecorder(store, projector, turn, owner,
-                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, () -> {});
+                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, false, () -> {});
         for (SourceEvent event : events) {
             if (event.id() > cursor && recorder.accept(event)) {
                 return true;

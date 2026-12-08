@@ -13,8 +13,11 @@ import type { Config } from '../config/config.js';
 import { LlmChat } from '../core/llm-chat.js';
 import {
   appendAutoMemorySnapshot,
+  autoMemoryRecallPart,
   getAutoMemorySnapshot,
 } from '../memory/request-context.js';
+import { markApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
+import { composePostCompactHistory } from './postCompactAttachments.js';
 import { wrapUserPromptSubmitContext } from '../utils/transcript-records.js';
 import {
   wrapAsyncHookContext,
@@ -918,6 +921,406 @@ describe('tryGenerateSessionTitle', () => {
     expect(captured).toContain('User: RECENT_USER_MARKER');
     expect(captured).toContain('END_MODEL_MARKER');
     expect(captured).not.toContain('BEGIN_HEAD');
+  });
+
+  it('excludes directory context entries added on worktree /cd from title input', async () => {
+    const dirNotice = markApiHistoryDirectoryContext({
+      role: 'user',
+      parts: [
+        {
+          text: "The session's working directory has changed via /cd. WORKTREE_NOTICE_SENTINEL",
+        },
+      ],
+    });
+    const dirListing = markApiHistoryDirectoryContext({
+      role: 'user',
+      parts: [
+        {
+          text: "I'm currently working in the directory: /tmp/wt\nDIR_TREE_SENTINEL",
+        },
+      ],
+    });
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      dirNotice,
+      dirListing,
+    ];
+    appendAutoMemorySnapshot(
+      history,
+      getAutoMemorySnapshot([], 'CATALOG_ON_DIR_SENTINEL')!,
+    );
+    history.push(
+      userText('Ask User Question i18n check'),
+      modelText('I will inspect AskUserQuestion translations.'),
+    );
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured = JSON.stringify((opts as { contents: Content[] }).contents);
+        return { title: 'Audit Ask User Question i18n' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('Ask User Question i18n check');
+    expect(captured).not.toContain('WORKTREE_NOTICE_SENTINEL');
+    expect(captured).not.toContain('DIR_TREE_SENTINEL');
+    expect(captured).not.toContain('CATALOG_ON_DIR_SENTINEL');
+  });
+
+  it('excludes recalled auto-memory parts while keeping user text mentioning memory headers', async () => {
+    const largeRecalledMemory =
+      '## Relevant memory\n\n### CI smoke failure\n' +
+      'UNRELATED_RECALLED_MEMORY '.repeat(80);
+    const history: Content[] = [
+      content(
+        'user',
+        autoMemoryRecallPart('## Relevant memory\n\nINITIAL_RECALL_SENTINEL'),
+        { text: 'Web Shell cancel button misclick' },
+      ),
+      modelText('Inspecting the collapsed composer cancel button.'),
+      content(
+        'user',
+        { functionResponse: { name: 'grep_search', response: {} } },
+        autoMemoryRecallPart(largeRecalledMemory),
+      ),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured = JSON.stringify((opts as { contents: Content[] }).contents);
+        return { title: 'Fix Web Shell cancel button misclick' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('Web Shell cancel button misclick');
+    expect(captured).not.toContain('INITIAL_RECALL_SENTINEL');
+    expect(captured).not.toContain('UNRELATED_RECALLED_MEMORY');
+
+    // User-authored text without the recall metadata marker stays intact.
+    const userAuthoredHistory: Content[] = [
+      userText('## Relevant memory formatting looks wrong in docs'),
+      modelText('Checking the markdown heading.'),
+    ];
+    let userCaptured = '';
+    const { config: userConfig } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history: userAuthoredHistory,
+      generateJsonResult: async (opts: unknown) => {
+        userCaptured = JSON.stringify(
+          (opts as { contents: Content[] }).contents,
+        );
+        return { title: 'Fix Relevant memory docs heading' };
+      },
+    });
+    await tryGenerateSessionTitle(userConfig, new AbortController().signal);
+    expect(userCaptured).toContain(
+      '## Relevant memory formatting looks wrong in docs',
+    );
+  });
+
+  it('anchors preferOpening auto-titles to the opening user turn even after many later turns', async () => {
+    const history: Content[] = [
+      userText('OPENING_GOAL: audit Ask User Question i18n'),
+      modelText('Inspecting AskUserQuestion dialogs across packages.'),
+    ];
+    for (let i = 0; i < 25; i++) {
+      history.push(
+        modelText(`Intermediate progress step ${i} ` + 'y'.repeat(80)),
+      );
+    }
+    history.push(
+      userText('LATE_FOLLOWUP: handle PR comments and CI failures'),
+      modelText('Checking PR checks and review threads.'),
+    );
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Audit Ask User Question i18n' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('OPENING_GOAL: audit Ask User Question i18n');
+    // The late turn may only appear as the bounded language sample, never in
+    // the opening excerpt that carries the title topic.
+    const openingExcerpt = captured.split('Opening conversation excerpt:\n')[1];
+    expect(openingExcerpt).toBeDefined();
+    expect(openingExcerpt).toContain('OPENING_GOAL');
+    expect(openingExcerpt).not.toContain('LATE_FOLLOWUP');
+  });
+
+  it('drops a trailing high surrogate when preferOpening truncates at 1000 characters', async () => {
+    // A fixed output-language preference keeps the language sample out, so the
+    // cut lands exactly at the budget. `User: ` is 6 chars; 993 'a's + '😀'
+    // puts the high surrogate at index 999.
+    const dir = await mkdtemp(path.join(tmpdir(), 'session-title-surrogate-'));
+    try {
+      const outputLanguageFilePath = path.join(dir, 'output-language.md');
+      await writeFile(
+        outputLanguageFilePath,
+        '# Output language preference: English\n<!-- qwen-code:llm-output-language: English -->',
+      );
+      const history: Content[] = [
+        userText('a'.repeat(993) + '😀' + 'TAIL_DROPPED'),
+        modelText('Reply'),
+      ];
+
+      let transcript = '';
+      const { config } = makeConfig({
+        fastModel: 'qwen-turbo',
+        history,
+        outputLanguageFilePath,
+        generateJsonResult: async (opts: unknown) => {
+          const text =
+            (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ??
+            '';
+          transcript =
+            text.match(
+              /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
+            )?.[1] ?? '';
+          return { title: 'Handle surrogate cutoff' };
+        },
+      });
+
+      await tryGenerateSessionTitle(
+        config,
+        new AbortController().signal,
+        [],
+        new Set(),
+        { preferOpening: true },
+      );
+
+      expect(transcript).toHaveLength(999);
+      expect(transcript).not.toMatch(/[\uD800-\uDBFF]$/);
+      expect(transcript).not.toContain('TAIL_DROPPED');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps tail slicing for channel display projections even with preferOpening', async () => {
+    const boilerplate = 'GitHub publication policy.\n'.repeat(50);
+    const projection = `${boilerplate}PR_TITLE_MARKER: fix lock contention`;
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history: DIALOG_HISTORY,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Fix lock contention' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [projection],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(captured).toContain('PR_TITLE_MARKER: fix lock contention');
+  });
+
+  it('still titles on the tail path right after compaction, before any new user turn', async () => {
+    // A no-hook session records no display text, so the shared filter runs.
+    // The summary is the only remaining topic here: dropping the compressed
+    // prefix on the tail path would leave nothing and fail with empty_history.
+    const compacted = await composePostCompactHistory(
+      [],
+      'PRIOR_TOPIC: rebalance the shard lock budget',
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Rebalance the shard lock budget' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [undefined],
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Rebalance the shard lock budget',
+      modelUsed: 'qwen-turbo',
+    });
+    expect(captured).toContain('PRIOR_TOPIC: rebalance the shard lock budget');
+  });
+
+  it('keeps the compaction summary on the tail path when a later turn exists', async () => {
+    const compacted = await composePostCompactHistory(
+      [],
+      'PRIOR_TOPIC_MARKER: rebalance the shard lock budget',
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+      userText('LATER_TURN_MARKER: now bump the retry cap'),
+      modelText('Bumping the cap.'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Bump the retry cap' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [undefined, undefined],
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('LATER_TURN_MARKER');
+    expect(captured).toContain('PRIOR_TOPIC_MARKER');
+  });
+
+  it('skips the post-compaction summary prefix when anchoring on the opening', async () => {
+    const compacted = await composePostCompactHistory(
+      [],
+      'COMPACTION_SUMMARY_SCAFFOLD '.repeat(60),
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+      userText('REAL_FIRST_PROMPT_AFTER_COMPACT: audit the retry budget'),
+      modelText('Inspecting the retry budget.'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Audit the retry budget' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('REAL_FIRST_PROMPT_AFTER_COMPACT');
+    expect(captured).not.toContain('COMPACTION_SUMMARY_SCAFFOLD');
+    expect(captured).not.toContain('Resume the prior task');
+  });
+
+  it('reserves the latest user language sample inside the head budget', async () => {
+    const history: Content[] = [
+      userText(`Fix this trace: ${'Error: boom. '.repeat(120)}`),
+      modelText('Checking the stack.'),
+      userText('请修复这个错误并补充回归测试。CHINESE_WORKING_LANGUAGE'),
+      modelText('好的，我来修复。'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: '修复报错并补充回归测试' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    const transcript =
+      captured.match(
+        /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
+      )?.[1] ?? '';
+    expect(transcript).toContain('User (language sample):');
+    expect(transcript).toContain('CHINESE_WORKING_LANGUAGE');
+    expect(transcript.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('omits the language sample when the opening already carries the latest user message', async () => {
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history: DIALOG_HISTORY,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Fix the mobile login button' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(captured).toContain('my login button is broken on mobile');
+    expect(captured).not.toContain('User (language sample):');
   });
 });
 
