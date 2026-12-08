@@ -22704,7 +22704,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'event' }],
           idempotencyKey: 'task-42',
-          _meta: { 'qwen.daemon.followupSuggestionCount': 3 },
+          _meta: { 'qwen.daemon.followupSuggestionCount': 2 },
         });
       expect(first.status).toBe(202);
 
@@ -22737,7 +22737,7 @@ describe('createServeApp', () => {
       // The key is route-level admission metadata, never prompt content.
       expect(bridge.promptCalls[0]?.req).not.toHaveProperty('idempotencyKey');
       expect(bridge.promptCalls[0]?.req._meta).toMatchObject({
-        'qwen.daemon.followupSuggestionCount': 3,
+        'qwen.daemon.followupSuggestionCount': 2,
       });
       expect(bridge.promptCalls[1]?.req._meta).toMatchObject({
         'qwen.daemon.followupSuggestionCount': 0,

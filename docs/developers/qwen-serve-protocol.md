@@ -4282,8 +4282,10 @@ Validation: `prompt` must be a non-empty array of objects. Other failures return
 
 To override follow-up suggestions for this prompt, send
 `"_meta": {"qwen.daemon.followupSuggestionCount": 3}` alongside `prompt`.
-The value `3` enables up to three suggestions and `0` suppresses generation for
-this turn. An omitted or unrecognized value uses the workspace settings.
+The supported values are integers from `0` to `3`. The value `0` suppresses
+generation. The value `1` requests a single hint in `suggestion`, and `2` or
+`3` requests up to that many entries in `suggestions`. An omitted or unrecognized
+value uses the workspace settings.
 Existing suppression rules such as PLAN mode and cancelled turns still apply.
 Any result arrives asynchronously as `followup_suggestion` on the session SSE
 stream. Match its `daemonPromptId` to the `promptId` from the 202 receipt.

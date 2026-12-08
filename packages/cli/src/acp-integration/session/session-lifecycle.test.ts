@@ -4731,6 +4731,58 @@ describe('Session', () => {
       expect(generateMock).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      {
+        count: 1,
+        result: { suggestion: 'Run the tests', suggestions: [] },
+        options: { enableCacheSharing: true },
+      },
+      {
+        count: 2,
+        result: {
+          suggestion: '',
+          suggestions: ['Run the tests', 'Check the diff'],
+        },
+        options: { count: 2, enableCacheSharing: true },
+      },
+    ])(
+      'honors an explicit daemon follow-up count of $count',
+      async ({ count, result, options }) => {
+        (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+          enableFollowupSuggestions: false,
+        };
+        generateMock.mockResolvedValueOnce(result);
+
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+            _meta: { 'qwen.daemon.followupSuggestionCount': count },
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'override-turn',
+          },
+        );
+        await vi.waitFor(() =>
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            'qwen/notify/session/prompt-suggestion',
+            expect.objectContaining({
+              ...result,
+              daemonPromptId: 'override-turn',
+            }),
+          ),
+        );
+        expect(generateMock).toHaveBeenCalledExactlyOnceWith(
+          mockConfig,
+          expect.any(Array),
+          expect.any(AbortSignal),
+          options,
+        );
+      },
+    );
+
     it('clamps a fractional followupSuggestionCount to a single generation', async () => {
       // `ui.followupSuggestionCount` allows fractional values; 1.5 must clamp
       // to the single-hint face rather than request chips the generator then

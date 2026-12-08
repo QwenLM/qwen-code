@@ -15,8 +15,9 @@ affects the other sessions.
 HTTP route and ACP bridge already forward this metadata. The ACP session only
 uses the override when the bridge supplied a trusted invocation context.
 
-The value `0` skips follow-up generation. The value `3` requests up to three
-suggestions. Omitted and unrecognized values keep the workspace behavior.
+The value `0` skips follow-up generation. The value `1` requests a single
+hint in `suggestion`. The values `2` and `3` request up to that many entries in
+`suggestions`. Omitted and unrecognized values keep the workspace behavior.
 The override applies only to the admitted prompt, including when an idempotent
 retry reuses its admission. It never writes workspace settings.
 
@@ -27,7 +28,8 @@ ineligible. An eligible turn may still produce no suggestions after filtering.
 ## Verification
 
 Check that HTTP preserves the override and that idempotent retries reuse the
-first prompt. At the ACP session boundary, verify that `3` produces a list,
-`0` completes with no generation, and the next prompt without an override
-uses the workspace preference. A live-model check also verifies SSE correlation
+first prompt. At the ACP session boundary, verify that `1` produces a single
+hint, `2` and `3` produce lists with the requested limits, and `0` completes
+with no generation. Verify that the next prompt without an override uses the
+workspace preference. A live-model check also verifies SSE correlation
 with the admitted prompt ID.

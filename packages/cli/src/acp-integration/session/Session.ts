@@ -6572,7 +6572,12 @@ export class Session implements SessionContext {
         completedResult,
         channelPromptTurn,
         invocationContext?.promptId,
-        followupCount === 0 || followupCount === 3 ? followupCount : undefined,
+        followupCount === 0 ||
+          followupCount === 1 ||
+          followupCount === 2 ||
+          followupCount === 3
+          ? followupCount
+          : undefined,
       );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
@@ -6870,7 +6875,7 @@ export class Session implements SessionContext {
     result: PromptResponse,
     channelTurn: boolean,
     daemonPromptId?: string,
-    followupCount?: 0 | 3,
+    followupCount?: 0 | 1 | 2 | 3,
   ): void {
     if (result.stopReason !== 'end_turn' || followupCount === 0) return;
     // The turn answered a relayed message, not the person's prompt: a
@@ -6942,9 +6947,8 @@ export class Session implements SessionContext {
           followupCount ??
           clampSuggestionCount(liveUiSettings?.followupSuggestionCount);
         // Both faces are alternatives for the same answer, so a turn produces
-        // exactly one of them: chips replace ghost text when the client opted
-        // in (`ui.followupSuggestionCount > 1`), which keeps the two from
-        // disagreeing and keeps the model cost at one call.
+        // exactly one of them. Counts above one select a list, keeping
+        // the model cost at one call.
         const r =
           suggestionCount > 1
             ? await generatePromptSuggestion(
