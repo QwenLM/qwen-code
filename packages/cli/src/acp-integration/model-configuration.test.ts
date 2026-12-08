@@ -1965,6 +1965,28 @@ describe('external reasoning controls', () => {
     });
   });
 
+  it('keeps the tier picker for an inferred mandatory K3 route on a custom gateway', () => {
+    const generation = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://gateway.example.com/v1',
+      model: 'kimi-k3.4-pro',
+      samplingParams: { reasoning: { enabled: false } },
+    } as unknown as ContentGeneratorConfig;
+    const resolved = resolveReasoningCapabilities(generation, undefined);
+    expect(resolved?.profile).toBe('openai-effort');
+    expect(getGptReasoningOverrideState(generation, resolved)).toBeUndefined();
+    const preview = buildModelReasoningRoutePreview(
+      generation,
+      resolved,
+      undefined,
+    );
+    const option = preview?.find((o) => o.id === 'reasoning_effort');
+    expect(option?.currentValue).toBe('max');
+    expect(
+      (option?.options ?? []).flatMap((o) => ('value' in o ? [o.value] : [])),
+    ).toEqual(['low', 'high', 'max']);
+  });
+
   it('reconciles a mandatory custom gateway instead of reporting thinking off', () => {
     const configured = {
       profile: 'openai-reasoning' as const,

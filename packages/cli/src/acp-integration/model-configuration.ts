@@ -258,13 +258,6 @@ export function getGptReasoningOverrideState(
         }
       : undefined;
   }
-  if (!openRouter || nested === null) {
-    return {
-      enabled: defaultEnabled,
-      useDefaultEffort: true,
-      blocksTierChange: true,
-    };
-  }
   const nestedObject =
     nested && typeof nested === 'object' && !Array.isArray(nested)
       ? nested
@@ -320,6 +313,13 @@ export function getGptReasoningOverrideState(
     }
     return {
       enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    };
+  }
+  if (!openRouter || nested === null) {
+    return {
+      enabled: defaultEnabled,
       useDefaultEffort: true,
       blocksTierChange: true,
     };
