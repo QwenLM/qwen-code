@@ -5649,14 +5649,20 @@ describe('Approval mode tool exclusion logic', () => {
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
-  it('should not disable or deny Monitor for --bare --yolo one-shot runs', async () => {
-    process.argv = ['node', 'script.js', '--bare', '--yolo', '-p', 'test'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig({}, argv, undefined, []);
+  it.each([
+    { mode: '--bare', disabled: false },
+    { mode: '--safe-mode', disabled: true },
+  ])(
+    'should handle Monitor for $mode --yolo one-shot runs',
+    async ({ mode, disabled }) => {
+      process.argv = ['node', 'script.js', mode, '--yolo', '-p', 'test'];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, undefined, []);
 
-    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
-    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
-  });
+      expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(disabled);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+    },
+  );
 
   it('should not exclude Monitor for a persistent stream-JSON input session', async () => {
     process.argv = [
