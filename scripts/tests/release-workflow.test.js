@@ -6011,8 +6011,10 @@ describe('release lane runner routing', () => {
         /--exclude '\*\*\/cli\/qwen-serve-liveness-grace\.test\.ts'/g,
       ),
     ).toHaveLength(1);
+    // Both excluded suites must be re-included in the single-fork re-run, or
+    // the exclusion above silently drops them from release CI entirely.
     expect(testStep?.run).toMatch(
-      /VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none --/,
+      /VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none --[\s\\]+cli\/qwen-serve-routes\.test\.ts[\s\\]+cli\/qwen-serve-liveness-grace\.test\.ts/,
     );
     const dockerTestStep = releaseYaml.jobs.integration_docker.steps.find(
       (step) => step.name === 'Run Docker Integration Tests',

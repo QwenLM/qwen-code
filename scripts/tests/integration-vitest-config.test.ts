@@ -30,7 +30,7 @@ afterEach(() => {
 // clear it rather than inheriting an override.
 async function configFor(
   runnerEnvironment: string | undefined,
-  maxForks: string | undefined,
+  maxForks?: string,
 ) {
   vi.resetModules();
   restoreEnv('RUNNER_ENVIRONMENT', runnerEnvironment);
