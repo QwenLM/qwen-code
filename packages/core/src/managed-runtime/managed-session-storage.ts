@@ -228,11 +228,17 @@ export interface ManagedSessionResourceStore {
    * An explicit resourceId republishes bytes another owner already named
    * (a worker-owned delivery entry carries its complete refs); omitting it
    * mints a fresh identity.
+   *
+   * `nestedRefs`, when given, must be exactly the refs the commit closure
+   * would read from `bytes`. A store may use them instead of parsing those
+   * bytes, including when a later transaction commits the resource again, or
+   * ignore them.
    */
   publish(
     kind: string,
     bytes: Buffer,
     resourceId?: string,
+    nestedRefs?: readonly ManagedSessionDurableRef[],
   ): Promise<ManagedSessionDurableRef>;
   read(ref: ManagedSessionDurableRef): Promise<Buffer>;
   readMessageBodies?(

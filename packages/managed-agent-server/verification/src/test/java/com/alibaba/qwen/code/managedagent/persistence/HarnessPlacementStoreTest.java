@@ -295,6 +295,46 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
+    void findPlacedWorkspacesReturnsOnlyPlacedSessionsWithStoredWorkspaces() {
+        String released = "22222222-2222-4222-8222-222222222222";
+        String noWorkspace = "33333333-3333-4333-8333-333333333333";
+        String unplaced = "44444444-4444-4444-8444-444444444444";
+        for (String extra : List.of(released, noWorkspace, unplaced)) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, extra);
+        }
+        byte[] ref = "ref".getBytes(StandardCharsets.UTF_8);
+        String bindWorkspace = "UPDATE ma_session SET workspace_id = ?, workspace_generation = 1,"
+                + " workspace_storage_id = 'storage', cwd_relative = '', context_config_ref = ?,"
+                + " context_revision = 1, workspace_config_ref = ?, workspace_policy_ref = ?"
+                + " WHERE tenant_id = ? AND session_id = ?";
+        jdbc.update(bindWorkspace, "ws-a", ref, ref, ref, TENANT, SESSION);
+        jdbc.update(bindWorkspace, "ws-b", ref, ref, ref, TENANT, released);
+        jdbc.update(bindWorkspace, "ws-unplaced", ref, ref, ref, TENANT, unplaced);
+
+        place("pod-a", "boot-a");
+        tx.execute(status -> placements.claim(TENANT, released,
+                new Placement(TENANT, released, "ws-b", null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, released);
+        tx.execute(status -> placements.claim(TENANT, noWorkspace,
+                new Placement(TENANT, noWorkspace, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+
+        assertThat(placements.findPlacedWorkspaces(null)).isEmpty();
+        assertThat(placements.findPlacedWorkspaces(List.of())).isEmpty();
+        assertThat(placements.findPlacedWorkspaces(List.of(
+                new SessionKey(TENANT, SESSION),
+                new SessionKey(TENANT, released),
+                new SessionKey(TENANT, noWorkspace),
+                new SessionKey(TENANT, unplaced),
+                new SessionKey(TENANT, "missing"),
+                new SessionKey(TENANT, SESSION))))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        new SessionKey(TENANT, SESSION), "ws-a",
+                        new SessionKey(TENANT, released), "ws-b"));
+    }
+
+    @Test
     void neverAcquiredPlacementCanMoveAfterReservationLapsesAndRejectsTheOriginalGrant() {
         var first = place("pod-a", "boot-a");
         String originalToken = token(first);
@@ -364,13 +404,13 @@ public class HarnessPlacementStoreTest {
         var requests = new JdbcHarnessRequestStore(jdbc);
         var exchange = new Exchange("POST", "/session/" + SESSION + "/cancel", Map.of(), null);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange, 60_000));
-        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(beforeRelease).hasSize(1);
         tx.executeWithoutResult(status -> requests.enqueue(owner, "pending", exchange, 60_000));
         var receipt = tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token, release));
         assertThat(receipt.path("state").asText()).isEqualTo("RELEASED");
         assertThat(placements.get(TENANT, SESSION).state()).isEqualTo("RELEASED");
-        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024, null));
         assertThat(afterRelease).isEmpty();
         assertThat(tx.<Boolean>execute(status ->
                 requests.reply(TENANT, "delivered", "boot-a", new Reply(200, Map.of(), null)))).isFalse();

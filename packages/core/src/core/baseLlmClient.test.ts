@@ -344,6 +344,98 @@ describe('BaseLlmClient', () => {
 
       expect(await client.generateJson(defaultOptions)).toEqual(expected);
     });
+
+    it('accepts a sole schema-valid tool call when the model misspells respond_in_schema', async () => {
+      const schema = {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(
+          fnCall('response_in_schema', { title: 'Fix session naming' }),
+        ),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { title: 'Fix session naming' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        title: 'Fix session naming',
+      });
+    });
+
+    it.each([
+      [
+        'rejects a misspelled sole tool call whose args fail schema validation',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [{ name: 'response_in_schema', args: { title: 42 } }],
+      ],
+      [
+        'rejects a misspelled sole tool call with only undeclared keys',
+        {
+          type: 'object',
+          properties: { color: { type: 'string' } },
+        },
+        [{ name: 'read_file', args: { path: '/etc/hosts' } }],
+      ],
+      [
+        // A permissive schema is the case where the non-object guard is the
+        // only rejection: validateStrict passes a string/array when no type is
+        // declared, and with no properties there is no key check either, so
+        // without the guard a non-record would be returned to the caller.
+        'rejects a misspelled sole tool call whose args are a bare string',
+        {},
+        [{ name: 'response_in_schema', args: 'Fix title' }],
+      ],
+      [
+        'rejects a misspelled sole tool call whose args are an array',
+        {},
+        [{ name: 'response_in_schema', args: ['a'] }],
+      ],
+      [
+        'rejects multiple tool calls when none is named respond_in_schema',
+        {
+          type: 'object',
+          properties: { title: { type: 'string' } },
+          required: ['title'],
+        },
+        [
+          { name: 'response_in_schema', args: { title: 'First' } },
+          { name: 'response_in_schema', args: { title: 'Second' } },
+        ],
+      ],
+    ])('%s', async (_label, schema, calls) => {
+      mockGenerateContent.mockResolvedValue(createMockTextResponse(''));
+      // Some rows deliberately carry non-record args, which the declared
+      // FunctionCall type cannot express; the runtime guard is what rejects them.
+      vi.mocked(getFunctionCalls).mockReturnValue(
+        calls as unknown as ReturnType<typeof getFunctionCalls>,
+      );
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual(
+        {},
+      );
+    });
+
+    it('accepts a sole misspelled call when the schema declares no properties', async () => {
+      // No declared key to match on, so strict validation is the whole guard.
+      const schema = { type: 'object' };
+      mockGenerateContent.mockResolvedValue(
+        createMockResponse(fnCall('response_in_schema', { anything: 'goes' })),
+      );
+      vi.mocked(getFunctionCalls).mockReturnValue([
+        { name: 'response_in_schema', args: { anything: 'goes' } },
+      ]);
+
+      expect(await client.generateJson({ ...defaultOptions, schema })).toEqual({
+        anything: 'goes',
+      });
+    });
   });
 
   describe('generateJson - Error Handling', () => {

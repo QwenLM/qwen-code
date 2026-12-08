@@ -34,6 +34,7 @@ import { MAX_SELECTOR_CHARS } from '../workspace-route-runtime.js';
 import {
   autofixPrPaths,
   MAX_PUSHES,
+  readState,
   writeState,
   type AutofixPrState,
 } from '../../commands/autofix-pr/state.js';
@@ -160,6 +161,33 @@ describe('autofix-pr watch routes', () => {
       expect(view.watches[0]).not.toHaveProperty(key);
     }
     expect(view).not.toHaveProperty('unreadable');
+  });
+
+  it('forwards cleanup-saved lastWatch alongside watch: null and ended on ended watches', async () => {
+    writeState(paths.statePath, {
+      ...readState(paths.statePath)!,
+      watch: undefined,
+      ended: { at: '2026-12-06T00:00:00.000Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      },
+    });
+    const view = await listAutofixPrWatches(root);
+    expect(view.available).toBe(true);
+    expect(view.watches[0]).toMatchObject({
+      pr: 7,
+      watch: null,
+      ended: { at: '2026-12-06T00:00:00.000Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      },
+    });
   });
 
   it("finds the clone's watches from a linked worktree and a subdirectory, whatever GIT_DIR says", async () => {

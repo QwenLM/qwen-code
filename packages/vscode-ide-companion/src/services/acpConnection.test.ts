@@ -15,6 +15,9 @@ import type {
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
+const getCliNodeExecutableMock = vi.hoisted(() =>
+  vi.fn(() => process.execPath),
+);
 
 // AcpConnection imports AcpFileHandler which imports vscode.
 // Mock vscode so it can be resolved without the actual VS Code runtime.
@@ -23,6 +26,9 @@ vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   return { ...actual, spawn: spawnMock, execFile: execFileMock };
 });
+vi.mock('../utils/nodeRuntime.js', () => ({
+  getCliNodeExecutable: getCliNodeExecutableMock,
+}));
 
 import { AcpConnection } from './acpConnection.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
@@ -108,6 +114,20 @@ describe('AcpConnection process spawning', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('spawns the ACP child with the resolved Node runtime', async () => {
+    getCliNodeExecutableMock.mockReturnValueOnce('/usr/bin/node');
+    spawnMock.mockReturnValue(createMockChild());
+    const conn = new AcpConnection() as unknown as {
+      connect: (cliEntryPath: string) => Promise<void>;
+      setupChildProcessHandlers: () => Promise<void>;
+    };
+    conn.setupChildProcessHandlers = vi.fn().mockResolvedValue(undefined);
+
+    await conn.connect(process.execPath);
+
+    expect(spawnMock.mock.calls.at(-1)?.[0]).toBe('/usr/bin/node');
   });
 
   it('creates a POSIX process group for shutdown escalation', async () => {

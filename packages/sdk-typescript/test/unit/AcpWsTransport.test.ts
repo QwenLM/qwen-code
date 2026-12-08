@@ -232,11 +232,13 @@ describe('AcpWsTransport', () => {
   describe('connected session transport', () => {
     let original: PropertyDescriptor | undefined;
     let frames: Array<Record<string, unknown>>;
+    let emitMessage: ((data: string) => void) | null;
     let transport: AcpWsTransport;
 
     beforeEach(() => {
       original = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
       frames = [];
+      emitMessage = null;
       class FakeWebSocket {
         static readonly OPEN = 1;
         readonly readyState = 1;
@@ -245,6 +247,7 @@ describe('AcpWsTransport', () => {
         onclose: (() => void) | null = null;
         onerror: (() => void) | null = null;
         constructor() {
+          emitMessage = (data: string) => this.onmessage?.({ data });
           queueMicrotask(() => this.onopen?.());
         }
         send(payload: string) {
@@ -342,6 +345,108 @@ describe('AcpWsTransport', () => {
         );
       },
     );
+
+    it.each([
+      ['string-id (Managed Agent)', 'permission-act_1', 'act_1'],
+      ['numeric-id (Daemon)', 99, 'req_99'],
+    ] as const)(
+      'maps %s session/request_permission to canonical permission_request event',
+      async (_label, rpcId, requestId) => {
+        const controller = new AbortController();
+        let markReady: (() => void) | undefined;
+        const streamReady = new Promise<void>((resolve) => {
+          markReady = resolve;
+        });
+        const iter = transport.subscribeEvents('sa-1', {
+          signal: controller.signal,
+          onEventStreamReady: () => markReady?.(),
+        });
+        const nextEvent = iter.next();
+        await streamReady;
+        emitMessage?.(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpcId,
+            method: 'session/request_permission',
+            params: {
+              sessionId: 'sa-1',
+              _meta: { qwen: { requestId } },
+              toolCall: { toolCallId: 'call-1', title: 'run_shell_command' },
+              options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+              ],
+            },
+          }),
+        );
+        try {
+          const { value } = await nextEvent;
+          expect(value).toMatchObject({
+            v: 1,
+            type: 'permission_request',
+            data: {
+              requestId,
+              sessionId: 'sa-1',
+              toolCall: { toolCallId: 'call-1', title: 'run_shell_command' },
+              options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+              ],
+            },
+            _meta: { qwen: { requestId } },
+          });
+          expect(typeof value?.id).toBe('number');
+        } finally {
+          controller.abort();
+          await iter.return?.(undefined);
+        }
+      },
+    );
+
+    it('does not swallow numeric-id server requests as JSON-RPC responses', async () => {
+      const controller = new AbortController();
+      const pendingPrompt = transport.fetch(
+        'http://daemon/session/sa-1/prompt',
+        {
+          method: 'POST',
+          body: JSON.stringify({ prompt: [{ type: 'text', text: 'hi' }] }),
+          signal: controller.signal,
+        },
+      );
+      await vi.waitFor(() =>
+        expect(
+          frames.some((frame) => frame['method'] === 'session/prompt'),
+        ).toBe(true),
+      );
+      const promptFrame = frames.find(
+        (frame) => frame['method'] === 'session/prompt',
+      )!;
+      const promptId = promptFrame['id'] as number;
+
+      // Server sends session/request_permission sharing the same numeric id; must NOT resolve pendingPrompt.
+      emitMessage?.(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: promptId,
+          method: 'session/request_permission',
+          params: {
+            sessionId: 'sa-1',
+            _meta: { qwen: { requestId: 'req-same-id' } },
+            toolCall: { toolCallId: 'call-1', title: 'shell' },
+            options: [],
+          },
+        }),
+      );
+
+      // Actual JSON-RPC response resolves the prompt.
+      emitMessage?.(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: promptId,
+          result: { stopReason: 'end_turn' },
+        }),
+      );
+      const res = await pendingPrompt;
+      await expect(res.json()).resolves.toEqual({ stopReason: 'end_turn' });
+    });
   });
 
   // ---- dispose() --------------------------------------------------------

@@ -1650,6 +1650,9 @@ describe('e2e workflow', () => {
         const log = join(dir, 'calls.log');
         mkdirSync(bin);
         mkdirSync(join(work, 'dist'), { recursive: true });
+        mkdirSync(join(work, 'dist-native', `linux-${process.arch}`), {
+          recursive: true,
+        });
         mkdirSync(tgzDir);
         writeFileSync(join(tgzDir, 'pkg.tgz'), 'stub');
 
@@ -1745,6 +1748,9 @@ describe('e2e workflow', () => {
           );
           expect(builderMirrorOk.calls).toContain(
             'npm args=[run build] reg=[UNSET] lc=[UNSET] cp=[UNSET]',
+          );
+          expect(builderMirrorOk.calls).toContain(
+            'npm args=[pack --pack-destination ',
           );
 
           // Builder stage: registry fetch error clears mirror env vars and falls back via proxy with qsp=[1].

@@ -22,6 +22,8 @@ import {
 // `src/daemon/index.ts` but not re-exported by the published entry"
 // gap that two-layer SDK re-exports are easy to drift on.
 import type {
+  DaemonCapabilities,
+  DaemonCapabilitiesPolicy,
   DaemonClient,
   CreateStandaloneSessionOptions,
   DaemonArchiveStandaloneSessionsResult,
@@ -1125,6 +1127,32 @@ it('mirrors runtime.loadAdmission and runtime.metrics.slowRoutes as additive opt
         slowCount: number;
         lastSeenAtMs: number;
       }>
+    | undefined
+  >();
+});
+
+it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['nativeScanner']>().toEqualTypeOf<
+    | {
+        available: boolean;
+        disabled: boolean;
+        sessionScanShipped: boolean;
+        expectedPackage?: string;
+      }
+    | undefined
+  >();
+});
+
+it('exposes DaemonCapabilities.policy as an optional mediation policy namespace', () => {
+  expectTypeOf<DaemonCapabilities['policy']>().toEqualTypeOf<
+    DaemonCapabilitiesPolicy | undefined
+  >();
+  expectTypeOf<DaemonCapabilitiesPolicy['permission']>().toEqualTypeOf<
+    | 'first-responder'
+    | 'designated'
+    | 'consensus'
+    | 'local-only'
+    | (string & {})
     | undefined
   >();
 });
