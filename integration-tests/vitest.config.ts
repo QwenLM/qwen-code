@@ -81,8 +81,11 @@ export default defineConfig({
     poolOptions: {
       forks: {
         // Each ECS host runs several Actions runners. Keep every E2E shard to
-        // one child process there so concurrent jobs cannot multiply the host
-        // load and starve latency-sensitive integration paths.
+        // one child process there by default so concurrent jobs cannot
+        // multiply the host load and starve latency-sensitive integration
+        // paths. The release integration jobs raise the cap to two forks via
+        // the QWEN_RELEASE_INTEGRATION_MAX_FORKS variable (exported as
+        // VITEST_MAX_FORKS above).
         minForks,
         maxForks,
       },

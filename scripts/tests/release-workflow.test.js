@@ -6000,8 +6000,20 @@ describe('release lane runner routing', () => {
     expect(testStep?.run).toContain(
       'npm run test:integration:interactive:sandbox:none',
     );
-    expect(testStep?.run).toContain('cli/qwen-serve-routes.test.ts');
-    expect(testStep?.run).toContain('cli/qwen-serve-liveness-grace.test.ts');
+    // Pin the isolation arrangement, not just the filenames: each name also
+    // appears inside an --exclude glob, so a bare `toContain` stays green when
+    // either exclusion or the single-fork re-run prefix is dropped.
+    expect(
+      testStep?.run.match(/--exclude '\*\*\/qwen-serve-routes\.test\.ts'/g),
+    ).toHaveLength(1);
+    expect(
+      testStep?.run.match(
+        /--exclude '\*\*\/cli\/qwen-serve-liveness-grace\.test\.ts'/g,
+      ),
+    ).toHaveLength(1);
+    expect(testStep?.run).toMatch(
+      /VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none --/,
+    );
     const dockerTestStep = releaseYaml.jobs.integration_docker.steps.find(
       (step) => step.name === 'Run Docker Integration Tests',
     );

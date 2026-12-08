@@ -7,26 +7,34 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const savedRunnerEnvironment = process.env['RUNNER_ENVIRONMENT'];
+const savedMaxForks = process.env['VITEST_MAX_FORKS'];
+
+function restoreEnv(name: string, saved: string | undefined) {
+  if (saved === undefined) {
+    delete process.env[name];
+  } else {
+    process.env[name] = saved;
+  }
+}
 
 afterEach(() => {
-  if (savedRunnerEnvironment === undefined) {
-    delete process.env['RUNNER_ENVIRONMENT'];
-  } else {
-    process.env['RUNNER_ENVIRONMENT'] = savedRunnerEnvironment;
-  }
+  restoreEnv('RUNNER_ENVIRONMENT', savedRunnerEnvironment);
+  restoreEnv('VITEST_MAX_FORKS', savedMaxForks);
   vi.resetModules();
 });
 
-// The settings read RUNNER_ENVIRONMENT at config import time, so each case
-// re-imports the config under a controlled value instead of trusting the
-// ambient one.
-async function configFor(runnerEnvironment: string | undefined) {
+// The settings read RUNNER_ENVIRONMENT and VITEST_MAX_FORKS at config import
+// time, so each case re-imports the config under controlled values instead of
+// trusting the ambient ones. The unit lanes export VITEST_MAX_FORKS (a
+// positive cap even when the caller sets none), so the default-fork pins
+// clear it rather than inheriting an override.
+async function configFor(
+  runnerEnvironment: string | undefined,
+  maxForks: string | undefined,
+) {
   vi.resetModules();
-  if (runnerEnvironment === undefined) {
-    delete process.env['RUNNER_ENVIRONMENT'];
-  } else {
-    process.env['RUNNER_ENVIRONMENT'] = runnerEnvironment;
-  }
+  restoreEnv('RUNNER_ENVIRONMENT', runnerEnvironment);
+  restoreEnv('VITEST_MAX_FORKS', maxForks);
   const { default: config } = await import(
     '../../integration-tests/vitest.config.js'
   );
@@ -52,6 +60,16 @@ describe('integration Vitest config', () => {
         maxForks: 4,
       });
     }
+  });
+
+  it('caps forks at the ambient VITEST_MAX_FORKS override', async () => {
+    // Deleting the VITEST_MAX_FORKS read in the config must turn this red:
+    // without it the self-hosted default of {1,1} replaces {1,2}.
+    const config = await configFor('self-hosted', '2');
+    expect(config.test?.poolOptions?.forks).toEqual({
+      minForks: 1,
+      maxForks: 2,
+    });
   });
 
   describe('unhandled-error exemption', () => {
