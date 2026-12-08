@@ -526,6 +526,71 @@ describe('OpenTuiToolConfirmation', () => {
       expect(answers).toEqual([{ answers: { 0: 'PostgreSQL (Recommended)' } }]);
     });
 
+    it('decorates comma-bearing recommended options and leaves coinciding custom text undecorated in the review tab', async () => {
+      vi.useFakeTimers();
+      try {
+        const answers: ToolConfirmationPayload[] = [];
+        const details: ToolCallConfirmationDetails = {
+          type: 'ask_user_question',
+          title: 'Please answer the following questions:',
+          questions: [
+            {
+              header: 'API',
+              question: 'Pick protocol',
+              multiSelect: true,
+              options: [
+                {
+                  label: 'API, v2',
+                  description: 'v2 API',
+                  recommended: true,
+                },
+                { label: 'gRPC', description: 'gRPC' },
+              ],
+            },
+            {
+              header: 'Policy',
+              question: 'Pick policy',
+              multiSelect: false,
+              options: [
+                { label: 'A', description: 'default', recommended: true },
+                { label: 'B', description: 'alt' },
+              ],
+            },
+          ],
+          onConfirm: async (_outcome, payload) => {
+            if (payload) answers.push(payload);
+          },
+        };
+        const container = mount(details);
+        // Q1 multi-select: select "API, v2" + "gRPC"
+        press({ name: 'space', sequence: ' ' });
+        press({ name: 'down', sequence: '' });
+        press({ name: 'space', sequence: ' ' });
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        // Q2 single-select: move to custom row and type "A" (exact match to recommended option 1)
+        press({ name: 'down', sequence: '' });
+        press({ name: 'down', sequence: '' });
+        typeChars('A');
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        const reviewText = container.textContent ?? '';
+        expect(reviewText).toContain('API: API, v2 (Recommended), gRPC');
+        expect(reviewText).toContain('Policy: A');
+        expect(reviewText).not.toContain('Policy: A (Recommended)');
+
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {});
+        expect(answers).toEqual([{ answers: { 0: 'API, v2, gRPC', 1: 'A' } }]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     function typeChars(text: string) {
       for (const char of text) press({ name: char, sequence: char });
     }

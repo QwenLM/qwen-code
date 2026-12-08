@@ -324,6 +324,7 @@ vi.mock('@qwen-code/channel-base', async () => {
     // a stub would let a mid-surrogate cut -- or a UTF-16 budget overshoot --
     // ship green.
     truncateUtf16Units: real.truncateUtf16Units,
+    formatChannelRecommendedLabel: real.formatChannelRecommendedLabel,
     isTerminalTaskLifecycleType: real.isTerminalTaskLifecycleType,
     parseChannelOutputMode: real.parseChannelOutputMode,
     BackgroundOutputCoordinator: real.BackgroundOutputCoordinator,

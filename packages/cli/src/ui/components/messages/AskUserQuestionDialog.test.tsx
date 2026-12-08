@@ -8,8 +8,8 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   AskUserQuestionDialog,
   computeHeaderCap,
-  formatRecommendedAnswerLabel,
   formatRecommendedOptionLabel,
+  formatStructuredAnswerDisplay,
 } from './AskUserQuestionDialog.js';
 import type { ToolAskUserQuestionConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
@@ -887,6 +887,15 @@ describe('<AskUserQuestionDialog />', () => {
       expect(
         formatRecommendedOptionLabel('PostgreSQL (Recommended).', true),
       ).toBe('PostgreSQL (Recommended)');
+      expect(
+        formatRecommendedOptionLabel('PostgreSQL (Recommended)!', true),
+      ).toBe('PostgreSQL (Recommended)');
+      expect(
+        formatRecommendedOptionLabel('PostgreSQL (Recommended)，', true),
+      ).toBe('PostgreSQL (Recommended)');
+      expect(
+        formatRecommendedOptionLabel('PostgreSQL (Recommended)！', true),
+      ).toBe('PostgreSQL (Recommended)');
       expect(formatRecommendedOptionLabel('(Recommended)', true)).toBe(
         '(Recommended)',
       );
@@ -898,6 +907,15 @@ describe('<AskUserQuestionDialog />', () => {
         ).toBe('PostgreSQL（推荐）');
         expect(
           formatRecommendedOptionLabel('PostgreSQL (Recommended).', true),
+        ).toBe('PostgreSQL（推荐）');
+        expect(
+          formatRecommendedOptionLabel('PostgreSQL (Recommended)!', true),
+        ).toBe('PostgreSQL（推荐）');
+        expect(
+          formatRecommendedOptionLabel('PostgreSQL (Recommended)，', true),
+        ).toBe('PostgreSQL（推荐）');
+        expect(
+          formatRecommendedOptionLabel('PostgreSQL (Recommended)！', true),
         ).toBe('PostgreSQL（推荐）');
         expect(formatRecommendedOptionLabel('(Recommended)', true)).toBe(
           '（推荐）',
@@ -1007,42 +1025,169 @@ describe('<AskUserQuestionDialog />', () => {
     }, 10000);
   });
 
-  describe('formatRecommendedAnswerLabel', () => {
-    it('matches whole segments so a label containing another is not corrupted', () => {
+  describe('formatStructuredAnswerDisplay', () => {
+    it('preserves comma-bearing recommended labels without splitting them', async () => {
+      await setLanguageAsync('zh');
+      try {
+        const options = [
+          { label: 'API, v2', recommended: true },
+          { label: 'gRPC' },
+        ];
+        expect(
+          formatStructuredAnswerDisplay(
+            { selectedOptions: ['API, v2'] },
+            options,
+          ),
+        ).toBe('API, v2（推荐）');
+        expect(
+          formatStructuredAnswerDisplay(
+            { selectedOptions: ['API, v2', 'gRPC'] },
+            options,
+          ),
+        ).toBe('API, v2（推荐）, gRPC');
+      } finally {
+        await setLanguageAsync('en');
+      }
+    });
+
+    it('matches whole option labels so a label containing another is not corrupted', () => {
       const options = [
         { label: 'SQL', recommended: true },
         { label: 'SQLite' },
       ];
-      expect(formatRecommendedAnswerLabel('SQL', options)).toBe(
-        'SQL (Recommended)',
-      );
-      expect(formatRecommendedAnswerLabel('SQLite', options)).toBe('SQLite');
-      expect(formatRecommendedAnswerLabel('SQL, SQLite', options)).toBe(
-        'SQL (Recommended), SQLite',
-      );
-    });
-
-    it('decorates every recommended segment of a multi-select answer', () => {
       expect(
-        formatRecommendedAnswerLabel('A, B', [
-          { label: 'A', recommended: true },
-          { label: 'B', recommended: true },
-        ]),
-      ).toBe('A (Recommended), B (Recommended)');
+        formatStructuredAnswerDisplay({ selectedOptions: ['SQL'] }, options),
+      ).toBe('SQL (Recommended)');
+      expect(
+        formatStructuredAnswerDisplay({ selectedOptions: ['SQLite'] }, options),
+      ).toBe('SQLite');
+      expect(
+        formatStructuredAnswerDisplay(
+          { selectedOptions: ['SQL', 'SQLite'] },
+          options,
+        ),
+      ).toBe('SQL (Recommended), SQLite');
     });
 
-    it('leaves custom text untouched, including text with separators', () => {
-      const options = [{ label: 'A', recommended: true }];
-      expect(formatRecommendedAnswerLabel('my own answer', options)).toBe(
-        'my own answer',
-      );
-      expect(formatRecommendedAnswerLabel('custom, with comma', options)).toBe(
-        'custom, with comma',
-      );
-      expect(formatRecommendedAnswerLabel('A, custom text', options)).toBe(
-        'A (Recommended), custom text',
-      );
-      expect(formatRecommendedAnswerLabel('A', [{ label: 'A' }])).toBe('A');
+    it('never decorates custom text even when it coincides with a recommended option', async () => {
+      await setLanguageAsync('zh');
+      try {
+        const options = [{ label: 'A', recommended: true }, { label: 'B' }];
+        expect(
+          formatStructuredAnswerDisplay(
+            { selectedOptions: [], customText: 'A, custom text' },
+            options,
+          ),
+        ).toBe('A, custom text');
+        expect(
+          formatStructuredAnswerDisplay(
+            { selectedOptions: [], customText: 'A' },
+            options,
+          ),
+        ).toBe('A');
+        expect(
+          formatStructuredAnswerDisplay(
+            { selectedOptions: ['A'], customText: 'A, custom text' },
+            options,
+          ),
+        ).toBe('A（推荐）, A, custom text');
+      } finally {
+        await setLanguageAsync('en');
+      }
     });
+
+    it('renders comma-bearing options with badge and custom text without badge in the Submit tab', async () => {
+      await setLanguageAsync('zh');
+      try {
+        const onConfirm = vi.fn();
+        const details = createConfirmationDetails({
+          questions: [
+            {
+              question: '选择协议？',
+              header: '协议',
+              options: [
+                {
+                  label: 'API, v2',
+                  description: '新版 API',
+                  recommended: true,
+                },
+                { label: 'gRPC', description: 'RPC' },
+              ],
+              multiSelect: true,
+            },
+            {
+              question: '选择策略？',
+              header: '策略',
+              options: [
+                { label: 'A', description: '推荐策略', recommended: true },
+                { label: 'B', description: '备选策略' },
+              ],
+              multiSelect: false,
+            },
+          ],
+        });
+
+        const { stdin, lastFrame, unmount } = renderWithProviders(
+          <AskUserQuestionDialog
+            confirmationDetails={details}
+            availableWidth={100}
+            onConfirm={onConfirm}
+          />,
+        );
+        await wait();
+
+        // Q1 multi-select: select "API, v2" + "gRPC"
+        stdin.write(' ');
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('[✓] 1. API, v2（推荐）');
+        });
+        stdin.write('\x1B[B');
+        await wait();
+        stdin.write(' ');
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('[✓] 2. gRPC');
+        });
+        stdin.write('\r');
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('选择策略？');
+        });
+
+        // Q2 single-select: choose custom input and type "A" (exact match to recommended option 1)
+        stdin.write('\x1B[B');
+        await wait();
+        stdin.write('\x1B[B');
+        await wait();
+        stdin.write('A');
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('3. A');
+        });
+        stdin.write('\r');
+        await waitForFrame(() => {
+          const review = clean(lastFrame());
+          expect(review).toContain('准备好提交您的答案了吗？');
+          expect(review).toContain('协议: API, v2（推荐）, gRPC');
+          expect(review).toContain('策略: A');
+          expect(review).not.toContain('策略: A（推荐）');
+        });
+
+        // Submit and verify raw wire values stay unmodified
+        stdin.write('\r');
+        await waitForFrame(() => {
+          expect(onConfirm).toHaveBeenCalledTimes(1);
+        });
+        expect(onConfirm).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          {
+            answers: {
+              0: 'API, v2, gRPC',
+              1: 'A',
+            },
+          },
+        );
+        unmount();
+      } finally {
+        await setLanguageAsync('en');
+      }
+    }, 10000);
   });
 });

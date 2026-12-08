@@ -72,28 +72,38 @@ export function formatRecommendedOptionLabel(
   return `${stripped}${separator}${badge}`;
 }
 
+export interface StructuredAnswerDisplay {
+  /** Selected preset option labels (verbatim). */
+  selectedOptions: readonly string[];
+  /** User-typed free text, never decorated with recommendation badges. */
+  customText?: string;
+}
+
 /**
- * Renders a submitted answer with the same marker treatment as the option row.
- * Multi-select answers join labels with ', ', so each segment is matched whole:
- * substring replacement would corrupt a label that contains another one.
+ * Renders a review-row answer from structured selection state rather than
+ * splitting the joined answer string on ', ', so option labels containing
+ * commas (e.g. "API, v2") still get their badge and free text matching an
+ * option label is never decorated.
  */
-export function formatRecommendedAnswerLabel(
-  answer: string,
+export function formatStructuredAnswerDisplay(
+  selection: StructuredAnswerDisplay,
   options: ReadonlyArray<{ label: string; recommended?: boolean }>,
-): string {
-  const recommended = new Map(
+): string | undefined {
+  const recommendedLabels = new Set(
     options
       .filter((option) => option.recommended === true)
-      .map((option) => [
-        option.label,
-        formatRecommendedOptionLabel(option.label, true),
-      ]),
+      .map((option) => option.label),
   );
-  if (recommended.size === 0) return answer;
-  return answer
-    .split(', ')
-    .map((segment) => recommended.get(segment) ?? segment)
-    .join(', ');
+  const parts = selection.selectedOptions.map((label) =>
+    recommendedLabels.has(label)
+      ? formatRecommendedOptionLabel(label, true)
+      : label,
+  );
+  const trimmedCustom = selection.customText?.trim();
+  if (trimmedCustom) {
+    parts.push(trimmedCustom);
+  }
+  return parts.length > 0 ? parts.join(', ') : undefined;
 }
 
 interface AskUserQuestionDialogProps {
@@ -117,6 +127,9 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [selectedOptions, setSelectedOptions] = useState<
     Record<number, string>
+  >({});
+  const [selectedOptionIsCustom, setSelectedOptionIsCustom] = useState<
+    Record<number, boolean>
   >({});
   const [customInputValues, setCustomInputValues] = useState<
     Record<number, string>
@@ -158,9 +171,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     currentQuestion &&
     !isMultiSelect &&
     selectedOptions[currentQuestionIndex] !== undefined &&
-    !currentQuestion.options.some(
-      (opt) => opt.label === selectedOptions[currentQuestionIndex],
-    );
+    selectedOptionIsCustom[currentQuestionIndex] === true;
 
   // Compute the current answer for a question, considering multi-select state
   const getAnswerForQuestion = (idx: number): string | undefined => {
@@ -174,6 +185,29 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
       return selections.length > 0 ? selections.join(', ') : undefined;
     }
     return selectedOptions[idx];
+  };
+
+  const getAnswerDisplayForQuestion = (idx: number): string | undefined => {
+    const q = confirmationDetails.questions[idx];
+    if (!q) return undefined;
+    if (q.multiSelect) {
+      const customValue = getCustomInputValue(idx).trim();
+      return formatStructuredAnswerDisplay(
+        {
+          selectedOptions: multiSelectedOptions[idx] ?? [],
+          customText: customInputChecked[idx] ? customValue : undefined,
+        },
+        q.options,
+      );
+    }
+    const value = selectedOptions[idx];
+    if (value === undefined) return undefined;
+    return formatStructuredAnswerDisplay(
+      selectedOptionIsCustom[idx]
+        ? { selectedOptions: [], customText: value }
+        : { selectedOptions: [value] },
+      q.options,
+    );
   };
 
   // Headers render as chips in a horizontal tab row. The 12-char schema limit is
@@ -214,8 +248,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   };
 
   // Select a value for the current question, then submit (single question) or advance to the next tab (multi-question).
-  const selectAndAdvance = (value: string) => {
+  const selectAndAdvance = (value: string, isCustom = false) => {
     setSelectedOptions((prev) => ({ ...prev, [currentQuestionIndex]: value }));
+    setSelectedOptionIsCustom((prev) => ({
+      ...prev,
+      [currentQuestionIndex]: isCustom,
+    }));
 
     if (!hasMultipleQuestions) {
       void onConfirm(ToolConfirmationOutcome.ProceedOnce, {
@@ -265,7 +303,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     }
 
     if (!trimmedValue) return;
-    selectAndAdvance(trimmedValue);
+    selectAndAdvance(trimmedValue, true);
   };
 
   // Handle navigation and selection
@@ -439,15 +477,13 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
         <Box flexDirection="column" marginBottom={1}>
           <Text bold>{t('Your answers:')}</Text>
           {confirmationDetails.questions.map((q, idx) => {
-            const answer = getAnswerForQuestion(idx);
+            const answerDisplay = getAnswerDisplayForQuestion(idx);
             return (
               <Box key={idx} marginLeft={2}>
                 <Text>
                   {q.header}:{' '}
-                  {answer ? (
-                    <Text color={theme.text.accent}>
-                      {formatRecommendedAnswerLabel(answer, q.options)}
-                    </Text>
+                  {answerDisplay ? (
+                    <Text color={theme.text.accent}>{answerDisplay}</Text>
                   ) : (
                     <Text dimColor>{t('(not answered)')}</Text>
                   )}
@@ -549,6 +585,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
             );
           const isAnswered =
             !isMultiSelect &&
+            !selectedOptionIsCustom[currentQuestionIndex] &&
             selectedOptions[currentQuestionIndex] === opt.label;
           const isHighlighted = isSelected || isAnswered || isMultiChecked;
           // Calculate prefix width for description alignment:
