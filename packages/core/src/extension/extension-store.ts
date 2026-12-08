@@ -1454,7 +1454,7 @@ export class ExtensionStore {
         input.idempotent === true &&
         !!currentPolicy &&
         !currentPolicy.declarationOnly;
-      let versionSlot = input.versionSlot;
+      const versionSlot = input.versionSlot;
       let destinationDirectory =
         (input.operation !== 'install' || reusableExistingPolicy) &&
         currentPolicy
@@ -1468,7 +1468,7 @@ export class ExtensionStore {
         destinationDirectory = input.destinationDirectory;
       }
       this.assertArtifactDestination(destinationDirectory);
-      let destinationExists = await this.pathExists(destinationDirectory);
+      const destinationExists = await this.pathExists(destinationDirectory);
       const isIdempotentReuse =
         input.operation === 'install' &&
         input.idempotent === true &&
