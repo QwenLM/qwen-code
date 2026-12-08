@@ -642,6 +642,7 @@ export type {
   DaemonArchiveSessionsResult,
   DaemonBrand,
   DaemonCapabilities,
+  DaemonCapabilitiesPolicy,
   DaemonContextCategoryBreakdown,
   DaemonContextFileScope,
   DaemonContextMemoryDetail,

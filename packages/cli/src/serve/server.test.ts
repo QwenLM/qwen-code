@@ -1049,6 +1049,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'extension_state',
   'extension_git_credentials',
   'extension_local_path_install',
+  'local_extension_atomic_update_v1',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -1183,6 +1184,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'extension_state' &&
       f !== 'extension_git_credentials' &&
       f !== 'extension_local_path_install' &&
+      f !== 'local_extension_atomic_update_v1' &&
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_archived_session_export' &&
@@ -1278,6 +1280,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'extension_state',
   'extension_git_credentials',
   'extension_local_path_install',
+  'local_extension_atomic_update_v1',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -22704,6 +22707,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'event' }],
           idempotencyKey: 'task-42',
+          _meta: { 'qwen.daemon.followupSuggestionCount': 2 },
         });
       expect(first.status).toBe(202);
 
@@ -22713,6 +22717,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'event' }],
           idempotencyKey: 'task-42',
+          _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         });
       expect(retry.status).toBe(202);
       expect(retry.body.promptId).toBe(first.body.promptId);
@@ -22726,6 +22731,7 @@ describe('createServeApp', () => {
         .send({
           prompt: [{ type: 'text', text: 'another event' }],
           idempotencyKey: 'task-43',
+          _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         });
       expect(other.status).toBe(202);
       expect(other.body.promptId).not.toBe(first.body.promptId);
@@ -22733,6 +22739,12 @@ describe('createServeApp', () => {
       expect(bridge.promptCalls).toHaveLength(2);
       // The key is route-level admission metadata, never prompt content.
       expect(bridge.promptCalls[0]?.req).not.toHaveProperty('idempotencyKey');
+      expect(bridge.promptCalls[0]?.req._meta).toMatchObject({
+        'qwen.daemon.followupSuggestionCount': 2,
+      });
+      expect(bridge.promptCalls[1]?.req._meta).toMatchObject({
+        'qwen.daemon.followupSuggestionCount': 0,
+      });
     });
 
     it('requires proof from the admission runtime before accepting the skill effects check', async () => {
@@ -24290,12 +24302,14 @@ describe('createServeApp', () => {
 
       try {
         await vi.waitFor(() => expect(preflightSignal).toBeDefined());
-        expect(listSessionsSpy).toHaveBeenCalledWith({
-          archiveState: 'active',
-          size: 1,
-          signal: preflightSignal,
-          excludeSourceTypes: ['agent-host', 'agent'],
-        });
+        expect(listSessionsSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            archiveState: 'active',
+            forCatalog: true,
+            signal: preflightSignal,
+            excludeSourceTypes: ['agent-host', 'agent'],
+          }),
+        );
         catalogRequest.abort();
         await vi.waitFor(() => expect(preflightSignal?.aborted).toBe(true));
         expect(secondaryBridge.listCalls).toEqual([]);
@@ -25845,26 +25859,42 @@ describe('createServeApp', () => {
       expect(listed?.prs?.map((p) => p.number)).toEqual([9500]);
     });
 
-    it('passes fractional cursor values to SessionService without truncating', async () => {
+    it('applies fractional cursor values without truncating to integer milliseconds', async () => {
+      const aboveCursorId = '550e8400-e29b-41d4-a716-446655440901';
+      const belowCursorId = '550e8400-e29b-41d4-a716-446655440902';
       const listSessionsSpy = vi
         .spyOn(SessionService.prototype, 'listSessions')
         .mockResolvedValue({
-          items: [],
+          items: [
+            {
+              sessionId: aboveCursorId,
+              cwd: WS_BOUND,
+              startTime: '2026-05-17T12:00:00.000Z',
+              mtime: 1000123.5,
+              prompt: 'above',
+              filePath: `/tmp/${aboveCursorId}.jsonl`,
+            },
+            {
+              sessionId: belowCursorId,
+              cwd: WS_BOUND,
+              startTime: '2026-05-17T12:00:00.000Z',
+              mtime: 1000123.4,
+              prompt: 'below',
+              filePath: `/tmp/${belowCursorId}.jsonl`,
+            },
+          ],
           nextCursor: undefined,
           hasMore: false,
         });
 
       try {
-        await listWorkspaceSessionsForResponse(fakeBridge(), WS_BOUND, {
-          cursor: '1000123.456',
-        });
+        const page = await listWorkspaceSessionsForResponse(
+          fakeBridge(),
+          WS_BOUND,
+          { cursor: '1000123.456' },
+        );
 
-        expect(listSessionsSpy).toHaveBeenCalledWith({
-          cursor: 1000123.456,
-          size: 20,
-          archiveState: 'active',
-          excludeSourceTypes: ['agent-host', 'agent'],
-        });
+        expect(page.sessions.map((s) => s.sessionId)).toEqual([belowCursorId]);
       } finally {
         listSessionsSpy.mockRestore();
       }
@@ -26274,10 +26304,11 @@ describe('createServeApp', () => {
     it('propagates cancellation through numeric pagination', async () => {
       const controller = new AbortController();
       const reason = new Error('numeric request disconnected');
+      let scanSignal: AbortSignal | undefined;
       const listSessionsSpy = vi
         .spyOn(SessionService.prototype, 'listSessions')
         .mockImplementation(async (options) => {
-          expect(options.signal).toBe(controller.signal);
+          scanSignal = options.signal;
           controller.abort(reason);
           options.signal?.throwIfAborted();
           return { items: [], nextCursor: undefined, hasMore: false };
@@ -26290,6 +26321,7 @@ describe('createServeApp', () => {
             signal: controller.signal,
           }),
         ).rejects.toBe(reason);
+        expect(scanSignal?.aborted).toBe(true);
       } finally {
         listSessionsSpy.mockRestore();
       }
@@ -29847,9 +29879,7 @@ describe('createServeApp', () => {
         const matchingLines = logText
           .split('\n')
           .filter((line) =>
-            line.includes(
-              'session PR sidecar dropped malformed derived snapshot',
-            ),
+            line.includes('session PR sidecar dropped malformed field'),
           );
         expect(matchingLines).toHaveLength(1);
         expect(matchingLines[0]).toContain(sessionId);
@@ -29957,9 +29987,7 @@ describe('createServeApp', () => {
         const matchingLines = logText
           .split('\n')
           .filter((line) =>
-            line.includes(
-              'session PR sidecar dropped malformed derived snapshot',
-            ),
+            line.includes('session PR sidecar dropped malformed field'),
           );
         expect(matchingLines).toHaveLength(1);
         expect(matchingLines[0]).toContain(sessionId);
