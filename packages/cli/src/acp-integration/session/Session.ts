@@ -2234,13 +2234,11 @@ export async function buildAvailableCommandsSnapshot(
     if (command.skillDetail.level === 'extension' && !existing) {
       continue;
     }
-    const detail = {
+    skillDetailsByName.set(command.skillDetail.name, {
       ...existing,
       ...command.skillDetail,
       modelInvocable: command.modelInvocable === true,
-    };
-    delete (detail as { body?: unknown }).body;
-    skillDetailsByName.set(command.skillDetail.name, detail);
+    });
   }
   const availableSkillDetails =
     skillDetailsByName.size > 0

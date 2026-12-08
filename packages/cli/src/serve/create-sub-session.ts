@@ -488,7 +488,11 @@ export function createSubSessionWorkspaceIndex(
       .join(', ') || 'none';
   return {
     register(runtime: WorkspaceRuntime, launcher: SubSessionLauncher): void {
-      launchers.set(runtime, { launcher, workspaceGeneration: randomUUID() });
+      // `GET /capabilities` lists the guard id, so a browser can match it.
+      launchers.set(runtime, {
+        launcher,
+        workspaceGeneration: runtime.generationGuard?.id ?? randomUUID(),
+      });
     },
     getLauncher: (runtime: WorkspaceRuntime) =>
       launchers.get(runtime)?.launcher,

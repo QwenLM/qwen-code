@@ -466,7 +466,7 @@ type MockComposerHandle = {
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   insertText: (text: string) => void;
-  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
+  selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
   setText: (text: string) => void;
   restoreImages: (
@@ -1766,13 +1766,13 @@ vi.mock('../components/ChatEditor', async () => {
             addTags: editorAddTags,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
-              const accepted = latestPropsRef.current.onSubmit(
+              latestPropsRef.current.onSubmit(
                 text,
                 undefined,
                 undefined,
                 commitAccepted,
               );
-              if (accepted) commitAccepted();
+              return true;
             },
             getText: () => testState.prompt,
             setText: (text) => {
