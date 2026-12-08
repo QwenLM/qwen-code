@@ -825,6 +825,38 @@ describe('SessionService', () => {
         expect(statPromiseSpy).not.toHaveBeenCalled();
       });
 
+      it('keeps hasMore true when the reused scan holds fewer items than the page', async () => {
+        // The scan reached below the cursor, but only a handful of post-cursor
+        // entries fit under the cap. The directory still holds more, so the
+        // page must not look like the end of the list.
+        const entries = [
+          ...Array.from({ length: 10_000 }, (_, i) => ({
+            name: `${i.toString(16).padStart(32, '0')}.jsonl`,
+            mtimeMs: cursorMtime + 1,
+            status: 'fallback' as const,
+          })),
+          {
+            name: 'f'.repeat(32) + '.jsonl',
+            mtimeMs: cursorMtime - 1,
+            status: 'fallback' as const,
+          },
+        ];
+        readdirSyncSpy.mockReturnValue(entries.map((e) => e.name) as never);
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 20,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toBeDefined();
+      });
+
       it('delegates to JS when the cap cut lands inside the cursor group', async () => {
         const names = cappedEntries(cursorMtime).map((e) => e.name);
         readdirSyncSpy.mockReturnValue(names as never);
