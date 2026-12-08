@@ -1508,7 +1508,10 @@ export class DaemonSessionClient {
   }
 
   tasks(
-    opts: { includeSubSessions?: boolean } = {},
+    opts: {
+      includeSubSessions?: boolean;
+      includeRemoteSubSessions?: boolean;
+    } = {},
   ): Promise<DaemonSessionTasksStatus> {
     return this.client.sessionTasks(this.sessionId, this.clientId, opts);
   }

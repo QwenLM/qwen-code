@@ -20,14 +20,34 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { isDaemonSessionPrInfo } from './session-pr.js';
+import {
+  channelEventsQuerySuffix,
+  sessionTasksSuffix,
+  transcriptPageSuffix,
+  turnIndexPageSuffix,
+  type DaemonSessionTasksOptions,
+} from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
-import { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
+import {
+  addAttachmentProxyLimitHint,
+  DaemonAttachmentUploadError,
+} from './DaemonAttachmentUploadError.js';
 import type {
   DaemonSseConnectReason,
   DaemonTransport,
 } from './DaemonTransport.js';
 export type { DaemonSseConnectReason } from './DaemonTransport.js';
+import type {
+  RestoreSessionRequest,
+  RestoreWorktreeSessionRequest,
+  ResumeSessionRequest,
+} from './restore-session-request.js';
+export type {
+  RestoreSessionRequest,
+  RestoreWorktreeSessionRequest,
+  ResumeSessionRequest,
+} from './restore-session-request.js';
 import { RestSseTransport } from './RestSseTransport.js';
 import { DaemonCapabilityMissingError } from './types.js';
 import type {
@@ -651,48 +671,6 @@ const MCP_RESTART_DEFAULT_TIMEOUT_MS =
 const CLIENT_ID_HEADER = 'X-Qwen-Client-Id';
 const urlEncode = encodeURIComponent;
 
-function channelEventsQuerySuffix(
-  query: DaemonChannelEventsQuery | undefined,
-): string {
-  const params = new URLSearchParams();
-  if (query?.limit !== undefined) params.set('limit', String(query.limit));
-  if (query?.types?.length) params.set('type', query.types.join(','));
-  // One parameter per name: a Channel name may contain a comma, so a joined
-  // list could not be split back into the names the caller asked for.
-  for (const channel of query?.channels ?? [])
-    params.append('channel', channel);
-  if (query?.since !== undefined) params.set('since', query.since);
-  const encoded = params.toString();
-  return encoded ? `?${encoded}` : '';
-}
-
-function transcriptPageSuffix(
-  opts: DaemonSessionTranscriptPageOptions,
-): string {
-  const query = new URLSearchParams();
-  if (opts.compactedReplayMode !== undefined)
-    query.set('compactedReplayMode', opts.compactedReplayMode);
-  if (opts.cursor !== undefined) query.set('cursor', opts.cursor);
-  if (opts.direction !== undefined) query.set('direction', opts.direction);
-  if (opts.atRecordId !== undefined) query.set('atRecordId', opts.atRecordId);
-  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
-  if (opts.beforeRecordId !== undefined) {
-    query.set('beforeRecordId', opts.beforeRecordId);
-  }
-  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
-  const value = query.toString();
-  return value ? `?${value}` : '';
-}
-
-function turnIndexPageSuffix(opts: DaemonSessionTurnIndexPageOptions): string {
-  const query = new URLSearchParams();
-  if (opts.snapshot !== undefined) query.set('snapshot', opts.snapshot);
-  if (opts.start !== undefined) query.set('start', String(opts.start));
-  if (opts.limit !== undefined) query.set('limit', String(opts.limit));
-  const value = query.toString();
-  return value ? `?${value}` : '';
-}
-
 function normalizePermissionRuleInput(rule: string): string {
   const trimmed = rule.trim();
   if (!trimmed) {
@@ -928,46 +906,6 @@ export interface CreateSessionRequest {
   branch?: { name: string };
 }
 
-/**
- * Fields accepted by `POST /session/:id/resume`. Resume restores the full
- * journal without history replay, so the load-only replay fields are not
- * part of this request — the daemon neither uses nor validates them there.
- */
-export interface ResumeSessionRequest {
-  /**
-   * Workspace path the daemon must have registered. Omit to let the daemon use
-   * its advertised primary workspace, mirroring `createOrAttachSession`.
-   */
-  workspaceCwd?: string;
-  approvalMode?: string;
-  /** Restore-time attribution for legacy/unattributed sessions. */
-  sourceType?: string;
-  /** Optional source-specific identifier. Requires `sourceType`. */
-  sourceId?: string;
-  /**
-   * Client-side deadline for this restore request. `0` disables the client
-   * timer and relies on the daemon's own restore deadline.
-   */
-  timeoutMs?: number;
-  /** Aborts the restore and, for load, replay attachment hydration. */
-  signal?: AbortSignal;
-}
-
-/**
- * Fields accepted by `POST /session/:id/load`: the shared restore fields
- * plus the replay-shaping fields below, which only load consumes.
- */
-export interface RestoreSessionRequest extends ResumeSessionRequest {
-  /** Latest persisted records to include in the initial load replay. */
-  historyPageSize?: number;
-  /** Load-only live-turn replay projection. Omit for the complete journal. */
-  liveReplayMode?: 'full' | 'summary';
-  /** Load-only response projection for durable replay; defaults to full. */
-  compactedReplayMode?: 'full' | 'summary';
-}
-
-export type RestoreWorktreeSessionRequest = RestoreSessionRequest;
-
 export interface WorktreeResetSessionRequest {
   /**
    * Workspace path the daemon must have registered. Omit to let the daemon use
@@ -981,6 +919,12 @@ export interface WorktreeResetSessionRequest {
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
   sourceId?: string;
+}
+
+interface SessionAttachmentUploadOptions {
+  signal?: AbortSignal;
+  clientId?: string;
+  onProgress?: (acknowledgedBytes: number) => void;
 }
 
 export interface PromptRequest {
@@ -3947,10 +3891,9 @@ export class DaemonClient {
   }
 
   /**
-   * Search user/assistant message content across a workspace's persisted
-   * sessions via `GET /workspace/:id/sessions/search`. Returns one summary +
-   * snippet per matching session, most recently modified first. Requires a
-   * daemon new enough to serve the route — older daemons answer 404.
+   * Search persisted user/assistant messages via the trust-checked workspace
+   * route. Returns one summary and snippet per session, most recently modified
+   * first. Older daemons without the workspace-qualified route return 404.
    */
   async searchWorkspaceSessions(
     workspaceCwd: string,
@@ -3962,8 +3905,8 @@ export class DaemonClient {
       query.set('maxResults', String(options.maxResults));
     }
     return await this.jsonRequest<DaemonSessionSearchResult>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions/search?${query.toString()}`,
-      'GET /workspace/sessions/search',
+      `/workspaces/${urlEncode(workspaceCwd)}/sessions/search?${query.toString()}`,
+      'GET /workspaces/:workspace/sessions/search',
       { ...(options.signal ? { signal: options.signal } : {}) },
     );
   }
@@ -4686,10 +4629,10 @@ export class DaemonClient {
   async sessionTasks(
     sessionId: string,
     clientId?: string,
-    opts: { includeSubSessions?: boolean } = {},
+    opts: DaemonSessionTasksOptions = {},
   ): Promise<DaemonSessionTasksStatus> {
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${opts.includeSubSessions ? '?includeSubSessions=true' : ''}`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/tasks${sessionTasksSuffix(opts)}`,
       { headers: this.headers({}, clientId) },
       async (res) => {
         if (!res.ok) {
@@ -5000,6 +4943,7 @@ export class DaemonClient {
             : {}),
           ...(sourceType !== undefined ? { sourceType } : {}),
           ...(sourceId !== undefined ? { sourceId } : {}),
+          workspaceGeneration: req.workspaceGeneration,
         }),
         signal: req.signal,
       },
@@ -5485,11 +5429,7 @@ export class DaemonClient {
     data: Blob,
     name: string,
     mimeType: string,
-    opts?: {
-      signal?: AbortSignal;
-      clientId?: string;
-      onProgress?: (acknowledgedBytes: number) => void;
-    },
+    opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
     if (data.size > 8 * 1024 * 1024) {
@@ -5527,13 +5467,7 @@ export class DaemonClient {
             res,
             'POST /session/:id/attachments',
           );
-          if (
-            error.status === 413 &&
-            (typeof error.body !== 'object' || error.body === null)
-          ) {
-            error.message +=
-              '; a reverse proxy request-body limit may be rejecting this attachment';
-          }
+          addAttachmentProxyLimitHint(error);
           throw error;
         }
         return (await res.json()) as DaemonSessionAttachmentReference;
@@ -5632,11 +5566,7 @@ export class DaemonClient {
     data: Blob,
     name: string,
     mimeType: string,
-    opts?: {
-      signal?: AbortSignal;
-      clientId?: string;
-      onProgress?: (acknowledgedBytes: number) => void;
-    },
+    opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     let release: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -5677,13 +5607,7 @@ export class DaemonClient {
                   res,
                   'POST attachment upload',
                 );
-                if (
-                  error.status === 413 &&
-                  (typeof error.body !== 'object' || error.body === null)
-                ) {
-                  error.message +=
-                    '; a reverse proxy request-body limit may be rejecting this attachment';
-                }
+                addAttachmentProxyLimitHint(error);
                 if (
                   error.status === 429 &&
                   !(

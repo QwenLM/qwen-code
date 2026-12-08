@@ -31,7 +31,7 @@ import {
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   danglingInFlightPromptIds,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   BridgeTimeoutError,
@@ -1638,7 +1638,7 @@ describe('unarchiveDaemonSessions', () => {
       alreadyActive: [sessionId],
       errors: [],
     });
-    const records = readPromptLedgerRecords(activeLedger);
+    const records = await readPromptLedgerRecordsAsync(activeLedger);
     expect(records.map((record) => record.at)).toEqual([1, 2]);
     expect(danglingInFlightPromptIds(records)).toEqual([]);
     expect(fs.existsSync(archivedLedger)).toBe(false);

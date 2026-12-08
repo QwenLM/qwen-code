@@ -7,7 +7,6 @@ import {
   useState,
   useCallback,
   useMemo,
-  useSyncExternalStore,
   type ReactNode,
   type ClipboardEventHandler,
   type DragEventHandler,
@@ -57,11 +56,10 @@ import type { CommandInfo } from '../adapters/types';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import {
   discardPastedImage,
-  getPastedImageUploadVersion,
   markPastedImagesSubmitted,
   pastedImageUploadsBlockSubmit,
-  startPastedImageUpload,
-  subscribePastedImageUploads,
+  startPastedImageUploads,
+  usePastedImageUploadUpdates,
   type PreparePastedImage,
 } from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -151,6 +149,7 @@ import type {
 } from '../customization';
 import { useWebShellPortalRoot } from '../portalRoot';
 import {
+  createImageIngestionLane,
   dedupeAttachmentName,
   extractFiles,
   extractFileTransfer,
@@ -1110,7 +1109,7 @@ export interface EditorHandle extends WebShellComposerApi {
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
    * once the host admits the prompt, unless the draft changed since the click.
    */
-  selectFollowupChip(text: string, commitAccepted: () => void): void;
+  selectFollowupChip(text: string, commitAccepted: () => void): boolean;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -1768,22 +1767,6 @@ export interface ComposerImageTransferHandlers {
   onDropCapture: DragEventHandler<HTMLDivElement>;
 }
 
-interface ImageIngestionLane {
-  generation: number;
-  tail: Promise<void>;
-  pendingBatches: number;
-  activeReaders: Set<FileReader>;
-}
-
-function createImageIngestionLane(generation: number): ImageIngestionLane {
-  return {
-    generation,
-    tail: Promise.resolve(),
-    pendingBatches: 0,
-    activeReaders: new Set(),
-  };
-}
-
 function createComposerMirrorRef(
   textareaRef: React.MutableRefObject<HTMLTextAreaElement | null>,
   hosts: React.MutableRefObject<Set<HTMLTextAreaElement>>,
@@ -1855,7 +1838,7 @@ export interface UseComposerCoreReturn {
    * `commitAccepted` runs once the host admits the prompt, and only when the
    * user has not edited the draft since the click; the draft itself survives.
    */
-  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
+  selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   clear: (options?: { text?: boolean; tags?: boolean }) => void;
   retryLast: () => void;
   replaceEditorText: (text: string) => void;
@@ -2408,11 +2391,7 @@ export function useComposerCore(
   const pastedImagesRef = useRef<PromptImage[]>([]);
   const preparePastedImageRef = useRef(preparePastedImage);
   preparePastedImageRef.current = preparePastedImage;
-  useSyncExternalStore(
-    subscribePastedImageUploads,
-    getPastedImageUploadVersion,
-    getPastedImageUploadVersion,
-  );
+  usePastedImageUploadUpdates();
   const [pastedFiles, setPastedFiles] = useState<PromptFile[]>([]);
   const pastedFilesRef = useRef<PromptFile[]>([]);
   // The text draft lives in localStorage; attachments need the roomier origin
@@ -2471,9 +2450,7 @@ export function useComposerCore(
   const [pendingImageBatchCount, setPendingImageBatchCount] = useState(0);
   const [imageDragActive, setImageDragActive] = useState(false);
   const imageDragDepthRef = useRef(0);
-  const imageIngestionLaneRef = useRef<ImageIngestionLane>(
-    createImageIngestionLane(0),
-  );
+  const imageIngestionLaneRef = useRef(createImageIngestionLane());
   const clearImageDragState = useCallback(() => {
     imageDragDepthRef.current = 0;
     setImageDragActive(false);
@@ -2481,18 +2458,11 @@ export function useComposerCore(
   const resetImageIngestion = useCallback(
     (updateState = true, keepUploads = false) => {
       const previousLane = imageIngestionLaneRef.current;
-      imageIngestionLaneRef.current = createImageIngestionLane(
-        previousLane.generation + 1,
-      );
-      if (!keepUploads) {
-        for (const image of pastedImagesRef.current) discardPastedImage(image);
-      }
+      imageIngestionLaneRef.current = createImageIngestionLane();
+      if (!keepUploads) pastedImagesRef.current.forEach(discardPastedImage);
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
-      for (const reader of previousLane.activeReaders) {
-        reader.abort();
-      }
-      previousLane.activeReaders.clear();
+      previousLane.abortReaders();
       imageDragDepthRef.current = 0;
       if (updateState) {
         setPastedImages([]);
@@ -2745,17 +2715,12 @@ export function useComposerCore(
       lane.tail = lane.tail
         .then(async () => {
           if (imageIngestionLaneRef.current !== lane) return;
-          const readerLifecycle = {
-            onReaderCreated: (reader: FileReader) =>
-              lane.activeReaders.add(reader),
-            onReaderSettled: (reader: FileReader) =>
-              lane.activeReaders.delete(reader),
-            isCancelled: () => imageIngestionLaneRef.current !== lane,
-          };
           const imageResult = await readImageTransfer(
             transfer.imageCandidates,
             {
-              ...readerLifecycle,
+              onReaderCreated: lane.onReaderCreated,
+              onReaderSettled: lane.onReaderSettled,
+              isCancelled: () => imageIngestionLaneRef.current !== lane,
               maxBytes: MAX_IMAGE_ATTACHMENT_DATA_BYTES,
             },
           );
@@ -2767,12 +2732,11 @@ export function useComposerCore(
           if (imageResult.accepted.length > 0) {
             const next = [...pastedImagesRef.current, ...imageResult.accepted];
             pastedImagesRef.current = next;
-            const prepare = pasted ? preparePastedImageRef.current : undefined;
-            if (prepare) {
-              for (const image of imageResult.accepted) {
-                startPastedImageUpload(image, prepare);
-              }
-            }
+            if (pasted)
+              startPastedImageUploads(
+                imageResult.accepted,
+                preparePastedImageRef.current,
+              );
             setPastedImages(next);
           }
           if (fileResult.accepted.length > 0) {
@@ -6825,8 +6789,8 @@ export function useComposerCore(
   );
 
   const selectFollowupChip = useCallback(
-    (text: string, commitAccepted: () => void): void => {
-      if (submitGuardsBlock() || submitPreparingRef.current) return;
+    (text: string, commitAccepted: () => void): boolean => {
+      if (submitGuardsBlock() || submitPreparingRef.current) return false;
       // Only the touch/textarea backend needs the mobile mirror: it never has
       // an EditorView, so reading `viewRef` alone would let a chip clicked
       // after the user typed commit the stale suggestion. The CodeMirror path
@@ -6869,9 +6833,8 @@ export function useComposerCore(
           return;
         commitAccepted();
       });
-      if (accepted !== false) {
-        recordHistory();
-      }
+      if (accepted !== false) recordHistory();
+      return true;
     },
     [isTouchComposer, submitGuardsBlock],
   );

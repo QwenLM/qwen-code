@@ -1,7 +1,25 @@
 import {
   DaemonHttpError,
   DaemonPendingPromptLimitError,
+  type DaemonInputAnnotation,
 } from '@qwen-code/sdk/daemon';
+
+export function resolvePreparedSubmit(
+  prompt: string,
+  inputAnnotations: readonly DaemonInputAnnotation[],
+  prepared: void | {
+    prompt: string;
+    inputAnnotations?: readonly DaemonInputAnnotation[];
+  },
+) {
+  if (!prepared || typeof prepared.prompt !== 'string') {
+    return { prompt, inputAnnotations };
+  }
+  return {
+    prompt: prepared.prompt,
+    inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
+  };
+}
 
 export class PromptDispatchCancelledError extends Error {
   override name = 'AbortError';

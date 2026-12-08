@@ -6,6 +6,8 @@ status: 'implemented'
 
 # Plan Mode Shell Routing and Exact One-Off Approval
 
+The unknown-command routing below is superseded by [Plan Shell approval policy (2026-12-03)](2026-12-03-plan-shell-approval-policy.md) ([简体中文](2026-12-03-plan-shell-approval-policy.zh-CN.md)). Under that policy, YOLO and Auto apply the selected execution approval policy to unknown Shell/Monitor calls while Plan remains active. Default and Auto-Edit retain exact one-off approval. Known-write rejection, explicit denies, and exact-invocation validation remain in force. References below to a mandatory unknown-command prompt or a YOLO-like bridge describe the original policy, not the current selected-policy behavior.
+
 ## Problem
 
 Plan mode historically treated confirmation shape as a proxy for whether a tool was read-only. That is insufficient for `run_shell_command` and `monitor`: both tools can represent read-only, state-modifying, or parser-unknown shell programs, while permission rules, hooks, ACP hosts, stream-json, TUI, teammate, and background bridges can all resolve the same approval through different paths.

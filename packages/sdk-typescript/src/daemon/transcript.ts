@@ -6,6 +6,7 @@
 
 export {
   projectChatRecordsToDaemonTranscript,
+  projectChatRecordsToDaemonTranscriptAsync,
   TranscriptProjectionInputError,
 } from './ui/chat-record-transcript.js';
 export type {

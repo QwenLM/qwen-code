@@ -161,7 +161,10 @@ For an unknown alias, declare all three fields:
 ```
 
 `efforts` replaces the supported subset of `low/medium/high/xhigh/max`.
-An explicit default must belong to that subset. Profiles reuse existing formats:
+An explicit default must belong to that subset. On a Kimi K3 route that
+inherits its effort ladder, a default outside that ladder is clamped to the
+nearest supported tier even when the declaration names a wire profile.
+Profiles reuse existing formats:
 Chat accepts `openai-effort`, `openai-reasoning`, `deepseek-openai`,
 `dashscope-effort`, `dashscope-thinking` and `qwen-chat-template`;
 Responses accepts `openai-reasoning`; Anthropic accepts `anthropic-manual`,
@@ -1054,7 +1057,10 @@ shipped output limits.
   `cache_control` breakpoints, so this setting has no effect there.
 - **Subscription wire shape:** the Qwen Subscription gateway maps the selected
   effort to `thinking_budget` (`low → 4096`, `high → 131072`, `xhigh → 262144`)
-  plus `enable_thinking`, instead of a top-level `reasoning_effort`.
+  plus `enable_thinking`, instead of a top-level `reasoning_effort`. On qwen4
+  models `max_tokens` caps thinking and answer together, so when the request's
+  output limit is smaller (for example near the end of the context window) the
+  budget is lowered to fit under it, leaving up to 8,192 tokens for the answer.
 
 CoT summary (`thinking_display`) and programmatic tool calling (ptc) are not yet
 wired up.

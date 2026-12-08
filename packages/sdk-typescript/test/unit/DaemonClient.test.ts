@@ -1031,7 +1031,7 @@ describe('DaemonClient', () => {
 
       expect(res).toEqual(body);
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
       );
       expect(calls[0]?.method).toBe('GET');
     });
@@ -1048,7 +1048,7 @@ describe('DaemonClient', () => {
       });
 
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
       );
       // The client composes the caller signal with its timeout signal.
       const seen = calls[0]?.signal;
@@ -6280,6 +6280,30 @@ describe('DaemonClient', () => {
     });
 
     it.each(['load', 'resume'] as const)(
+      'sends the expected workspace generation over %s',
+      async (action) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, {
+            sessionId: 's-1',
+            workspaceCwd: '/w',
+            attached: false,
+            state: {},
+          }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const req = { workspaceCwd: '/w', workspaceGeneration: 'gen-b' };
+        await (action === 'load'
+          ? client.loadSession('s-1', req)
+          : client.resumeSession('s-1', req));
+
+        expect(JSON.parse(calls[0]!.body!)).toEqual({
+          cwd: '/w',
+          workspaceGeneration: 'gen-b',
+        });
+      },
+    );
+
+    it.each(['load', 'resume'] as const)(
       'omits restore source metadata over %s when the daemon lacks the capability',
       async (action) => {
         const { fetch, calls } = recordingFetch((request) =>
@@ -6998,6 +7022,13 @@ describe('DaemonClient', () => {
 
       expect(calls[0]?.url).toBe(
         'http://daemon/session/main-1/tasks?includeSubSessions=true',
+      );
+      await client.sessionTasks('main-1', undefined, {
+        includeSubSessions: true,
+        includeRemoteSubSessions: true,
+      });
+      expect(calls[1]?.url).toBe(
+        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeRemoteSubSessions=true',
       );
     });
   });

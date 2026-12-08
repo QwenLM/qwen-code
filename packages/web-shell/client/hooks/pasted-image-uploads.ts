@@ -2,7 +2,13 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionClient,
 } from '@qwen-code/sdk/daemon';
+import {
+  useCallback,
+  useSyncExternalStore,
+  type MutableRefObject,
+} from 'react';
 import type { PromptImage } from '../adapters/promptTypes.js';
+import type { DaemonSessionActions } from '../daemon/session/types.js';
 
 export interface PreparedPastedImage {
   session: DaemonSessionClient;
@@ -14,6 +20,26 @@ export type PreparePastedImage = (
   signal: AbortSignal,
   onProgress: (fraction: number) => void,
 ) => Promise<PreparedPastedImage | undefined>;
+
+export function usePreparePastedImage(
+  actions: Pick<DaemonSessionActions, 'preparePastedImage'>,
+  connection: MutableRefObject<{ sessionId?: string }>,
+  ensureSession: MutableRefObject<() => Promise<string>>,
+) {
+  return useCallback<PreparePastedImage>(
+    async (image, signal, onProgress) => {
+      const sessionId =
+        connection.current.sessionId ?? (await ensureSession.current());
+      signal.throwIfAborted();
+      return await actions.preparePastedImage?.(image, {
+        sessionId,
+        signal,
+        onProgress,
+      });
+    },
+    [actions, connection, ensureSession],
+  );
+}
 
 type PastedImageUpload =
   | { status: 'uploading'; progress: number }
@@ -45,6 +71,14 @@ export function subscribePastedImageUploads(listener: () => void) {
 
 export function getPastedImageUploadVersion() {
   return version;
+}
+
+export function usePastedImageUploadUpdates() {
+  useSyncExternalStore(
+    subscribePastedImageUploads,
+    getPastedImageUploadVersion,
+    getPastedImageUploadVersion,
+  );
 }
 
 export function getPastedImageUpload(image: PromptImage) {
@@ -94,6 +128,14 @@ export function startPastedImageUpload(
       notify();
     },
   );
+}
+
+export function startPastedImageUploads(
+  images: readonly PromptImage[],
+  prepare: PreparePastedImage | undefined,
+) {
+  if (!prepare) return;
+  for (const image of images) startPastedImageUpload(image, prepare);
 }
 
 function releasePastedImageUpload(image: object) {

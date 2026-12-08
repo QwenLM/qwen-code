@@ -1,4 +1,4 @@
-import { normalizeProxyUrl } from '@qwen-code/qwen-code-core';
+import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import { loadUndici } from '../../utils/load-undici.js';
 
 /**

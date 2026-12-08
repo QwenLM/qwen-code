@@ -814,7 +814,6 @@ export function createDaemonSessionActions({
     references: DaemonSessionAttachmentReference[];
     fileReferences: DaemonSessionAttachmentReference[];
   }> {
-    signal?.throwIfAborted();
     if (discardAttachments) {
       await removeUploadedAttachments(
         session,
@@ -853,6 +852,7 @@ export function createDaemonSessionActions({
         fileReferences: [],
       };
     }
+    signal?.throwIfAborted();
     const results = await Promise.allSettled([
       ...uploadableImages.map(
         async (image) =>
@@ -4170,7 +4170,14 @@ export function createDaemonSessionActions({
       try {
         return await withActionTimeout(
           session.tasks(
-            opts?.includeSubSessions ? { includeSubSessions: true } : {},
+            opts?.includeSubSessions
+              ? {
+                  includeSubSessions: true,
+                  ...(opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                }
+              : {},
           ),
           'Get tasks timed out',
         );

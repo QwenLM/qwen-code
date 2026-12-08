@@ -1622,13 +1622,13 @@ describe('Session', () => {
         ).toEqual({ sessionUpdate: 'available_commands_update', ...snapshot });
       });
 
-      it('sends skill body changes and retains only a fixed-size wire hash', async () => {
+      it('sends skill metadata changes and retains only a fixed-size wire hash', async () => {
         const skill = {
           name: 'review',
           description: 'Review code changes',
-          body: 'x'.repeat(2_550_000),
           filePath: '/skills/review/SKILL.md',
           level: 'user',
+          modelInvocable: true,
         };
         const snapshot = {
           ...initialSnapshot,
@@ -1639,7 +1639,9 @@ describe('Session', () => {
         await session.sendAvailableCommandsUpdate();
         buildSnapshot.mockResolvedValue({
           ...snapshot,
-          availableSkillDetails: [{ ...skill, body: `${skill.body}y` }],
+          availableSkillDetails: [
+            { ...skill, description: 'Review code changes thoroughly' },
+          ],
         });
         await session.sendAvailableCommandsUpdate();
         await session.sendAvailableCommandsUpdate();
@@ -1660,7 +1662,9 @@ describe('Session', () => {
           ...updates[0],
           _meta: {
             availableSkills: snapshot.availableSkills,
-            availableSkillDetails: [{ ...skill, body: `${skill.body}y` }],
+            availableSkillDetails: [
+              { ...skill, description: 'Review code changes thoroughly' },
+            ],
           },
         });
         const hash = createHash('sha256')
@@ -2210,7 +2214,6 @@ describe('Session', () => {
               {
                 name: 'code-review-expert',
                 description: 'Review code changes',
-                body: 'Review instructions',
                 filePath: '/skills/code-review-expert/SKILL.md',
                 level: 'user',
                 modelInvocable: true,
@@ -2218,7 +2221,6 @@ describe('Session', () => {
               {
                 name: 'verification-pack',
                 description: 'Verify changes',
-                body: 'Verification instructions',
                 filePath: '/skills/verification-pack/SKILL.md',
                 level: 'project',
                 modelInvocable: true,
@@ -2229,7 +2231,7 @@ describe('Session', () => {
       });
     });
 
-    it('derives skill details from skill slash commands', async () => {
+    it('derives compact skill details from skill slash commands', async () => {
       getAvailableCommandsSpy.mockResolvedValueOnce([
         {
           name: 'batch',
@@ -2239,7 +2241,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2273,7 +2274,6 @@ describe('Session', () => {
               {
                 name: 'batch',
                 description: 'Run a batch operation',
-                body: 'Batch instructions',
                 level: 'bundled',
                 modelInvocable: false,
               },
@@ -2281,6 +2281,72 @@ describe('Session', () => {
           },
         },
       });
+    });
+
+    it('omits large skill bodies from skillManager and suppresses body-only changes', async () => {
+      let currentBody = 'x'.repeat(250_000);
+      getAvailableCommandsSpy.mockImplementation(async () => [
+        {
+          name: 'review',
+          description: 'Review code changes',
+          kind: 'skill',
+          modelInvocable: true,
+          skillDetail: {
+            name: 'review',
+            description: 'Review code changes',
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+          },
+        },
+      ]);
+      mockConfig.getSkillManager = vi.fn().mockReturnValue({
+        listSkills: vi.fn().mockImplementation(async () => [
+          {
+            name: 'model-only-skill',
+            description: 'Skill present only in skillManager',
+            body: currentBody,
+            filePath: '/skills/model-only-skill/SKILL.md',
+            level: 'user',
+          },
+          {
+            name: 'review',
+            description: 'Review code changes',
+            body: currentBody,
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+          },
+        ]),
+      });
+
+      await session.sendAvailableCommandsUpdate();
+      currentBody = 'y'.repeat(250_000);
+      await session.sendAvailableCommandsUpdate();
+
+      expect(mockClient.sessionUpdate).toHaveBeenCalledTimes(1);
+      const sentUpdate = vi.mocked(mockClient.sessionUpdate).mock.calls[0]![0]
+        .update as {
+        _meta?: { availableSkillDetails?: Array<Record<string, unknown>> };
+      };
+      expect(sentUpdate._meta?.availableSkillDetails).toEqual([
+        {
+          name: 'model-only-skill',
+          description: 'Skill present only in skillManager',
+          filePath: '/skills/model-only-skill/SKILL.md',
+          level: 'user',
+          modelInvocable: true,
+        },
+        {
+          name: 'review',
+          description: 'Review code changes',
+          filePath: '/skills/review/SKILL.md',
+          level: 'project',
+          modelInvocable: true,
+        },
+      ]);
+      for (const detail of sentUpdate._meta?.availableSkillDetails ?? []) {
+        expect(detail).not.toHaveProperty('body');
+      }
+      expect(JSON.stringify(sentUpdate)).not.toContain('xxxx');
     });
 
     it('derives availableSkills from skillManager and skill slash commands combined', async () => {
@@ -2295,7 +2361,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2343,7 +2408,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-command',
             description: 'Disabled slash skill',
-            body: 'Hidden instructions',
             level: 'project',
           },
         },
@@ -2479,7 +2543,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-extension-skill',
             description: 'Disabled extension skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2551,7 +2614,6 @@ describe('Session', () => {
             name: 'disabled-ext:pdf',
             authoredName: 'pdf',
             description: 'Inactive skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2595,7 +2657,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'review',
             description: 'Active review skill',
-            body: 'Visible instructions',
             level: 'extension',
             extensionName: 'active-ext',
           },

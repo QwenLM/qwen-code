@@ -148,3 +148,20 @@ export function filterHostedTurnHistory(
     return !excluded;
   });
 }
+
+export function consumedHostedModelRounds(
+  records: readonly ChatRecord[],
+  promptId: string,
+): number {
+  const rounds = records.filter(
+    (entry) =>
+      entry.daemonPromptId === promptId &&
+      entry.type === 'assistant' &&
+      !entry.clientInitiatedSkills,
+  );
+  // Stop-hook continuation rounds commit no record, so counting records
+  // alone under-counts; the batch carries the live round. Unstamped records
+  // predate the stamp.
+  const round = rounds.at(-1)?.hostedModelRound;
+  return round === undefined ? rounds.length : round + 1;
+}

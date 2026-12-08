@@ -14,7 +14,7 @@
 import path from 'node:path';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import {
-  ApprovalMode,
+  type ApprovalMode,
   deriveAgentConfig,
   deriveApprovalModeConfig,
   installSessionWorkflowRevisionWriteThrough,
@@ -526,13 +526,10 @@ export class InProcessBackend implements Backend {
   }
 
   private acquireAutoApprovalOverride(): boolean {
-    if (this.runtimeContext.getApprovalMode() === ApprovalMode.AUTO) {
-      return false;
-    }
     if (this.autoApprovalOverrideCount === 0) {
       this.runtimeContext
         .getPermissionManager?.()
-        ?.stripDangerousRulesForAutoMode();
+        ?.stripDangerousRulesForAutoMode(this);
     }
     this.autoApprovalOverrideCount++;
     return true;
@@ -543,11 +540,8 @@ export class InProcessBackend implements Backend {
       return;
     }
     this.autoApprovalOverrideCount--;
-    if (
-      this.autoApprovalOverrideCount === 0 &&
-      this.runtimeContext.getApprovalMode() !== ApprovalMode.AUTO
-    ) {
-      this.runtimeContext.getPermissionManager?.()?.restoreDangerousRules();
+    if (this.autoApprovalOverrideCount === 0) {
+      this.runtimeContext.getPermissionManager?.()?.restoreDangerousRules(this);
     }
   }
 }
@@ -588,7 +582,7 @@ async function createPerAgentConfig(
   // call `setApprovalMode` on it — which the derived-Config guard rejects
   // unless an approval profile owns the transition. When no mode was
   // requested, snapshot the base's current mode: the initial mode equals
-  // the base mode, so no AUTO strip is acquired and cleanup stays a no-op.
+  // the base mode. An AUTO child still owns its strip while the parent changes mode.
   const approvalHandle = deriveApprovalModeConfig(
     base,
     approvalMode ?? base.getApprovalMode(),

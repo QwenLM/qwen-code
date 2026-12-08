@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getWorkspacePackageJsonPaths } from './workspaces.js';
@@ -39,6 +39,14 @@ export const NATIVE_PLATFORM_SPECS = [
     requiredTools: ['ripgrep', 'session-scan', 'landlock-run'],
   },
   {
+    id: 'linux-riscv64',
+    packageName: '@qwen-code/native-linux-riscv64',
+    os: 'linux',
+    cpu: 'riscv64',
+    vendorDir: 'riscv64-linux',
+    requiredTools: ['session-scan'],
+  },
+  {
     id: 'darwin-arm64',
     packageName: '@qwen-code/native-darwin-arm64',
     os: 'darwin',
@@ -67,6 +75,58 @@ export const NATIVE_PLATFORM_SPECS = [
 export const NATIVE_PLATFORM_PACKAGES = NATIVE_PLATFORM_SPECS.map(
   (spec) => spec.packageName,
 );
+
+export const CORE_NATIVE_PLATFORM_SPECS = NATIVE_PLATFORM_SPECS.filter((spec) =>
+  spec.requiredTools.includes('ripgrep'),
+);
+
+/**
+ * Selects the per-platform native specs that apply to a CLI manifest.
+ *
+ * - Legacy pre-split manifests (no `@qwen-code/native-*` keys) return `[]`.
+ * - Split manifests always require every core ripgrep-bearing platform spec
+ *   plus any additive platform spec (e.g. `linux-riscv64`) declared in
+ *   `optionalDependencies`.
+ */
+export function selectNativePlatformSpecsForManifest(
+  manifest,
+  { strict = true } = {},
+) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error('CLI package.json must be a JSON object');
+  }
+  const optionalDeps = manifest.optionalDependencies;
+  if (optionalDeps === undefined) {
+    return [];
+  }
+  if (
+    !optionalDeps ||
+    typeof optionalDeps !== 'object' ||
+    Array.isArray(optionalDeps)
+  ) {
+    throw new Error('CLI package.json optionalDependencies must be an object');
+  }
+  const declaredNativeNames = Object.keys(optionalDeps).filter((name) =>
+    name.startsWith('@qwen-code/native-'),
+  );
+  if (declaredNativeNames.length === 0) {
+    return [];
+  }
+  if (strict) {
+    const known = new Set(NATIVE_PLATFORM_PACKAGES);
+    const unknown = declaredNativeNames.filter((name) => !known.has(name));
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unexpected native optionalDependency in CLI package.json: ${unknown.sort().join(', ')}`,
+      );
+    }
+  }
+  return NATIVE_PLATFORM_SPECS.filter(
+    (spec) =>
+      spec.requiredTools.includes('ripgrep') ||
+      Object.hasOwn(optionalDeps, spec.packageName),
+  );
+}
 
 export const NATIVE_VENDOR_TOOLS = [
   {
@@ -101,8 +161,79 @@ export const RELEASE_WORKSPACES = getWorkspacePackageJsonPaths(root, workspaces)
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--native-ids') {
-    for (const spec of NATIVE_PLATFORM_SPECS) {
-      console.log(spec.id);
+    const manifestPath = process.argv[3];
+    const verifyDirFlagIndex = process.argv.indexOf('--verify-dir');
+    const verifyDir =
+      verifyDirFlagIndex !== -1 ? process.argv[verifyDirFlagIndex + 1] : null;
+    if (verifyDirFlagIndex !== -1) {
+      if (!manifestPath || manifestPath === '--verify-dir') {
+        throw new Error('--verify-dir requires a manifest path');
+      }
+      if (!verifyDir) {
+        throw new Error('--verify-dir requires a directory path');
+      }
+    }
+    if (manifestPath) {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      const selected = selectNativePlatformSpecsForManifest(manifest);
+      if (selected.length > 0) {
+        if (typeof manifest.version !== 'string' || !manifest.version) {
+          throw new Error(
+            `${manifestPath}: missing version for split native optionalDependencies`,
+          );
+        }
+        const optionalDeps = manifest.optionalDependencies ?? {};
+        for (const spec of selected) {
+          const pinned = optionalDeps[spec.packageName];
+          if (pinned !== manifest.version) {
+            throw new Error(
+              `${manifestPath}: optionalDependencies[${spec.packageName}] (${String(pinned)}) !== ${manifest.version}`,
+            );
+          }
+        }
+        if (verifyDir) {
+          if (!existsSync(verifyDir)) {
+            throw new Error(
+              `${manifestPath} declares @qwen-code/native-* optionalDependencies but ${verifyDir}/ is missing.`,
+            );
+          }
+          for (const spec of selected) {
+            const nativeManifestPath = join(verifyDir, spec.id, 'package.json');
+            if (!existsSync(nativeManifestPath)) {
+              throw new Error(
+                `${manifestPath} declares native package ${spec.id} but ${nativeManifestPath} is missing.`,
+              );
+            }
+            const nativeManifest = JSON.parse(
+              readFileSync(nativeManifestPath, 'utf8'),
+            );
+            if (
+              !nativeManifest ||
+              typeof nativeManifest !== 'object' ||
+              Array.isArray(nativeManifest)
+            ) {
+              throw new Error(`${nativeManifestPath}: expected JSON object`);
+            }
+            if (nativeManifest.name !== spec.packageName) {
+              throw new Error(
+                `${nativeManifestPath}: name (${String(nativeManifest.name)}) !== ${spec.packageName}`,
+              );
+            }
+            if (nativeManifest.version !== manifest.version) {
+              throw new Error(
+                `${nativeManifestPath}: version (${String(nativeManifest.version)}) !== ${manifest.version}`,
+              );
+            }
+          }
+        }
+      }
+      for (const spec of selected) {
+        console.log(spec.id);
+      }
+    } else {
+      for (const spec of NATIVE_PLATFORM_SPECS) {
+        console.log(spec.id);
+      }
     }
   } else {
     for (const name of RELEASE_WORKSPACES) {

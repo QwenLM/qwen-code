@@ -27,6 +27,7 @@ import {
 import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
@@ -44,6 +45,7 @@ import {
 const abortHarness = vi.hoisted(() => ({
   controller: undefined as AbortController | undefined,
   reads: 0,
+  abortOnRead: 2,
   beforeRead: undefined as (() => Promise<void>) | undefined,
 }));
 
@@ -61,7 +63,9 @@ vi.mock(
         options?: { signal?: AbortSignal },
       ) => {
         abortHarness.reads += 1;
-        if (abortHarness.reads === 2) abortHarness.controller?.abort();
+        if (abortHarness.reads === abortHarness.abortOnRead) {
+          abortHarness.controller?.abort();
+        }
         await abortHarness.beforeRead?.();
         return mod.readSessionArtifactSummarySidecarAsync(filePath, options);
       },
@@ -86,6 +90,7 @@ describe('merged session catalog pagination', () => {
     resetSessionTranscriptIndexCacheForTest();
     clearPersistedSessionListCacheForTest();
     abortHarness.controller = undefined;
+    abortHarness.abortOnRead = 2;
     abortHarness.beforeRead = undefined;
     await fs.rm(directory, { recursive: true, force: true });
   }, 30_000);
@@ -484,13 +489,12 @@ describe('merged session catalog pagination', () => {
     expect(page.sessions[0]?.lastUserPromptAt).toBeUndefined();
   });
 
-  it('bounds timestamp reads to two and aborts the waiter without starting later rows', async () => {
-    const { bridge } = bridgeFor([
-      summary(1),
-      summary(2),
-      summary(3),
-      summary(4),
-    ]);
+  it('bounds concurrent timestamp reads and aborts the waiter without starting later rows', async () => {
+    const totalRows = 18;
+    const expectedConcurrency = 16;
+    const { bridge } = bridgeFor(
+      Array.from({ length: totalRows }, (_, index) => summary(index + 1)),
+    );
     const pending: Array<(value: string | undefined) => void> = [];
     const read = vi
       .spyOn(SessionService.prototype, 'getLastUserPromptAt')
@@ -501,16 +505,18 @@ describe('merged session catalog pagination', () => {
     const request = listWorkspaceSessionsForResponse(
       bridge,
       workspaceCwd,
-      { size: 4 },
+      { size: totalRows },
       { runtimeBaseDir, paginateMerged: true, signal: controller.signal },
     );
-    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(read).toHaveBeenCalledTimes(expectedConcurrency),
+    );
     const reason = new Error('test stopped');
     controller.abort(reason);
     await expect(request).rejects.toBe(reason);
     pending.forEach((resolve) => resolve(undefined));
     await Promise.resolve();
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(expectedConcurrency);
     expect(read.mock.calls[0]?.[2]).toMatchObject({
       signal: controller.signal,
     });
@@ -1472,17 +1478,18 @@ describe('merged session catalog pagination', () => {
     });
 
     it('rejects when the signal aborts during page enrichment', async () => {
-      const first = summary(0);
-      const second = summary(1);
-      const third = summary(2);
-      await persist(first);
-      await persist(second);
-      await persist(third);
-      await writeArtifactSummarySidecar(first, sidecarBody(3));
-      await writeArtifactSummarySidecar(second, sidecarBody(4));
-      await writeArtifactSummarySidecar(third, sidecarBody(5));
+      // Seed more rows than the page sidecar concurrency (8) so at least one
+      // row finishes before the 9th read aborts and the 10th row never starts.
+      const rows = Array.from({ length: 10 }, (_, index) => summary(index));
+      await Promise.all(
+        rows.map(async (row, index) => {
+          await persist(row);
+          await writeArtifactSummarySidecar(row, sidecarBody(index + 3));
+        }),
+      );
       const { bridge } = bridgeFor([]);
       abortHarness.controller = new AbortController();
+      abortHarness.abortOnRead = 9;
       abortHarness.reads = 0;
 
       await expect(
@@ -1493,21 +1500,24 @@ describe('merged session catalog pagination', () => {
           { runtimeBaseDir, signal: abortHarness.controller.signal },
         ),
       ).rejects.toMatchObject({ name: 'AbortError' });
-      // The request stops at the interrupted row.
-      expect(abortHarness.reads).toBe(2);
+      // The request stops once the 9th read aborts and never starts the 10th row.
+      expect(abortHarness.reads).toBe(9);
 
-      // The first row's sidecars completed before cancellation. Keep that
-      // result and read the interrupted and unvisited rows on retry.
+      // Rows that already completed before cancellation stay cached so the
+      // retry does not re-read all 10 rows.
+      const readsBeforeRetry = abortHarness.reads;
       const retry = await listWorkspaceSessionsForResponse(
         bridge,
         workspaceCwd,
         { view: 'organized' },
         { runtimeBaseDir },
       );
-      expect(abortHarness.reads).toBe(4);
+      expect(abortHarness.reads - readsBeforeRetry).toBeLessThan(rows.length);
       expect(
-        retry.sessions.map((session) => session.artifactCount).sort(),
-      ).toEqual([3, 4, 5]);
+        retry.sessions
+          .map((session) => session.artifactCount)
+          .sort((a, b) => (a ?? 0) - (b ?? 0)),
+      ).toEqual(rows.map((_, index) => index + 3));
       abortHarness.controller = undefined;
     });
   });
@@ -1815,6 +1825,42 @@ describe('merged session catalog pagination', () => {
       expect(result.sessions[0]?.needsContinuation).toBeUndefined();
     });
 
+    it('reads prompt ledgers asynchronously without sync fs calls and skips symlinks/FIFOs safely', async () => {
+      const normal = summary(0);
+      const linked = summary(1);
+      const fifo = summary(2);
+      await Promise.all([persist(normal), persist(linked), persist(fifo)]);
+      await writeLedger(normal, [inFlight]);
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      if (process.platform !== 'win32') {
+        await fs.symlink(
+          path.join(chats, `${normal.sessionId}.ledger.jsonl`),
+          path.join(chats, `${linked.sessionId}.ledger.jsonl`),
+        );
+        const { execFileSync } = await import('node:child_process');
+        execFileSync('mkfifo', [
+          path.join(chats, `${fifo.sessionId}.ledger.jsonl`),
+        ]);
+      }
+
+      const asyncLedgerSpy = vi.spyOn(
+        promptLedger,
+        'readPromptLedgerRecordsAsync',
+      );
+      const result = await listSessions([], { view: 'organized' });
+      const byId = new Map(
+        result.sessions.map((row) => [row.sessionId, row.needsContinuation]),
+      );
+      expect(byId.get(normal.sessionId)).toBe(true);
+      expect(byId.get(linked.sessionId)).toBeUndefined();
+      expect(byId.get(fifo.sessionId)).toBeUndefined();
+
+      expect(asyncLedgerSpy).toHaveBeenCalledTimes(3);
+    });
+
     it('does not enrich archived listings', async () => {
       const session = summary(0);
       await persist(session, session.createdAt, true);
@@ -2101,6 +2147,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       return watcher;
     }) as typeof fsSync.watch);
 
+    const expectNativeWatch = process.platform !== 'darwin';
+
     try {
       const first = await listWorkspaceSessionsForResponse(
         bridge,
@@ -2110,7 +2158,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(first.sessions.map((s) => s.sessionId)).toEqual([firstId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
-      expect(watchCalls).toBe(1);
+      expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
 
       // Wait past the unwatched 2s TTL: with watchDir wired, the second fetch
@@ -2124,7 +2172,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(second.sessions.map((s) => s.sessionId)).toEqual([firstId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
-      expect(watchCalls).toBe(1);
+      expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
 
       // An external transcript write in chats/ detected synchronously on the
@@ -2185,12 +2233,13 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       }
       expect(performance.now() - refreshStart).toBeLessThan(3_000);
       expect(maxEventLoopTickMs).toBeLessThan(1_000);
-      expect(watchCalls).toBe(1);
+      expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
       expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
 
       // Replacing chats/ itself (new directory inode) must close the orphaned
-      // watcher and rebind to the new directory so new transcripts stay visible.
+      // watcher (when native watching is active) and rebind / rescan so new
+      // transcripts stay visible.
       const thirdId = '00000000-0000-4000-8000-000000000103';
       const movedChats = `${chats}-replaced`;
       await fs.rename(chats, movedChats);
@@ -2211,8 +2260,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           },
           { timeout: 3_000 },
         );
-        expect(closeCalls).toBe(1);
-        expect(watchCalls).toBe(2);
+        expect(closeCalls).toBe(expectNativeWatch ? 1 : 0);
+        expect(watchCalls).toBe(expectNativeWatch ? 2 : 0);
       } finally {
         await fs.rm(movedChats, { recursive: true, force: true });
       }

@@ -18,66 +18,124 @@ import { pathToFileURL } from 'node:url';
 // Kept inline (pinned by parity test against scripts/release-packages.mjs)
 // because release-sdk.yml fetches this helper as a single standalone file.
 export const REQUIRED_SDK_NATIVE_BINARIES = [
-  { tool: 'ripgrep', path: 'dist/cli/vendor/ripgrep/x64-linux/rg', unix: true },
   {
+    packageName: '@qwen-code/native-linux-x64',
+    tool: 'ripgrep',
+    path: 'dist/cli/vendor/ripgrep/x64-linux/rg',
+    unix: true,
+  },
+  {
+    packageName: '@qwen-code/native-linux-x64',
     tool: 'session-scan',
     path: 'dist/cli/vendor/session-scan/x64-linux/qwen-session-scan',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-linux-x64',
     tool: 'landlock-run',
     path: 'dist/cli/vendor/landlock-run/x64-linux/qwen-landlock-run',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-linux-arm64',
     tool: 'ripgrep',
     path: 'dist/cli/vendor/ripgrep/arm64-linux/rg',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-linux-arm64',
     tool: 'session-scan',
     path: 'dist/cli/vendor/session-scan/arm64-linux/qwen-session-scan',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-linux-arm64',
     tool: 'landlock-run',
     path: 'dist/cli/vendor/landlock-run/arm64-linux/qwen-landlock-run',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-linux-riscv64',
+    tool: 'session-scan',
+    path: 'dist/cli/vendor/session-scan/riscv64-linux/qwen-session-scan',
+    unix: true,
+  },
+  {
+    packageName: '@qwen-code/native-darwin-arm64',
     tool: 'ripgrep',
     path: 'dist/cli/vendor/ripgrep/arm64-darwin/rg',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-darwin-arm64',
     tool: 'session-scan',
     path: 'dist/cli/vendor/session-scan/arm64-darwin/qwen-session-scan',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-darwin-x64',
     tool: 'ripgrep',
     path: 'dist/cli/vendor/ripgrep/x64-darwin/rg',
     unix: true,
   },
   {
+    packageName: '@qwen-code/native-win32-x64',
     tool: 'ripgrep',
     path: 'dist/cli/vendor/ripgrep/x64-win32/rg.exe',
     unix: false,
   },
 ];
 
+const KNOWN_SPLIT_NATIVE_PACKAGES = new Set(
+  REQUIRED_SDK_NATIVE_BINARIES.map((entry) => entry.packageName),
+);
+
+const CORE_SPLIT_NATIVE_PACKAGES = new Set(
+  REQUIRED_SDK_NATIVE_BINARIES.filter((entry) => entry.tool === 'ripgrep').map(
+    (entry) => entry.packageName,
+  ),
+);
+
 const REQUIRED_BINARIES_SIDECAR = 'required-native-binaries.json';
 
-function hasSplitNativeOptionalDeps(manifestPath) {
-  if (!existsSync(manifestPath)) return false;
-  try {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    return Object.keys(manifest?.optionalDependencies ?? {}).some((name) =>
-      name.startsWith('@qwen-code/native-'),
-    );
-  } catch {
-    return false;
+function collectSplitManifestBinaries(manifestPath, { strict = true } = {}) {
+  if (!existsSync(manifestPath)) return null;
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`${manifestPath} must be a JSON object`);
   }
+  const optionalDeps = manifest.optionalDependencies;
+  if (optionalDeps === undefined) {
+    return null;
+  }
+  if (
+    !optionalDeps ||
+    typeof optionalDeps !== 'object' ||
+    Array.isArray(optionalDeps)
+  ) {
+    throw new Error(`${manifestPath} optionalDependencies must be an object`);
+  }
+  const declared = new Set(
+    Object.keys(optionalDeps).filter((name) =>
+      name.startsWith('@qwen-code/native-'),
+    ),
+  );
+  if (declared.size === 0) return null;
+  if (strict) {
+    const unknown = [...declared].filter(
+      (name) => !KNOWN_SPLIT_NATIVE_PACKAGES.has(name),
+    );
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unexpected native optionalDependency in ${manifestPath}: ${unknown.sort().join(', ')}`,
+      );
+    }
+  }
+  return REQUIRED_SDK_NATIVE_BINARIES.filter(
+    (entry) =>
+      CORE_SPLIT_NATIVE_PACKAGES.has(entry.packageName) ||
+      declared.has(entry.packageName),
+  ).map(({ path, unix }) => ({ path, unix }));
 }
 
 export function inferRequiredToolsFromVersion(cliVersion) {
@@ -114,8 +172,10 @@ export function inferRequiredToolsFromVersion(cliVersion) {
 
 function inferRequiredBinariesFromVersion(cliVersion) {
   const tools = new Set(inferRequiredToolsFromVersion(cliVersion));
-  return REQUIRED_SDK_NATIVE_BINARIES.filter((entry) =>
-    tools.has(entry.tool),
+  return REQUIRED_SDK_NATIVE_BINARIES.filter(
+    (entry) =>
+      CORE_SPLIT_NATIVE_PACKAGES.has(entry.packageName) &&
+      tools.has(entry.tool),
   ).map(({ path, unix }) => ({ path, unix }));
 }
 
@@ -139,26 +199,36 @@ export function detectRequiredSdkNativeBinaries(
   cliVersion,
   cliPackagePath = process.env.CLI_PACKAGE_PATH,
 ) {
-  const allSplitBinaries = () =>
-    REQUIRED_SDK_NATIVE_BINARIES.map(({ path, unix }) => ({ path, unix }));
-
   if (cliPackagePath && existsSync(cliPackagePath)) {
-    if (hasSplitNativeOptionalDeps(join(cliPackagePath, 'package.json'))) {
-      return allSplitBinaries();
+    // External npm CLI packages in npm_latest mode may be newer than a
+    // checked-out release branch and include additive future platforms already
+    // verified and merged by release-sdk.yml.
+    const splitBinaries = collectSplitManifestBinaries(
+      join(cliPackagePath, 'package.json'),
+      { strict: false },
+    );
+    if (splitBinaries) {
+      return splitBinaries;
     }
     return collectLegacySourceBinaries(join(cliPackagePath, 'vendor'));
   }
 
   const coreVendorDir = resolve(sdkDirectory, '..', 'core', 'vendor');
   if (existsSync(coreVendorDir)) {
-    if (
-      hasSplitNativeOptionalDeps(
-        resolve(sdkDirectory, '..', '..', 'dist', 'package.json'),
-      )
-    ) {
-      return allSplitBinaries();
+    const sourceBinaries = collectLegacySourceBinaries(coreVendorDir);
+    const splitBinaries = collectSplitManifestBinaries(
+      resolve(sdkDirectory, '..', '..', 'dist', 'package.json'),
+    );
+    if (splitBinaries) {
+      const requiredPaths = new Set([
+        ...sourceBinaries.map((entry) => entry.path),
+        ...splitBinaries.map((entry) => entry.path),
+      ]);
+      return REQUIRED_SDK_NATIVE_BINARIES.filter((entry) =>
+        requiredPaths.has(entry.path),
+      ).map(({ path, unix }) => ({ path, unix }));
     }
-    return collectLegacySourceBinaries(coreVendorDir);
+    return sourceBinaries;
   }
 
   return inferRequiredBinariesFromVersion(cliVersion);
