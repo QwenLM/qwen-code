@@ -1840,6 +1840,44 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
   });
 
+  it('counts raw bytes rather than decoded UTF-8 length, so invalid UTF-8 bytes never drift the cached offset', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // Each invalid byte (0xFF) decodes to U+FFFD (3 UTF-8 bytes), so measuring
+    // consumed bytes from `line.toString('utf8')` instead of raw bytes
+    // overshoots the cached offset by +2 bytes per invalid byte and slices off
+    // the leading `{"` of the next appended record. Include one invalid byte in
+    // a marker-less telemetry line and one in a marker-carrying non-creation
+    // line so both whole-line and marker-only decode accounting are pinned.
+    const invalidTelemetry = Buffer.concat([
+      Buffer.from('{"type":"ui_telemetry","raw":"'),
+      Buffer.from([0xff]),
+      Buffer.from('"}\n'),
+    ]);
+    const markerRead = JSON.stringify(shellResult('gh pr view 1', 'MARKER'));
+    const markerSplit = markerRead.indexOf('MARKER');
+    expect(markerSplit).toBeGreaterThan(0);
+    const invalidMarkerRead = Buffer.concat([
+      Buffer.from(markerRead.slice(0, markerSplit)),
+      Buffer.from([0xff]),
+      Buffer.from(`${markerRead.slice(markerSplit + 'MARKER'.length)}\n`),
+    ]);
+
+    await writeFile(path, Buffer.concat([invalidTelemetry, invalidMarkerRead]));
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+
+    const appended = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    await appendFile(path, `${appended}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
   it('consumes the full length of multi-chunk lines, not just the tail fragment', async () => {
     dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
     const path = join(dir, 'session.jsonl');
