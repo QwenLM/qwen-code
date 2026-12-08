@@ -580,8 +580,8 @@ export default {
     'فتح وثائق Qwen Code الكاملة في متصفحك',
   'Configuration not available.': 'الإعدادات غير متاحة.',
   'Connect an LLM provider': 'ربط مزوّد نموذج لغوي (LLM)',
-  'Copy to clipboard: reply, code (by lang), LaTeX, or Mermaid. N = Nth-latest message, index = block number':
-    'نسخ إلى الحافظة: الرد، الكود (حسب اللغة)، LaTeX، أو Mermaid. N = الرسالة الأحدث رقم N، index = رقم الكتلة',
+  'Copy to clipboard: reply, code (by lang), LaTeX, or Mermaid. N = Nth-latest AI message with text, index = block number':
+    'نسخ إلى الحافظة: الرد، الكود (حسب اللغة)، LaTeX، أو Mermaid. N = رسالة الذكاء الاصطناعي الأحدث رقم N التي تحتوي على نص، index = رقم الكتلة',
   'Show working-tree change stats versus HEAD':
     'عرض إحصائيات تغييرات شجرة العمل مقارنة بـ HEAD',
   'Could not determine current working directory.':
