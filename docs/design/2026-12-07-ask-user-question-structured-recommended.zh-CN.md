@@ -21,9 +21,9 @@
 - 在工具 schema、校验器、传输投影与 UI 渲染层为选项新增可选布尔字段 `recommended?: boolean`。
 - 更新 `core`、`hosted`、`harness` 工具提示词：引导模型设置 `recommended: true`（不再往 `label` 末尾拼接 `"(Recommended)"`），并使用用户语言撰写问题、标题、选项标签和说明。
 - 在 CLI（Ink 与 OpenTUI，覆盖全部 10 个语言包）与 Web Shell（覆盖全部 5 个语言包：`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中渲染按语言本地化的推荐标记；在 Channels（飞书固定 `（推荐）`、钉钉固定 `(Recommended)`）、SDK Markdown 渲染器及 Harness CLI / ACP（回退权限文本与 elicitation）中渲染对应表面的固定推荐标记（渠道卡片与 Harness CLI 的全量 i18n 延后至 P1/P2）。
-- 端到端透传 `recommended`：涵盖 `acp-bridge`、`ChannelBase`、`sdk-typescript`（含 `DaemonPendingUserQuestion`）、导出 transcript schema、`hosted-user-question.ts`、`ManagedUserQuestions.java`、`ManagedAcpFrames.java`、OpenAPI（`ActionOption`、`WebShellActionOption`，并将 `info.version` 推进至 `1.137.0`）以及重新生成的 Web Shell 托管 API 类型。
+- 端到端透传 `recommended`：涵盖 `acp-bridge`、`ChannelBase`、`sdk-typescript`（含 `DaemonPendingUserQuestion`）、导出 transcript schema、`hosted-user-question.ts`、`ManagedUserQuestions.java`、`ManagedAcpFrames.java`、OpenAPI（`ActionOption`、`WebShellActionOption`，并将 `info.version` 推进至 `1.138.0`）以及重新生成的 Web Shell 托管 API 类型。
 - 在全部 10 个 CLI 语言包中补齐 3 条缺失的 AskUserQuestion 快捷键提示及本地化推荐后缀。
-- 飞书与钉钉经 `channel-base`（两者唯一已有的运行时依赖）共享旧标记剥离实现。其余渲染端保留本地副本：Web Shell 浏览器 bundle 刻意不在运行时引用 `acp-bridge`/core，SDK 与 Harness 各包之间也没有可承载同一 helper 的既有依赖，强行共享需新增跨包依赖边。
+- 在已有真实依赖的边界内共享旧标记剥离实现：飞书与钉钉经 `channel-base`（`recommended-label.ts`）共享，Web Shell 内部由 `client/utils/recommendedLabel.ts` 供 `AskUserQuestion.tsx` 与 `askUserPermission.ts` 共用。其余渲染端保留本地副本：Web Shell 浏览器 bundle 刻意不在运行时引用 `acp-bridge`/core，SDK 与 Harness 各包之间也没有可承载同一 helper 的既有依赖，强行共享需新增跨包依赖边。
 
 ### 非本期范围（留待 P1/P2）
 
