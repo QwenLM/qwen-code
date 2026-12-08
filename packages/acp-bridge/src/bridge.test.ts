@@ -49124,7 +49124,7 @@ describe('unattached sub-session permission bound (#19253)', () => {
     await bridge.shutdown();
   });
 
-  it('(d) re-arms the unattached timer when the last attached client detaches mid-permission', async () => {
+  it('(d) re-arms unattended approvals and questions when the last eligible client detaches', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
@@ -49136,36 +49136,58 @@ describe('unattached sub-session permission bound (#19253)', () => {
       parentSessionId: 'parent-1',
     });
 
-    const perm = handle.agentConnection.requestPermission({
-      sessionId: sub.sessionId,
-      toolCall: { toolCallId: 'call-rearm', title: 'Write file' },
-      options: [
-        { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-        { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
-      ],
-    });
+    vi.useFakeTimers();
+    try {
+      const toolCalls = [
+        { toolCallId: 'call-rearm', title: 'Write file' },
+        {
+          toolCallId: 'question-rearm',
+          title: 'Choose an option',
+          _meta: { qwenInteractionKind: 'user_question' },
+        },
+      ];
+      const requests = toolCalls.map((toolCall) =>
+        handle.agentConnection.requestPermission({
+          sessionId: sub.sessionId,
+          toolCall,
+          options: [
+            { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+          ],
+        }),
+      );
 
-    await vi.waitFor(() =>
+      await vi.waitFor(
+        () =>
+          expect(
+            bridge.getSessionPendingPermissionIds(sub.sessionId),
+          ).toHaveLength(2),
+        { interval: 1 },
+      );
+      const attached = await bridge.resumeSession({
+        sessionId: sub.sessionId,
+        workspaceCwd: WS_A,
+      });
+      await vi.advanceTimersByTimeAsync(80);
       expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
-        1,
-      ),
-    );
-    const attached = await bridge.resumeSession({
-      sessionId: sub.sessionId,
-      workspaceCwd: WS_A,
-    });
-    await new Promise((r) => setTimeout(r, 80));
-    expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
-      1,
-    );
+        2,
+      );
 
-    // Detaching clears interactive voter refs and re-arms the unattended timer.
-    await bridge.detachClient(sub.sessionId, attached.clientId);
-    await expect(perm).resolves.toEqual({
-      outcome: { outcome: 'cancelled' },
-      _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
-    });
-    await bridge.shutdown();
+      await bridge.detachClient(sub.sessionId, attached.clientId);
+      await vi.advanceTimersByTimeAsync(49);
+      expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+        2,
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      const expired = {
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+      };
+      await expect(Promise.all(requests)).resolves.toEqual([expired, expired]);
+    } finally {
+      vi.useRealTimers();
+      await bridge.shutdown();
+    }
   });
 
   it('(e) expires unattended under designated and consensus policies without permission_forbidden', async () => {
@@ -49218,9 +49240,9 @@ describe('unattached sub-session permission bound (#19253)', () => {
       channelFactory: async () => handle.channel,
       unattachedPermissionTimeoutMs: 35,
     });
-    const noRejectSub = await bridge.spawnOrAttach({
+    const noRejectSub = await bridge.spawnStandaloneSession({
+      sessionId: 'standalone-no-reject',
       workspaceCwd: WS_A,
-      sessionScope: 'thread',
       parentSessionId: 'parent-1',
     });
 
@@ -49246,6 +49268,16 @@ describe('unattached sub-session permission bound (#19253)', () => {
       parentSessionId: 'parent-1',
       personInitiated: true,
     });
+    const nonInteractiveClients = [];
+    for (const { sessionId } of [personSub, standalonePersonSub]) {
+      nonInteractiveClients.push(
+        await bridge.resumeSession({
+          sessionId,
+          workspaceCwd: WS_A,
+          interactiveClient: false,
+        }),
+      );
+    }
     let personSettled = false;
     let standaloneSettled = false;
     const personPerm = handle.agentConnection
@@ -49274,30 +49306,37 @@ describe('unattached sub-session permission bound (#19253)', () => {
         standaloneSettled = true;
         return res;
       });
+    await vi.waitFor(() => {
+      expect(
+        bridge.getSessionPendingPermissionIds(personSub.sessionId),
+      ).toHaveLength(1);
+      expect(
+        bridge.getSessionPendingPermissionIds(standalonePersonSub.sessionId),
+      ).toHaveLength(1);
+    });
+    await bridge.detachClient(personSub.sessionId, personSub.clientId);
+    await bridge.detachClient(
+      standalonePersonSub.sessionId,
+      standalonePersonSub.clientId,
+    );
     await new Promise((r) => setTimeout(r, 80));
     expect(personSettled).toBe(false);
     expect(standaloneSettled).toBe(false);
 
-    const [reqId] = bridge.getSessionPendingPermissionIds(personSub.sessionId);
-    const [standaloneReqId] = bridge.getSessionPendingPermissionIds(
-      standalonePersonSub.sessionId,
-    );
-    bridge.respondToPermission(
-      reqId!,
-      { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
-      { clientId: personSub.clientId, fromLoopback: true },
-    );
-    bridge.respondToPermission(
-      standaloneReqId!,
-      { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
-      { clientId: standalonePersonSub.clientId, fromLoopback: true },
-    );
-    await expect(personPerm).resolves.toEqual({
+    const response = {
       outcome: { outcome: 'selected', optionId: 'proceed_once' },
-    });
-    await expect(standalonePerm).resolves.toEqual({
-      outcome: { outcome: 'selected', optionId: 'proceed_once' },
-    });
+    } as const;
+    for (const { sessionId, clientId } of nonInteractiveClients) {
+      const [requestId] = bridge.getSessionPendingPermissionIds(sessionId);
+      bridge.respondToPermission(requestId!, response, {
+        clientId,
+        fromLoopback: true,
+      });
+    }
+    await expect(Promise.all([personPerm, standalonePerm])).resolves.toEqual([
+      response,
+      response,
+    ]);
     await bridge.shutdown();
   });
 
@@ -49366,7 +49405,7 @@ describe('unattached sub-session permission bound (#19253)', () => {
       const bridge = makeBridge({
         channelFactory: async () => handle.channel,
         permissionPolicy,
-        unattachedPermissionTimeoutMs: 60,
+        unattachedPermissionTimeoutMs: 250,
       });
       const sub = await bridge.spawnOrAttach({
         workspaceCwd: WS_A,
@@ -49395,6 +49434,9 @@ describe('unattached sub-session permission bound (#19253)', () => {
         sessionId: sub.sessionId,
         workspaceCwd: WS_A,
       });
+      expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+        1,
+      );
 
       await expect(permPromise).resolves.toEqual({
         outcome: { outcome: 'cancelled' },
@@ -49557,7 +49599,7 @@ describe('unattached sub-session permission bound (#19253)', () => {
       unattachedPermissionTimeoutMs: 50,
     });
 
-    // Reused clientId: spawn with clientId S, attach via resumeSession with same clientId, then detach once.
+    // Both interactive attaches use the spawner's client ID.
     const sub = await bridge.spawnOrAttach({
       workspaceCwd: WS_A,
       sessionScope: 'thread',
@@ -49569,6 +49611,11 @@ describe('unattached sub-session permission bound (#19253)', () => {
       clientId: sub.clientId,
     });
     expect(reused.clientId).toBe(sub.clientId);
+    await bridge.resumeSession({
+      sessionId: sub.sessionId,
+      workspaceCwd: WS_A,
+      clientId: sub.clientId,
+    });
 
     const permReused = handle.agentConnection.requestPermission({
       sessionId: sub.sessionId,
@@ -49583,6 +49630,11 @@ describe('unattached sub-session permission bound (#19253)', () => {
         1,
       ),
     );
+    await new Promise((r) => setTimeout(r, 80));
+    expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
+      1,
+    );
+    await bridge.detachClient(sub.sessionId, sub.clientId);
     await new Promise((r) => setTimeout(r, 80));
     expect(bridge.getSessionPendingPermissionIds(sub.sessionId)).toHaveLength(
       1,
