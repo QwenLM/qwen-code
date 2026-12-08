@@ -491,6 +491,7 @@ import {
 } from './settings';
 import { SettingsMessage } from './components/messages/SettingsMessage';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
   formatAskUserQuestions,
   isAskUserPermission,
@@ -28871,6 +28872,11 @@ export function App({
                                     uiLanguageWorkspaceCwd
                                   }
                                 />
+                              ) : undefined
+                            }
+                            desktopConversationsSection={
+                              isDesktopShell() ? (
+                                <DesktopConversationsSection />
                               ) : undefined
                             }
                             modelPreferencesWorkspaceCwd={

@@ -4503,6 +4503,86 @@ describe('creation failure diagnostics', () => {
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain('SECRET_DURABLE');
   });
 
+  it('does not quarantine the runtime when durable metadata validation hits EUNVERIFIABLE on an inode-0 volume', async () => {
+    const tmpRuntimeDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'standalone-eunverifiable-'),
+    );
+    const h = createHarness();
+    (
+      h.runtime as unknown as { sessionRuntimeBaseDir: string }
+    ).sessionRuntimeBaseDir = tmpRuntimeDir;
+    const diskService = new SessionService(h.runtime.workspaceCwd, {
+      runtimeBaseDir: tmpRuntimeDir,
+    });
+    const transcriptPath = diskService.getSessionTranscriptPath(sessionId);
+    h.bridge.spawnStandaloneSession.mockImplementationOnce(async () => {
+      await fs.mkdir(path.dirname(transcriptPath), { recursive: true });
+      const nowIso = new Date().toISOString();
+      await fs.writeFile(
+        transcriptPath,
+        `${[
+          JSON.stringify({
+            uuid: 'src-1',
+            parentUuid: null,
+            sessionId,
+            timestamp: nowIso,
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'standalone' },
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+          }),
+          JSON.stringify({
+            uuid: 'u-1',
+            parentUuid: 'src-1',
+            sessionId,
+            timestamp: nowIso,
+            type: 'user',
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }),
+        ].join('\n')}\n`,
+        'utf8',
+      );
+      return {
+        sessionId,
+        workspaceCwd: h.runtime.workspaceCwd,
+        attached: false,
+        sourceType: 'standalone',
+        sourcePersisted: true,
+      };
+    });
+
+    const realOpen = fs.open.bind(fs);
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          injected === 0 &&
+          String(targetPath) === transcriptPath &&
+          typeof flags === 'number'
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      await expect(h.service.create({ sessionId })).resolves.toMatchObject({
+        session: { sessionId },
+      });
+      expect(injected).toBeGreaterThan(0);
+      expect(h.quarantineRuntime).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(tmpRuntimeDir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['pre-dispatch', 'source-persistence'] as const)(
     'preserves the HTTP contract and safely diagnoses %s through the real route',
     async (mode) => {
