@@ -206,11 +206,14 @@ describe('export preview resource contract', () => {
       new AbortController().signal,
     );
 
-    const rendererBase = `https://unpkg.com/@qwen-code/qwen-code@${EXPORT_TRANSCRIPT_RENDERER_VERSION.split('+')[0]}`;
-    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
-      `${rendererBase}/export-transcript-document.js`,
-      `${rendererBase}/export-transcript-document.css`,
-    ]);
+    const rendererUrls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(rendererUrls).toHaveLength(2);
+    expect(rendererUrls[0]).toMatch(
+      /^https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/export-renderer\/sha384-[a-f0-9]{32}\/export-transcript-document\.js$/,
+    );
+    expect(rendererUrls[1]).toMatch(
+      /^https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/export-renderer\/sha384-[a-f0-9]{32}\/export-transcript-document\.css$/,
+    );
     expect(previewDocument).toContain('data:text/javascript;base64,');
     expect(previewDocument).toContain('data:text/css;base64,');
   });
