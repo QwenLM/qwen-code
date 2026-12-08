@@ -217,19 +217,32 @@ async function startTeardownWireServer(
     const detachMatch = /\/session\/([^/]+)\/detach$/.exec(path);
     if (method === 'POST' && detachMatch) {
       await readJsonBody(req);
+      const authHeader =
+        typeof req.headers['authorization'] === 'string'
+          ? req.headers['authorization']
+          : undefined;
+      if (authHeader !== `Bearer ${token}`) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unauthorized' }));
+        return;
+      }
       detaches.push({
         sessionId: decodeURIComponent(detachMatch[1]!),
         clientId: clientIdHeader,
-        authorization:
-          typeof req.headers['authorization'] === 'string'
-            ? req.headers['authorization']
-            : undefined,
+        authorization: authHeader,
       });
       // Intentionally do NOT close open SSE sockets on /detach here: the tests
       // verify that the client itself aborts its own HTTP stream even against a
       // pre-#19456 daemon or slow detach path.
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    if (method === 'POST' && path === '/__echo') {
+      const body = await readJsonBody(req);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ method, body }));
       return;
     }
 
@@ -308,34 +321,63 @@ function createLoopbackFetch(
   }) => void,
   onAbortEvent?: (pathname: string) => void,
 ) {
-  return function loopbackFetch(
+  return async function loopbackFetch(
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {
-    const url =
-      typeof input === 'string' || input instanceof URL
-        ? new URL(input.toString())
-        : new URL(input.url);
-    const method = init?.method ?? 'GET';
+    const isRequestObj =
+      typeof input === 'object' &&
+      input !== null &&
+      !(input instanceof URL) &&
+      'url' in input;
+    const reqInput = isRequestObj ? (input as Request) : undefined;
+    const url = reqInput
+      ? new URL(reqInput.url)
+      : new URL((input as string | URL).toString());
+    const method = init?.method ?? reqInput?.method ?? 'GET';
+    const signal = init?.signal ?? reqInput?.signal;
     onRequest?.({
       method,
       pathname: url.pathname,
-      keepalive: init?.keepalive,
+      keepalive: init?.keepalive ?? reqInput?.keepalive,
     });
     const headers: Record<string, string> = {};
-    if (init?.headers) {
-      if (Array.isArray(init.headers)) {
-        for (const [k, v] of init.headers) headers[k] = v;
-      } else if (typeof (init.headers as Headers).forEach === 'function') {
-        (init.headers as Headers).forEach((v, k) => {
+    const mergeHeaders = (source: HeadersInit | undefined) => {
+      if (!source) return;
+      if (Array.isArray(source)) {
+        for (const [k, v] of source) headers[k] = v;
+      } else if (typeof (source as Headers).forEach === 'function') {
+        (source as Headers).forEach((v, k) => {
           headers[k] = v;
         });
       } else {
-        Object.assign(headers, init.headers);
+        Object.assign(headers, source);
       }
+    };
+    mergeHeaders(reqInput?.headers);
+    mergeHeaders(init?.headers);
+
+    let payload: string | Uint8Array | undefined;
+    const rawBody = init?.body;
+    if (rawBody !== undefined && rawBody !== null) {
+      if (typeof rawBody === 'string' || rawBody instanceof Uint8Array) {
+        payload = rawBody;
+      } else if (rawBody instanceof URLSearchParams) {
+        payload = rawBody.toString();
+      } else if (rawBody instanceof ArrayBuffer) {
+        payload = new Uint8Array(rawBody);
+      } else {
+        throw new Error(
+          `loopbackFetch: unsupported request body type ${Object.prototype.toString.call(rawBody)}`,
+        );
+      }
+    } else if (reqInput && method !== 'GET' && method !== 'HEAD') {
+      const buf = new Uint8Array(await reqInput.clone().arrayBuffer());
+      if (buf.byteLength > 0) payload = buf;
     }
+
     return new Promise((resolve, reject) => {
-      if (init?.signal?.aborted) {
+      if (signal?.aborted) {
         onAbortEvent?.(url.pathname);
         reject(new DOMException('The operation was aborted.', 'AbortError'));
         return;
@@ -361,16 +403,16 @@ function createLoopbackFetch(
         req.destroy();
         reject(new DOMException('The operation was aborted.', 'AbortError'));
       };
-      init?.signal?.addEventListener('abort', onAbort, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
       req.once('close', () => {
-        init?.signal?.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', onAbort);
       });
       req.once('error', (err) => {
-        init?.signal?.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', onAbort);
         reject(err);
       });
-      if (typeof init?.body === 'string' || init?.body instanceof Uint8Array) {
-        req.end(init.body);
+      if (payload !== undefined) {
+        req.end(payload);
       } else {
         req.end();
       }
@@ -588,9 +630,13 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
       { timeout: 5_000 },
     );
 
+    const expectedClientId = wireServer.eventRequests.find(
+      (r) => r.sessionId === 'sess-pagehide-1',
+    )?.clientId;
+    expect(expectedClientId).toBeTruthy();
     expect(wireServer.detaches[0]).toEqual({
       sessionId: 'sess-pagehide-1',
-      clientId: expect.any(String),
+      clientId: expectedClientId,
       authorization: `Bearer ${wireServer.token}`,
     });
     const detachCall = fetchLog.find(
@@ -969,10 +1015,14 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
         { timeout: 5_000 },
       );
 
-      // Detach for sess-endpoint-1 MUST hit server1 with server1's token, never server2.
+      // Detach for sess-endpoint-1 MUST hit server1 with server1's token and exact clientId, never server2.
+      const server1ClientId = wireServer.eventRequests.find(
+        (r) => r.sessionId === 'sess-endpoint-1',
+      )?.clientId;
+      expect(server1ClientId).toBeTruthy();
       expect(wireServer.detaches[0]).toEqual({
         sessionId: 'sess-endpoint-1',
-        clientId: expect.any(String),
+        clientId: server1ClientId,
         authorization: 'Bearer tok-endpoint-1',
       });
       expect(
@@ -1187,5 +1237,83 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     expect(detachCall?.keepalive).toBe(true);
     expect(wireServer.openStreamCount()).toBe(0);
     expect(wireServer.eventRequests).toHaveLength(0);
+  });
+
+  it('preserves the live SSE stream while a same-session reload is in flight on the wire', async () => {
+    wireServer = await startTeardownWireServer({
+      eventsStatus: 200,
+      loadDelayBySessionId: { 'sess-reload-1': 150 },
+    });
+    const timeline: string[] = [];
+    globalThis.fetch = createLoopbackFetch(
+      (info) => {
+        if (info.pathname.includes('sess-reload-1')) {
+          timeline.push(`request:${info.method}:${info.pathname}`);
+        }
+      },
+      (pathname) => {
+        if (pathname.includes('sess-reload-1')) {
+          timeline.push(`abort:${pathname}`);
+        }
+      },
+    );
+
+    const harness = await mountProvider(wireServer, {
+      sessionId: 'sess-reload-1',
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(wireServer!.openStreamCount('sess-reload-1')).toBe(1);
+      },
+      { timeout: 5_000 },
+    );
+    const liveClientId = wireServer.eventRequests[0]?.clientId;
+    expect(liveClientId).toBeTruthy();
+
+    let reloadPromise!: Promise<void>;
+    await act(async () => {
+      reloadPromise = harness.getActions().loadSession('sess-reload-1');
+    });
+
+    // While the same-session reload /load is in flight, startSessionSwitch must NOT
+    // synchronously abort the live stream or detach before reload completes.
+    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    expect(
+      wireServer.detaches.filter((d) => d.clientId === liveClientId),
+    ).toHaveLength(0);
+    const firstAbortIdx = timeline.indexOf(
+      'abort:/session/sess-reload-1/events',
+    );
+    const firstDetachIdx = timeline.indexOf(
+      'request:POST:/session/sess-reload-1/detach',
+    );
+    expect(firstDetachIdx).toBe(-1);
+    expect(firstAbortIdx === -1 || firstAbortIdx > 0).toBe(true);
+
+    await reloadPromise;
+    await vi.waitFor(
+      () => {
+        expect(wireServer!.openStreamCount('sess-reload-1')).toBe(1);
+      },
+      { timeout: 5_000 },
+    );
+  });
+
+  it('forwards Request method, headers, and JSON body faithfully through createLoopbackFetch', async () => {
+    wireServer = await startTeardownWireServer({ eventsStatus: 200 });
+    const loopback = createLoopbackFetch();
+    const res = await loopback(
+      new Request(`${wireServer.baseUrl}/__echo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ k: 1 }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({
+      method: 'POST',
+      body: { k: 1 },
+    });
   });
 });

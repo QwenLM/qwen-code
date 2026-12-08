@@ -5536,9 +5536,14 @@ describe('DaemonSessionClient clientId self-heal', () => {
     });
 
     await session.detach();
-    expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1');
+    expect(detachSpy).toHaveBeenLastCalledWith(
+      'sa-detach-1',
+      'client-sa-1',
+      undefined,
+    );
     expect(fetchInits[0]?.url).toBe('http://daemon/session/sa-detach-1/detach');
     expect(fetchInits[0]?.init?.keepalive).toBeUndefined();
+    expect(fetchInits[0]?.init?.signal).toBeDefined();
 
     await session.detach({ keepalive: true });
     expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1', {
