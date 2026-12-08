@@ -453,7 +453,13 @@ export function getUserOutputStylesRoot(): string {
  * The home directory, or '' when it cannot be read at all. `os.homedir()`
  * throws on an unusable `$HOME` -- one longer than the platform's path buffer,
  * for example. An unreadable home grants nothing, which the loader already
- * expresses as an empty root, so the catalog degrades instead of throwing.
+ * expresses as an empty root.
+ *
+ * This guards the catalog's second confine root only, so it degrades the
+ * catalog for an absolute `QWEN_HOME`. The styles directory is resolved before
+ * it, through `Storage`, which reads `os.homedir()` unguarded: with `QWEN_HOME`
+ * unset, or spelled `~/...` (which expands through that same unreadable home),
+ * that earlier read still throws.
  */
 function homeDirOrEmpty(): string {
   try {

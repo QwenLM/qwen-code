@@ -528,8 +528,9 @@ describe('loadOutputStyleCatalog', () => {
   });
 
   // `os.homedir()` throws when `$HOME` is unusable -- beyond the platform's
-  // path buffer, for one. A relocated catalog has to degrade the way an absent
-  // home does instead of throwing, so the styles it can still read survive.
+  // path buffer, for one. Under an absolute `QWEN_HOME` the catalog has to
+  // degrade the way an absent home does, so the styles it can still read
+  // survive.
   it('keeps a relocated catalog usable when os.homedir() throws', async () => {
     const relocated = path.join(root, 'elsewhere', '.qwen');
     vi.stubEnv('QWEN_HOME', relocated);
@@ -543,6 +544,20 @@ describe('loadOutputStyleCatalog', () => {
       ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
       'solo:user',
     ]);
+  });
+
+  // The guard covers the second confine root only. `Storage` resolves the
+  // styles directory first and reads `os.homedir()` unguarded, and a tilde
+  // spelling expands through that same unreadable home -- so no guard on this
+  // root can recover it. Pinned so the degradation claim stays scoped to an
+  // absolute `QWEN_HOME` instead of reading as catalog-wide.
+  it('still throws for a tilde-relative QWEN_HOME when os.homedir() throws', async () => {
+    vi.stubEnv('QWEN_HOME', '~/relocated');
+    homeDirThrows = true;
+
+    await expect(loadOutputStyleCatalog({ projectRoot })).rejects.toThrow(
+      'uv_os_homedir returned ENOBUFS',
+    );
   });
 
   it('lets a project style shadow a user style and a built-in name', async () => {

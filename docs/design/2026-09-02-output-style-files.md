@@ -50,11 +50,15 @@ works in both.
   canonicalize, each once; when none could, it names the configured roots as
   given, or `any configured root` when none was supplied. `homeDirOrEmpty()`
   treats a home directory that cannot be read at all (`os.homedir()` throws) as
-  absent, so the catalog degrades to the styles it can still read instead of
-  throwing. The project level keeps its single root. A relocated `QWEN_HOME`
-  should stay exclusively user-writable: on a shared or system directory,
-  whoever can write there can name a file in the invoking user's home, and its
-  body reaches the model.
+  absent, so a catalog under an **absolute** `QWEN_HOME` degrades to the styles
+  it can still read instead of throwing. That guard covers the second confine
+  root only: the styles directory is resolved earlier through `Storage`, which
+  reads `os.homedir()` unguarded, so an unset or `~/...` `QWEN_HOME` still
+  throws there — a tilde spelling expands through the very home that cannot be
+  read, so no guard on this root can recover it. The project level keeps its
+  single root. A relocated `QWEN_HOME` should stay exclusively user-writable:
+  on a shared or system directory, whoever can write there can name a file in
+  the invoking user's home, and its body reaches the model.
 - **`--bare` and `--safe-mode` keep the built-ins.** Both modes already ignore
   the setting and refuse `/output-style`; the catalog is never read there, so a
   broken file cannot affect a diagnostic run.
