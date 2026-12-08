@@ -150,4 +150,4 @@ PR #19421 增量更新（Part of #19402）：在 5,211 份转录 / 12.41 GiB 真
 
 PR #19464 增量更新（Part of #19402）：将发现候选的 stat 结果改为必填，把重复的 stat 失败守卫收敛为唯一一处上移检查，并删除不可达的、不受 `DISCOVERY_CONCURRENCY` 上限约束的 stat 兜底；新增 2 条永久测试（缓存覆盖与普通条目的 stat 失败跳过一致性；每次加载对每个转录恰好一次发现 stat）。`packages/core` 套件计数变为 `374 / 374`（`usageHistoryService.test.ts` 202；其余三个文件不变）。Rust 辅助程序源码未改动，四个平台二进制仍然有效。
 
-PR #19479 跟进（Part of #19402）：在 stat 失败路径上新增逐路径发现 stat 计数，使在选择循环守卫处重加的 canonical `if (!stats)` 重试能被捕获；换成其它条件的重试不在覆盖内（该夹具只以 `EACCES` 让 stat 失败）。在后续回放循环中，这类重试是**不可达的死代码**——因为上移守卫保证 stat 已定义，而不是类型禁止书写它。另把缓存转录 push 钉成独立路径：暖加载下缓存覆盖条目调用 `stats.isFile()` 零次（缓存 push 与暖缓存命中各自跳过一处 prefilter），普通条目调用两次。套件计数保持 `374 / 374`（`usageHistoryService.test.ts` 202）；未改动生产代码。
+PR #19479 跟进（Part of #19402）：在 stat 失败路径上新增逐路径发现 stat 计数，使在选择循环守卫处重加的 canonical `if (!stats)` 重试能被捕获；门控条件为本夹具不满足者（如 `ENOENT`）不被捕获，经 `fs.statSync` 的重试也不被捕获——计数只 spy `fs.promises.stat`。在后续回放循环中，这类重试是**不可达的死代码**——因为上移守卫保证 stat 已定义，而不是类型禁止书写它。另把缓存转录 push 钉成独立路径：暖加载下缓存覆盖条目调用 `stats.isFile()` 零次（缓存 push 与暖缓存命中各自跳过一处 prefilter），普通条目调用两次。套件计数保持 `374 / 374`（`usageHistoryService.test.ts` 202）；未改动生产代码。
