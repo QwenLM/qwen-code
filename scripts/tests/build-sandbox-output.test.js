@@ -248,7 +248,7 @@ describe.skipIf(os.platform() === 'win32')(
       for (const decl of [
         'ARG SANDBOX_NAME="qwen-code-sandbox"',
         'ARG CLI_VERSION_ARG',
-        'ARG APT_MIRROR',
+        'ARG APT_MIRROR=',
         'ENV SANDBOX="$SANDBOX_NAME"',
       ]) {
         expect(runtimeStage).toContain(decl);
