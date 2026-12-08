@@ -389,4 +389,97 @@ describe('SessionService - title sidecar fallback', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('listSessions({ forCatalog: true }) skips transient .title.json EMFILE rows into retryFilenames while advancing pagination cursor (R3-28)', async () => {
+    const sidB = '22222222-2222-4222-8222-222222222222';
+    const sidC = '33333333-3333-4333-8333-333333333333';
+    const chatsDir = path.dirname(transcriptPath);
+    const t3 = new Date('2026-06-01T00:03:00.000Z');
+    const t2 = new Date('2026-06-01T00:02:00.000Z');
+    const t1 = new Date('2026-06-01T00:01:00.000Z');
+
+    // Newest session has a manual title sidecar and only a user prompt in JSONL.
+    writeHeadlessTranscript([
+      record('user', {
+        timestamp: t3.toISOString(),
+        message: { role: 'user', parts: [{ text: 'First Prompt Fallback' }] },
+      }),
+    ]);
+    expect(writeSessionTitleSidecar(sidecarPath, 'User Title', 'manual')).toBe(
+      true,
+    );
+
+    const fileB = path.join(chatsDir, `${sidB}.jsonl`);
+    const fileC = path.join(chatsDir, `${sidC}.jsonl`);
+    writeFileSync(
+      fileB,
+      `${JSON.stringify({
+        uuid: 'u-b',
+        parentUuid: null,
+        sessionId: sidB,
+        timestamp: t2.toISOString(),
+        type: 'user',
+        cwd: root,
+        version: '0.0.0-test',
+        message: { role: 'user', parts: [{ text: 'Session B' }] },
+      })}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      fileC,
+      `${JSON.stringify({
+        uuid: 'u-c',
+        parentUuid: null,
+        sessionId: sidC,
+        timestamp: t1.toISOString(),
+        type: 'user',
+        cwd: root,
+        version: '0.0.0-test',
+        message: { role: 'user', parts: [{ text: 'Session C' }] },
+      })}\n`,
+      'utf8',
+    );
+    const fsPromises = (await import('node:fs')).promises;
+    await fsPromises.utimes(transcriptPath, t3, t3);
+    await fsPromises.utimes(fileB, t2, t2);
+    await fsPromises.utimes(fileC, t1, t1);
+
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const emfile = Object.assign(new Error('too many open files'), {
+      code: 'EMFILE',
+    });
+    const openSpy = vi
+      .spyOn(fsPromises, 'open')
+      .mockImplementation(async (targetPath, ...rest) => {
+        if (String(targetPath).endsWith(`${SESSION_ID}.title.json`)) {
+          throw emfile;
+        }
+        return realOpen(targetPath, ...rest);
+      });
+    try {
+      const page1 = await service.listSessions({ forCatalog: true, size: 1 });
+      // Must NOT return SESSION_ID with a missing customTitle; must queue it
+      // for retry and still advance pagination to the remaining pages.
+      expect(page1.items.map((i) => i.sessionId)).toEqual([sidB]);
+      expect(page1.retryFilenames).toEqual([`${SESSION_ID}.jsonl`]);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.nextCursor).toBeDefined();
+
+      const page2 = await service.listSessions({
+        forCatalog: true,
+        size: 1,
+        cursor: page1.nextCursor,
+      });
+      expect(page2.items.map((i) => i.sessionId)).toEqual([sidC]);
+      expect(page2.retryFilenames).toBeUndefined();
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    // Once EMFILE clears, cold catalog scan returns the intact manual title.
+    const intact = await service.listSessions({ forCatalog: true, size: 10 });
+    const rowA = intact.items.find((i) => i.sessionId === SESSION_ID);
+    expect(rowA?.customTitle).toBe('User Title');
+    expect(intact.retryFilenames).toBeUndefined();
+  });
 });

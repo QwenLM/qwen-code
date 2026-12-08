@@ -33,6 +33,23 @@ import {
   restoreGeneratedUiStates,
   type GeneratedUiStateRestore,
 } from './generated-ui-state.js';
+import {
+  SessionArtifactLibraryError,
+  SessionIdCaseConflictError,
+  SessionMoveError,
+  SessionStorageEntryError,
+  SessionTranscriptDurabilityError,
+  type SessionMoveRefusal,
+} from './session-errors.js';
+
+export {
+  SessionArtifactLibraryError,
+  SessionIdCaseConflictError,
+  SessionMoveError,
+  SessionStorageEntryError,
+  SessionTranscriptDurabilityError,
+  type SessionMoveRefusal,
+};
 
 import { Storage } from '../config/storage.js';
 import {
@@ -338,104 +355,10 @@ interface MaintainableSessionSnapshot {
 
 const MAX_MAINTAINABLE_FIRST_RECORD_CODE_UNITS = 1024 * 1024;
 
-export class SessionStorageEntryError extends Error {
-  override readonly name = 'SessionStorageEntryError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly reason:
-      | 'non_regular'
-      | 'foreign_project'
-      | 'unknown_project'
-      | 'ambiguous_project',
-  ) {
-    super(
-      reason === 'non_regular'
-        ? `Session storage entry for "${sessionId}" is not a regular file.`
-        : reason === 'foreign_project'
-          ? `Session "${sessionId}" belongs to a different workspace.`
-          : `Session "${sessionId}" does not have unambiguous workspace ownership.`,
-    );
-  }
-}
-
-export type SessionMoveRefusal =
-  | 'not_found'
-  | 'archived'
-  | 'worktree'
-  | 'managed'
-  | 'channel'
-  | 'artifact_snapshot'
-  | 'attachments'
-  | 'scheduled_task'
-  | 'cross_device'
-  | 'subagent_conflict'
-  | 'target_exists';
-
-export class SessionMoveError extends Error {
-  override readonly name = 'SessionMoveError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly reason: SessionMoveRefusal,
-  ) {
-    super(`Session "${sessionId}" cannot be moved: ${reason}.`);
-  }
-}
-
-export class SessionTranscriptDurabilityError extends Error {
-  override readonly name = 'SessionTranscriptDurabilityError';
-
-  constructor(options: { cause: unknown }) {
-    super('Session transcript deletion durability could not be confirmed.', {
-      cause: options.cause,
-    });
-  }
-}
-
-export class SessionArtifactLibraryError extends Error {
-  override readonly name = 'SessionArtifactLibraryError';
-
-  constructor(
-    readonly sessionId: string,
-    readonly code:
-      | 'session_transcript_corrupt'
-      | 'artifact_mutation_requires_managed_authority',
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 export interface SessionTranscriptParentIdentity {
   device: number;
   inode: number;
   inodeVerifiable: boolean;
-}
-
-export class SessionIdCaseConflictError extends Error {
-  override readonly name = 'SessionIdCaseConflictError';
-
-  // `candidateSessionId` is set only when one exact spelling was found
-  // persisted in both active and archived states, so callers can re-check
-  // the persisted spelling instead of the request-case id. `reason`
-  // separates a genuinely conflicted pair from a single transcript whose
-  // head is unreadable yet still occupies the id.
-  constructor(
-    readonly sessionId: string,
-    readonly candidateSessionId?: string,
-    readonly reason:
-      | 'case_conflict'
-      | 'unreadable_transcript' = 'case_conflict',
-  ) {
-    super(
-      reason === 'unreadable_transcript'
-        ? `Session "${candidateSessionId ?? sessionId}" is persisted but its transcript head is unreadable.`
-        : candidateSessionId === undefined
-          ? `Multiple persisted sessions match "${sessionId}" by case.`
-          : `Session "${candidateSessionId}" is persisted in both active and archived states.`,
-    );
-  }
 }
 
 /**
@@ -489,6 +412,12 @@ export interface ListSessionsResult {
   hasMore: boolean;
   /** Count of transcripts handled by the legacy reader during a catalog scan. */
   catalogReadFallbacks?: number;
+  /**
+   * Transcript filenames skipped during a `forCatalog` scan because a
+   * transient I/O error prevented reading a required sidecar (e.g. `.title.json`).
+   * Callers can hand these to incremental refresh instead of pinning degraded rows.
+   */
+  retryFilenames?: string[];
 }
 
 /**
@@ -3290,6 +3219,7 @@ export class SessionService {
     let lastProcessedName: string | undefined;
     let hasMoreFiles = false;
     let catalogReadFallbacks = 0;
+    const retryFilenames: string[] = [];
 
     // Pre-allocate the tail-read buffer once and pass it to every
     // per-file metadata read. Without pooling, each session in the
@@ -3355,19 +3285,30 @@ export class SessionService {
       }
       const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      const item = await this.buildSessionListItemFromRecords(
-        filePath,
-        file.mtime,
-        records,
-        readResult.complete,
-        archiveState,
-        forCatalog === true,
-        tailBuffer,
-        excludeSourceTypes,
-        signal,
-        catalog ?? undefined,
-        tailSource,
-      );
+      let item: SessionListItem | null;
+      try {
+        item = await this.buildSessionListItemFromRecords(
+          filePath,
+          file.mtime,
+          records,
+          readResult.complete,
+          archiveState,
+          forCatalog === true,
+          tailBuffer,
+          excludeSourceTypes,
+          signal,
+          catalog ?? undefined,
+          tailSource,
+          forCatalog === true,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (forCatalog) {
+          retryFilenames.push(file.name);
+          continue;
+        }
+        throw error;
+      }
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
@@ -3384,6 +3325,7 @@ export class SessionService {
       nextCursor,
       hasMore: hasMoreFiles,
       ...(forCatalog ? { catalogReadFallbacks } : {}),
+      ...(forCatalog && retryFilenames.length > 0 ? { retryFilenames } : {}),
     };
   }
 
@@ -3640,6 +3582,7 @@ export class SessionService {
     let lastProcessedName: string | undefined;
     let hasMoreFiles = false;
     let catalogReadFallbacks = 0;
+    const retryFilenames: string[] = [];
     let tailBuffer: Buffer | undefined;
 
     for (const entry of entries) {
@@ -3723,19 +3666,27 @@ export class SessionService {
       if (fallback === undefined) continue;
       const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      const item = await this.buildSessionListItemFromRecords(
-        filePath,
-        entry.mtimeMs,
-        records,
-        true,
-        isArchived ? 'archived' : 'active',
-        true,
-        tailBuffer,
-        excludeSourceTypes,
-        signal,
-        undefined,
-        fallback.tailSource,
-      );
+      let item: SessionListItem | null;
+      try {
+        item = await this.buildSessionListItemFromRecords(
+          filePath,
+          entry.mtimeMs,
+          records,
+          true,
+          isArchived ? 'archived' : 'active',
+          true,
+          tailBuffer,
+          excludeSourceTypes,
+          signal,
+          undefined,
+          fallback.tailSource,
+          true,
+        );
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        retryFilenames.push(entry.name);
+        continue;
+      }
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
@@ -3755,6 +3706,7 @@ export class SessionService {
       nextCursor,
       hasMore: hasMoreFiles,
       catalogReadFallbacks,
+      ...(retryFilenames.length > 0 ? { retryFilenames } : {}),
     };
   }
 

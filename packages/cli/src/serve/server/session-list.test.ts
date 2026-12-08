@@ -3301,4 +3301,101 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   });
+
+  it('queues cold-scan transient .title.json EMFILE files for incremental retry instead of pinning title-less rows (R3-28)', async () => {
+    const sidA = '00000000-0000-4000-8000-000000000901';
+    const sidB = '00000000-0000-4000-8000-000000000902';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${sidA}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-a',
+        parentUuid: null,
+        sessionId: sidA,
+        timestamp: '2026-06-01T00:02:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Fallback Prompt A' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await fs.writeFile(
+      path.join(chats, `${sidA}.title.json`),
+      JSON.stringify({
+        version: 1,
+        displayName: 'User Title A',
+        source: 'manual',
+        updatedAt: '2026-06-01T00:02:30.000Z',
+      }),
+    );
+    await fs.writeFile(
+      path.join(chats, `${sidB}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-b',
+        parentUuid: null,
+        sessionId: sidB,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Prompt B' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const fsPromisesObj = (await import('node:fs')).promises;
+    const realOpen = fsPromisesObj.open.bind(fsPromisesObj);
+    const emfile = Object.assign(new Error('too many open files'), {
+      code: 'EMFILE',
+    });
+    let failTitleOnce = true;
+    const openSpy = vi
+      .spyOn(fsPromisesObj, 'open')
+      .mockImplementation(async (targetPath, ...rest) => {
+        if (
+          failTitleOnce &&
+          String(targetPath).endsWith(`${sidA}.title.json`)
+        ) {
+          throw emfile;
+        }
+        return realOpen(targetPath, ...rest);
+      });
+
+    try {
+      // Cold scan sees EMFILE on sidA.title.json: sidA must not be baked into
+      // the snapshot without its title, and the slot must retain sidA.jsonl in
+      // dirtyFiles so fast ETag versions stay unavailable until retried.
+      const cold = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(cold.sessions.map((s) => s.sessionId)).toEqual([sidB]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Once the transient EMFILE clears, the next lookup retries only
+      // sidA.jsonl via incremental refresh (0 full rescans) and restores the
+      // intact manual title.
+      failTitleOnce = false;
+      const recovered = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      const rowA = recovered.sessions.find((s) => s.sessionId === sidA);
+      expect(rowA?.displayName).toBe('User Title A');
+      expect(recovered.sessions.map((s) => s.sessionId)).toContain(sidB);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      openSpy.mockRestore();
+      listSpy.mockRestore();
+    }
+  });
 });
