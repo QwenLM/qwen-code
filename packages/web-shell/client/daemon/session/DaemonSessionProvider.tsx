@@ -2264,7 +2264,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         } catch {
           return;
         }
-        if (disposed || abort.signal.aborted || teardown.pageHidden) return;
+        if (disposed || abort.signal.aborted) return;
         const availabilityGeneration = availabilityRef.current?.getGeneration();
         const skipMetadataRefreshThisIteration = skipMetadataRefresh;
         skipMetadataRefresh = false;
@@ -2832,7 +2832,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 nextSession.sessionId,
               );
             }
-            if (disposed || abort.signal.aborted || teardown.pageHidden) {
+            if (disposed || abort.signal.aborted) {
               inFlight.release(nextSession);
               return;
             }
@@ -3020,7 +3020,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ];
             replayTokenUsage = getReplayTokenUsage(replayEvents);
             replayTokenCount = getTokenCountFromUsage(replayTokenUsage);
-            if (disposed || abort.signal.aborted || teardown.pageHidden) {
+            if (disposed || abort.signal.aborted) {
               inFlight.release(nextSession);
               return;
             }
@@ -5477,7 +5477,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         if (
           disposed ||
           abort.signal.aborted ||
-          teardown.pageHidden ||
           manualSessionClearRef.current ||
           (session !== undefined && sessionRef.current !== session)
         ) {

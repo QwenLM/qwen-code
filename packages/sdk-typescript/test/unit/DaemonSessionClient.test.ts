@@ -5509,4 +5509,43 @@ describe('DaemonSessionClient clientId self-heal', () => {
     aborted.abort(new DOMException('Cancelled', 'AbortError'));
     await expect(secondWait).rejects.toThrow('Cancelled');
   });
+
+  it('forwards keepalive on detach({ keepalive: true }) while keeping default detach() unchanged', async () => {
+    const fetchInits: Array<{ url: string; init: RequestInit | undefined }> =
+      [];
+    const fetchMock: typeof globalThis.fetch = async (input, init) => {
+      fetchInits.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        init,
+      });
+      return new Response(null, { status: 204 });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchMock,
+    });
+    const detachSpy = vi.spyOn(client, 'detachSession');
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-detach-1',
+        workspaceCwd: '',
+        attached: true,
+        clientId: 'client-sa-1',
+      },
+    });
+
+    await session.detach();
+    expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1');
+    expect(fetchInits[0]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[0]?.init?.keepalive).toBeUndefined();
+
+    await session.detach({ keepalive: true });
+    expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1', {
+      keepalive: true,
+    });
+    expect(fetchInits[1]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[1]?.init?.keepalive).toBe(true);
+    expect(fetchInits[1]?.init?.signal).toBeUndefined();
+  });
 });

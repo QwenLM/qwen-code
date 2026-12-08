@@ -11103,6 +11103,48 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(detachAfterHide).toHaveBeenCalledWith(suppliedRestored);
     expect(loadAfterHide.pendingSessionLoadRef.current).toBeUndefined();
+
+    // Active-session reuse branch in createSession() must also detach and abort on mid-flight pagehide.
+    let activeBranchHidden = false;
+    let resolveActiveCreate!: (value: {
+      sessionId: string;
+      clientId: string;
+      attached: boolean;
+      workspaceCwd: string;
+    }) => void;
+    const activeSession = createMockSession('session-existing-active');
+    activeSession.client.createOrAttachSession = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveActiveCreate = resolve;
+        }),
+    ) as never;
+    const detachActiveCreate = vi.fn();
+    const activeCreateHarness = createActionsHarness({
+      session: activeSession,
+      isPageHidden: () => activeBranchHidden,
+      detachSessionOnPageHide: detachActiveCreate,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-existing-active',
+        workspaceCwd: '/workspace',
+      },
+    });
+    const activeCreatePromise = activeCreateHarness.actions.createSession({
+      keepOnNavigation: true,
+    });
+    activeBranchHidden = true;
+    const rawCreated = {
+      sessionId: 'session-active-branch-created',
+      clientId: 'client-active-branch',
+      attached: false,
+      workspaceCwd: '/workspace',
+    };
+    resolveActiveCreate(rawCreated);
+    await expect(activeCreatePromise).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(detachActiveCreate).toHaveBeenCalledWith(rawCreated);
   });
 
   it('does not abort a replacement session stream if sessionRef changed before clearSession resumed', async () => {

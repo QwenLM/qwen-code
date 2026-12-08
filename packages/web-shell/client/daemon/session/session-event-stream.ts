@@ -216,7 +216,7 @@ export function detachDaemonSessionBestEffort(opts: {
     typeof session.detach === 'function' &&
     adapterOwnedSessions.has(session)
   ) {
-    void session.detach().catch((err) => {
+    void session.detach({ keepalive: true }).catch((err) => {
       if (warnOnFailure) {
         console.warn('[DaemonSessionProvider] detach failed:', err);
       }

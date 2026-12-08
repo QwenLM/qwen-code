@@ -873,4 +873,34 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     );
     expect(detachCall?.keepalive).toBe(true);
   });
+
+  it('skips creating a session or opening SSE when terminal pagehide fires in the same tick as newSession()', async () => {
+    wireServer = await startTeardownWireServer({
+      createdSessionId: 'sess-same-tick-hide',
+      eventsStatus: 200,
+    });
+    globalThis.fetch = createLoopbackFetch();
+
+    const harness = await mountProvider(wireServer);
+    await vi.waitFor(() => {
+      expect(harness.getActions()).toBeDefined();
+      expect(harness.getConnection().status).toBe('connected');
+    });
+
+    await act(async () => {
+      void harness.getActions().newSession();
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    expect(
+      wireServer.allRequests.filter(
+        (r) =>
+          r.method === 'POST' &&
+          (r.path === '/session' || r.path === '/sessions'),
+      ),
+    ).toHaveLength(0);
+    expect(wireServer.eventRequests).toHaveLength(0);
+    expect(wireServer.openStreamCount()).toBe(0);
+  });
 });

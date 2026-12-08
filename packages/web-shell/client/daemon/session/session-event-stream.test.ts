@@ -7,7 +7,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
+import { DaemonClient, DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import {
   getSessionConfigSync,
   type SessionConfigSyncMap,
@@ -228,11 +228,45 @@ describe('session-event-stream helpers', () => {
       });
       await Promise.resolve();
       expect(adapterDetach).toHaveBeenCalledOnce();
+      expect(adapterDetach).toHaveBeenCalledWith({ keepalive: true });
       expect(fetchMock).not.toHaveBeenCalled();
       expect(warnSpy).toHaveBeenCalledWith(
         '[DaemonSessionProvider] detach failed:',
         expect.any(Error),
       );
+
+      // Real SDK DaemonSessionClient registered as adapter-owned (e.g. standaloneAdapter)
+      // must transmit keepalive: true over fetch on pagehide teardown.
+      const sdkFetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const sdkClient = new DaemonClient({
+        baseUrl: 'http://localhost:4170',
+        token: 'tok',
+        fetch: sdkFetch,
+      });
+      const realAdapterSession = new DaemonSessionClient({
+        client: sdkClient,
+        session: {
+          sessionId: 'sa-real-1',
+          workspaceCwd: '',
+          attached: true,
+          clientId: 'client-sa-real',
+        },
+      });
+      adapterOwned.add(realAdapterSession);
+      detachDaemonSessionBestEffort({
+        session: realAdapterSession,
+        adapterOwnedSessions: adapterOwned,
+        baseUrl: 'http://localhost:4170',
+        token: 'tok',
+      });
+      await vi.waitFor(() => {
+        expect(sdkFetch).toHaveBeenCalledWith(
+          'http://localhost:4170/session/sa-real-1/detach',
+          expect.objectContaining({ method: 'POST', keepalive: true }),
+        );
+      });
 
       const daemonSession = {
         sessionId: 'sess-1',
