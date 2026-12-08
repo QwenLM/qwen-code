@@ -112,9 +112,11 @@ function coerceResponseBody(body: unknown): Buffer | undefined {
  *
  * Every response that flows through the wrapper gets `Vary: Accept-Encoding`
  * so caches never reuse one client's identity/gzip representation for another.
- * On the compressed path the `ETag` set by Express is dropped instead of being
- * recomputed over the gzip bytes: one resource now legitimately has two
- * representations, and entity tags that ignore the encoding would collide.
+ * On the compressed path any strong (or syntactically malformed) `ETag` is
+ * dropped because strong ETags are representation-specific and cannot be
+ * reused across identity and gzip encodings, whereas a syntactically valid
+ * weak `ETag` (`W/"..."`) asserts semantic equivalence and is preserved
+ * (RFC 9110 §8.8.3).
  */
 export function gzipJsonResponses(
   options: GzipJsonResponsesOptions = {},

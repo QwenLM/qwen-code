@@ -21,6 +21,7 @@ import {
   type WorkspaceInputHistoryKind,
 } from '../workspace-input-history.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 
 export interface WorkspaceInputHistoryRouteDeps {
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -69,21 +70,6 @@ function parseHistoryLimitQuery(req: Request, res: Response): number | null {
 
 function formatEtag(revision: string): string {
   return `"v1:${revision}"`;
-}
-
-function matchesIfNoneMatch(
-  headerValue: string | undefined,
-  etag: string,
-): boolean {
-  if (!headerValue) return false;
-  return headerValue
-    .split(',')
-    .map((part) => part.trim())
-    .some((tag) => {
-      if (tag === '*') return true;
-      const normalized = tag.startsWith('W/') ? tag.slice(2).trim() : tag;
-      return normalized === etag;
-    });
 }
 
 function parsePostPayload(

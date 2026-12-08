@@ -19,10 +19,13 @@ import type {
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import { matchesIfNoneMatch } from './if-none-match.js';
 import {
   getPersistedSessionListCacheVersions,
   getSessionListCacheClearEpoch,
   isBridgeSessionRetirementFenced,
+  listLiveWorkspaceSessionsForResponse,
+  listWorkspaceSessionsForResponse,
   peekFreshPersistedSessionListVersions,
   type ListWorkspaceSessionsOptions,
   type ListWorkspaceSessionsResult,
@@ -76,58 +79,14 @@ export function clearSessionListEtagCache(): void {
   fastEtagEntries.clear();
 }
 
+export { matchesIfNoneMatch };
+
 export function computeSessionListBodyEtag(bodyJson: string): string {
   const digest = createHash('sha256')
     .update(bodyJson)
     .digest('hex')
     .slice(0, 24);
   return `W/"sl-${digest}"`;
-}
-
-/**
- * RFC 9110 §13.1.2 weak comparison for `If-None-Match`.
- */
-export function matchesIfNoneMatch(
-  headerValue: string | undefined,
-  etag: string,
-): boolean {
-  if (!headerValue) return false;
-  const trimmed = headerValue.trim();
-  if (trimmed === '') return false;
-  if (trimmed === '*') return true;
-  const targetOpaque = stripWeakPrefix(etag);
-
-  // Scan comma-separated entity-tags without splitting inside quoted strings.
-  let i = 0;
-  while (i < trimmed.length) {
-    while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === ',')) {
-      i += 1;
-    }
-    if (i >= trimmed.length) break;
-    const start = i;
-    let inQuotes = false;
-    while (i < trimmed.length) {
-      const ch = trimmed[i]!;
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-      } else if (ch === '\\' && inQuotes && i + 1 < trimmed.length) {
-        i += 1;
-      } else if (ch === ',' && !inQuotes) {
-        break;
-      }
-      i += 1;
-    }
-    const candidate = trimmed.slice(start, i).trim();
-    if (candidate === '*') return true;
-    if (candidate !== '' && stripWeakPrefix(candidate) === targetOpaque) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function stripWeakPrefix(tag: string): string {
-  return tag.startsWith('W/') ? tag.slice(2) : tag;
 }
 
 function buildFastEtagCacheKey(
@@ -494,9 +453,7 @@ export async function sendSessionListWithEtag(
   req: Request,
   res: Response,
   ctx: SessionListEtagContext,
-  loadResult: (
-    onLiveSessionsObserved: (sessions: readonly BridgeSessionSummary[]) => void,
-  ) => Promise<ListWorkspaceSessionsResult>,
+  runPersisted: <T>(fn: () => Promise<T>) => Promise<T>,
 ): Promise<void> {
   const ifNoneMatch = req.header('if-none-match');
   const fastEtag = await tryFastSessionListNotModified(ifNoneMatch, ctx);
@@ -511,9 +468,37 @@ export async function sendSessionListWithEtag(
   const capture = await captureSessionListEtagBefore(ctx);
   ctx.signal?.throwIfAborted();
   let observedLiveSessions: readonly BridgeSessionSummary[] | undefined;
-  const result = await loadResult((sessions) => {
+  const onLiveSessionsObserved = (
+    sessions: readonly BridgeSessionSummary[],
+  ) => {
     observedLiveSessions = sessions;
-  });
+  };
+  const result = ctx.usePersisted
+    ? await runPersisted(() =>
+        listWorkspaceSessionsForResponse(
+          ctx.bridge,
+          ctx.workspaceCwd,
+          ctx.options,
+          {
+            mergeLive: ctx.mergeLive,
+            allowSidecarWrite: ctx.allowSidecarWrite,
+            runtimeBaseDir: ctx.runtimeBaseDir,
+            worktreeRoot: ctx.worktreeRoot,
+            signal: ctx.signal,
+            onLiveSessionsObserved,
+          },
+        ),
+      )
+    : await listLiveWorkspaceSessionsForResponse(
+        ctx.bridge,
+        ctx.workspaceCwd,
+        ctx.options,
+        {
+          runtimeBaseDir: ctx.runtimeBaseDir,
+          signal: ctx.signal,
+          onLiveSessionsObserved,
+        },
+      );
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;
 

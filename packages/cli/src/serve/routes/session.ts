@@ -171,8 +171,6 @@ import {
   invalidateWorkspaceSessionListCache,
   isBridgeSessionRetirementFenced,
   isPersistedSessionCursor,
-  listLiveWorkspaceSessionsForResponse,
-  listWorkspaceSessionsForResponse,
   parseSessionPageSizeQuery,
   searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
@@ -12361,7 +12359,6 @@ export function registerSessionRoutes(
               'session list live path received persisted-only options',
             );
           }
-          const worktreeRoot = resolveRuntimeWorktreeRootSetting(runtime);
           const respond = () =>
             sendSessionListWithEtag(
               req,
@@ -12370,7 +12367,7 @@ export function registerSessionRoutes(
                 bridge: runtime.bridge,
                 workspaceCwd: key,
                 runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                worktreeRoot,
+                worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                 usePersisted,
                 liveOnly,
                 mergeLive: !readOnlySecondary,
@@ -12378,33 +12375,7 @@ export function registerSessionRoutes(
                 options,
                 signal: controller.signal,
               },
-              (onLiveSessionsObserved) =>
-                usePersisted
-                  ? runWorkspaceInspectionWithLogPolicy(runtime, () =>
-                      listWorkspaceSessionsForResponse(
-                        runtime.bridge,
-                        key,
-                        options,
-                        {
-                          mergeLive: !readOnlySecondary,
-                          allowSidecarWrite: runtime.trusted,
-                          runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                          worktreeRoot,
-                          signal: controller.signal,
-                          onLiveSessionsObserved,
-                        },
-                      ),
-                    )
-                  : listLiveWorkspaceSessionsForResponse(
-                      runtime.bridge,
-                      key,
-                      options,
-                      {
-                        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                        signal: controller.signal,
-                        onLiveSessionsObserved,
-                      },
-                    ),
+              (fn) => runWorkspaceInspectionWithLogPolicy(runtime, fn),
             );
           if (liveRuntime && deps.conversationRuntimeActivity) {
             await deps.conversationRuntimeActivity.run(respond);

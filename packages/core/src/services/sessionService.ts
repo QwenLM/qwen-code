@@ -433,7 +433,7 @@ export function formatSessionCursor(mtime: number, name: string): string {
  * the position inside a group of files that share an mtime, which a timestamp
  * alone cannot do.
  */
-function parseSessionCursor(cursor: number | string): {
+export function parseSessionCursor(cursor: number | string): {
   mtime: number;
   name?: string;
 } {
@@ -444,6 +444,23 @@ function parseSessionCursor(cursor: number | string): {
     mtime: Number(cursor.slice(0, separator)),
     name: cursor.slice(separator + 1),
   };
+}
+
+export function compareSessionStorageOrder(
+  a: { mtime: number; name: string },
+  b: { mtime: number; name: string },
+): number {
+  return b.mtime - a.mtime || a.name.localeCompare(b.name);
+}
+
+export function isAfterSessionCursor(
+  entry: { mtime: number; name: string },
+  bound: { mtime: number; name?: string },
+): boolean {
+  if (bound.name === undefined) return entry.mtime < bound.mtime;
+  return entry.mtime !== bound.mtime
+    ? entry.mtime < bound.mtime
+    : entry.name.localeCompare(bound.name) > 0;
 }
 
 /**
@@ -638,7 +655,15 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
  * (32-36 hex characters, optionally with hyphens).
  */
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
+const SESSION_CATALOG_FILENAME_PATTERN =
+  /^([0-9a-fA-F-]{32,36})\.(?:jsonl|title\.json)$/;
 const PR_SIDECAR_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.pr\.json$/;
+
+export function extractSessionCatalogIdFromFilename(
+  filename: string,
+): string | undefined {
+  return SESSION_CATALOG_FILENAME_PATTERN.exec(filename)?.[1];
+}
 const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
@@ -3260,24 +3285,12 @@ export class SessionService {
     );
     signal?.throwIfAborted();
 
-    // Sort by mtime descending (most recent first), with the filename as a
-    // deterministic tie-breaker. An mtime alone is not unique (bulk copies,
-    // restores, coarse-timestamp filesystems), and this total order is what
-    // lets the cursor below resume inside a group of equal mtimes.
-    files.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+    files.sort(compareSessionStorageOrder);
     signal?.throwIfAborted();
 
-    // Apply cursor filter. A legacy numeric cursor keeps the strict `<`
-    // boundary; the composite cursor also skips the names already returned at
-    // exactly that mtime, so a tie group spanning a page boundary is not lost.
     if (cursor !== undefined) {
       const bound = parseSessionCursor(cursor);
-      files = files.filter((f) => {
-        if (bound.name === undefined) return f.mtime < bound.mtime;
-        return f.mtime !== bound.mtime
-          ? f.mtime < bound.mtime
-          : f.name.localeCompare(bound.name) > 0;
-      });
+      files = files.filter((f) => isAfterSessionCursor(f, bound));
     }
 
     // Iterate through files until we have enough matching ones.
@@ -3486,30 +3499,38 @@ export class SessionService {
     };
   }
 
-  /** Reads one persisted catalog item asynchronously for incremental cache refresh. */
+  /** Reads one persisted catalog item; null = absent/excluded, undefined = transiently unreadable. */
   async readCatalogSessionItem(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
     options: {
       excludeSourceTypes?: readonly string[];
       signal?: AbortSignal;
+      scratchBuffer?: Buffer;
     } = {},
-  ): Promise<SessionListItem | null> {
-    const { excludeSourceTypes, signal } = options;
+  ): Promise<SessionListItem | null | undefined> {
+    const { excludeSourceTypes, signal, scratchBuffer } = options;
     signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return null;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
     let mtime: number;
+    const isMissingErr = (err: unknown) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    };
     try {
       const stats = await fs.promises.lstat(filePath);
       signal?.throwIfAborted();
       if (!stats.isFile() || stats.isSymbolicLink()) return null;
       mtime = stats.mtimeMs;
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
-      return null;
+      return isMissingErr(error) ? null : undefined;
     }
-    const catalogBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+    const catalogBuffer =
+      scratchBuffer && scratchBuffer.length >= CATALOG_HEAD_WINDOW_BUF_SIZE
+        ? scratchBuffer
+        : Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
     const tailBuffer = catalogBuffer.subarray(0, LITE_READ_BUF_SIZE);
     const catalog = await this.readCatalogTranscript(
       filePath,
@@ -3522,7 +3543,16 @@ export class SessionService {
       ? undefined
       : await this.readCatalogTranscriptFallback(filePath, tailBuffer, signal);
     signal?.throwIfAborted();
-    if (!catalog && fallback === undefined) return null;
+    if (!catalog && fallback === undefined) {
+      try {
+        await fs.promises.lstat(filePath);
+        signal?.throwIfAborted();
+        return undefined;
+      } catch (error) {
+        signal?.throwIfAborted();
+        return isMissingErr(error) ? null : undefined;
+      }
+    }
     const records = (catalog?.records ?? fallback!.records).slice(
       0,
       MAX_PROMPT_SCAN_LINES,

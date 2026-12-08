@@ -169,7 +169,7 @@ interface LightweightDirStat {
   dirCtimeMs: number;
   lastDirMutationAt: number;
   pendingDirReconcile: boolean;
-  knownTranscriptNames: Set<string>;
+  knownRelevantNames: Set<string>;
 }
 
 interface CatalogDirIdentity {
@@ -496,11 +496,19 @@ export interface PersistedSessionListSnapshot {
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
 }
 
+export type PersistedSessionListRefreshResult =
+  | PersistedSessionListSnapshot
+  | {
+      snapshot: PersistedSessionListSnapshot;
+      retryFilenames?: ReadonlySet<string>;
+    }
+  | undefined;
+
 export type PersistedSessionListRefreshFiles = (
   filenames: ReadonlySet<string>,
   current: PersistedSessionListSnapshot,
   signal: AbortSignal,
-) => Promise<PersistedSessionListSnapshot | undefined>;
+) => Promise<PersistedSessionListRefreshResult>;
 
 export interface PersistedSessionListLookupOptions {
   signal?: AbortSignal;
@@ -657,6 +665,7 @@ interface InFlightIncrementalRefresh
   extends SessionListLoad<PersistedSessionListSnapshot | undefined> {
   generation: number;
   value: CachedSnapshot;
+  invalidated: boolean;
 }
 
 interface CacheSlot {
@@ -1257,7 +1266,7 @@ export class PersistedSessionListCache {
           dirIno: number;
           dirMtimeMs: number;
           dirCtimeMs: number;
-          initialTranscriptNames?: Set<string>;
+          initialRelevantNames?: Set<string>;
         }
       | undefined;
     const managed = Promise.resolve()
@@ -1287,14 +1296,14 @@ export class PersistedSessionListCache {
                 const st = await fsPromises.stat(watchDir);
                 controller.signal.throwIfAborted();
                 if (st.isDirectory()) {
-                  let initialTranscriptNames: Set<string> | undefined;
+                  let initialRelevantNames: Set<string> | undefined;
                   try {
                     const dirEntries = await fsPromises.readdir(watchDir);
                     controller.signal.throwIfAborted();
-                    initialTranscriptNames = new Set<string>();
+                    initialRelevantNames = new Set<string>();
                     for (const entryName of dirEntries) {
-                      if (isCatalogTranscriptFilename(entryName)) {
-                        initialTranscriptNames.add(entryName);
+                      if (this.shouldInvalidateFilename(entryName)) {
+                        initialRelevantNames.add(entryName);
                       }
                     }
                   } catch {
@@ -1305,8 +1314,8 @@ export class PersistedSessionListCache {
                     dirIno: st.ino,
                     dirMtimeMs: st.mtimeMs,
                     dirCtimeMs: st.ctimeMs,
-                    ...(initialTranscriptNames !== undefined
-                      ? { initialTranscriptNames }
+                    ...(initialRelevantNames !== undefined
+                      ? { initialRelevantNames }
                       : {}),
                   };
                   load.lightweightWatcherMode = true;
@@ -1482,16 +1491,16 @@ export class PersistedSessionListCache {
                   ) {
                     mutatedDuringScan = true;
                   } else {
-                    const knownTranscriptNames = new Set<string>(
-                      lightweightPreDir.initialTranscriptNames,
+                    const knownRelevantNames = new Set<string>(
+                      lightweightPreDir.initialRelevantNames,
                     );
                     if (snapshot.storageMetaById !== undefined) {
                       for (const meta of snapshot.storageMetaById.values()) {
-                        knownTranscriptNames.add(meta.fileName);
+                        knownRelevantNames.add(meta.fileName);
                       }
-                    } else if (knownTranscriptNames.size === 0) {
+                    } else if (knownRelevantNames.size === 0) {
                       for (const session of snapshot.sessions) {
-                        knownTranscriptNames.add(`${session.sessionId}.jsonl`);
+                        knownRelevantNames.add(`${session.sessionId}.jsonl`);
                       }
                     }
                     const dirClockChangedDuringScan =
@@ -1507,7 +1516,7 @@ export class PersistedSessionListCache {
                       dirCtimeMs: postLightweightStat.ctimeMs,
                       lastDirMutationAt: installedAt,
                       pendingDirReconcile: dirClockChangedDuringScan,
-                      knownTranscriptNames,
+                      knownRelevantNames,
                     };
                     dirIdentity = {
                       dirDev: postLightweightStat.dev,
@@ -1563,7 +1572,37 @@ export class PersistedSessionListCache {
                               MAX_INCREMENTAL_DIRTY_FILES,
                             )
                           : undefined;
+                      // Fail closed on mid-scan ABA ghosts (e.g. on darwin
+                      // without a watcher): if the scan observed a transcript
+                      // that no longer exists in postState.relevantFiles, skip
+                      // caching so the deleted row cannot be served for 30s.
+                      let hasMidScanGhost = false;
                       if (
+                        incrementalDiffs !== undefined &&
+                        incrementalDiffs.size > 0
+                      ) {
+                        const postRelevant =
+                          postState.fingerprint.relevantFiles;
+                        if (snapshot.storageMetaById !== undefined) {
+                          for (const meta of snapshot.storageMetaById.values()) {
+                            if (!postRelevant.has(meta.fileName)) {
+                              hasMidScanGhost = true;
+                              break;
+                            }
+                          }
+                        } else {
+                          for (const session of snapshot.sessions) {
+                            if (
+                              !postRelevant.has(`${session.sessionId}.jsonl`)
+                            ) {
+                              hasMidScanGhost = true;
+                              break;
+                            }
+                          }
+                        }
+                      }
+                      if (
+                        !hasMidScanGhost &&
                         incrementalDiffs !== undefined &&
                         incrementalDiffs.size > 0 &&
                         incrementalDiffs.size + carryDirtyFiles.size <=
@@ -1833,6 +1872,7 @@ export class PersistedSessionListCache {
     for (const slot of this.slots.values()) {
       this.abortRevalidationAsInvalidated(slot);
       if (slot.inFlightRefresh) {
+        slot.inFlightRefresh.invalidated = true;
         slot.inFlightRefresh.controller.abort(clearError);
         slot.inFlightRefresh = undefined;
       }
@@ -2164,18 +2204,18 @@ export class PersistedSessionListCache {
       ) {
         return undefined;
       }
-      const currentTranscripts = new Set<string>();
+      const currentRelevant = new Set<string>();
       for (const name of names) {
-        if (isCatalogTranscriptFilename(name)) {
-          currentTranscripts.add(name);
-          if (!tracked.knownTranscriptNames.has(name)) {
+        if (this.shouldInvalidateFilename(name)) {
+          currentRelevant.add(name);
+          if (!tracked.knownRelevantNames.has(name)) {
             slot.dirtyFiles ??= new Set<string>();
             slot.dirtyFiles.add(name);
           }
         }
       }
-      for (const prev of tracked.knownTranscriptNames) {
-        if (!currentTranscripts.has(prev)) {
+      for (const prev of tracked.knownRelevantNames) {
+        if (!currentRelevant.has(prev)) {
           slot.dirtyFiles ??= new Set<string>();
           slot.dirtyFiles.add(prev);
         }
@@ -2294,6 +2334,7 @@ export class PersistedSessionListCache {
       controller,
       waiterCount: 0,
       settled: false,
+      invalidated: false,
       promise: undefined as unknown as Promise<
         PersistedSessionListSnapshot | undefined
       >,
@@ -2301,12 +2342,22 @@ export class PersistedSessionListCache {
     started.promise = Promise.resolve()
       .then(async (): Promise<PersistedSessionListSnapshot | undefined> => {
         controller.signal.throwIfAborted();
-        const updated = await refreshFiles(
+        const rawResult = await refreshFiles(
           batch,
           value.snapshot,
           controller.signal,
         );
         controller.signal.throwIfAborted();
+        const updated =
+          rawResult === undefined
+            ? undefined
+            : 'snapshot' in rawResult
+              ? rawResult.snapshot
+              : rawResult;
+        const retryFilenames =
+          rawResult !== undefined && 'snapshot' in rawResult
+            ? rawResult.retryFilenames
+            : undefined;
         if (
           updated === undefined ||
           this.slots.get(key) !== slot ||
@@ -2333,29 +2384,48 @@ export class PersistedSessionListCache {
           }
           value.snapshot = updated;
           this.retainedSummaries += delta;
+          const nextVer = this.nextVersion();
+          slot.contentVersion = nextVer;
+          slot.sidecarVersion = nextVer;
         }
-        const nextVer = this.nextVersion();
-        slot.contentVersion = nextVer;
-        slot.sidecarVersion = nextVer;
         committed = true;
+        if (retryFilenames !== undefined && retryFilenames.size > 0) {
+          slot.dirtyFiles ??= new Set<string>();
+          for (const retryName of retryFilenames) {
+            slot.dirtyFiles.add(retryName);
+          }
+        }
         const tracked = value.lightweightDirStat;
         if (tracked && value.watchDir) {
           for (const name of batch) {
-            if (!isCatalogTranscriptFilename(name)) continue;
+            if (retryFilenames?.has(name)) continue;
+            if (!this.shouldInvalidateFilename(name)) continue;
             const id = extractCatalogFilenameSessionId(name);
-            if (id && updated.storageMetaById?.has(id)) {
-              tracked.knownTranscriptNames.add(name);
+            if (
+              isCatalogTranscriptFilename(name) &&
+              id &&
+              updated.storageMetaById?.has(id)
+            ) {
+              tracked.knownRelevantNames.add(name);
             } else {
               try {
                 await fsPromises.lstat(path.join(value.watchDir, name));
-                tracked.knownTranscriptNames.add(name);
+                tracked.knownRelevantNames.add(name);
               } catch {
-                tracked.knownTranscriptNames.delete(name);
+                tracked.knownRelevantNames.delete(name);
               }
             }
           }
         }
         return updated;
+      })
+      .catch((error: unknown) => {
+        // Internal cache invalidation/eviction/clear must fall back to a fresh
+        // scan (undefined) rather than rejecting healthy callers with 500.
+        if (started.invalidated) {
+          return undefined;
+        }
+        throw error;
       })
       .finally(() => {
         started.settled = true;
@@ -2542,7 +2612,6 @@ export class PersistedSessionListCache {
           if (this.slots.get(key) !== slot || slot.watcher !== watcherEntry) {
             return;
           }
-          slot.sidecarVersion = this.nextVersion();
           const mayBeDirEvent =
             filename === null || filename === '' || filename === dirBasename;
           if (!mayBeDirEvent && filename !== null) {
@@ -2583,6 +2652,7 @@ export class PersistedSessionListCache {
               }
             }
           }
+          slot.sidecarVersion = this.nextVersion();
           if (!this.enableDirectoryFingerprint) {
             this.invalidateSlot(key, slot, !mayBeDirEvent);
             return;
@@ -2940,6 +3010,7 @@ export class PersistedSessionListCache {
     if (slot.inFlightRefresh) {
       const refresh = slot.inFlightRefresh;
       slot.inFlightRefresh = undefined;
+      refresh.invalidated = true;
       if (!refresh.settled && !refresh.controller.signal.aborted) {
         refresh.controller.abort(
           new DOMException('Catalog cache invalidated', 'AbortError'),

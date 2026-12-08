@@ -980,4 +980,55 @@ describe('SessionService catalog transcript reads', () => {
       syncStatSpy.mockRestore();
     }
   });
+
+  it('readCatalogSessionItem returns undefined on transient EMFILE and reuses a provided scratchBuffer (R1-4, R1-11)', async () => {
+    fs.writeFileSync(transcript, `${prompt('transient error test')}\n`);
+    const emfile = Object.assign(new Error('too many open files'), {
+      code: 'EMFILE',
+    });
+
+    // Transient EMFILE on lstat must return undefined (not null/absent).
+    const lstatSpy = vi
+      .spyOn(fs.promises, 'lstat')
+      .mockRejectedValueOnce(emfile);
+    try {
+      expect(
+        await service.readCatalogSessionItem(SESSION_ID, 'active'),
+      ).toBeUndefined();
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    // Transient EMFILE on open must also return undefined while the file exists.
+    const openSpy = vi.spyOn(fs.promises, 'open').mockRejectedValue(emfile);
+    try {
+      expect(
+        await service.readCatalogSessionItem(SESSION_ID, 'active'),
+      ).toBeUndefined();
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    // Reusing a caller-owned 128 KiB scratch buffer avoids allocating per call.
+    const scratchBuffer = Buffer.alloc(128 * 1024);
+    const allocSpy = vi.spyOn(Buffer, 'alloc');
+    try {
+      const first = await service.readCatalogSessionItem(SESSION_ID, 'active', {
+        scratchBuffer,
+      });
+      const second = await service.readCatalogSessionItem(
+        SESSION_ID,
+        'active',
+        { scratchBuffer },
+      );
+      expect(first?.prompt).toBe('transient error test');
+      expect(second?.prompt).toBe('transient error test');
+      const largeAllocs = allocSpy.mock.calls.filter(
+        ([size]) => typeof size === 'number' && size >= 64 * 1024,
+      );
+      expect(largeAllocs).toHaveLength(0);
+    } finally {
+      allocSpy.mockRestore();
+    }
+  });
 });

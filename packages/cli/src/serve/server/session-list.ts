@@ -7,7 +7,14 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { formatSessionCursor } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor as parseStorageCursorBound,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   addDaemonRequestAttribute,
@@ -49,6 +56,7 @@ import {
   PersistedSessionListCache,
   waitForSessionListLoad,
   type PersistedSessionListFreshVersion,
+  type PersistedSessionListRefreshResult,
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
   type PersistedSessionPromptTimeEntry,
@@ -78,6 +86,32 @@ const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
 const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
+const snapshotLowerSummaryIndex = new WeakMap<
+  PersistedSessionListSnapshot,
+  Map<string, Array<Readonly<BridgeSessionSummary>>>
+>();
+
+function getLowerSummaryIndex(
+  snapshot: PersistedSessionListSnapshot,
+): Map<string, Array<Readonly<BridgeSessionSummary>>> | undefined {
+  if (!snapshot.summaryById) return undefined;
+  let index = snapshotLowerSummaryIndex.get(snapshot);
+  if (!index) {
+    index = new Map<string, Array<Readonly<BridgeSessionSummary>>>();
+    for (const [id, summary] of snapshot.summaryById) {
+      const key = id.toLowerCase();
+      const list = index.get(key);
+      if (list) {
+        list.push(summary);
+      } else {
+        index.set(key, [summary]);
+      }
+    }
+    snapshotLowerSummaryIndex.set(snapshot, index);
+  }
+  return index;
+}
+
 const persistedSessionListCache = new PersistedSessionListCache(
   PERSISTED_SESSION_LIST_CACHE_TTL_MS,
   MAX_ORGANIZED_SESSIONS,
@@ -89,12 +123,12 @@ const persistedSessionListCache = new PersistedSessionListCache(
         persistedSidecarLoads.delete(exact);
         return;
       }
-      if (!snapshot.summaryById) return;
-      const lower = sessionId.toLowerCase();
-      for (const [id, summary] of snapshot.summaryById) {
-        if (id.toLowerCase() === lower) {
+      const matches = getLowerSummaryIndex(snapshot)?.get(
+        sessionId.toLowerCase(),
+      );
+      if (matches) {
+        for (const summary of matches) {
           persistedSidecarLoads.delete(summary);
-          return;
         }
       }
     },
@@ -1534,28 +1568,16 @@ async function enrichCatalogPage(
   }
 }
 
-const CATALOG_UUID_SESSION_FILENAME_RE =
-  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:jsonl|title\.json)$/i;
 const INCREMENTAL_REFRESH_CONCURRENCY = 8;
 
-function compareStorageOrder(
+function compareStorageMeta(
   a: PersistedSessionStorageMeta,
   b: PersistedSessionStorageMeta,
 ): number {
-  return b.mtimeMs - a.mtimeMs || a.fileName.localeCompare(b.fileName);
-}
-
-function parseStorageCursorBound(cursor: number | string): {
-  mtime: number;
-  name?: string;
-} {
-  if (typeof cursor === 'number') return { mtime: cursor };
-  const sep = cursor.indexOf('|');
-  if (sep === -1) return { mtime: Number(cursor) };
-  return {
-    mtime: Number(cursor.slice(0, sep)),
-    name: cursor.slice(sep + 1),
-  };
+  return compareSessionStorageOrder(
+    { mtime: a.mtimeMs, name: a.fileName },
+    { mtime: b.mtimeMs, name: b.fileName },
+  );
 }
 
 async function refreshPersistedCatalogFiles(
@@ -1564,70 +1586,125 @@ async function refreshPersistedCatalogFiles(
   filenames: ReadonlySet<string>,
   current: PersistedSessionListSnapshot,
   signal: AbortSignal,
-): Promise<PersistedSessionListSnapshot | undefined> {
+): Promise<PersistedSessionListRefreshResult> {
   if (current.truncated || !current.storageMetaById || !current.summaryById) {
     return undefined;
   }
-  const sessionIds = new Set<string>();
+  const filenamesBySessionId = new Map<string, string[]>();
   for (const name of filenames) {
-    const match = CATALOG_UUID_SESSION_FILENAME_RE.exec(name);
-    if (!match) {
-      // SessionService.listSessions only enumerates UUID transcripts; ignore
-      // non-UUID .jsonl/.title.json files instead of evicting the catalog.
+    const id = extractSessionCatalogIdFromFilename(name);
+    if (!id) {
+      // SessionService.listSessions only enumerates SESSION_FILE_PATTERN names;
+      // ignore non-session .jsonl/.title.json files without evicting the cache.
       continue;
     }
-    sessionIds.add(match[1]!);
+    const list = filenamesBySessionId.get(id);
+    if (list) list.push(name);
+    else filenamesBySessionId.set(id, [name]);
   }
-  if (sessionIds.size === 0) return current;
+  if (filenamesBySessionId.size === 0) return current;
 
+  // Build exact + unambiguous lowercase lookup so case-conflicting twin ids
+  // (abc... and ABC... coexisting in chats/) never evict each other.
+  const uniqueLowerToExistingKey = new Map<string, string>();
+  const ambiguousLowerIds = new Set<string>();
+  for (const existingId of current.summaryById.keys()) {
+    const lower = existingId.toLowerCase();
+    if (ambiguousLowerIds.has(lower)) continue;
+    if (uniqueLowerToExistingKey.has(lower)) {
+      uniqueLowerToExistingKey.delete(lower);
+      ambiguousLowerIds.add(lower);
+    } else {
+      uniqueLowerToExistingKey.set(lower, existingId);
+    }
+  }
+  for (const rawId of filenamesBySessionId.keys()) {
+    if (
+      !current.summaryById.has(rawId) &&
+      ambiguousLowerIds.has(rawId.toLowerCase())
+    ) {
+      // Ambiguous case match: fail closed to a full scan instead of guessing.
+      return undefined;
+    }
+  }
+
+  const sessionIds = [...filenamesBySessionId.keys()];
   const updates = new Map<
     string,
     { summary: BridgeSessionSummary; meta: PersistedSessionStorageMeta } | null
   >();
-  await runWithConcurrency(
-    [...sessionIds],
+  const retryFilenames = new Set<string>();
+  let nextIdx = 0;
+  const workerCount = Math.min(
     INCREMENTAL_REFRESH_CONCURRENCY,
-    async (sessionId) => {
-      const item = await sessionService.readCatalogSessionItem(
-        sessionId,
-        archiveState,
-        {
-          excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
-          signal,
-        },
-      );
-      signal.throwIfAborted();
-      if (item === null) {
-        updates.set(sessionId, null);
-      } else {
-        updates.set(sessionId, {
-          summary: toSummary(item),
-          meta: {
-            mtimeMs: item.mtime,
-            fileName: path.basename(item.filePath),
+    sessionIds.length,
+  );
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      // Reuse one 128 KiB scratch buffer per concurrency worker across items.
+      const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+      while (nextIdx < sessionIds.length) {
+        signal.throwIfAborted();
+        const sessionId = sessionIds[nextIdx++]!;
+        const item = await sessionService.readCatalogSessionItem(
+          sessionId,
+          archiveState,
+          {
+            excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
+            signal,
+            scratchBuffer,
           },
-        });
+        );
+        signal.throwIfAborted();
+        if (item === undefined) {
+          // Transiently unreadable (e.g. EMFILE/EACCES/EIO): preserve any
+          // existing row and re-queue the dirty filename(s) for retry.
+          for (const rawName of filenamesBySessionId.get(sessionId) ?? []) {
+            retryFilenames.add(rawName);
+          }
+        } else if (item === null) {
+          updates.set(sessionId, null);
+        } else {
+          updates.set(sessionId, {
+            summary: toSummary(item),
+            meta: {
+              mtimeMs: item.mtime,
+              fileName: path.basename(item.filePath),
+            },
+          });
+        }
       }
-    },
-    { signal },
+    }),
   );
   signal.throwIfAborted();
 
-  // Match case-insensitively on replacement in case a transcript carries
-  // different UUID casing than its filename.
-  const lowerToExistingKey = new Map<string, string>();
-  for (const existingId of current.summaryById.keys()) {
-    lowerToExistingKey.set(existingId.toLowerCase(), existingId);
+  // Check if any refreshed record's id collides ambiguously with existing twins.
+  for (const [rawId, update] of updates) {
+    if (
+      update !== null &&
+      update.summary.sessionId !== rawId &&
+      ambiguousLowerIds.has(update.summary.sessionId.toLowerCase())
+    ) {
+      return undefined;
+    }
   }
+
+  const resolveExistingKey = (rawId: string): string | undefined => {
+    if (current.summaryById!.has(rawId)) return rawId;
+    return uniqueLowerToExistingKey.get(rawId.toLowerCase());
+  };
+
   let anyVisibleChange = false;
   for (const [rawId, update] of updates) {
-    if (update !== null || lowerToExistingKey.has(rawId.toLowerCase())) {
+    if (update !== null || resolveExistingKey(rawId) !== undefined) {
       anyVisibleChange = true;
       break;
     }
   }
   if (!anyVisibleChange) {
-    return current;
+    return retryFilenames.size > 0
+      ? { snapshot: current, retryFilenames }
+      : current;
   }
 
   const nextSummaryById = new Map<string, Readonly<BridgeSessionSummary>>(
@@ -1640,7 +1717,7 @@ async function refreshPersistedCatalogFiles(
     current.promptTimesBySessionId,
   );
   for (const [rawId, update] of updates) {
-    const prevKey = lowerToExistingKey.get(rawId.toLowerCase());
+    const prevKey = resolveExistingKey(rawId);
     if (prevKey !== undefined) {
       nextSummaryById.delete(prevKey);
       nextStorageMetaById.delete(prevKey);
@@ -1659,10 +1736,10 @@ async function refreshPersistedCatalogFiles(
   const nextSessions = [...nextSummaryById.values()].sort((a, b) => {
     const metaA = nextStorageMetaById.get(a.sessionId);
     const metaB = nextStorageMetaById.get(b.sessionId);
-    if (metaA && metaB) return compareStorageOrder(metaA, metaB);
+    if (metaA && metaB) return compareStorageMeta(metaA, metaB);
     return 0;
   });
-  return {
+  const nextSnapshot: PersistedSessionListSnapshot = {
     sessions: nextSessions,
     truncated: false,
     scanPages: current.scanPages,
@@ -1672,6 +1749,9 @@ async function refreshPersistedCatalogFiles(
     summaryById: nextSummaryById,
     promptTimesBySessionId: nextPromptTimes,
   };
+  return retryFilenames.size > 0
+    ? { snapshot: nextSnapshot, retryFilenames }
+    : nextSnapshot;
 }
 
 async function loadAllPersistedSummaries(
@@ -2727,7 +2807,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     const ordered = [...cachedCatalog.sessions].sort((a, b) => {
       const metaA = storageMetaById.get(a.sessionId);
       const metaB = storageMetaById.get(b.sessionId);
-      if (metaA && metaB) return compareStorageOrder(metaA, metaB);
+      if (metaA && metaB) return compareStorageMeta(metaA, metaB);
       return 0;
     });
     const afterCursor =
@@ -2735,11 +2815,12 @@ async function listWorkspaceSessionsForResponseInRuntime(
         ? ordered
         : ordered.filter((session) => {
             const meta = storageMetaById.get(session.sessionId);
-            if (!meta) return false;
-            if (bound.name === undefined) return meta.mtimeMs < bound.mtime;
-            return meta.mtimeMs !== bound.mtime
-              ? meta.mtimeMs < bound.mtime
-              : meta.fileName.localeCompare(bound.name) > 0;
+            return meta
+              ? isAfterSessionCursor(
+                  { mtime: meta.mtimeMs, name: meta.fileName },
+                  bound,
+                )
+              : false;
           });
     const pageRows = afterCursor
       .slice(0, pageSize)

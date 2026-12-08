@@ -13,8 +13,10 @@ import {
   SessionOrganizationService,
   SessionService,
   Storage,
+  createWorktreeSessionMarkerExclusive,
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
+  writeWorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
@@ -23,7 +25,10 @@ import type {
 } from '../acp-session-bridge.js';
 import { createServeApp } from '../server.js';
 import { PersistedSessionListCache } from './persisted-session-list-cache.js';
-import { clearPersistedSessionListCacheForTest } from './session-list.js';
+import {
+  clearPersistedSessionListCacheForTest,
+  getPersistedSessionListCacheVersions,
+} from './session-list.js';
 import {
   clearSessionListEtagCache,
   matchesIfNoneMatch,
@@ -48,6 +53,11 @@ describe('matchesIfNoneMatch', () => {
     expect(matchesIfNoneMatch('"sl-000000000000000000000000"', etag)).toBe(
       false,
     );
+    // RFC 9110 §8.8.3: whitespace after W/ is malformed, and a quoted `,*,` is not a wildcard.
+    expect(matchesIfNoneMatch('W/ "sl-abcdef0123456789abcdef01"', etag)).toBe(
+      false,
+    );
+    expect(matchesIfNoneMatch('"a,*,b"', etag)).toBe(false);
   });
 });
 
@@ -398,5 +408,123 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       .set('If-None-Match', warm.headers['etag'] as string)
       .expect(403);
     expect(res.body.code).toBe('untrusted_workspace');
+  });
+
+  it('keeps contentVersion unchanged and serves 304 after appends to a hidden subagent transcript (R1-10)', async () => {
+    const subagentId = '550e8400-e29b-41d4-a716-446655440999';
+    await writeTranscript(sessionA, 'visible session');
+    await fs.writeFile(
+      path.join(chatsDir, `${subagentId}.jsonl`),
+      [
+        JSON.stringify({
+          uuid: `${subagentId}-u1`,
+          parentUuid: null,
+          sessionId: subagentId,
+          timestamp: '2026-06-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hidden subagent' }] },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${subagentId}-src`,
+          parentUuid: `${subagentId}-u1`,
+          sessionId: subagentId,
+          timestamp: '2026-06-01T00:00:01.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'agent' },
+          cwd: workspaceCwd,
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    await new Promise((r) => setTimeout(r, 80));
+    const initial = await get(url).expect(200);
+    const etag = initial.headers['etag'] as string;
+
+    // Settle after initial prompt-time sidecar write.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const scope = {
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active' as const,
+    };
+    const versionBefore =
+      getPersistedSessionListCacheVersions(scope)?.contentVersion;
+    expect(versionBefore).toBeDefined();
+
+    // Append to the hidden subagent transcript (in-place, no visible change).
+    await fs.appendFile(
+      path.join(chatsDir, `${subagentId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${subagentId}-a1`,
+        parentUuid: `${subagentId}-src`,
+        sessionId: subagentId,
+        timestamp: '2026-06-01T00:02:00.000Z',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'subagent chunk' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const afterSubagent = await get(url).set('If-None-Match', etag).expect(304);
+    expect(afterSubagent.headers['etag']).toBe(etag);
+    expect(getPersistedSessionListCacheVersions(scope)?.contentVersion).toBe(
+      versionBefore,
+    );
+  });
+
+  it('invalidates memoized fast 304 when a worktree checkout marker outside chats/ is removed or rewritten (R1-14)', async () => {
+    await writeTranscript(sessionA, 'worktree session');
+    const worktreeDir = path.join(
+      workspaceCwd,
+      '.qwen',
+      'worktrees',
+      'etag-task',
+    );
+    await fs.mkdir(worktreeDir, { recursive: true });
+    await createWorktreeSessionMarkerExclusive(worktreeDir, sessionA);
+    await writeWorktreeSession(
+      path.join(chatsDir, `${sessionA}.worktree.json`),
+      {
+        slug: 'etag-task',
+        worktreePath: worktreeDir,
+        worktreeBranch: 'worktree-etag-task',
+        originalCwd: workspaceCwd,
+        workspaceCwd,
+        originalBranch: 'main',
+        originalHeadCommit: 'abc1234',
+      },
+    );
+
+    const { get } = makeApp();
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+
+    await new Promise((r) => setTimeout(r, 80));
+    const initial = await get(url).expect(200);
+    expect(initial.body.sessions[0]?.worktree?.path).toBe(worktreeDir);
+    const etag = initial.headers['etag'] as string;
+
+    // Reconcile lazy prompt-time sidecar write, then confirm pre-scan fast 304.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+    lookupSpy.mockClear();
+    await get(url).set('If-None-Match', etag).expect(304);
+    expect(lookupSpy).not.toHaveBeenCalled();
+
+    // Remove the worktree checkout directory outside chats/ (chats/ stays untouched).
+    await fs.rm(worktreeDir, { recursive: true, force: true });
+
+    const afterRemove = await get(url).set('If-None-Match', etag).expect(200);
+    expect(afterRemove.headers['etag']).not.toBe(etag);
+    expect(afterRemove.body.sessions[0]?.worktree).toBeUndefined();
   });
 });
