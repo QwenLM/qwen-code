@@ -11922,6 +11922,14 @@ mod tests {
     }
 
     #[test]
+    fn depth_one_excludes_strings_inside_a_top_level_array() {
+        // `at_depth1` must require bracket == 0 as well as brace == 1: a
+        // `"timestamp"` string sitting inside a top-level array is not a
+        // depth-1 token, so it must not reach the corrupt-key fallback.
+        assert!(scan_non_telemetry_usage_line(br#"{"a":["timestamp":1]}"#).is_ok());
+    }
+
+    #[test]
     fn fork_check_matches_js_depth_one_rule() {
         // No raw substring -> Clean (the common fast path).
         assert!(matches!(
