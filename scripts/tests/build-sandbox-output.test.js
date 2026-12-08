@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -179,6 +180,43 @@ describe.skipIf(os.platform() === 'win32')(
       );
       expect(argv).toContain('HTTPS_PROXY=http://[fd00::10]:3128');
       expect(argv).toContain('NO_PROXY=localhost,127.0.0.1,[::1],[fd00::1]');
+    });
+
+    it('fails closed when --prebuilt is requested without matching host support or bundle', () => {
+      const emptyWorkspace = mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-prebuilt-empty-'),
+      );
+      try {
+        symlinkSync(
+          path.join(repoRoot, 'scripts'),
+          path.join(emptyWorkspace, 'scripts'),
+        );
+        writeFileSync(
+          path.join(emptyWorkspace, 'package.json'),
+          JSON.stringify({ version: '0.0.0-test' }),
+        );
+        try {
+          execFileSync(
+            process.execPath,
+            [scriptPath, '-s', '--prebuilt', '--no-prune'],
+            {
+              cwd: emptyWorkspace,
+              encoding: 'utf8',
+              env: buildSandboxEnv({}),
+            },
+          );
+          expect.unreachable('expected build_sandbox --prebuilt to fail');
+        } catch (err) {
+          const combined = `${err.stdout?.toString() ?? ''}${err.stderr?.toString() ?? ''}`;
+          if (os.platform() !== 'linux') {
+            expect(combined).toContain('--prebuilt is only supported on Linux');
+          } else {
+            expect(combined).toContain('--prebuilt requires an already-built');
+          }
+        }
+      } finally {
+        rmSync(emptyWorkspace, { recursive: true, force: true });
+      }
     });
   },
 );
