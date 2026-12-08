@@ -212,10 +212,26 @@ function scanMarkdownSourceBudget(value: string): {
     | { character: string; length: number; blockquoteDepth: number }
     | undefined;
   let htmlBlock:
-    | { readonly depth: number; readonly closePattern: RegExp | null }
+    | {
+        readonly depth: number;
+        readonly minIndent: number;
+        readonly closePattern: RegExp | null;
+      }
     | undefined;
   let inPlainParagraph = false;
   let prevLineHadHardBreak = false;
+  let paragraphOpen = false;
+  let prevBlockquoteDepth = 0;
+  let prevLineWasBlank = true;
+  // CommonMark §5.2 active list-container stack: each open item defines the
+  // minimum column where a nested child list may start (`minChildIndent`) and
+  // the maximum column before indentation becomes an indented code block
+  // (`maxChildIndent = minChildIndent + 3`).
+  const listIndentStack: Array<{
+    readonly bq: number;
+    readonly minChildIndent: number;
+    readonly maxChildIndent: number;
+  }> = [];
   // Sound lower bound on the nodes a GFM table alone contributes: one tableRow
   // per row, one tableCell per cell, and at least one inline node per non-empty
   // cell. Used to fail closed before paying for a parse that the post-parse
@@ -226,8 +242,8 @@ function scanMarkdownSourceBudget(value: string): {
   let pendingHeaderCells: string[] | undefined;
   let pendingHeaderDepth = 0;
   const blockquoteMarkerPattern = / {0,3}>[ \t]?/y;
-  const containerMarkerPattern =
-    /[ \t]*(?:>|[+\-*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))[ \t]?/y;
+  const containerTokenPattern =
+    /(?:>|[+\-*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))/y;
   for (const line of source.split('\n')) {
     const blockquoteOffsets = [0];
     let contentOffset = 0;
@@ -249,6 +265,18 @@ function scanMarkdownSourceBudget(value: string): {
       }
     }
     const contentLine = contentOffset === 0 ? line : line.slice(contentOffset);
+    // Exiting a deeper blockquote closes any list containers opened inside it.
+    while (
+      listIndentStack.length > 0 &&
+      listIndentStack[listIndentStack.length - 1]!.bq > blockquoteDepth
+    ) {
+      listIndentStack.pop();
+    }
+    if (blockquoteDepth > prevBlockquoteDepth) {
+      paragraphOpen = false;
+    }
+    prevBlockquoteDepth = blockquoteDepth;
+
     if (fence && blockquoteDepth < fence.blockquoteDepth) fence = undefined;
     const fenceText = (
       fence ? line.slice(blockquoteOffsets[fence.blockquoteDepth]) : contentLine
@@ -264,16 +292,46 @@ function scanMarkdownSourceBudget(value: string): {
       }
       inPlainParagraph = false;
       prevLineHadHardBreak = false;
+      paragraphOpen = false;
+      prevLineWasBlank = false;
       continue;
     }
 
-    // Track CommonMark §4.6 HTML block types 1-6 per type:
+    let leadingIndent = 0;
+    let leadingOffset = 0;
+    for (; leadingOffset < contentLine.length; leadingOffset += 1) {
+      const code = contentLine.charCodeAt(leadingOffset);
+      if (code === 32) leadingIndent += 1;
+      else if (code === 9) leadingIndent += 4 - (leadingIndent % 4);
+      else break;
+      if (leadingIndent > MAX_MARKDOWN_LEADING_INDENT) {
+        return {
+          withinBudget: false,
+          astNodeUpperBound,
+          astDepthUpperBound: Number.POSITIVE_INFINITY,
+        };
+      }
+    }
+    const isBlankContentLine = leadingOffset === contentLine.length;
+
+    // Track CommonMark §4.6 HTML block types 1-7 per type:
     // - Types 1-5 close on their own closing token (even on the opening line)
     //   and do NOT close on a blank line; a closing line still belongs to the
     //   closing block and cannot open a new block on the same line.
-    // - Type 6 closes on a blank line (or blockquote exit) only.
+    // - Type 6 closes on a blank line (or container exit) only.
+    // - Type 7 (complete single open/closing tag on its own line) may open only
+    //   when it cannot interrupt a paragraph (`!paragraphOpen`), and closes on a
+    //   blank line (or container exit).
+    // - Any HTML block opened inside a list item (`minIndent > 0`) also closes
+    //   when a non-blank line dedents below `minIndent` and exits that list item.
     if (htmlBlock !== undefined) {
       if (blockquoteDepth < htmlBlock.depth) {
+        htmlBlock = undefined;
+      } else if (
+        !isBlankContentLine &&
+        htmlBlock.minIndent > 0 &&
+        leadingIndent < htmlBlock.minIndent
+      ) {
         htmlBlock = undefined;
       } else if (
         htmlBlock.closePattern === null &&
@@ -292,12 +350,29 @@ function scanMarkdownSourceBudget(value: string): {
       ) {
         htmlBlock = undefined;
       }
-    } else {
-      const closePattern = matchHtmlBlockOpener(contentLine);
+    } else if (!isBlankContentLine) {
+      let enclosingMinIndent = 0;
+      for (let i = listIndentStack.length - 1; i >= 0; i -= 1) {
+        const entry = listIndentStack[i]!;
+        if (entry.bq !== blockquoteDepth) break;
+        if (leadingIndent >= entry.minChildIndent) {
+          enclosingMinIndent = entry.minChildIndent;
+          break;
+        }
+      }
+      const htmlCandidate =
+        enclosingMinIndent > 0
+          ? stripLeadingColumns(contentLine, enclosingMinIndent)
+          : contentLine;
+      const closePattern = matchHtmlBlockOpener(htmlCandidate, !paragraphOpen);
       if (closePattern !== undefined) {
         lineInHtmlBlock = true;
-        if (closePattern === null || !closePattern.test(contentLine)) {
-          htmlBlock = { depth: blockquoteDepth, closePattern };
+        if (closePattern === null || !closePattern.test(htmlCandidate)) {
+          htmlBlock = {
+            depth: blockquoteDepth,
+            minIndent: enclosingMinIndent,
+            closePattern,
+          };
         }
       }
     }
@@ -306,6 +381,8 @@ function scanMarkdownSourceBudget(value: string): {
       pendingHeaderCells = undefined;
       inPlainParagraph = false;
       prevLineHadHardBreak = false;
+      paragraphOpen = false;
+      prevLineWasBlank = false;
     }
 
     if (!lineInHtmlBlock && fenceRun && fenceRun.length >= 3) {
@@ -318,30 +395,19 @@ function scanMarkdownSourceBudget(value: string): {
         pendingHeaderCells = undefined;
         inPlainParagraph = false;
         prevLineHadHardBreak = false;
+        paragraphOpen = false;
+        prevLineWasBlank = false;
         continue;
       }
     }
 
-    let leadingIndent = 0;
-    let leadingOffset = 0;
-    for (; leadingOffset < contentLine.length; leadingOffset += 1) {
-      const code = contentLine.charCodeAt(leadingOffset);
-      if (code === 32) leadingIndent += 1;
-      else if (code === 9) leadingIndent += 4;
-      else break;
-      if (leadingIndent > MAX_MARKDOWN_LEADING_INDENT) {
-        return {
-          withinBudget: false,
-          astNodeUpperBound,
-          astDepthUpperBound: Number.POSITIVE_INFINITY,
-        };
-      }
-    }
-    if (leadingOffset === contentLine.length) {
+    if (isBlankContentLine) {
       astNodeUpperBound += 1;
       paragraphInlineDelimiters = 0;
       inPlainParagraph = false;
       prevLineHadHardBreak = false;
+      paragraphOpen = false;
+      prevLineWasBlank = true;
       // A blank line ends a GFM table; without this reset, pipe-bearing prose
       // after the table would keep accruing the table node lower bound.
       inTable = false;
@@ -390,17 +456,124 @@ function scanMarkdownSourceBudget(value: string): {
     }
 
     const thematicBreak = !lineInHtmlBlock && isThematicBreakLine(contentLine);
+    const atxHeading =
+      !lineInHtmlBlock &&
+      leadingIndent <= 3 &&
+      ATX_HEADING_PATTERN.test(contentLine);
+
+    // Resolve container nesting via CommonMark §5.2 list indentation rules:
+    // a marker-bearing line opens a list item only when its indentation falls
+    // within 0..3 columns of the enclosing list item's content column (or 0..3
+    // at top level). Greater indentation is a shallow indented code block, not
+    // deep list nesting (F2).
     let containerMarkers = 0;
-    if (!thematicBreak) {
-      let markerOffset = leadingOffset;
-      while (markerOffset < contentLine.length) {
-        containerMarkerPattern.lastIndex = markerOffset;
-        const marker = containerMarkerPattern.exec(contentLine);
-        if (!marker) break;
-        containerMarkers += 1;
-        markerOffset = containerMarkerPattern.lastIndex;
+    let lineListDepth = 0;
+    if (!lineInHtmlBlock && !thematicBreak) {
+      containerTokenPattern.lastIndex = leadingOffset;
+      const firstMarker = containerTokenPattern.exec(contentLine);
+      if (firstMarker) {
+        let enclosingIdx = -1;
+        for (let i = listIndentStack.length - 1; i >= 0; i -= 1) {
+          const entry = listIndentStack[i]!;
+          if (entry.bq !== blockquoteDepth) break;
+          if (leadingIndent >= entry.minChildIndent) {
+            enclosingIdx = i;
+            break;
+          }
+        }
+        const canOpenListHere =
+          enclosingIdx >= 0
+            ? leadingIndent <= listIndentStack[enclosingIdx]!.maxChildIndent
+            : leadingIndent <= 3;
+        if (canOpenListHere) {
+          if (enclosingIdx >= 0) {
+            listIndentStack.length = enclosingIdx + 1;
+          } else {
+            while (
+              listIndentStack.length > 0 &&
+              listIndentStack[listIndentStack.length - 1]!.bq ===
+                blockquoteDepth
+            ) {
+              listIndentStack.pop();
+            }
+          }
+          let markerOffset = leadingOffset;
+          let markerCol = leadingIndent;
+          while (markerOffset < contentLine.length) {
+            containerTokenPattern.lastIndex = markerOffset;
+            const match = containerTokenPattern.exec(contentLine);
+            if (!match) break;
+            containerMarkers += 1;
+            const tokenLen = match[0].length;
+            const isBqMarker = match[0] === '>';
+            const afterTokenOffset = markerOffset + tokenLen;
+            let afterSpaces = 0;
+            let nextOffset = afterTokenOffset;
+            let nextCol = markerCol + tokenLen;
+            while (nextOffset < contentLine.length) {
+              const code = contentLine.charCodeAt(nextOffset);
+              if (code === 32) {
+                afterSpaces += 1;
+                nextCol += 1;
+                nextOffset += 1;
+              } else if (code === 9) {
+                const tabAdvance = 4 - (nextCol % 4);
+                afterSpaces += tabAdvance;
+                nextCol += tabAdvance;
+                nextOffset += 1;
+              } else {
+                break;
+              }
+            }
+            const effectiveSpaces = isBqMarker
+              ? Math.min(afterSpaces, 1)
+              : afterSpaces >= 1 &&
+                  afterSpaces <= 4 &&
+                  nextOffset < contentLine.length
+                ? afterSpaces
+                : 1;
+            const minChildIndent = markerCol + tokenLen + effectiveSpaces;
+            listIndentStack.push({
+              bq: blockquoteDepth,
+              minChildIndent,
+              maxChildIndent: minChildIndent + 3,
+            });
+            if (
+              blockquoteDepth + listIndentStack.length * 2 >
+              MAX_MARKDOWN_AST_DEPTH
+            ) {
+              return {
+                withinBudget: false,
+                astNodeUpperBound: astNodeUpperBound + containerMarkers * 2,
+                astDepthUpperBound: Number.POSITIVE_INFINITY,
+              };
+            }
+            // Check whether another container marker immediately follows within
+            // 0..3 columns of the new item's content start.
+            if (
+              nextOffset >= contentLine.length ||
+              nextCol > minChildIndent + 3
+            ) {
+              break;
+            }
+            markerOffset = nextOffset;
+            markerCol = nextCol;
+          }
+        }
+      } else if (prevLineWasBlank) {
+        // Non-marker line after a blank line closes any shallower list items.
+        while (
+          listIndentStack.length > 0 &&
+          listIndentStack[listIndentStack.length - 1]!.bq === blockquoteDepth &&
+          leadingIndent <
+            listIndentStack[listIndentStack.length - 1]!.minChildIndent
+        ) {
+          listIndentStack.pop();
+        }
       }
+      lineListDepth = listIndentStack.length * 2;
     }
+
     const firstNonSpaceCode = contentLine.charCodeAt(leadingOffset);
     const startsBlockConstruct =
       firstNonSpaceCode === 35 || // #
@@ -431,20 +604,18 @@ function scanMarkdownSourceBudget(value: string): {
       !contentLine.includes('|');
     prevLineHadHardBreak =
       contentLine.endsWith('  ') || contentLine.endsWith('\\');
+    if (!lineInHtmlBlock) {
+      if (thematicBreak || atxHeading) {
+        paragraphOpen = false;
+      } else if (!(leadingIndent >= 4 && !paragraphOpen)) {
+        paragraphOpen = true;
+      }
+    }
+    prevLineWasBlank = false;
 
     astNodeUpperBound += containerMarkers * 2;
-    // Indentation only nests containers when the line actually carries a marker;
-    // a marker-free line indented up to MAX_MARKDOWN_LEADING_INDENT is a legitimate
-    // shallow indented code block and must not be degraded.
-    const indentDepth =
-      containerMarkers > 0 ? Math.floor(leadingIndent / 2) * 2 : 0;
-    const lineBlockDepth = blockquoteDepth + indentDepth + containerMarkers * 2;
+    const lineBlockDepth = blockquoteDepth + lineListDepth;
     if (lineBlockDepth > maxBlockDepth) maxBlockDepth = lineBlockDepth;
-    // Nesting past the AST depth ceiling would otherwise reach the full remark
-    // parse only to be rejected afterwards (or overflow its stack), blocking the
-    // event loop for seconds. Fail closed at the cheap bound instead. Thematic
-    // breaks (`- - -`, `***`) are exempt above: they parse to a shallow node
-    // despite many marker characters.
     if (lineBlockDepth > MAX_MARKDOWN_AST_DEPTH && !lineInHtmlBlock) {
       return {
         withinBudget: false,
@@ -522,10 +693,174 @@ function isAstGuaranteedWithinBudget(scan: {
   );
 }
 
+const ATX_HEADING_PATTERN = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+
+function stripLeadingColumns(line: string, columns: number): string {
+  let col = 0;
+  let i = 0;
+  while (i < line.length && col < columns) {
+    const code = line.charCodeAt(i);
+    if (code === 32) {
+      col += 1;
+      i += 1;
+    } else if (code === 9) {
+      const nextCol = col + (4 - (col % 4));
+      if (nextCol > columns) {
+        return ' '.repeat(nextCol - columns) + line.slice(i + 1);
+      }
+      col = nextCol;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return line.slice(i);
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
+}
+
+// Linear single-pass CommonMark §4.6 type-7 complete open/closing tag check,
+// matching `micromark-core-commonmark/lib/html-flow.js` without regex
+// backtracking. Only called when the line cannot interrupt a paragraph.
+function isCompleteType7HtmlTagLine(line: string): boolean {
+  const len = line.length;
+  let i = 0;
+  let spaces = 0;
+  while (i < len && line.charCodeAt(i) === 32 && spaces < 3) {
+    i += 1;
+    spaces += 1;
+  }
+  if (i >= len || line.charCodeAt(i) !== 60) return false;
+  i += 1;
+  let closingTag = false;
+  if (i < len && line.charCodeAt(i) === 47) {
+    closingTag = true;
+    i += 1;
+  }
+  if (i >= len || !isAsciiAlpha(line.charCodeAt(i))) return false;
+  i += 1;
+  while (i < len) {
+    const code = line.charCodeAt(i);
+    if (isAsciiAlnum(code) || code === 45) i += 1;
+    else break;
+  }
+  if (closingTag) {
+    while (i < len && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) {
+      i += 1;
+    }
+    if (i >= len || line.charCodeAt(i) !== 62) return false;
+    i += 1;
+  } else {
+    let sawSpace = false;
+    let closed = false;
+    while (i < len) {
+      const code = line.charCodeAt(i);
+      if (code === 32 || code === 9) {
+        sawSpace = true;
+        i += 1;
+        continue;
+      }
+      if (code === 47) {
+        i += 1;
+        if (i >= len || line.charCodeAt(i) !== 62) return false;
+        i += 1;
+        closed = true;
+        break;
+      }
+      if (code === 62) {
+        i += 1;
+        closed = true;
+        break;
+      }
+      if (!sawSpace) return false;
+      if (!isAsciiAlpha(code) && code !== 95 && code !== 58) return false;
+      i += 1;
+      while (i < len) {
+        const c = line.charCodeAt(i);
+        if (isAsciiAlnum(c) || c === 95 || c === 46 || c === 58 || c === 45) {
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      sawSpace = false;
+      let spaceBeforeEq = false;
+      while (
+        i < len &&
+        (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)
+      ) {
+        spaceBeforeEq = true;
+        i += 1;
+      }
+      if (i < len && line.charCodeAt(i) === 61) {
+        i += 1;
+        while (
+          i < len &&
+          (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)
+        ) {
+          i += 1;
+        }
+        if (i >= len) return false;
+        const vc = line.charCodeAt(i);
+        if (vc === 60 || vc === 61 || vc === 62 || vc === 96) return false;
+        if (vc === 34 || vc === 39) {
+          const quote = vc;
+          i += 1;
+          while (i < len && line.charCodeAt(i) !== quote) i += 1;
+          if (i >= len) return false;
+          i += 1;
+          if (i < len) {
+            const after = line.charCodeAt(i);
+            if (after !== 32 && after !== 9 && after !== 47 && after !== 62) {
+              return false;
+            }
+          }
+        } else {
+          const start = i;
+          while (i < len) {
+            const c = line.charCodeAt(i);
+            if (
+              c === 32 ||
+              c === 9 ||
+              c === 34 ||
+              c === 39 ||
+              c === 47 ||
+              c === 60 ||
+              c === 61 ||
+              c === 62 ||
+              c === 96
+            ) {
+              break;
+            }
+            i += 1;
+          }
+          if (i === start) return false;
+        }
+      } else {
+        sawSpace = spaceBeforeEq;
+      }
+    }
+    if (!closed) return false;
+  }
+  while (i < len && (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)) {
+    i += 1;
+  }
+  return i === len;
+}
+
 // Returns the per-type closing pattern for CommonMark §4.6 HTML blocks
-// (types 1-5), `null` for type 6 (which ends only on a blank line), or
-// `undefined` when the line does not open a block of types 1-6.
-function matchHtmlBlockOpener(line: string): RegExp | null | undefined {
+// (types 1-5), `null` for types 6 and 7 (which end only on a blank line), or
+// `undefined` when the line does not open a block.
+function matchHtmlBlockOpener(
+  line: string,
+  allowType7: boolean,
+): RegExp | null | undefined {
   if (HTML_BLOCK_TYPE1_OPEN_PATTERN.test(line)) {
     return HTML_BLOCK_TYPE1_CLOSE_PATTERN;
   }
@@ -543,6 +878,9 @@ function matchHtmlBlockOpener(line: string): RegExp | null | undefined {
   }
   const tag = HTML_BLOCK_TYPE6_OPEN_PATTERN.exec(line)?.[1];
   if (tag !== undefined && HTML_BLOCK_TAG_NAMES.has(tag.toLowerCase())) {
+    return null;
+  }
+  if (allowType7 && isCompleteType7HtmlTagLine(line)) {
     return null;
   }
   return undefined;

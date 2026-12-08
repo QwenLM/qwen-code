@@ -5,6 +5,7 @@ import {
   assertExportTranscriptDocumentV1,
   assertExportTranscriptDocumentV2,
   classifyPermissionResolutionForExport,
+  createExportTranscriptDocumentForHtmlAsync,
   createExportTranscriptDocumentV1,
   createExportTranscriptDocumentV2,
 } from './export-transcript-document.js';
@@ -3087,38 +3088,66 @@ describe('ExportTranscriptDocumentV1', () => {
   });
 
   it('does not admit a text-budget-truncated block into the verified-clean markdown cache', () => {
-    // The budget fallback constant must only be cached for a block whose own
-    // processed text equals it. Block X stays under MAX_MARKDOWN_SOURCE_CHARACTERS
-    // but exceeds maxTextBytes in bytes (multi-byte padding), so it is truncated TO
-    // the constant while carrying ~1,200 blockquoted fences. If the admission
-    // clause is dropped, X poisons the entry that block Y legitimately owns and
-    // validation credits every constant block with X's rich-task count.
+    // Five verbatim budget-constant blocks are followed by enough plain text to
+    // bring cumulative visible text just below normalTextLimit (~8 MiB - 64 KiB),
+    // then one ~80 KiB block carrying 30 fenced code blocks that crosses the
+    // cumulative text budget and is replaced by the budget constant. Without the
+    // `applied === processed.text` guard, that overflow block poisons the
+    // `budgetConstant` entry with 30 rich tasks (which survives checkpoint
+    // restore), so the five surviving constant blocks get billed 5 * 30 = 150
+    // rich tasks during validation and fail with `rich_render_budget_exceeded`.
     const budgetConstant = '[content omitted: export text budget exceeded]';
-    const padding = '中'.repeat(300);
-    const fences = Array.from(
-      { length: 1_200 },
-      () => `> \`\`\`ts\n> ${padding}\n> \`\`\``,
+    const filler = 'a'.repeat(96_000);
+    const fenceBody = 'x'.repeat(2_600);
+    const overflowBlock = Array.from(
+      { length: 30 },
+      () => `\`\`\`ts\n${fenceBody}\n\`\`\``,
     ).join('\n');
-    expect(fences.length).toBeLessThan(400 * 1024);
-    expect(Buffer.byteLength(fences, 'utf8')).toBeGreaterThan(400 * 1024);
-    const records = [
-      record('y-constant', null, {
-        message: { role: 'user', parts: [{ text: budgetConstant }] },
+    expect(overflowBlock.length).toBeLessThan(100_000);
+
+    const records: Array<ReturnType<typeof record>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 5; i += 1) {
+      const id = `y-constant-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: budgetConstant }] },
+        }),
+      );
+      parentUuid = id;
+    }
+    for (let i = 0; i < 86; i += 1) {
+      const id = `filler-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: filler }] },
+        }),
+      );
+      parentUuid = id;
+    }
+    records.push(
+      record('x-overflow', parentUuid, {
+        message: { role: 'user', parts: [{ text: overflowBlock }] },
       }),
-      record('x-truncated', 'y-constant', {
-        message: { role: 'user', parts: [{ text: fences }] },
-      }),
-    ];
-    expect(() =>
-      createExportTranscriptDocumentV2(records, sessionData, EXPORT_OPTIONS),
-    ).not.toThrow();
+    );
+
+    const doc = createExportTranscriptDocumentV2(
+      records,
+      sessionData,
+      EXPORT_OPTIONS,
+    );
+    expect(doc.metadata.truncated).toBe(true);
+    expect(doc.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'text_budget_exceeded' }),
+    );
   });
 
-  it('yields per step during the async resource-budget phase, not just the prefix', async () => {
+  it('yields per step during the async resource-budget phase and enforces the 12 ms budget', async () => {
     // Phase-scoped: the document is built first, then only the async validator is
-    // observed. The clock is driven so every drained step yields deterministically
-    // — the assertion no longer depends on machine speed. Switching the
-    // resource-budget drain to its sync form leaves only the six prefix steps.
+    // observed. Driving the clock by 20 ms per step yields on every step (killing
+    // sync-drain mutations); driving by 6 ms crosses the 12 ms budget only every
+    // other step, so `0 < yieldsAt6ms < yieldsAt20ms` pins the budget check
+    // itself without depending on machine speed.
     const raster = `iVBORw0KGgo${'A'.repeat(1025)}`;
     const rasterRecords = Array.from({ length: 1_000 }, (_, i) =>
       record(`raster-${i}`, i === 0 ? null : `raster-${i - 1}`, {
@@ -3134,18 +3163,64 @@ describe('ExportTranscriptDocumentV1', () => {
       EXPORT_OPTIONS,
     );
 
+    const measureYields = async (stepMs: number): Promise<number> => {
+      let now = 0;
+      const nowSpy = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => (now += stepMs));
+      const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+      try {
+        await assertExportTranscriptDocumentAsync(document, 2);
+        return immediateSpy.mock.calls.length;
+      } finally {
+        immediateSpy.mockRestore();
+        nowSpy.mockRestore();
+      }
+    };
+
+    const yieldsAt20ms = await measureYields(20);
+    const yieldsAt6ms = await measureYields(6);
+    // The walk alone visits thousands of entries; the prefix has six steps.
+    expect(yieldsAt20ms).toBeGreaterThan(1_000);
+    expect(yieldsAt6ms).toBeGreaterThan(0);
+    expect(yieldsAt6ms).toBeLessThan(yieldsAt20ms);
+  });
+
+  it('yields through the resource-budget steps inside the production async export pipeline', async () => {
+    // 40 simple blocks produce ~40 sanitize steps, 1 envelope step, and 6 prefix
+    // steps (~50 non-resource steps), while the resource walk visits every string
+    // field across all 40 blocks (~200+ extra steps). Driving the clock at 20 ms
+    // per step verifies `exportPipelineSteps` drains `resourceBudgetSteps`
+    // asynchronously rather than synchronously.
+    const records: Array<ReturnType<typeof record>> = [];
+    let parentUuid: string | null = null;
+    for (let i = 0; i < 40; i += 1) {
+      const id = `pipe-${i}`;
+      records.push(
+        record(id, parentUuid, {
+          message: { role: 'user', parts: [{ text: `message ${i}` }] },
+        }),
+      );
+      parentUuid = id;
+    }
+
     let now = 0;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => (now += 20));
     const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
     let yields = 0;
     try {
-      await assertExportTranscriptDocumentAsync(document, 2);
+      const result = await createExportTranscriptDocumentForHtmlAsync(
+        records,
+        sessionData,
+        EXPORT_OPTIONS,
+        2,
+      );
+      expect(result.document.blocks).toHaveLength(40);
       yields = immediateSpy.mock.calls.length;
     } finally {
       immediateSpy.mockRestore();
       nowSpy.mockRestore();
     }
-    // The walk alone visits thousands of entries; the prefix has six steps.
-    expect(yields).toBeGreaterThan(1_000);
+    expect(yields).toBeGreaterThan(150);
   });
 });

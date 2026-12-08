@@ -375,18 +375,38 @@ describe('markdown document policy', () => {
     ['type-4 lowercase doctype', `<!doctype html>\n${'- '.repeat(4_000)}x]`],
     ['type-5 CDATA', `<![CDATA[x]]>\n${'- '.repeat(4_000)}x]`],
     [
-      'self-closing script tag is not type 1',
-      `<script/>\n${'- '.repeat(4_000)}x]`,
+      'self-closing script tag cannot interrupt a paragraph',
+      `hi\n<script/>\n${'- '.repeat(4_000)}x]`,
+    ],
+    [
+      'type-7 tag with trailing text cannot open a block',
+      `<span/> extra\n${'- '.repeat(4_000)}x]`,
+    ],
+    [
+      'type-7 tag with malformed unspaced attributes cannot open a block',
+      `<a b="c"d="e">\n${'- '.repeat(4_000)}x]`,
     ],
     ['malformed div slash is not type 6', `<div/foo\n${'- '.repeat(4_000)}x]`],
     [
       'type-7 tag cannot interrupt a paragraph',
       `hi\n<span>\n${'- '.repeat(4_000)}x]`,
     ],
+    [
+      'type-7 tag after blockquote lazy continuation cannot open a block',
+      `> hi\n<span>\n${'- '.repeat(4_000)}x]`,
+    ],
+    [
+      'HTML block opened inside a loose list item closes on dedent',
+      `- item\n\n   <span>\n${'- '.repeat(4_000)}x]`,
+    ],
+    [
+      'type-6 block opened inside a loose list item closes on dedent',
+      `- item\n\n  <div>\n${'- '.repeat(4_000)}x]`,
+    ],
     ['incomplete non-block tag', `hi\n<foo\n${'- '.repeat(4_000)}x]`],
     [
       'indentation-only nesting',
-      `${Array.from({ length: 513 }, (_, i) => `${' '.repeat(i)}- x`).join('\n')}]`,
+      `${Array.from({ length: 260 }, (_, i) => `${'  '.repeat(i)}- x`).join('\n')}]`,
     ],
     [
       'wide GFM table past the node ceiling',
@@ -428,12 +448,20 @@ describe('markdown document policy', () => {
   });
 
   it('keeps legitimate content the R2-1 bounds must not degrade', () => {
-    // A genuine type-6 HTML block still opens, a marker-free deeply indented line
-    // is a shallow code block, and a GFM table under the node ceiling exports
-    // unchanged.
+    // Genuine type-6 blocks, non-interrupting type-7 blocks (including
+    // `<script/>`, `<span>`, `<my-element>`, `</pre>`), deeply indented shallow
+    // code blocks (even when starting with `- `), and a GFM table under the
+    // node ceiling must all export unchanged.
     const controls = [
       `hi\n<div>\n${'- '.repeat(4_000)}x]`,
+      `<script/>\n${'- '.repeat(4_000)}x]`,
+      `<span>\n${'- '.repeat(4_000)}x]`,
+      `<my-element data-k="v">\n${'- '.repeat(4_000)}x]`,
+      `</pre>\n${'- '.repeat(4_000)}x]`,
+      `hi\n\n<script/>\n${'- '.repeat(4_000)}x]`,
       `${' '.repeat(1_020)}x]`,
+      `${' '.repeat(600)}- x]`,
+      `- a\n${' '.repeat(600)}- x]`,
       [
         '| a | b |',
         '| --- | --- |',
