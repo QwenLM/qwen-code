@@ -332,6 +332,41 @@ it('uses the real compression engine and restores its journal snapshot in the ne
   }
 }, 30_000);
 
+it('never sends the Harness directory, even after compacting within a Turn', async () => {
+  await writeFile(path.join(root, 'HARNESS_HOST_FILE'), '');
+  reply =
+    '<state_snapshot><overall_goal>COMPACTED</overall_goal></state_snapshot>';
+  const guidance = [
+    { id: randomUUID(), text: 'GUIDANCE', parts: [{ text: 'GUIDANCE' }] },
+  ];
+  let answered = false;
+  await runHostedHarnessTextTurn({
+    sessionId: randomUUID(),
+    cwd: root,
+    history: [
+      record('user', 'RAW_BEFORE_COMPRESSION '.repeat(12_000)),
+      record('assistant', 'OLD_RESPONSE'),
+    ],
+    prompt: 'CURRENT_PROMPT',
+    promptId: randomUUID(),
+    signal: AbortSignal.timeout(15_000),
+    userMessages: {
+      claim: async () => (answered ? guidance.splice(0) : []),
+      commit: async () => {},
+      commitAssistant: async () => {},
+    },
+    prepareModel: async () => {
+      answered = true;
+      return undefined;
+    },
+  });
+  const last = JSON.stringify(requests.at(-1));
+  expect(last).toContain('COMPACTED');
+  expect(last).toContain('GUIDANCE');
+  expect(last).not.toContain('RAW_BEFORE_COMPRESSION');
+  expect(JSON.stringify(requests)).not.toContain('HARNESS_HOST_FILE');
+}, 30_000);
+
 it('persists normalized provider prompt usage with the resolved configured capacity', async () => {
   const complete = vi.fn().mockResolvedValue(undefined);
   await runHostedHarnessTextTurn({
