@@ -12201,14 +12201,26 @@
         "additionalProperties": false,
         "required": ["sessionId", "command"],
         "properties": {
-          "sessionId": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "sessionId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
           "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
         }
       },
       "UserShellCommandResult": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["sessionId", "executionId", "command", "output", "exitCode", "truncated", "timedOut", "aborted"],
+        "required": [
+          "sessionId",
+          "executionId",
+          "command",
+          "output",
+          "exitCode",
+          "truncated",
+          "timedOut",
+          "aborted"
+        ],
         "properties": {
           "sessionId": { "type": "string" },
           "executionId": { "type": "string" },

@@ -32,10 +32,10 @@ Direct commands remain unavailable on `hosted-workspace-external-shell/1`. A lat
 
 ## Acceptance evidence
 
-| Instrument | Observable result |
-| --- | --- |
-| WebShell against a real eligible worker | Run a harmless command with a unique marker in a session-relative directory. The marker appears once in live and reloaded history, and the command produces no model request. Large output stays bounded; a nonzero exit is displayed as such. |
+| Instrument                                                  | Observable result                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WebShell against a real eligible worker                     | Run a harmless command with a unique marker in a session-relative directory. The marker appears once in live and reloaded history, and the command produces no model request. Large output stays bounded; a nonzero exit is displayed as such.                                                                                                       |
 | Concurrent admissions against the real SQL store and Broker | While a command is deliberately held open, a competing turn or command cannot enter; close/release cannot discard a live owner. On timeout, client disconnect, or an ambiguous worker reply, verify settlement or verified owner loss before admitting another write. Neither a stale generation nor a duplicate delivery may start another command. |
-| Negative authorization cases | Wrong tenant, insufficient role, disabled opt-in, external profiles and mismatched bindings all fail before worker dispatch. |
+| Negative authorization cases                                | Wrong tenant, insufficient role, disabled opt-in, external profiles and mismatched bindings all fail before worker dispatch.                                                                                                                                                                                                                         |
 
 Runtime, SQL concurrency and browser acceptance are required before claiming the feature verified.

@@ -192,7 +192,9 @@ function appendManagedEvents(
           command: data['command'],
           output: [
             data['timedOut'] ? 'Timed out' : undefined,
-            data['exitCode'] !== 0 ? `Exit code: ${data['exitCode']}` : undefined,
+            data['exitCode'] !== 0
+              ? `Exit code: ${data['exitCode']}`
+              : undefined,
             data['truncated'] ? truncatedLabel : undefined,
             data['output'],
           ]
