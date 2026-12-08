@@ -2407,9 +2407,16 @@ async function listWorkspaceSessionsForResponseInRuntime(
     cursor: persistedCursor,
     size: pageSize,
     archiveState,
+    // Paged reads take the same Rust catalog fast path as the organized view;
+    // without it every request stats the whole chats dir on the main thread.
+    forCatalog: true,
     excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
     ...(readOptions.signal ? { signal: readOptions.signal } : {}),
   });
+  addDaemonRequestAttribute(
+    'qwen-code.daemon.session_list.catalog_read_fallbacks',
+    persisted.catalogReadFallbacks ?? 0,
+  );
   readOptions.signal?.throwIfAborted();
   const bySessionId = new Map<string, BridgeSessionSummary>();
 

@@ -3205,7 +3205,7 @@ export class SessionService {
     // Get all valid session files (matching UUID pattern) with their stats
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       signal?.throwIfAborted();
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -3240,17 +3240,34 @@ export class SessionService {
     }
 
     let files: Array<{ name: string; mtime: number }> = [];
-    for (const [index, name] of fileNames.entries()) {
-      if (SESSION_FILE_PATTERN.test(name)) {
-        const filePath = path.join(chatsDir, name);
-        try {
-          const stats = fs.statSync(filePath);
-          files.push({ name, mtime: stats.mtimeMs });
-        } catch {
-          // Skip files we can't stat
-        }
+    // Stat each batch concurrently: awaiting one file at a time serializes a
+    // thread-pool round trip per entry and is slower than the sync walk it
+    // replaces. The batch boundary is also the cancellation/yield point.
+    for (
+      let start = 0;
+      start < fileNames.length;
+      start += SESSION_LIST_CANCEL_YIELD_INTERVAL
+    ) {
+      const batch = fileNames.slice(
+        start,
+        start + SESSION_LIST_CANCEL_YIELD_INTERVAL,
+      );
+      const stated = await Promise.all(
+        batch.map(async (name) => {
+          if (!SESSION_FILE_PATTERN.test(name)) return undefined;
+          try {
+            const stats = await fs.promises.stat(path.join(chatsDir, name));
+            return { name, mtime: stats.mtimeMs };
+          } catch {
+            // Skip files we can't stat
+            return undefined;
+          }
+        }),
+      );
+      for (const entry of stated) {
+        if (entry) files.push(entry);
       }
-      if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
+      if (signal && start + batch.length < fileNames.length) {
         signal.throwIfAborted();
         await new Promise<void>((resolve) => setImmediate(resolve));
         signal.throwIfAborted();

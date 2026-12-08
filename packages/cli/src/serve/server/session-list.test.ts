@@ -322,6 +322,26 @@ describe('merged session catalog pagination', () => {
     expect(scannedLines).toBe(0);
   });
 
+  it('asks the paged persisted read for the catalog fast path', async () => {
+    await persist(summary(0));
+    const { bridge } = bridgeFor([]);
+    const listSessions = vi.spyOn(SessionService.prototype, 'listSessions');
+
+    await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 10 },
+      { runtimeBaseDir },
+    );
+
+    // Without forCatalog the paged read stats every transcript on the main
+    // thread instead of taking the Rust catalog path.
+    const pagedCall = listSessions.mock.calls.find(
+      ([options]) => options?.size === 10,
+    );
+    expect(pagedCall?.[0]).toMatchObject({ forCatalog: true });
+  });
+
   it('sorts archived sessions by their archived question time, not activity', async () => {
     const sessions = [summary(0), summary(1), summary(2)];
     await persist(sessions[0]!, '2026-01-01T00:02:00.000Z', true);

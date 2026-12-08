@@ -300,6 +300,7 @@ describe('SessionService', () => {
   let readdirSyncSpy: MockInstance<typeof fs.readdirSync>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
+  let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
   let existsSyncSpy: MockInstance<typeof fs.existsSync>;
   let lstatSyncSpy: MockInstance<typeof fs.lstatSync>;
@@ -339,14 +340,15 @@ describe('SessionService', () => {
           isFile: () => true,
         }) as fs.Stats,
     );
+    // The async directory walk delegates to the sync spies so cases keep
+    // configuring one stat/readdir surface regardless of which one production
+    // reads; a sync throw becomes a rejection through the async wrapper.
     statPromiseSpy = vi
       .spyOn(fs.promises, 'stat')
-      .mockImplementation(async () =>
-        Promise.resolve({
-          mtimeMs: Date.now(),
-          isFile: () => true,
-        } as fs.Stats),
-      );
+      .mockImplementation(async (p, o) => fs.statSync(p, o as never));
+    readdirPromiseSpy = vi
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation(async (p) => fs.readdirSync(p) as never);
     unlinkSyncSpy = vi
       .spyOn(fs, 'unlinkSync')
       .mockImplementation(() => undefined);
@@ -655,6 +657,7 @@ describe('SessionService', () => {
         readdirSyncSpy,
         statSyncSpy,
         statPromiseSpy,
+        readdirPromiseSpy,
         unlinkSyncSpy,
         rmSyncSpy,
         ...(mode ? [renameSyncSpy] : []),
@@ -782,6 +785,16 @@ describe('SessionService', () => {
       ).rejects.toBe(reason);
       expect(statSyncSpy).toHaveBeenCalledTimes(128);
       expect(jsonl.readLines).not.toHaveBeenCalled();
+    });
+
+    it('enumerates and stats the chats dir through the async fs surface', async () => {
+      manyFiles();
+
+      await sessionService.listSessions({ size: 5 });
+
+      // A sync walk here blocks the daemon event loop for the whole directory.
+      expect(readdirPromiseSpy).toHaveBeenCalledTimes(1);
+      expect(statPromiseSpy).toHaveBeenCalledTimes(129);
     });
 
     it('does not yield during directory enumeration without a signal', async () => {
