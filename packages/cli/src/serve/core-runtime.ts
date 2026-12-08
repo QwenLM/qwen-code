@@ -45,7 +45,7 @@ export function warnIfNativeSessionScannerUnavailable(daemonLog: {
   if (
     !health.available &&
     !health.disabled &&
-    (health.supportedPlatform || health.expectedPath !== undefined)
+    (health.sessionScanShipped || health.expectedPath !== undefined)
   ) {
     daemonLog.warn(
       'native session-scan helper unavailable; falling back to JS scanners',

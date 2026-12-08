@@ -170,7 +170,12 @@ export interface BuildDaemonStatusOptions {
 export interface DaemonStatusNativeScanner {
   available: boolean;
   disabled: boolean;
-  supportedPlatform: boolean;
+  /**
+   * Whether this release ships a prebuilt session-scan for the daemon's
+   * OS/arch. False on ripgrep-only targets (darwin-x64, win32-x64) that are
+   * fully supported installs, not only on unsupported platforms.
+   */
+  sessionScanShipped: boolean;
   expectedPackage?: string;
 }
 

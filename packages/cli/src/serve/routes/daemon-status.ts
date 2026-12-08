@@ -119,7 +119,7 @@ export function registerDaemonStatusRoutes(
             return {
               available: health.available,
               disabled: health.disabled,
-              supportedPlatform: health.supportedPlatform,
+              sessionScanShipped: health.sessionScanShipped,
               ...(health.expectedPackage
                 ? { expectedPackage: health.expectedPackage }
                 : {}),

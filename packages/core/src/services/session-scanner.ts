@@ -110,6 +110,26 @@ const PREBUILT_SESSION_SCAN_TARGETS = new Set([
 
 const failedBinaryPaths = new Set<string>();
 
+// Memoizes the expensive native-package resolution per target so status polls
+// stay in-memory. Only a candidate that exists is cached: the updater can adopt
+// a missing platform package into the running installation, and a degraded
+// lookup must keep retrying instead of freezing that transition.
+const sessionScannerPathCache = new Map<string, string>();
+
+function cachedSessionScannerPath(
+  platform: NodeJS.Platform,
+  arch: NodeJS.Architecture,
+): string | undefined {
+  const key = `${arch}-${platform}`;
+  const cached = sessionScannerPathCache.get(key);
+  if (cached !== undefined) return cached;
+  const resolved = sessionScannerPath(platform, arch);
+  if (resolved !== undefined && existsSync(resolved)) {
+    sessionScannerPathCache.set(key, resolved);
+  }
+  return resolved;
+}
+
 interface TransientFailureState {
   consecutiveFailures: number;
   cooldownUntil: number;
@@ -253,6 +273,7 @@ export interface RustProjectIdScanOptions {
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryPaths.clear();
   transientFailureStates.clear();
+  sessionScannerPathCache.clear();
   execFileImpl = execFile;
   spawnImpl = spawn;
 }
@@ -369,7 +390,12 @@ export function resolveSessionScanner(
 export interface SessionScannerHealth {
   available: boolean;
   disabled: boolean;
-  supportedPlatform: boolean;
+  /**
+   * Whether this release ships a prebuilt session-scan for the target. False
+   * also covers ripgrep-only targets (darwin-x64, win32-x64) that are fully
+   * supported installs, so it must not be read as "OS/arch unsupported".
+   */
+  sessionScanShipped: boolean;
   expectedPackage?: string;
   expectedPath?: string;
   resolvedPath?: string;
@@ -379,39 +405,41 @@ export function inspectSessionScannerHealth(
   platform = process.platform,
   arch = process.arch,
 ): SessionScannerHealth {
-  const targetKey = `${arch}-${platform}`;
-  const defaultPath = sessionScannerPath(platform, arch);
-  const supportedPlatform = PREBUILT_SESSION_SCAN_TARGETS.has(targetKey);
-  const expectedPackage = supportedPlatform
+  const sessionScanShipped = PREBUILT_SESSION_SCAN_TARGETS.has(
+    `${arch}-${platform}`,
+  );
+  const expectedPackage = sessionScanShipped
     ? nativePlatformPackageName(platform, arch)
     : undefined;
-  const disabled = isRustSessionScanDisabled();
+  const shipped = {
+    sessionScanShipped,
+    ...(expectedPackage ? { expectedPackage } : {}),
+  };
   const isCurrentPlatform =
     platform === process.platform && arch === process.arch;
   const envOverride = isCurrentPlatform
     ? process.env['QWEN_SESSION_SCAN_BIN']?.trim() || undefined
     : undefined;
-  const expectedPath =
-    envOverride ?? (supportedPlatform ? defaultPath : undefined);
-  if (disabled) {
+  if (isRustSessionScanDisabled()) {
     return {
       available: false,
       disabled: true,
-      supportedPlatform,
-      ...(expectedPackage ? { expectedPackage } : {}),
-      ...(expectedPath ? { expectedPath } : {}),
+      ...shipped,
+      ...(envOverride ? { expectedPath: envOverride } : {}),
     };
   }
-  const resolvedPath = isCurrentPlatform
-    ? resolveSessionScanner()
-    : defaultPath
-      ? resolveSessionScanner(defaultPath)
-      : undefined;
+  const defaultPath = cachedSessionScannerPath(platform, arch);
+  const expectedPath =
+    envOverride ?? (sessionScanShipped ? defaultPath : undefined);
+  // Passing the candidate keeps the no-arg exec-bit heal off this read-only
+  // probe: an operator's deliberately non-executable override must not be
+  // chmod'ed by a status poll.
+  const candidate = envOverride ?? defaultPath;
+  const resolvedPath = candidate ? resolveSessionScanner(candidate) : undefined;
   return {
     available: resolvedPath !== undefined,
     disabled: false,
-    supportedPlatform,
-    ...(expectedPackage ? { expectedPackage } : {}),
+    ...shipped,
     ...(expectedPath ? { expectedPath } : {}),
     ...(resolvedPath ? { resolvedPath } : {}),
   };
