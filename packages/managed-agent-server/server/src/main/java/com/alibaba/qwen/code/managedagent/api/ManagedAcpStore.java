@@ -485,17 +485,24 @@ public final class ManagedAcpStore {
                 nullableLong(row.getObject(20)), row.getString(21));
     }
 
-    void requireControlStreamOpen(Connection connection) {
-        if (connection.controlStreamGen() == 0L) {
-            throw new ManagedAgentException(409, "acp_stream_required", "Open the ACP return stream first.");
+    SessionBinding requireOpenBinding(String connectionHash, String sessionId) {
+        SessionBinding binding = requireBinding(connectionHash, sessionId);
+        if (binding.streamClosedAt() != null) {
+            throw closedStream();
         }
+        return binding;
     }
 
-    void requireSessionStreamOpen(String connectionHash, String sessionId) {
-        SessionBinding binding = requireBinding(connectionHash, sessionId);
-        if (binding.streamGen() == 0L || binding.streamClosedAt() != null) {
-            throw new ManagedAgentException(409, "acp_stream_required", "Open the ACP return stream first.");
-        }
+    List<SessionBinding> listTrackingBindings(String connectionHash) {
+        return jdbc.query("SELECT connection_hash, session_id, stream_gen, stream_lease_until, stream_closed_at,"
+                        + " stream_floor_seq, last_emitted_id, adopt_turn_id, adopt_cursor, adopt_actions_json,"
+                        + " prompt_rpc_id_json, prompt_turn_id, prompt_key, prompt_state, prompt_admitted_at,"
+                        + " is_cancel_requested, prompt_error_code, prompt_error_status, prompt_error_message,"
+                        + " prompt_error_event_id, prompt_answered_actions_json"
+                        + " FROM ma_acp_session_binding WHERE connection_hash = ? AND stream_closed_at IS NULL"
+                        + " AND prompt_state = 'TRACKING' AND prompt_turn_id IS NOT NULL ORDER BY id ASC",
+                (row, index) -> mapBinding(row),
+                connectionHash);
     }
 
     ControlReservation reserveControlPending(String connectionHash, String rpcIdJson, String method, String sessionId,
@@ -599,13 +606,13 @@ public final class ManagedAcpStore {
                         + " prompt_error_code = NULL, prompt_error_status = NULL, prompt_error_message = NULL,"
                         + " prompt_error_event_id = NULL, prompt_answered_actions_json = '[]', gmt_modified = " + NOW
                         + " WHERE connection_hash = ? AND session_id = ?"
-                        + " AND stream_gen > 0 AND stream_closed_at IS NULL"
+                        + " AND stream_closed_at IS NULL"
                         + " AND prompt_state IN ('IDLE', 'DONE') AND adopt_turn_id IS NULL",
                 rpcIdJson, promptKey, connectionHash, sessionId);
         if (updated != 1) {
             SessionBinding binding = requireBinding(connectionHash, sessionId);
-            if (binding.streamGen() == 0L || binding.streamClosedAt() != null) {
-                throw new ManagedAgentException(409, "acp_stream_required", "Open the ACP return stream first.");
+            if (binding.streamClosedAt() != null) {
+                throw closedStream();
             }
             throw new ManagedAgentException(409, "acp_busy", "The ACP stream already has a request in progress.");
         }

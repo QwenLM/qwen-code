@@ -37,7 +37,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "postAcpMessage",
-        "description": "Receives one ACP v1 JSON-RPC message. Initialize creates an actor-bound connection and advertises supported ACP capabilities. Subsequent messages require Acp-Connection-Id and an open return stream. Control-stream methods include authenticate, session/new, session/load, session/resume, session/list and session/close. Session-stream methods and replies (session/prompt, session/cancel, session/set_config_option, session/set_mode, session/set_model, and permission/question replies) also require Acp-Session-Id. Session new, load, resume and optional list cwd filters use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory.",
+        "description": "Receives one ACP v1 JSON-RPC message (up to 10 MiB encoded body; batch arrays return 501). Initialize (with optional protocolVersion, defaulting to 1) creates an actor-bound connection and advertises supported ACP capabilities. Subsequent messages require Acp-Connection-Id; replies and events buffer durably in SQL even before the matching SSE stream attaches. Control-stream methods include authenticate, session/new, session/load, session/resume, session/list, session/close and session/permission. Session-stream methods (session/prompt, session/cancel, session/set_config_option, session/set_mode, session/set_model) require params.sessionId (matching Acp-Session-Id when supplied); session/permission and permission/question replies resolve the target Session from params.sessionId, Acp-Session-Id, or the active pending Action. Synchronous refusals return JSON-RPC 2.0 error envelopes with data.code and data.httpStatus. Session new, load, resume and optional list cwd filters use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
@@ -72,21 +72,34 @@
           "202": {
             "description": "Message accepted. RPC replies arrive over SSE."
           },
-          "400": { "description": "Invalid JSON-RPC envelope or parameters." },
+          "400": {
+            "description": "Invalid JSON-RPC envelope, missing Acp-Connection-Id, unknown method, or invalid parameters."
+          },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": {
-            "description": "The return stream is absent or already has a request in progress."
+          "404": {
+            "description": "The ACP connection or bound Session was not found."
           },
-          "413": { "description": "The ACP message exceeds the body limit." },
-          "503": { "description": "ACP connection capacity reached." }
+          "409": {
+            "description": "A prompt or control request is already in progress."
+          },
+          "410": { "description": "The bound Session stream is closed." },
+          "413": {
+            "description": "The ACP message exceeds the 10 MiB body limit."
+          },
+          "429": {
+            "description": "The ACP connection has reached its Session limit."
+          },
+          "501": { "description": "JSON-RPC batch arrays are not supported." },
+          "503": {
+            "description": "ACP connection capacity reached (includes Retry-After)."
+          }
         }
       },
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "streamAcpMessages",
-        "description": "Streams ACP JSON-RPC messages for an actor-bound connection. Acp-Session-Id selects a bound Session stream delivering prompt replies, session-stream RPC replies, turn/tool/plan/session updates, and permission/question requests. Last-Event-ID resumes a detached stream within the reconnect grace window. Session load replays history and then replies on the connection stream; session resume binds without history replay; opening the Session stream afterward adopts any active Turn and pending permission or question Actions.",
+        "description": "Streams ACP JSON-RPC messages for an actor-bound connection over SSE, or upgrades to a multiplexed ACP v1 WebSocket when Upgrade: websocket is requested with authenticated tenant and actor headers. Over SSE, Acp-Session-Id selects a bound Session stream delivering prompt replies, session-stream RPC replies, turn/tool/plan/session/usage updates, and permission/question requests. Last-Event-ID resumes a detached stream within the reconnect grace window. Session load replays history and then replies on the connection stream; session resume binds without history replay; opening the Session stream afterward adopts any active Turn and pending permission or question Actions.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
