@@ -1042,6 +1042,7 @@ async function deliverSentCompletion(
     restoredParent = await bridge.resumeSession({
       sessionId: parentSessionId,
       workspaceCwd: boundWorkspace,
+      backgroundClient: true,
     });
     if (isolatedCwd !== undefined) {
       if (
@@ -1611,6 +1612,7 @@ export function createSubSessionLauncher(
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
+      backgroundClient: true,
       ...metadata,
     });
     return { session, assertWorktreeReady };

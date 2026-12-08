@@ -175,6 +175,7 @@ function makeFakeBridge(opts?: {
   const resumes: Array<{
     sessionId: string;
     workspaceCwd: string;
+    backgroundClient?: true;
     parentSessionId?: string;
   }> = [];
   const operations: string[] = [];
@@ -2309,7 +2310,7 @@ describe('sub-session launcher', () => {
       expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      { sessionId: 'parent-reaped', workspaceCwd: WS, backgroundClient: true },
     ]);
     expect(fake.notifications).toHaveLength(1);
     expect(fake.notifications[0]).toMatchObject({
@@ -2529,7 +2530,7 @@ describe('sub-session launcher', () => {
       ]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      { sessionId: 'parent-reaped', workspaceCwd: WS, backgroundClient: true },
     ]);
     expect(fake.kills).toEqual([]);
     expect(fake.detaches).toEqual([]);
@@ -4534,7 +4535,12 @@ describe('following up a sub-session', () => {
       expect(resolve).toHaveBeenCalledWith(sessionId);
       expect(read).toHaveBeenCalledWith(storedId, 'active');
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: WS, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: WS,
+          backgroundClient: true,
+          parentSessionId: 'caller',
+        },
       ]);
     } finally {
       read.mockRestore();

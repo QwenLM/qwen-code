@@ -49133,6 +49133,48 @@ describe('session owner clientId & control event helpers (#19254)', () => {
     await bridge.shutdown();
   });
 
+  it('lets a real client own a session restored for daemon background work', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const request = { sessionId: 'background-restore', workspaceCwd: WS_A };
+
+    try {
+      const background = await bridge.resumeSession({
+        ...request,
+        backgroundClient: true,
+      });
+      expect(background.clientId).toBeTruthy();
+      expect(
+        bridge.getSessionOwnerClientId?.(request.sessionId),
+      ).toBeUndefined();
+
+      const client = await bridge.resumeSession(request);
+      expect(client.clientId).toBeTruthy();
+      expect(client.clientId).not.toBe(background.clientId);
+      expect(bridge.getSessionOwnerClientId?.(request.sessionId)).toBe(
+        client.clientId,
+      );
+
+      const secondBackground = await bridge.resumeSession({
+        ...request,
+        backgroundClient: true,
+      });
+      await bridge.detachClient(request.sessionId, client.clientId);
+      expect(
+        bridge.getSessionOwnerClientId?.(request.sessionId),
+      ).toBeUndefined();
+
+      const reconnect = await bridge.resumeSession(request);
+      expect(reconnect.clientId).toBeTruthy();
+      expect(bridge.getSessionOwnerClientId?.(request.sessionId)).toBe(
+        reconnect.clientId,
+      );
+      expect(reconnect.clientId).not.toBe(secondBackground.clientId);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('leaves the live child session open when sessionClose is definitively refused and closes cleanly on retry', async () => {
     const extCalls: Array<{
       method: string;

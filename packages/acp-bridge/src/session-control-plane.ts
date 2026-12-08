@@ -995,6 +995,7 @@ interface SessionEntry {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  backgroundClientIds?: Set<string>;
   /**
    * Authoritative owner `clientId` minted when this session was spawned or
    * initially restored. Never overwritten by later observer attachments, and
@@ -4799,8 +4800,14 @@ export function createSessionControlPlane(
   const registerClient = (
     entry: SessionEntry,
     requestedClientId?: string,
+    backgroundClient?: true,
   ): string => {
-    if (requestedClientId && entry.clientIds.has(requestedClientId)) {
+    if (
+      !backgroundClient &&
+      requestedClientId &&
+      entry.clientIds.has(requestedClientId) &&
+      !entry.backgroundClientIds?.has(requestedClientId)
+    ) {
       entry.clientIds.set(
         requestedClientId,
         (entry.clientIds.get(requestedClientId) ?? 0) + 1,
@@ -4809,6 +4816,8 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    if (backgroundClient)
+      (entry.backgroundClientIds ??= new Set()).add(clientId);
     return clientId;
   };
 
@@ -4835,6 +4844,7 @@ export function createSessionControlPlane(
   const notifyRemainingClientsDetached = (entry: SessionEntry): void => {
     const remaining = [...entry.clientIds.keys()];
     entry.clientIds.clear();
+    entry.backgroundClientIds?.clear();
     delete entry.ownerClientId;
     delete entry.lastDepartedOwnerClientId;
     for (const clientId of remaining) {
@@ -4848,15 +4858,16 @@ export function createSessionControlPlane(
     requestedClientId?: string,
   ): void => {
     if (
-      entry.ownerClientId !== undefined &&
-      entry.clientIds.has(entry.ownerClientId)
+      entry.backgroundClientIds?.has(clientId) ||
+      (entry.ownerClientId !== undefined &&
+        entry.clientIds.has(entry.ownerClientId))
     ) {
       return;
     }
     if (
       (requestedClientId !== undefined &&
         requestedClientId === entry.lastDepartedOwnerClientId) ||
-      entry.clientIds.size === 1
+      entry.clientIds.size - (entry.backgroundClientIds?.size ?? 0) === 1
     ) {
       entry.ownerClientId = clientId;
       delete entry.lastDepartedOwnerClientId;
@@ -4869,6 +4880,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      entry.backgroundClientIds?.delete(clientId);
       if (entry.ownerClientId === clientId) {
         entry.lastDepartedOwnerClientId = clientId;
         delete entry.ownerClientId;
@@ -8961,7 +8973,11 @@ export function createSessionControlPlane(
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      const clientId = registerClient(existing, req.clientId);
+      const clientId = registerClient(
+        existing,
+        req.clientId,
+        req.backgroundClient,
+      );
       reclaimVacantOwner(existing, clientId, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
@@ -9163,7 +9179,11 @@ export function createSessionControlPlane(
       // when the IIFE registered the entry. Spread `restored` so the
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
-      const clientId = registerClient(entry, req.clientId);
+      const clientId = registerClient(
+        entry,
+        req.clientId,
+        req.backgroundClient,
+      );
       reclaimVacantOwner(entry, clientId, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
@@ -9707,7 +9727,11 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        const clientId = registerClient(racedEntry, req.clientId);
+        const clientId = registerClient(
+          racedEntry,
+          req.clientId,
+          req.backgroundClient,
+        );
         reclaimVacantOwner(racedEntry, clientId, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
@@ -9920,8 +9944,12 @@ export function createSessionControlPlane(
         ci.client.drainEarlyEvents(entry.sessionId, entry);
       }
       assertAttachableSessionEntry(req.sessionId, entry);
-      const clientId = registerClient(entry, req.clientId);
-      entry.ownerClientId = clientId;
+      const clientId = registerClient(
+        entry,
+        req.clientId,
+        req.backgroundClient,
+      );
+      if (!req.backgroundClient) entry.ownerClientId = clientId;
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
