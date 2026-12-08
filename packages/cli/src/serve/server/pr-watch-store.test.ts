@@ -454,6 +454,35 @@ describe('pr-watch-store', () => {
     ).toBe('absent');
     expect(checks).toBeGreaterThanOrEqual(3);
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+
+    // Flip predicate only AFTER the in-lock readOwnerFileGuarded observes
+    // owner.pid (i.e. after lock-entry shouldRelease already returned true,
+    // immediately before unlink): must abort without unlinking owner.pid.
+    const ownerPath = prWatchOwnerPath(dir);
+    const currentRecord = JSON.parse(
+      readFileSync(ownerPath, 'utf8'),
+    ) as ReturnType<typeof buildPrWatchOwnerRecord>;
+    let allowRelease = true;
+    const realLstat = fsPromises.lstat;
+    const lstatSpy = vi
+      .spyOn(fsPromises, 'lstat')
+      .mockImplementation(async (target, opts) => {
+        const stats = await realLstat(target, opts);
+        if (String(target) === ownerPath) {
+          allowRelease = false;
+        }
+        return stats;
+      });
+    try {
+      expect(
+        await releasePrWatchOwnership(dir, currentRecord, () => allowRelease),
+      ).toBe(false);
+      expect(allowRelease).toBe(false);
+      expect(existsSync(ownerPath)).toBe(true);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
     expect(await releaseOwnedPrWatch(dir)).toBe('released');
     expect(existsSync(prWatchOwnerPath(dir))).toBe(false);
   });
