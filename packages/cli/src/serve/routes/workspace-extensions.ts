@@ -6,6 +6,9 @@
 
 import { registerManagedPackagePreparation } from './managed-package-preparation.js';
 import * as crypto from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import { isWithinRoot } from '../../config/path-comparison.js';
+import { MANAGED_PACKAGE_MAX_ARCHIVE_BYTES } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -90,6 +93,54 @@ const extensionArchiveBodyParser = express.raw({
   type: 'application/octet-stream',
   limit: EXTENSION_ARCHIVE_UPLOAD_LIMIT,
 });
+
+// Snapshot the exact bytes we verify. The caller can move or replace the
+// upload while preparation runs, and extraction opens its input by name.
+async function snapshotLocalZip(
+  source: string,
+  digest: string,
+  destination: string,
+  signal: AbortSignal,
+) {
+  const file = await fs.open(
+    source,
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
+  try {
+    const stat = await file.stat();
+    if (
+      !stat.isFile() ||
+      !stat.size ||
+      stat.size > MANAGED_PACKAGE_MAX_ARCHIVE_BYTES ||
+      (await fs.realpath(source)) !== source
+    ) {
+      throw new Error('Invalid local extension archive.');
+    }
+    const current = await fs.stat(source);
+    if (current.dev !== stat.dev || current.ino !== stat.ino) {
+      throw new Error('Local extension archive changed during staging.');
+    }
+    const hash = crypto.createHash('sha256');
+    const stream = file.createReadStream({
+      autoClose: false,
+      end: stat.size - 1,
+    });
+    const output = await fs.open(destination, 'wx', 0o600);
+    try {
+      for await (const chunk of stream) {
+        hash.update(chunk);
+        await output.writeFile(chunk, { signal });
+      }
+    } finally {
+      await output.close();
+    }
+    if (stream.bytesRead !== stat.size || hash.digest('hex') !== digest) {
+      throw new Error('Local extension archive digest did not match.');
+    }
+  } finally {
+    await file.close();
+  }
+}
 
 const assertDaemonExtensionInstallSource = (
   installMetadata: ExtensionInstallMetadata,
@@ -2309,6 +2360,108 @@ export function registerWorkspaceExtensionRoutes(
         {
           skipRefresh: true,
           deadlineMs: EXTENSION_UPDATE_CHECK_DEADLINE_MS,
+        },
+      );
+    },
+  );
+
+  app.post(
+    '/extensions/:extensionId/update-local',
+    mutate({ strict: true }),
+    (req, res) => {
+      const extensionId = parseExtensionId(req, res);
+      if (!extensionId) return;
+      const { workspaceId, source, consent, expectedVersion, version } =
+        safeBody(req);
+      const runtime =
+        typeof workspaceId === 'string'
+          ? workspaceRegistry?.getByWorkspaceId(workspaceId)
+          : undefined;
+      if (
+        !runtime ||
+        typeof expectedVersion !== 'string' ||
+        !expectedVersion ||
+        typeof version !== 'string' ||
+        !version ||
+        expectedVersion === version ||
+        consent !== true
+      ) {
+        res.status(400).json({ code: 'invalid_local_extension_update' });
+        return;
+      }
+      if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+      const digest =
+        typeof source === 'string' &&
+        path.isAbsolute(source) &&
+        isWithinRoot(source, runtime.workspaceCwd) &&
+        /^([a-f0-9]{64})[.]zip$/.exec(path.basename(source))?.[1];
+      if (!digest || typeof source !== 'string') {
+        res.status(400).json({ code: 'invalid_local_extension_archive' });
+        return;
+      }
+      sendOperation(
+        req,
+        res,
+        'POST /extensions/:extensionId/update-local',
+        primaryController.createExtensionManager(runtime.workspaceCwd, true),
+        'update',
+        { name: extensionId },
+        async (manager, _signal, context) => {
+          const extension = extensionById(manager, extensionId);
+          if (
+            !extension ||
+            extension.installMetadata?.type !== 'local' ||
+            extension.version !== expectedVersion
+          ) {
+            throw new Error(
+              'Installed local extension does not match the expected version.',
+            );
+          }
+          const prepared = await context!.prepare(async (signal) => {
+            const directory = await fs.mkdtemp(
+              path.join(os.tmpdir(), 'qwen-extension-update-'),
+            );
+            try {
+              const archivePath = path.join(directory, 'archive.zip');
+              await snapshotLocalZip(source, digest, archivePath, signal);
+              return await manager.prepareLocalArchiveUpdate({
+                extension,
+                archivePath,
+                archiveSha256: digest,
+                signal,
+              });
+            } finally {
+              await fs.rm(directory, { recursive: true, force: true });
+            }
+          });
+          try {
+            if (
+              prepared.identity.name !== extension.name ||
+              prepared.identity.id !== extensionId ||
+              prepared.version !== version
+            ) {
+              throw new Error(
+                'Candidate extension does not match the requested identity.',
+              );
+            }
+            const committed = await context!.commit(
+              async (onCommitted) =>
+                await manager.commitPreparedExtension(prepared, onCommitted),
+            );
+            return {
+              status: 'updated',
+              name: extension.name,
+              updated: true,
+              version: committed.version,
+            };
+          } finally {
+            await manager.disposePreparedExtension(prepared);
+          }
+        },
+        {
+          deadlineMs: EXTENSION_PREPARE_DEADLINE_MS,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+          refreshRuntimes: () => workspaceRegistry?.listAll() ?? [],
         },
       );
     },

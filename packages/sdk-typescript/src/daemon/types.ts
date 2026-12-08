@@ -6662,6 +6662,8 @@ export interface DaemonExtensionDetails {
 }
 
 export interface DaemonExtensionEntry {
+  /** SHA-256 of the last verified local replacement ZIP. */
+  archiveSha256?: string;
   kind: 'extension';
   id: string;
   name: string;

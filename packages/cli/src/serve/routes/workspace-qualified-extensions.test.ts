@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promises as fsp } from 'node:fs';
@@ -2471,6 +2472,100 @@ describe('extension management v2 REST', () => {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    'update',
+    'digest',
+    'name',
+    'version',
+    'stale',
+    'remote',
+    'consent',
+    'outside',
+    'untrusted',
+    'symlink',
+  ])(
+    'verifies a local ZIP before replacing the extension (%s)',
+    async (scenario) => {
+      const h = await makeHarness({
+        secondaryTrusted: scenario !== 'untrusted',
+      });
+      const extension = mockExtensionManager(
+        scenario === 'remote' ? 'archive-url' : 'local',
+      );
+      const bytes = Buffer.from('candidate ZIP');
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const source = path.join(
+        scenario === 'outside'
+          ? h.primary.workspaceCwd
+          : h.secondary.workspaceCwd,
+        digest + '.zip',
+      );
+      const version = '2.0.0';
+      const identity = { id: extensionId, name: extension.name };
+      const prepare = vi
+        .spyOn(ExtensionManager.prototype, 'prepareLocalArchiveUpdate')
+        .mockImplementation(async ({ archivePath, archiveSha256 }) => {
+          expect(archivePath).not.toBe(source);
+          expect(await fsp.readFile(archivePath)).toEqual(bytes);
+          expect(archiveSha256).toBe(digest);
+          return {
+            identity:
+              scenario === 'name' ? { ...identity, name: 'wrong' } : identity,
+            version: scenario === 'version' ? '3.0.0' : version,
+          } as never;
+        });
+      const commit = vi
+        .spyOn(ExtensionManager.prototype, 'commitPreparedExtension')
+        .mockResolvedValue({ identity, version, generation: 8 } as never);
+      const dispose = vi
+        .spyOn(ExtensionManager.prototype, 'disposePreparedExtension')
+        .mockResolvedValue();
+      try {
+        if (scenario === 'symlink') {
+          const target = path.join(h.scratch, 'external.zip');
+          await fsp.writeFile(target, bytes);
+          await fsp.symlink(target, source);
+        } else {
+          await fsp.writeFile(source, scenario === 'digest' ? 'wrong' : bytes);
+        }
+        const started = await auth(
+          request(h.app)
+            .post('/extensions/' + extensionId + '/update-local')
+            .send({
+              workspaceId: h.secondary.workspaceId,
+              source,
+              consent: scenario !== 'consent',
+              expectedVersion: scenario === 'stale' ? '0.9.0' : '1.0.0',
+              version,
+            }),
+        );
+        if (['outside', 'consent', 'untrusted'].includes(scenario)) {
+          expect(started.status).toBe(scenario === 'untrusted' ? 403 : 400);
+        } else {
+          expect(started.status).toBe(202);
+          const completed = await pollOperation(
+            h.app,
+            started.body.operationId,
+          );
+          expect(completed.status).toBe(
+            scenario === 'update' ? 'succeeded' : 'failed',
+          );
+        }
+        expect(commit).toHaveBeenCalledTimes(scenario === 'update' ? 1 : 0);
+        const staged = ['name', 'version', 'update'].includes(scenario);
+        expect(prepare).toHaveBeenCalledTimes(staged ? 1 : 0);
+        expect(dispose).toHaveBeenCalledTimes(staged ? 1 : 0);
+        if (staged) {
+          await expect(
+            fsp.stat(prepare.mock.calls[0][0].archivePath),
+          ).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+      } finally {
+        await fsp.rm(h.scratch, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('installs a daemon-local path through the global V2 route', async () => {
     const h = await makeHarness();
