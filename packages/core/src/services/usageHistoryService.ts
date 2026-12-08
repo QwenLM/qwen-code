@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { Semaphore } from 'async-mutex';
 import { Storage } from '../config/storage.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -58,6 +59,17 @@ const LIVE_REBUILD_WINDOW_DAYS = 35;
  * sequential scan.
  */
 const REBUILD_CONCURRENCY = 8;
+/**
+ * Bounded concurrency for Phase-1 discovery (readdir + stat). Shared across
+ * concurrent `rebuildFromSessionJsonl` calls (e.g. multi-root dashboard loads)
+ * so total in-flight discovery I/O stays capped at 16 instead of scaling by
+ * root count. Selection afterwards stays sequential in directory order, so
+ * candidates and scope keep the exact order of a synchronous scan.
+ */
+const DISCOVERY_CONCURRENCY = 16;
+const discoverySlots = new Semaphore(DISCOVERY_CONCURRENCY);
+const withDiscoverySlot = <T>(fn: () => Promise<T>): Promise<T> =>
+  discoverySlots.runExclusive(fn);
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -544,7 +556,7 @@ async function summarizeTranscriptFile(
   // Phase 1 must not park the load. O_NONBLOCK keeps the open from blocking; the
   // fd-level isFile() check below is what refuses a non-regular file. Symlink
   // policy: the helper refuses a symlinked final component (ELOOP), unlike the
-  // symlink-following Phase-1 statSync prefilter, so a symlinked transcript is
+  // symlink-following Phase-1 stat prefilter, so a symlinked transcript is
   // skipped. That refusal applies to every caller of this shared reader — the
   // dashboard replay, the persisting migration, and the pre-deletion salvage —
   // so a symlinked transcript's usage is neither replayed, migrated, nor
@@ -1388,7 +1400,7 @@ async function rebuildFromSessionJsonl(
     projectKeysBySession: scopeProjectKeys,
   } satisfies TranscriptScope;
   try {
-    if (!fs.existsSync(projectsDir)) return withTranscriptScope([], scope);
+    await fs.promises.access(projectsDir);
   } catch (e) {
     debugLogger.debug(
       `rebuildFromSessionJsonl: cannot access projectsDir: ${e}`,
@@ -1435,9 +1447,9 @@ async function rebuildFromSessionJsonl(
     chatsDirs = projectChatsDirs;
   } else {
     try {
-      chatsDirs = fs
-        .readdirSync(projectsDir)
-        .map((projDir) => path.join(projectsDir, projDir, 'chats'));
+      chatsDirs = (await fs.promises.readdir(projectsDir)).map((projDir) =>
+        path.join(projectsDir, projDir, 'chats'),
+      );
     } catch (e) {
       debugLogger.debug(
         `rebuildFromSessionJsonl: cannot read projectsDir: ${e}`,
@@ -1502,45 +1514,134 @@ async function rebuildFromSessionJsonl(
     [...onlySessionIds].map((key) => key.split('\0')[0]!),
   );
   const replayBoundariesByCaller = beforeMsByCallerSession;
-  const candidates: Array<{ filePath: string; stats?: fs.Stats }> = [];
-  for (const chatsDir of chatsDirs) {
-    let files: Array<string | fs.Dirent<string>>;
-    if (projectChatsDirs && selectedSessionIds.size > 0) {
-      files = [...selectedSessionIds].map((id) => `${id}.jsonl`);
-    } else {
-      try {
-        // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
-        // transcript — only real session JSONL files carry usage evidence.
-        files = fs
-          .readdirSync(chatsDir, { withFileTypes: true })
-          .filter(
+  const candidates: Array<{ filePath: string; stats: fs.Stats }> = [];
+  // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
+  // flattened stat across all candidate entries) so neither thousands of
+  // project dirs nor a single project dir with thousands of transcripts blocks
+  // the event loop or serializes stats. Each candidate is materialized once,
+  // appended in readdir order into its per-directory array, and populated in
+  // place by `statWorker`; only the directory array is pre-allocated. Selection
+  // then walks dirs and files sequentially, keeping exact synchronous directory
+  // + readdir order without copying fields or recomputing paths.
+  type DiscoveredFile = {
+    fileSessionId: string;
+    filePath: string;
+    isRegularEntry: boolean;
+    stats: fs.Stats | undefined;
+    statError: unknown;
+  };
+  type DiscoveredDir = { files: DiscoveredFile[] } | { readError: unknown };
+
+  const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
+  let readdirCursor = 0;
+  const readdirWorker = async (): Promise<void> => {
+    while (readdirCursor < chatsDirs.length) {
+      const dirIdx = readdirCursor++;
+      const chatsDir = chatsDirs[dirIdx]!;
+      let names: Array<string | fs.Dirent<string>>;
+      if (projectChatsDirs && selectedSessionIds.size > 0) {
+        names = [...selectedSessionIds].map((id) => `${id}.jsonl`);
+      } else {
+        try {
+          // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
+          // transcript — only real session JSONL files carry usage evidence.
+          names = (
+            await withDiscoverySlot(() =>
+              fs.promises.readdir(chatsDir, { withFileTypes: true }),
+            )
+          ).filter(
             (entry) =>
               entry.name.endsWith('.jsonl') &&
               !entry.name.endsWith('.ledger.jsonl'),
           );
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${e}`,
+        } catch (e) {
+          discovered[dirIdx] = { readError: e };
+          continue;
+        }
+      }
+      const files: DiscoveredFile[] = [];
+      for (const name of names) {
+        const fileName = typeof name === 'string' ? name : name.name;
+        const fileSessionId = path.basename(fileName, '.jsonl');
+        if (
+          selectedSessionIds.size > 0 &&
+          !selectedSessionIds.has(fileSessionId)
+        )
+          continue;
+        files.push({
+          fileSessionId,
+          filePath: path.join(chatsDir, fileName),
+          isRegularEntry: typeof name !== 'string' && name.isFile(),
+          stats: undefined,
+          statError: undefined,
+        });
+      }
+      discovered[dirIdx] = { files };
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(DISCOVERY_CONCURRENCY, chatsDirs.length) },
+      () => readdirWorker(),
+    ),
+  );
+
+  const statTasks: DiscoveredFile[] = [];
+  for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+    const disc = discovered[dirIdx]!;
+    if ('readError' in disc) continue;
+    for (const file of disc.files) {
+      statTasks.push(file);
+    }
+  }
+  let statCursor = 0;
+  const statWorker = async (): Promise<void> => {
+    while (statCursor < statTasks.length) {
+      const file = statTasks[statCursor++]!;
+      try {
+        file.stats = await withDiscoverySlot(() =>
+          fs.promises.stat(file.filePath),
         );
-        continue;
+      } catch (e) {
+        file.statError = e;
       }
     }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(DISCOVERY_CONCURRENCY, statTasks.length) },
+      () => statWorker(),
+    ),
+  );
 
-    for (const file of files) {
-      const fileName = typeof file === 'string' ? file : file.name;
-      const fileSessionId = path.basename(fileName, '.jsonl');
-      if (selectedSessionIds.size > 0 && !selectedSessionIds.has(fileSessionId))
-        continue;
-
-      const filePath = path.join(chatsDir, fileName);
+  for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+    const chatsDir = chatsDirs[dirIdx]!;
+    const disc = discovered[dirIdx]!;
+    if ('readError' in disc) {
+      debugLogger.debug(
+        `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${disc.readError}`,
+      );
+      continue;
+    }
+    for (const file of disc.files) {
+      const { fileSessionId, filePath, isRegularEntry, stats, statError } =
+        file;
       const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
-      const isRegularEntry = typeof file !== 'string' && file.isFile();
       const mightBeCovered =
         (projectKeysBySession.get(fileSessionId)?.size ?? 0) <= 1 &&
         skippedSessionIds.has(fileSessionId);
       if (isRegularEntry) {
         paths.add(filePath);
         pathsBySessionId.set(fileSessionId, paths);
+      }
+      // Single stat-failure guard for both the cached and the ordinary path, so
+      // the two can never drift apart. It stays below the `isRegularEntry`
+      // registration above: a failed stat still registers the discovered path.
+      if (!stats) {
+        debugLogger.debug(
+          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
+        );
+        continue;
       }
       if (
         mightBeCovered &&
@@ -1553,27 +1654,9 @@ async function rebuildFromSessionJsonl(
           authorizedKeys?.size === 1 &&
           cached?.projectKey === [...authorizedKeys][0]
         ) {
-          let stats: fs.Stats;
-          try {
-            stats = fs.statSync(filePath);
-          } catch (e) {
-            debugLogger.debug(
-              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
-            );
-            continue;
-          }
           candidates.push({ filePath, stats });
           continue;
         }
-      }
-      let stats: fs.Stats;
-      try {
-        stats = fs.statSync(filePath);
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
-        );
-        continue;
       }
       // Cheap prefilter: skip non-regular entries here to avoid a wasted
       // open/fstat/close per special file. It is not what keeps the load from
@@ -1597,7 +1680,7 @@ async function rebuildFromSessionJsonl(
     stats: fs.Stats;
     usedSupplementalExemption: boolean;
   }> = [];
-  for (const { filePath, stats: priorStats } of candidates) {
+  for (const { filePath, stats } of candidates) {
     const sessionId = path.basename(filePath, '.jsonl');
     if (
       (projectKeysBySession.get(sessionId)?.size ?? 0) <= 1 &&
@@ -1624,8 +1707,8 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        cached.mtimeMs === priorStats?.mtimeMs &&
-        cached.size === priorStats?.size &&
+        cached.mtimeMs === stats.mtimeMs &&
+        cached.size === stats.size &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
         cached.excludedRequestIdsKey === undefined &&
@@ -1636,17 +1719,9 @@ async function rebuildFromSessionJsonl(
         continue;
       }
     }
-    let stats = priorStats;
-    if (!stats) {
-      try {
-        stats = fs.statSync(filePath);
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
-        );
-        continue;
-      }
-    }
+    // Discovery already stat-ed every candidate inside the bounded pool, so
+    // there is no second stat here: an uncapped retry would breach the shared
+    // 16-op discovery cap.
     if (!stats.isFile()) {
       debugLogger.debug(
         `rebuildFromSessionJsonl: skipping non-regular entry ${filePath}`,

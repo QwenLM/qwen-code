@@ -29,9 +29,21 @@ const syncWorkflow = readFileSync(
   '.github/workflows/sync-desktop-to-oss.yml',
   'utf8',
 );
-const tauriConfig = JSON.parse(
-  readFileSync('packages/desktop/src-tauri/tauri.conf.json', 'utf8'),
+const tauriMain = readFileSync(
+  'packages/desktop/src-tauri/src/main.rs',
+  'utf8',
 );
+// The updater endpoints moved out of tauri.conf.json into `UPDATE_FEED_URLS`
+// (main.rs): the first entry is the default feed the sync workflow publishes to.
+const updateFeedUrls = (() => {
+  const declaration = tauriMain.match(
+    /const UPDATE_FEED_URLS: \[&str; \d+\] = \[([\s\S]*?)\];/,
+  );
+  if (!declaration) {
+    throw new Error('main.rs no longer declares UPDATE_FEED_URLS');
+  }
+  return [...declaration[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+})();
 const hasJq = (() => {
   try {
     execFileSync('jq', ['--version'], { stdio: 'ignore' });
@@ -720,8 +732,8 @@ describe('Desktop OSS mirror workflow', () => {
   });
 
   it('keeps the workflow default aligned with the shipped updater endpoint', () => {
-    const firstEndpoint = tauriConfig.plugins.updater.endpoints[0];
-    expect(syncWorkflow).toContain(new URL(firstEndpoint).origin);
+    expect(updateFeedUrls.length).toBeGreaterThan(0);
+    expect(syncWorkflow).toContain(new URL(updateFeedUrls[0]).origin);
   });
 
   it('admits the release path in the reusable sync job gate', () => {

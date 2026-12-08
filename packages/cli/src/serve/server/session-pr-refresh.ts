@@ -51,16 +51,16 @@ import {
 import { fetchAttributionRepoKeys } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
-  claimPrWatchOwnershipSync,
+  claimPrWatchOwnership,
   isPrWatchTransitionSuppressed,
-  listPrWatchStateFilesSync,
+  listPrWatchStateFiles,
   PR_WATCH_SUPPRESS_ALL,
   prWatchFileKey,
   prWatchFilePath,
   prWatchStateFileStem,
-  readPrWatchStateSync,
-  releaseOwnedPrWatchSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  writePrWatchState,
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
   type PrWatchIdentity,
@@ -338,7 +338,7 @@ async function recordListedPrStates(
   }
   if (rows.length === 0) return keys;
   const log = prWatch.log ?? (() => {});
-  if (claimPrWatchOwnershipSync(prWatch.watchDir, log).kind === 'blocked') {
+  if ((await claimPrWatchOwnership(prWatch.watchDir, log)).kind === 'blocked') {
     return keys;
   }
   // This advances the same baseline the observation's slow-view guard reads.
@@ -359,7 +359,7 @@ async function recordListedPrStates(
       await prWatch.locks.runExclusive(
         prWatchFilePath(prWatch.watchDir, identity),
         async () => {
-          const existing = readPrWatchStateSync(prWatch.watchDir, identity);
+          const existing = await readPrWatchState(prWatch.watchDir, identity);
           if (existing.kind === 'error') {
             log(
               `PR watch: read error for ${existing.filePath}; listing write skipped: ${String(existing.error)}`,
@@ -412,7 +412,7 @@ async function recordListedPrStates(
               `PR watch: pending overflow for ${identity.repo}#${identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
             );
           }
-          writePrWatchStateSync(prWatch.watchDir, identity, {
+          await writePrWatchState(prWatch.watchDir, identity, {
             ...base,
             state,
             observedAt,
@@ -497,7 +497,7 @@ async function watchProjectionForBinding(
   return prWatch.locks.runExclusive(
     prWatchFilePath(prWatch.watchDir, identity),
     async () => {
-      const read = readPrWatchStateSync(prWatch.watchDir, identity);
+      const read = await readPrWatchState(prWatch.watchDir, identity);
       if (read.kind !== 'state') return undefined;
       const snapshotTime = read.state.detailObservedAt ?? read.state.observedAt;
       if (Number.isFinite(sidecarAt) && snapshotTime !== undefined) {
@@ -1429,6 +1429,11 @@ export function startSessionPrRefreshTimer(deps: {
    * remains independently gated by `drainEnabled` / `getPrDrainDeps`.
    */
   observationEnabled?: boolean;
+  /**
+   * Optional lightweight lifecycle hook for attributing background ticks in
+   * daemon event-loop stall diagnostics.
+   */
+  trackBackgroundTask?: (name: string) => () => void;
 }):
   | {
       dispose(): void;
@@ -1511,6 +1516,7 @@ export function startSessionPrRefreshTimer(deps: {
   const tick = async (): Promise<void> => {
     if (running) return;
     running = true;
+    const endTask = deps.trackBackgroundTask?.('pr-refresh-tick');
     try {
       // Anchor the watch deadline at the tick start (master §1).
       const tickStart = (deps.now ?? Date.now)();
@@ -1542,7 +1548,7 @@ export function startSessionPrRefreshTimer(deps: {
             activeWatchDir !== undefined &&
             activeWatchDir !== watchDeps.watchDir
           ) {
-            releaseOwnedPrWatchSync(activeWatchDir);
+            await releaseOwnedPrWatch(activeWatchDir);
             activeWatchDir = undefined;
           }
           // The pending set belongs to ONE directory. Recompute whenever the
@@ -1559,7 +1565,7 @@ export function startSessionPrRefreshTimer(deps: {
             // created after the switch baseline fresh and need no suppression.
             try {
               pendingSwitchFiles = new Set(
-                listPrWatchStateFilesSync(watchDeps.watchDir).map((name) =>
+                (await listPrWatchStateFiles(watchDeps.watchDir)).map((name) =>
                   name.slice(0, -'.json'.length),
                 ),
               );
@@ -1795,6 +1801,7 @@ export function startSessionPrRefreshTimer(deps: {
         }
       }
     } finally {
+      endTask?.();
       running = false;
       for (const resolve of tickWaiters) resolve();
       tickWaiters.clear();
@@ -1821,13 +1828,17 @@ export function startSessionPrRefreshTimer(deps: {
      */
     async stopWatch(): Promise<void> {
       stopped = true;
-      if (activeWatchDir === undefined) {
+      if (
+        activeWatchDir === undefined &&
+        !running &&
+        !(prDrainState.isBusy?.() ?? false)
+      ) {
         dispose();
         return;
       }
       await stopPrWatch({
         state: prDrainState,
-        watchDir: activeWatchDir,
+        watchDir: () => activeWatchDir,
         stopTimer: dispose,
         waitForTick: tickIdle,
         log: (message) => process.stderr.write(`[serve] ${message}\n`),
@@ -1867,7 +1878,9 @@ export function startSessionPrRefreshTimer(deps: {
       // stopWatch takes its "nothing to stop" return, never waits for the
       // restores dispatched below, and leaves a record a successor reads as
       // held by a live pid — its whole watch stays inert until this process
-      // dies. No await separates the latch check from the assignment.
+      // dies. `runPrWatchDrainTick` increments `activeTicks` synchronously
+      // before awaiting the claim, so `stopWatch`'s `isBusy` guard covers the
+      // window until `onClaimed` assigns `activeWatchDir`.
       if (stopped) return;
       // This session was just restored, so a Gone mark an earlier archive or
       // worktree loss left for it is stale. Without clearing it the drain keeps
@@ -1885,12 +1898,23 @@ export function startSessionPrRefreshTimer(deps: {
       const watched = deps.workspaceRegistry
         .listAll()
         .filter((candidate) => candidate.trusted || candidate.primary);
-      await runPrWatchDrainTick(watched, drainDeps, prDrainState, true, () => {
-        // Record ownership only when this process actually claimed the dir
-        // (mirrors observation's onClaimed guard, still before the first await
-        // so stopWatch waits on in-flight restores).
-        activeWatchDir = drainDeps.watchDir;
-      });
+      const endTask = deps.trackBackgroundTask?.('pr-watch-drain');
+      try {
+        await runPrWatchDrainTick(
+          watched,
+          drainDeps,
+          prDrainState,
+          true,
+          () => {
+            // Record ownership once the async claim succeeds (mirrors
+            // observation's onClaimed guard; `stopWatch` relies on `isBusy`
+            // while the claim is in flight and reads `activeWatchDir` after).
+            activeWatchDir = drainDeps.watchDir;
+          },
+        );
+      } finally {
+        endTask?.();
+      }
     },
   };
 }

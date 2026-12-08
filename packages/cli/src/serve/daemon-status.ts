@@ -164,6 +164,19 @@ export interface BuildDaemonStatusOptions {
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+}
+
+export interface DaemonStatusNativeScanner {
+  available: boolean;
+  disabled: boolean;
+  /**
+   * Whether this release ships a prebuilt session-scan for the daemon's
+   * OS/arch. False on ripgrep-only targets (darwin-x64, win32-x64) that are
+   * fully supported installs, not only on unsupported platforms.
+   */
+  sessionScanShipped: boolean;
+  expectedPackage?: string;
 }
 
 interface DaemonStatusSection<T> {
@@ -431,6 +444,7 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
    * Rolling per-interval activity series backing the Daemon Status charts
@@ -1218,6 +1232,9 @@ export async function buildDaemonStatusResponse(
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
+        : {}),
+      ...(input.getNativeScannerHealth
+        ? { nativeScanner: input.getNativeScannerHealth() }
         : {}),
       process: process.memoryUsage(),
     },

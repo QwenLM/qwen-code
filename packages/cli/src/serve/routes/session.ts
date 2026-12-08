@@ -117,7 +117,7 @@ import {
 import { isChannelDeliveryError } from '../../runtime/channel-delivery-ipc.js';
 import { parseChannelDelivery } from '../../runtime/channel-delivery.js';
 import {
-  canonicalizeWorkspace,
+  canonicalizeWorkspaceAsync,
   BranchWhilePromptActiveError,
   BridgeChannelQuarantinedError,
   CdWhilePromptActiveError,
@@ -152,6 +152,10 @@ import {
   serializeWorkspaceTranscriptResponse,
 } from './agent-transcript.js';
 import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
+import {
+  refuseStaleWorkspaceGeneration,
+  type ParsedSessionRestoreFields,
+} from './restore-request-fields.js';
 import {
   WorktreeResetActiveError,
   WorktreeResetInvalidStateError,
@@ -292,9 +296,11 @@ import {
   MAX_BATCH_WORKSPACES,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
+  realpathAsync,
   resolveWorkspaceEntryBySelector,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
+  resolveWorkspaceRuntimeFromParamAsync,
   sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
@@ -911,15 +917,6 @@ function parseRequestedSessionSource(
   return source;
 }
 
-interface ParsedSessionRestoreFields {
-  approvalMode: ApprovalMode | undefined;
-  historyPageSize: number | undefined;
-  liveReplayMode: 'full' | 'summary' | undefined;
-  compactedReplayMode: 'full' | 'summary' | undefined;
-  restoreSource: { sourceType?: string; sourceId?: string };
-  clientId: string | undefined;
-}
-
 function parseSessionRestoreFields(
   req: Request,
   res: Response,
@@ -1149,13 +1146,23 @@ export function registerSessionRoutes(
     });
   };
 
-  const getTranscriptCursorCodec = (
+  const transcriptCursorCodecByRuntime = new WeakMap<
+    WorkspaceRuntime,
+    SessionTranscriptCursorCodec
+  >();
+
+  const getTranscriptCursorCodec = async (
     runtime: WorkspaceRuntime,
-  ): SessionTranscriptCursorCodec => {
-    const canonicalCwd = canonicalizeWorkspace(runtime.workspaceCwd);
+  ): Promise<SessionTranscriptCursorCodec> => {
+    const byRuntime = transcriptCursorCodecByRuntime.get(runtime);
+    if (byRuntime) return byRuntime;
+    const canonicalCwd = await canonicalizeWorkspaceAsync(runtime.workspaceCwd);
     const cacheKey = `${runtime.workspaceId}\0${canonicalCwd}`;
     const cached = transcriptCursorCodecs.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      transcriptCursorCodecByRuntime.set(runtime, cached);
+      return cached;
+    }
     const derivedKey = crypto.hkdfSync(
       'sha256',
       transcriptCursorMasterKey,
@@ -1165,6 +1172,7 @@ export function registerSessionRoutes(
     );
     const codec = new SessionTranscriptCursorCodec(new Uint8Array(derivedKey));
     transcriptCursorCodecs.set(cacheKey, codec);
+    transcriptCursorCodecByRuntime.set(runtime, codec);
     return codec;
   };
 
@@ -1472,10 +1480,12 @@ export function registerSessionRoutes(
     });
   };
 
-  const resolveRuntimeForSessionCreation = (
+  const resolveRuntimeForSessionCreation = async (
     body: Record<string, unknown>,
     res: Response,
-  ): { runtime: WorkspaceRuntime; workspaceCwd: string } | undefined => {
+  ): Promise<
+    { runtime: WorkspaceRuntime; workspaceCwd: string } | undefined
+  > => {
     const cwd = parseOptionalWorkspaceCwd(body, boundWorkspace, res);
     if (cwd === undefined) return undefined;
     const isWithinConversationRoot = (root: string, candidate: string) => {
@@ -1487,20 +1497,27 @@ export function registerSessionRoutes(
           !path.isAbsolute(relative))
       );
     };
-    const canonicalizeIfPresent = (candidate: string): string => {
+    const canonicalizeIfPresent = async (
+      candidate: string,
+    ): Promise<string> => {
       const resolved = path.resolve(candidate);
       try {
-        return fs.realpathSync.native(resolved);
+        return await fs.promises.realpath(resolved);
       } catch {
         return resolved;
       }
     };
-    const canonicalizeExistingAncestor = (candidate: string): string => {
+    const canonicalizeExistingAncestor = async (
+      candidate: string,
+    ): Promise<string> => {
       let ancestor = path.resolve(candidate);
       const missingTail: string[] = [];
       while (true) {
         try {
-          return path.join(fs.realpathSync.native(ancestor), ...missingTail);
+          return path.join(
+            await fs.promises.realpath(ancestor),
+            ...missingTail,
+          );
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
           const parent = path.dirname(ancestor);
@@ -1531,9 +1548,9 @@ export function registerSessionRoutes(
     let key: string;
     let reservedCheckKey: string;
     try {
-      key = canonicalizeWorkspace(cwd);
+      key = await canonicalizeWorkspaceAsync(cwd);
       reservedCheckKey =
-        'cwd' in body ? canonicalizeExistingAncestor(key) : key;
+        'cwd' in body ? await canonicalizeExistingAncestor(key) : key;
     } catch (err) {
       if (workspaceRegistry.listEntries().length > 1 && 'cwd' in body) {
         logSessionRoutingFailure('POST /session', 'workspace_mismatch', {
@@ -1553,7 +1570,7 @@ export function registerSessionRoutes(
       ...(deps.liveConversationRootPath
         ? [
             path.resolve(deps.liveConversationRootPath),
-            canonicalizeIfPresent(deps.liveConversationRootPath),
+            await canonicalizeIfPresent(deps.liveConversationRootPath),
           ]
         : []),
     ];
@@ -1605,11 +1622,11 @@ export function registerSessionRoutes(
     return { runtime, workspaceCwd: runtime.workspaceCwd };
   };
 
-  const resolveRuntimeFromWorkspaceParam = (
+  const resolveRuntimeFromWorkspaceParam = async (
     req: Request,
     res: Response,
     paramName = 'id',
-  ): WorkspaceRuntime | null => {
+  ): Promise<WorkspaceRuntime | null> => {
     const workspaceParam = req.params[paramName] ?? '';
     const byId = workspaceRegistry.getByWorkspaceId(workspaceParam);
     if (byId) return byId;
@@ -1621,7 +1638,7 @@ export function registerSessionRoutes(
     }
     let key: string;
     try {
-      key = canonicalizeWorkspace(workspaceParam);
+      key = await canonicalizeWorkspaceAsync(workspaceParam);
     } catch {
       sendWorkspaceMismatch(res, workspaceParam);
       return null;
@@ -1634,21 +1651,21 @@ export function registerSessionRoutes(
     return runtime;
   };
 
-  const resolveRuntimeForCatalogRoute = (
+  const resolveRuntimeForCatalogRoute = async (
     req: Request,
     res: Response,
     paramName: 'id' | 'workspace',
     route: string,
-  ): WorkspaceRuntime | null => {
+  ): Promise<WorkspaceRuntime | null> => {
     const runtime =
       paramName === 'workspace'
-        ? resolveWorkspaceRuntimeFromParam(
+        ? await resolveWorkspaceRuntimeFromParamAsync(
             workspaceRegistry,
             req,
             res,
             'workspace',
           )
-        : resolveRuntimeFromWorkspaceParam(req, res, paramName);
+        : await resolveRuntimeFromWorkspaceParam(req, res, paramName);
     if (runtime === null) return null;
     if (paramName === 'workspace' && runtime.primary && !runtime.trusted) {
       logSessionRoutingFailure(route, 'untrusted_workspace', {
@@ -2172,7 +2189,7 @@ export function registerSessionRoutes(
         : undefined;
     let key: string;
     try {
-      key = canonicalizeWorkspace(cwd);
+      key = await canonicalizeWorkspaceAsync(cwd);
     } catch (err) {
       if ('cwd' in body) {
         logSessionRoutingFailure(route, 'workspace_mismatch', {
@@ -2266,7 +2283,7 @@ export function registerSessionRoutes(
       );
       return undefined;
     }
-
+    if (refuseStaleWorkspaceGeneration(body, runtime, res)) return undefined;
     return { runtime, workspaceCwd: runtime.workspaceCwd };
   };
 
@@ -3397,7 +3414,7 @@ export function registerSessionRoutes(
 
   app.post('/session', mutate(), async (req, res) => {
     const body = safeBody(req);
-    const resolvedRuntime = resolveRuntimeForSessionCreation(body, res);
+    const resolvedRuntime = await resolveRuntimeForSessionCreation(body, res);
     if (resolvedRuntime === undefined) return;
     const { runtime, workspaceCwd } = resolvedRuntime;
     if (
@@ -4121,15 +4138,17 @@ export function registerSessionRoutes(
         try {
           const parsedRoot =
             worktreeRootParsed ?? readRuntimeWorktreeRootForRoute(runtime);
-          const canonicalizeAllowedRoot = (candidate: string): string => {
+          const canonicalizeAllowedRoot = async (
+            candidate: string,
+          ): Promise<string> => {
             try {
-              return fs.realpathSync(candidate);
+              return await realpathAsync(candidate);
             } catch {
               return path.resolve(candidate);
             }
           };
           const createAllowedRoots = [
-            canonicalizeAllowedRoot(
+            await canonicalizeAllowedRoot(
               path.join(workspaceCwd, ...parsedRoot.segments),
             ),
           ];
@@ -4143,12 +4162,12 @@ export function registerSessionRoutes(
           }
           if (createRepoTop && createRepoTop !== workspaceCwd) {
             createAllowedRoots.push(
-              canonicalizeAllowedRoot(
+              await canonicalizeAllowedRoot(
                 path.join(createRepoTop, ...parsedRoot.segments),
               ),
             );
           }
-          const expectedWorktreePath = fs.realpathSync(worktreeMeta.path);
+          const expectedWorktreePath = await realpathAsync(worktreeMeta.path);
           const changed = await runtime.bridge.changeSessionCwd(
             session.sessionId,
             {
@@ -4640,11 +4659,11 @@ export function registerSessionRoutes(
         'This session has a retained worktree. Use /session/:id/worktree-restore before modifying it.',
       );
     }
-    const realWorkspace = fs.realpathSync(workspaceCwd);
+    const realWorkspace = await realpathAsync(workspaceCwd);
     if (sidecar.workspaceCwd !== undefined) {
       let realSidecarWorkspace: string;
       try {
-        realSidecarWorkspace = fs.realpathSync(sidecar.workspaceCwd);
+        realSidecarWorkspace = await realpathAsync(sidecar.workspaceCwd);
       } catch {
         throw invalidState('sidecar workspace is missing or inaccessible');
       }
@@ -4660,11 +4679,11 @@ export function registerSessionRoutes(
       // A missing repository makes containment validation fail below.
     }
     if (repoTop && repoTop !== realWorkspace) {
-      workspaceRoots.push(fs.realpathSync(repoTop));
+      workspaceRoots.push(await realpathAsync(repoTop));
     }
     let realOriginalCwd: string;
     try {
-      realOriginalCwd = fs.realpathSync(sidecar.originalCwd);
+      realOriginalCwd = await realpathAsync(sidecar.originalCwd);
     } catch {
       throw invalidState('sidecar original cwd is missing or inaccessible');
     }
@@ -4676,19 +4695,21 @@ export function registerSessionRoutes(
     // 409 `worktree_reset_invalid_state`.
     const parsedWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
     assertAnyManagedRootContained(workspaceRoots, parsedWorktreeRoot);
-    const candidateRoots = workspaceRoots.map((root) => {
-      const candidate = path.join(root, ...parsedWorktreeRoot.segments);
-      try {
-        return fs.realpathSync(candidate);
-      } catch {
-        return path.resolve(candidate);
-      }
-    });
+    const candidateRoots = await Promise.all(
+      workspaceRoots.map(async (root) => {
+        const candidate = path.join(root, ...parsedWorktreeRoot.segments);
+        try {
+          return await realpathAsync(candidate);
+        } catch {
+          return path.resolve(candidate);
+        }
+      }),
+    );
     // Also the ownership lock key, so it must keep the rule stated in
     // `server/worktree-ownership-op.ts`.
     let realTarget: string;
     try {
-      realTarget = fs.realpathSync(sidecar.worktreePath);
+      realTarget = await realpathAsync(sidecar.worktreePath);
     } catch {
       throw invalidState('worktree checkout is missing or inaccessible');
     }
@@ -5799,7 +5820,7 @@ export function registerSessionRoutes(
           }
           const sidecarPath =
             sessionService.getWorktreeSessionPath(storageSessionId);
-          const realWorkspace = fs.realpathSync(workspaceCwd);
+          const realWorkspace = await realpathAsync(workspaceCwd);
 
           if (to === 'local') {
             const preRead = await readWorktreeSessionStrict(sidecarPath);
@@ -5882,7 +5903,7 @@ export function registerSessionRoutes(
               barrierArmed = true;
               let localCwd: string;
               try {
-                localCwd = fs.realpathSync(sidecar.originalCwd);
+                localCwd = await realpathAsync(sidecar.originalCwd);
               } catch {
                 throw new WorktreeResetInvalidStateError(storageSessionId);
               }
@@ -5936,7 +5957,7 @@ export function registerSessionRoutes(
               // not that workspace — its occupants cannot be enumerated.
               let boundWorkspaceReal: string;
               try {
-                boundWorkspaceReal = fs.realpathSync(runtime.workspaceCwd);
+                boundWorkspaceReal = await realpathAsync(runtime.workspaceCwd);
               } catch {
                 boundWorkspaceReal = runtime.workspaceCwd;
               }
@@ -6178,7 +6199,9 @@ export function registerSessionRoutes(
                     localCwd;
                   for (const rel of copiedUntracked) {
                     try {
-                      fs.rmSync(path.join(localTop, rel), { force: true });
+                      await fs.promises.rm(path.join(localTop, rel), {
+                        force: true,
+                      });
                     } catch {
                       // Best-effort: the file may already be gone.
                     }
@@ -6371,11 +6394,12 @@ export function registerSessionRoutes(
                 const repoTop =
                   (await wtService.getRepoTopLevel().catch(() => null)) ??
                   realWorkspace;
+                const realRepoTop = await realpathAsync(repoTop);
                 const changed = await runtime.bridge.changeSessionCwd(
                   storageSessionId,
                   {
                     path: localCwd,
-                    allowedRoots: [realWorkspace, fs.realpathSync(repoTop)],
+                    allowedRoots: [realWorkspace, realRepoTop],
                     // This route owns the reset-pending barrier armed above.
                     allowWhileResetPending: true,
                   },
@@ -6454,7 +6478,7 @@ export function registerSessionRoutes(
             runtime.bridge.getSessionExecutionSnapshot(storageSessionId);
           let sourceCwd: string;
           try {
-            sourceCwd = fs.realpathSync(execution.effectiveCwd);
+            sourceCwd = await realpathAsync(execution.effectiveCwd);
           } catch {
             throw new WorktreeResetInvalidStateError(storageSessionId);
           }
@@ -6601,7 +6625,7 @@ export function registerSessionRoutes(
             // the session now lives in.
             let canonicalWorktreePath = worktree.path;
             try {
-              canonicalWorktreePath = fs.realpathSync(worktree.path);
+              canonicalWorktreePath = await realpathAsync(worktree.path);
               await createWorktreeSessionMarkerExclusive(
                 worktree.path,
                 storageSessionId,
@@ -6770,7 +6794,7 @@ export function registerSessionRoutes(
       );
       if (!resolvedSource) return;
       const source = resolvedSource.runtime;
-      const targetKey = canonicalizeWorkspace(targetCwd);
+      const targetKey = await canonicalizeWorkspaceAsync(targetCwd);
       const targetEntry =
         workspaceRegistry.getManagedEntryByWorkspaceCwd(targetKey);
       if (!targetEntry || targetEntry.state === 'removed') {
@@ -7441,19 +7465,14 @@ export function registerSessionRoutes(
                   base.repoTop,
                   ...branchWorktreeRoot.segments,
                 );
+                const resolvedBranchAllowedRoot = await realpathAsync(
+                  branchAllowedRoot,
+                ).catch(() => path.resolve(branchAllowedRoot));
                 const changed = await runtime.bridge.changeSessionCwd(
                   targetSessionId,
                   {
                     path: worktree.path,
-                    allowedRoots: [
-                      (() => {
-                        try {
-                          return fs.realpathSync(branchAllowedRoot);
-                        } catch {
-                          return path.resolve(branchAllowedRoot);
-                        }
-                      })(),
-                    ],
+                    allowedRoots: [resolvedBranchAllowedRoot],
                   },
                 );
                 runtime.generationGuard?.assertOpen();
@@ -8275,8 +8294,8 @@ export function registerSessionRoutes(
     archiveCoordinator,
     resolveQualifiedSessionTarget,
     withRequestAbortSignal,
-    readTranscript: (runtime, sessionId, signal, assertOpen) => {
-      const codec = getTranscriptCursorCodec(runtime);
+    readTranscript: async (runtime, sessionId, signal, assertOpen) => {
+      const codec = await getTranscriptCursorCodec(runtime);
       return readDaemonLocalTranscriptPage(
         runtime,
         sessionId,
@@ -8379,7 +8398,7 @@ export function registerSessionRoutes(
             const assertRuntimeGenerationOpen =
               captureRuntimeGenerationAssertion(runtime);
             assertRuntimeGenerationOpen?.();
-            const codec = getTranscriptCursorCodec(runtime);
+            const codec = await getTranscriptCursorCodec(runtime);
             return readDaemonLocalTranscriptPage(
               runtime,
               sessionId,
@@ -8480,7 +8499,7 @@ export function registerSessionRoutes(
                 if (!(error instanceof SessionNotFoundError)) throw error;
               }
               signal.throwIfAborted();
-              const codec = getTranscriptCursorCodec(runtime);
+              const codec = await getTranscriptCursorCodec(runtime);
               const reader = new SessionTranscriptReader(
                 runtime.workspaceCwd,
                 codec,
@@ -8658,7 +8677,7 @@ export function registerSessionRoutes(
                 try {
                   const page = await new SessionTranscriptReader(
                     runtime.workspaceCwd,
-                    getTranscriptCursorCodec(runtime),
+                    await getTranscriptCursorCodec(runtime),
                     undefined,
                     { allowPersistedIndexCache: runtime.trusted },
                   ).readTurnHooksPage(sessionId, promptId, {
@@ -8902,7 +8921,7 @@ export function registerSessionRoutes(
               try {
                 const page = await new SessionTranscriptReader(
                   runtime.workspaceCwd,
-                  getTranscriptCursorCodec(runtime),
+                  await getTranscriptCursorCodec(runtime),
                   undefined,
                   { allowPersistedIndexCache: runtime.trusted },
                 ).readTurnIndexPage(sessionId, {
@@ -11936,7 +11955,7 @@ export function registerSessionRoutes(
   app.get('/workspace/:id/session-groups', async (req, res) => {
     // Preserve the legacy singular-route behavior for an untrusted primary;
     // plural catalog routes intentionally retain their trust gate.
-    const runtime = resolveRuntimeFromWorkspaceParam(req, res);
+    const runtime = await resolveRuntimeFromWorkspaceParam(req, res);
     if (runtime === null) return;
     try {
       res
@@ -12038,7 +12057,12 @@ export function registerSessionRoutes(
 
   app.get('/workspaces/:workspace/session-groups', async (req, res) => {
     const route = 'GET /workspaces/:workspace/session-groups';
-    const runtime = resolveRuntimeForCatalogRoute(req, res, 'workspace', route);
+    const runtime = await resolveRuntimeForCatalogRoute(
+      req,
+      res,
+      'workspace',
+      route,
+    );
     if (!runtime) return;
     try {
       res
@@ -12151,7 +12175,7 @@ export function registerSessionRoutes(
       if (liveRuntime === null) return;
       const runtime =
         liveRuntime ??
-        resolveRuntimeForCatalogRoute(req, res, paramName, route);
+        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
       const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
@@ -12449,7 +12473,7 @@ export function registerSessionRoutes(
       if (liveRuntime === null) return;
       const runtime =
         liveRuntime ??
-        resolveRuntimeForCatalogRoute(req, res, paramName, route);
+        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
       try {
@@ -12900,9 +12924,10 @@ export function registerSessionRoutes(
       }
       try {
         const sessionService = createWorkspaceRuntimeSessionService(runtime);
-        const sessionIds = (
-          await sessionService.listAllProjectSessionIds('active')
-        ).filter((sessionId) => SESSION_FILE_ID_PATTERN.test(sessionId));
+        const sessionIds = await sessionService.listPromptLedgerSessionIds(
+          'active',
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
         const result = await scanRestartRecoveries({
           sessionService,
@@ -13402,7 +13427,12 @@ export function registerSessionRoutes(
         paramName === 'workspace'
           ? 'GET /workspaces/:workspace/session-info'
           : 'GET /workspace/:id/session-info';
-      const runtime = resolveRuntimeForCatalogRoute(req, res, paramName, route);
+      const runtime = await resolveRuntimeForCatalogRoute(
+        req,
+        res,
+        paramName,
+        route,
+      );
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
       try {

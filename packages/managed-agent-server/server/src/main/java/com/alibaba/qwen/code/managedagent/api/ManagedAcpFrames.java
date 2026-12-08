@@ -312,6 +312,12 @@ final class ManagedAcpFrames {
         return update(sessionId, body);
     }
 
+    static ObjectNode usageUpdate(String sessionId, long used, long size) {
+        return update(sessionId, object().put("sessionUpdate", "usage_update")
+                .put("used", used)
+                .put("size", size));
+    }
+
     static String virtualCwd(PublicWorkspace workspace) {
         if (workspace == null || StringUtils.isBlank(workspace.workspaceId())) {
             return null;
