@@ -17393,6 +17393,102 @@ describe('createServeApp', () => {
       }
     });
 
+    it.each([
+      {
+        label: 'reports { success: false }',
+        rejects: false,
+        expectedError: 'Failed to remove worktree: index.lock held',
+      },
+      {
+        label: 'rejects',
+        rejects: true,
+        expectedError: 'index.lock held',
+      },
+    ])(
+      'names the checkout when session_id_not_honored rollback removal $label',
+      async ({ rejects, expectedError }) => {
+        const removed: string[] = [];
+        const daemonLog = fakeDaemonLog();
+        const canonicalPath = `${WS_BOUND}/.qwen/worktrees/idfail-wt`;
+        const bridge = fakeBridge({
+          // Orphan delete succeeds, so the removal branch actually runs.
+          killImpl: async () => true,
+          summaryImpl: (sessionId) => {
+            if (sessionId !== 'unexpected-idfail-id') {
+              throw new SessionNotFoundError(sessionId);
+            }
+            return {
+              sessionId,
+              workspaceCwd: WS_BOUND,
+              createdAt: '2026-01-01T00:00:00.000Z',
+              clientCount: 1,
+              hasActivePrompt: false,
+            };
+          },
+        });
+        const origSpawn = bridge.spawnOrAttach.bind(bridge);
+        vi.spyOn(bridge, 'spawnOrAttach').mockImplementationOnce(
+          async (req) => ({
+            ...(await origSpawn(req)),
+            sessionId: 'unexpected-idfail-id',
+            currentCwd: canonicalPath,
+          }),
+        );
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge, daemonLog },
+        );
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: { path: canonicalPath, branch: 'worktree-idfail-wt' },
+            }),
+          // The real service RESOLVES a failure object for git-level failures;
+          // a rejection is the other shape a pre-swallowing `.catch` would hide.
+          removeUserWorktree: async (slug: string) => {
+            removed.push(slug);
+            if (rejects) throw new Error('index.lock held');
+            return {
+              success: false,
+              error: 'Failed to remove worktree: index.lock held',
+            };
+          },
+        });
+        mockWt.realpath = (p) => p;
+
+        try {
+          const res = await request(app)
+            .post('/session')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({
+              sessionId: '33333333-3333-4333-8333-333333333333',
+              worktree: { slug: 'idfail-wt' },
+            });
+          expect(res.status).toBe(500);
+          expect(res.body.code).toBe('session_id_not_honored');
+          expect(removed).toEqual(['idfail-wt']);
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            'worktree removal failed during session_id_not_honored rollback',
+            expect.objectContaining({
+              sessionId: 'unexpected-idfail-id',
+              slug: 'idfail-wt',
+              path: canonicalPath,
+              branch: 'worktree-idfail-wt',
+              error: expectedError,
+            }),
+          );
+        } finally {
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+        }
+      },
+    );
+
     it('logs a warning naming slug/path/branch when preserving a worktree after inconclusive session_id_not_honored cleanup', async () => {
       const removed: string[] = [];
       const daemonLog = fakeDaemonLog();
