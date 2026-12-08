@@ -126,9 +126,10 @@ an SRI value or URL does. Also confirm the negative: a build with none of the
 variables set derives the URL from the root `package.json` version, and
 `build.mjs` throws if only some of the three are set.
 
-Note the intended consequence of using it: the preview renderer predates #11038
-and still contains mermaid, so an export produced that way may render a diagram
-even though this branch's own renderer no longer does.
+Note the intended consequence of using it: every version in the allowed range
+already ships the mermaid stub (#11167 dropped mermaid before the 0.23.3 floor),
+so a delegated export degrades a mermaid fence to a plain `<pre>` exactly as
+this branch's own renderer does.
 
 ## 5. The dependency override
 
