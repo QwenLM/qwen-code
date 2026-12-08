@@ -1139,12 +1139,17 @@ it('renders localized user-shell labels and re-projects when they change', () =>
     output: '已超时\n退出码：0\n/workspace',
   });
   // A changed label object must invalidate the cached projection instead of
-  // replaying the previous locale's transcript.
+  // replaying the previous locale's transcript. Both calls share one
+  // mergeManagedEvents array so its epoch is stable and the label comparison
+  // is actually consulted: a raw literal never carries an epoch, so canAppend
+  // would short-circuit before reaching the labels and leave the assertion
+  // green even if the comparison were deleted.
   const projector = createManagedMessageProjector();
-  expect(projector([userShell], '[truncated]', zh)[0]).toMatchObject({
+  const tagged = mergeManagedEvents([], [userShell]);
+  expect(projector(tagged, '[truncated]', zh)[0]).toMatchObject({
     output: '已超时\n退出码：0\n/workspace',
   });
-  expect(projector([userShell], '[truncated]', ru)[0]).toMatchObject({
+  expect(projector(tagged, '[truncated]', ru)[0]).toMatchObject({
     output: 'Время истекло\nКод выхода: 0\n/workspace',
   });
 });
