@@ -940,10 +940,12 @@ async function awaitSentCompletionAcceptance(
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
   deadline: number,
+  assertCallerCurrent?: () => void,
 ): Promise<'accepted' | 'missing'> {
   let lastError: unknown;
   let attempt = 0;
   while (!stopSignal.aborted) {
+    assertCallerCurrent?.();
     try {
       const acknowledgement = await bridge.enqueueBackgroundNotification(
         parentSessionId,
@@ -973,6 +975,7 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
+  assertCallerCurrent?: () => void,
   isolatedWorkspace?: IsolatedWorkspace,
   standaloneService?: StandaloneSubSessionService,
 ): Promise<void> {
@@ -983,9 +986,11 @@ async function deliverSentCompletion(
     notification,
     stopSignal,
     deadline,
+    assertCallerCurrent,
   );
   if (initialDelivery === 'accepted') return;
 
+  assertCallerCurrent?.();
   if (standaloneService) {
     await standaloneService.resume(parentSessionId);
     let ownerBridge: AcpSessionBridge | undefined;
@@ -1005,6 +1010,7 @@ async function deliverSentCompletion(
           notification,
           stopSignal,
           deadline,
+          assertCallerCurrent,
         );
       },
     );
@@ -1093,6 +1099,7 @@ async function deliverSentCompletion(
       notification,
       stopSignal,
       deadline,
+      assertCallerCurrent,
     );
     if (recoveredDelivery === 'missing') {
       throw new SessionNotFoundError(parentSessionId);
@@ -2285,6 +2292,7 @@ export function createSubSessionLauncher(
                   info.callerSessionId,
                   notification,
                   stopAc.signal,
+                  undefined,
                   isolatedWorkspace,
                   standaloneService,
                 );
@@ -2922,6 +2930,7 @@ export function createSubSessionLauncher(
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
       let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
+      const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: CreateSubSessionResult | Error) => {
         if (answered) return;
         answered = true;
@@ -2929,6 +2938,7 @@ export function createSubSessionLauncher(
         // As for a local launch, an answered first turn stops counting
         // against the caps; its row keeps following the target.
         if (!sent) releaseLaunch();
+        unlistedRead?.abort();
         if (result instanceof Error) reject(result);
         else resolve(result);
       };
@@ -2937,16 +2947,14 @@ export function createSubSessionLauncher(
       const deliver = (notification: BridgeBackgroundNotification) => {
         if (deliveredStatus !== undefined) return;
         deliveredStatus = notification.status;
-        void (async () => {
-          assertCallerCurrent();
-          await deliverSentCompletion(
-            bridge,
-            boundWorkspace,
-            callerSessionId,
-            notification,
-            stopAc.signal,
-          );
-        })().catch((error: unknown) => {
+        void deliverSentCompletion(
+          bridge,
+          boundWorkspace,
+          callerSessionId,
+          notification,
+          stopAc.signal,
+          assertCallerCurrent,
+        ).catch((error: unknown) => {
           writeStderrLine(
             `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -3022,7 +3030,9 @@ export function createSubSessionLauncher(
               return;
           }
         },
-        stopAc.signal,
+        unlistedRead
+          ? AbortSignal.any([stopAc.signal, unlistedRead.signal])
+          : stopAc.signal,
       )
         .then(
           () => {

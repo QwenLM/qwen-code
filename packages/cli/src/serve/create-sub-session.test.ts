@@ -44,6 +44,7 @@ import {
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import type { DaemonLink } from './daemon-links.js';
+import * as linkClient from './daemon-link-client.js';
 import { registerDaemonLinkRoutes } from './routes/daemon-link.js';
 
 /** Captures the launcher's operator-facing stderr output. */
@@ -5559,6 +5560,102 @@ describe('launches on a linked daemon', () => {
     workspaceGeneration,
     daemon: 'devbox',
     callerSessionId: 'caller',
+  });
+
+  describe('with an authorized mock link', () => {
+    beforeEach(() => {
+      vi.spyOn(linkClient, 'resolveLinkedWorkspace').mockResolvedValue(BINDING);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each(['retry', 'recovery'])(
+      'does not deliver to an invalid caller after %s',
+      async (path) => {
+        vi.useFakeTimers();
+        let trusted = true;
+        const { a, launcherA } = caller('https://devbox.example', {
+          isTrusted: () => trusted,
+        });
+        const enqueue = vi.spyOn(a.bridge, 'enqueueBackgroundNotification');
+        if (path === 'retry') {
+          enqueue.mockResolvedValueOnce({
+            sessionId: 'caller',
+            accepted: false,
+          });
+        } else {
+          enqueue.mockRejectedValueOnce(new SessionNotFoundError('caller'));
+          vi.spyOn(a.bridge, 'resumeSession').mockImplementationOnce(
+            async () => {
+              trusted = false;
+              return {
+                sessionId: 'caller',
+                workspaceCwd: WS_A,
+                attached: false,
+                state: {},
+              };
+            },
+          );
+        }
+        vi.spyOn(linkClient, 'streamLinkedLaunch').mockImplementation(
+          async (_link, _request, emit) => {
+            emit({ type: 'accepted', sessionId: 'child', ...BINDING });
+            emit({ type: 'completion', notification: { status: 'completed' } });
+            emit({ type: 'settled', status: 'completed' });
+          },
+        );
+        await launcherA.launch(launchInfo('sent'));
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        if (path === 'retry') trusted = false;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(trusted).toBe(false);
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        expect(a.notifications).toEqual([]);
+      },
+    );
+
+    it('stops only the unlisted linked read when the first turn answers', async () => {
+      const { launcherA } = caller('https://devbox.example');
+      const signals: AbortSignal[] = [];
+      let settle!: () => void;
+      const settled = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      vi.spyOn(linkClient, 'streamLinkedLaunch').mockImplementation(
+        async (_link, _request, emit, signal) => {
+          signals.push(signal);
+          emit({
+            type: 'accepted',
+            sessionId: `child-${signals.length}`,
+            ...BINDING,
+          });
+          emit({ type: 'first_turn', result: 'done', stopReason: 'end_turn' });
+          await settled;
+          if (!signal.aborted) emit({ type: 'settled', status: 'completed' });
+        },
+      );
+      try {
+        for (let i = 0; i <= MAX_OUTGOING_PER_CALLER; i++) {
+          await expect(
+            launcherA.launch(launchInfo('first-turn')),
+          ).resolves.toMatchObject({
+            result: 'done',
+          });
+        }
+        expect(launcherA.listOutgoing('caller')).toHaveLength(
+          MAX_OUTGOING_PER_CALLER,
+        );
+        expect(signals.slice(0, -1).every((signal) => !signal.aborted)).toBe(
+          true,
+        );
+        expect(signals.at(-1)?.aborted).toBe(true);
+      } finally {
+        settle();
+      }
+    });
   });
 
   it('resolves a workspace there, never as the same workspace', async () => {
