@@ -6203,6 +6203,7 @@ export class HostedWorkspaceToolTurn {
     // Set once the batch's first call may run; every reservation is made
     // before that.
     let executing = false;
+    const responses: Part[] = [];
     try {
       const bindings = [];
       for (const [ordinal, request] of requests.entries()) {
@@ -6638,7 +6639,6 @@ export class HostedWorkspaceToolTurn {
         }, 10_000);
         renewTimer.unref();
       }
-      const responses: Part[] = [];
       // b3b decision 4: the batch's command park names every command call
       // that survived validation; the first of them commits the checkpoint.
       const commandRuns: HarnessCommandWaitRun[] = requests.flatMap(
@@ -7401,14 +7401,30 @@ export class HostedWorkspaceToolTurn {
       // never dispatched.
       const limitRefusal =
         !executing && isPublicationLimitRefusal(cause) ? cause : undefined;
+      const checkStartNotStarted =
+        !limitRefusal &&
+        executing &&
+        !signal.aborted &&
+        responses.length === 0 &&
+        reservedIds.length > 0 &&
+        shellBindings.size > 0;
       const undispatched = new Set<string>();
-      if (limitRefusal)
+      if (limitRefusal) {
         for (const id of reservedIds)
           if (
             (await this.broker.status(id).catch(() => undefined))?.state ===
             'prepared'
           )
             undispatched.add(id);
+      } else if (checkStartNotStarted) {
+        for (const id of reservedIds)
+          if (
+            !shellBindings.has(id) &&
+            (await this.broker.status(id).catch(() => undefined))?.state ===
+              'prepared'
+          )
+            undispatched.add(id);
+      }
       const cancellationBarriers = new Set<string>();
       const cancellationResults = await Promise.allSettled(
         reservedIds.map((id) => this.broker.cancel(id)),
@@ -7438,6 +7454,7 @@ export class HostedWorkspaceToolTurn {
       // The ids whose child run or monitor record (when the call has one)
       // settled as never started.
       const recordsSettled = new Set<string>();
+      const closedNotStarted = new Set<string>();
       const settleNeverStarted = async (
         executionCallId: string,
         request: (typeof requests)[number] | undefined,
@@ -7513,6 +7530,7 @@ export class HostedWorkspaceToolTurn {
             );
         }
         if (grantOwnerState === 'NOT_STARTED') {
+          closedNotStarted.add(executionCallId);
           await settleNeverStarted(executionCallId, request, false);
           continue;
         }
@@ -7602,6 +7620,50 @@ export class HostedWorkspaceToolTurn {
           );
         } catch (answerCause) {
           throw new HostedToolRecoveryRequiredError(answerCause);
+        }
+      }
+      if (
+        checkStartNotStarted &&
+        reservedIds.every((id) => cancellationBarriers.has(id)) &&
+        reservedIds.every((id) =>
+          shellBindings.has(id)
+            ? closedNotStarted.has(id)
+            : undispatched.has(id),
+        ) &&
+        [...shellBindings.keys()].every((id) => {
+          const request = requests.find(
+            (_, index) => reserved.get(index) === id,
+          );
+          return (
+            (!request?.background && !request?.monitoring) ||
+            recordsSettled.has(id)
+          );
+        })
+      ) {
+        const unstartedExecution = await this.settledNeverStarted(
+          reservedIds,
+          new Set(shellBindings.keys()),
+        );
+        if (reservedIds.every((id) => unstartedExecution.has(id))) {
+          const detail = (
+            cause instanceof Error ? cause.message : String(cause)
+          ).slice(0, 512);
+          writeStderrLineSafe(
+            `qwen serve: Tool execution batch ${messageId} was proven not started after start failure: ${detail}`,
+          );
+          const failureReason = `This call was not started: ${detail}`;
+          try {
+            return await this.answerUnstartedBatch(
+              requests,
+              refusal,
+              reserved,
+              paths,
+              model,
+              () => failureReason,
+            );
+          } catch (answerCause) {
+            throw new HostedToolRecoveryRequiredError(answerCause);
+          }
         }
       }
       // Any other failure leaves some reserved call's outcome unproven: it

@@ -1614,6 +1614,109 @@ it('records a durable receipt for a proven unstarted Shell', async () => {
   expect(broker.acknowledgeV3).not.toHaveBeenCalled();
 });
 
+it('answers a foreground Shell start failure as not_started when cancel and close_not_started prove it never started', async () => {
+  const call = {
+    ...calls[0],
+    name: 'run_shell_command',
+    args: { command: 'printf hi' },
+  };
+  const shellParts: Part[] = [
+    { functionCall: { id: call.callId, name: call.name, args: call.args } },
+  ];
+  broker.prepareV3.mockResolvedValue({
+    executionCallId: 'shell-start-refused',
+    runtimeBindingId: 'binding-1',
+    bindingGeneration: '1',
+  });
+  broker.executeV3.mockRejectedValue(
+    new Error('Managed Runtime publication is closed.'),
+  );
+  broker.cancel.mockResolvedValue(undefined);
+  broker.status.mockResolvedValue({
+    state: 'settled',
+    executionStatus: 'not_started',
+  });
+  const owner = {
+    owner: async () => ({ writerId: 'worker', writerGeneration: 1 }),
+    request: vi.fn(async (route: string, body: { operation: string }) => {
+      expect(route).toBe('/grants');
+      return {
+        state: body.operation === 'close_not_started' ? 'NOT_STARTED' : 'OPEN',
+      };
+    }),
+  } as unknown as HttpToolPublicationOwner;
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    { owner, captureBytes: 1024 * 1024 },
+  );
+  const result = await turn.execute(
+    [call],
+    shellParts,
+    'model',
+    new AbortController().signal,
+  );
+  expect(result[0]?.functionResponse?.response).toMatchObject({
+    executionStatus: 'not_started',
+    error: expect.stringContaining('Managed Runtime publication is closed.'),
+  });
+  expect(broker.cancel).toHaveBeenCalledWith('shell-start-refused');
+  expect(owner.request).toHaveBeenCalledWith(
+    '/grants',
+    expect.objectContaining({ operation: 'close_not_started' }),
+    expect.any(String),
+  );
+});
+
+it('still requires recovery after a foreground Shell start failure when not_started is unproven', async () => {
+  const call = {
+    ...calls[0],
+    name: 'run_shell_command',
+    args: { command: 'printf hi' },
+  };
+  const shellParts: Part[] = [
+    { functionCall: { id: call.callId, name: call.name, args: call.args } },
+  ];
+  broker.prepareV3.mockResolvedValue({
+    executionCallId: 'shell-start-unproven',
+    runtimeBindingId: 'binding-1',
+    bindingGeneration: '1',
+  });
+  broker.executeV3.mockRejectedValue(
+    new Error('Managed Runtime publication is closed.'),
+  );
+  broker.cancel.mockResolvedValue(undefined);
+  broker.status.mockResolvedValue({
+    state: 'settled',
+    executionStatus: 'cancelled',
+  });
+  const owner = {
+    owner: async () => ({ writerId: 'worker', writerGeneration: 1 }),
+    request: vi.fn(async (route: string, body: { operation: string }) => {
+      expect(route).toBe('/grants');
+      return {
+        state: body.operation === 'close_not_started' ? 'NOT_STARTED' : 'OPEN',
+      };
+    }),
+  } as unknown as HttpToolPublicationOwner;
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    { owner, captureBytes: 1024 * 1024 },
+  );
+  await expect(
+    turn.execute([call], shellParts, 'model', new AbortController().signal),
+  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+});
+
 it('closes proven unstarted reservations after a later batch reservation fails', async () => {
   const shellCalls = [0, 1].map((index) => ({
     ...calls[index],
