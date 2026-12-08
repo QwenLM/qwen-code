@@ -15,6 +15,8 @@ import {
 } from './hosted-harness-contract.js';
 import type { HostedHarnessHealthReporter } from './hosted-harness-health.js';
 import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
+import { HOSTED_TURN_RECEIVED_HEADER } from './hosted-turn-timing.js';
+import { isServeDebugMode } from './debug-mode.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
 const POLL_PATH = '/internal/managed-harness-work/v1/poll';
@@ -346,6 +348,7 @@ export function startHostedHarnessWorkPoll(options: {
   };
 
   const execute = async (request: WorkRequest): Promise<void> => {
+    const receivedAt = Date.now();
     // A caller woken by the reservation can deliver a channel request while
     // this process's own claim load is still opening the Session; wait for
     // that local open so the request hits the resident Session rather than
@@ -361,6 +364,8 @@ export function startHostedHarnessWorkPoll(options: {
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers))
       if (!LOCAL_HEADERS.has(name.toLowerCase())) headers[name] = value;
+    if (isServeDebugMode() && TURN_START.test(request.path))
+      headers[HOSTED_TURN_RECEIVED_HEADER] = String(receivedAt);
     let reply: Record<string, unknown>;
     try {
       const response = await options.dispatch({

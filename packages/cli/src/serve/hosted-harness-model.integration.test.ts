@@ -15,6 +15,10 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { runHostedHarnessTextTurn } from './hosted-harness-model.js';
+import {
+  hostedTurnStoreFetch,
+  runHostedTurnTiming,
+} from './hosted-turn-timing.js';
 
 let root: string;
 let server: Server;
@@ -176,6 +180,60 @@ it('completes a real hosted no-tool text turn', async () => {
   expect(requests).toHaveLength(1);
   expect(requests[0]?.tools ?? []).toEqual([]);
 });
+
+it.each(['1', '0'])(
+  'times a real hosted text turn up to its first model event with QWEN_SERVE_DEBUG=%s',
+  async (debug) => {
+    vi.stubEnv('QWEN_SERVE_DEBUG', debug);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const storeUrl = `${process.env['OPENAI_BASE_URL']}/sessions/s/transactions`;
+    const receivedAt = Date.now() - 500;
+    await runHostedTurnTiming('s', 'p', String(receivedAt), () =>
+      runHostedHarnessTextTurn({
+        sessionId: randomUUID(),
+        cwd: root,
+        history: [],
+        prompt: 'CURRENT_PROMPT',
+        promptId: randomUUID(),
+        signal: AbortSignal.timeout(15_000),
+        prepareModel: async () => {
+          const response = await hostedTurnStoreFetch(storeUrl, {
+            method: 'POST',
+            body: '{}',
+          });
+          await response.arrayBuffer();
+          return undefined;
+        },
+      }),
+    );
+    const prefix = 'qwen serve debug: Hosted Turn timing ';
+    const lines = stderr.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.startsWith(prefix));
+    expect(lines).toHaveLength(debug === '1' ? 1 : 0);
+    if (debug === '0') return;
+    const timing = JSON.parse(lines[0]!.slice(prefix.length));
+    expect(timing).toMatchObject({
+      sessionId: 's',
+      promptId: 'p',
+      receivedAt,
+      store: [{ call: 'POST /transactions', ms: expect.any(Number) }],
+    });
+    expect(Object.keys(timing.marks)).toEqual([
+      'route',
+      'modelSetup',
+      'configLoaded',
+      'configInitialized',
+      'authReady',
+      'requestPrepared',
+      'modelStarted',
+      'firstEvent',
+    ]);
+    const times = Object.values<number>(timing.marks);
+    expect(times[0]).toBeGreaterThanOrEqual(500);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+  },
+);
 
 it('uses the real compression engine and restores its journal snapshot in the next provider request after reopening', async () => {
   const sessionKey = {

@@ -429,6 +429,50 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
   });
 
+  it.each(['1', '0'])(
+    'tells the prompt route when it received a prompt with QWEN_SERVE_DEBUG=%s',
+    async (debug) => {
+      vi.stubEnv('QWEN_SERVE_DEBUG', debug);
+      const before = Date.now();
+      const java = await controlPlane((poll) =>
+        poll === 1
+          ? {
+              status: 200,
+              body: {
+                claims: [],
+                requests: [
+                  {
+                    requestId: 'request-1',
+                    tenantId: 'tenant-a',
+                    sessionId: SESSION_ID,
+                    placementEpoch: 2,
+                    method: 'POST',
+                    path: `/session/${SESSION_ID}/prompt`,
+                    headers: {},
+                    body: null,
+                  },
+                ],
+              },
+            }
+          : undefined,
+      );
+      let received: string | undefined;
+      const app = express();
+      app.get('/capabilities', (_req, res) => {
+        res.json(DEFAULT_CAPABILITIES);
+      });
+      app.post('/session/:id/prompt', (req, res) => {
+        received = req.get('x-qwen-turn-received-at');
+        res.status(202).end();
+      });
+      start(java.url, localDispatch(app));
+
+      await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+      if (debug === '0') expect(received).toBeUndefined();
+      else expect(Number(received)).toBeGreaterThanOrEqual(before);
+    },
+  );
+
   it('reports its free Turn slots, counting a delivered prompt until it is answered, and polls briefly while none is free', async () => {
     const prompt = {
       requestId: 'prompt-1',

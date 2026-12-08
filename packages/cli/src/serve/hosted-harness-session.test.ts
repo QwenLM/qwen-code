@@ -25,7 +25,7 @@ import path from 'node:path';
 import { resolveSseAdmissionCaps } from './daemon-status.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import supertest from 'supertest';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import {
@@ -114,6 +114,60 @@ describe('Hosted Harness no-tool session', () => {
           event.payload['role'] === 'assistant',
       ),
     ).toBe(true);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+  }, 60_000);
+
+  it('writes one timing line for a prompt with QWEN_SERVE_DEBUG', async () => {
+    vi.stubEnv('QWEN_SERVE_DEBUG', '1');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const stderr = vi
+      .spyOn(stdio, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+    const server = await app();
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(created.status).toBe(200);
+    expect(state.storeOptions.at(-1)).toMatchObject({
+      fetchFn: expect.any(Function),
+    });
+    const prompt = [{ type: 'text', text: 'timed' }];
+    const receivedAt = Date.now() - 500;
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', created.body.clientId as string)
+      .set('X-Qwen-Turn-Received-At', String(receivedAt))
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    const prefix = 'qwen serve debug: Hosted Turn timing ';
+    const lines = () =>
+      stderr.mock.calls
+        .map(([line]) => line)
+        .filter((line) => line.startsWith(prefix));
+    await vi.waitFor(() => expect(lines()).toHaveLength(1), {
+      timeout: settleTimeoutMs(),
+    });
+    const timing = JSON.parse(lines()[0]!.slice(prefix.length));
+    expect(timing).toMatchObject({
+      sessionId: SESSION_ID,
+      promptId: PROMPT_ID,
+      receivedAt,
+    });
+    // The model is mocked here, so the line is written when the Turn ends.
+    expect(Object.keys(timing.marks)).toEqual([
+      'route',
+      'ready',
+      'admitted',
+      'inputCommitted',
+      'ended',
+    ]);
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 
