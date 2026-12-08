@@ -2475,10 +2475,13 @@ function testBootstrapBridgeConfiguration() {
     'core:window:allow-start-dragging',
     'allow-bootstrap-state',
     'allow-change-zoom',
+    'allow-choose-conversations-dir',
     'allow-choose-workspace',
+    'allow-conversations-dir-state',
     'allow-install-update',
     'allow-open-download-page',
     'allow-open-logs',
+    'allow-reset-conversations-dir',
     'allow-restart-runtime',
   ]);
 
@@ -2545,9 +2548,9 @@ function testBootstrapBridgeConfiguration() {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
-  // The daemon-served page reaches exactly two things: the external-URL opener
-  // and the zoom shortcut. The workspace, updater, and log commands stay
-  // bootstrap-only.
+  // The daemon-served page reaches the external-URL opener, the zoom
+  // shortcut, and the desktop Conversations-folder setting (#19428). The
+  // workspace, updater, and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2555,6 +2558,9 @@ function testBootstrapBridgeConfiguration() {
       allow: [{ url: 'http://*' }, { url: 'https://*' }, { url: 'mailto:*' }],
     },
     'allow-change-zoom',
+    'allow-choose-conversations-dir',
+    'allow-conversations-dir-state',
+    'allow-reset-conversations-dir',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
