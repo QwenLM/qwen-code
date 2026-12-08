@@ -17,6 +17,7 @@ import {
   getAutoMemorySnapshot,
 } from '../memory/request-context.js';
 import { markApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
+import { composePostCompactHistory } from './postCompactAttachments.js';
 import { wrapUserPromptSubmitContext } from '../utils/transcript-records.js';
 import {
   wrapAsyncHookContext,
@@ -1071,42 +1072,61 @@ describe('tryGenerateSessionTitle', () => {
 
     expect(outcome.ok).toBe(true);
     expect(captured).toContain('OPENING_GOAL: audit Ask User Question i18n');
-    expect(captured).not.toContain('LATE_FOLLOWUP');
+    // The late turn may only appear as the bounded language sample, never in
+    // the opening excerpt that carries the title topic.
+    const openingExcerpt = captured.split('Opening conversation excerpt:\n')[1];
+    expect(openingExcerpt).toBeDefined();
+    expect(openingExcerpt).toContain('OPENING_GOAL');
+    expect(openingExcerpt).not.toContain('LATE_FOLLOWUP');
   });
 
   it('drops a trailing high surrogate when preferOpening truncates at 1000 characters', async () => {
-    // `User: ` is 6 chars; 993 'a's + '😀' puts the high surrogate at index 999.
-    const history: Content[] = [
-      userText('a'.repeat(993) + '😀' + 'TAIL_DROPPED'),
-      modelText('Reply'),
-    ];
+    // A fixed output-language preference keeps the language sample out, so the
+    // cut lands exactly at the budget. `User: ` is 6 chars; 993 'a's + '😀'
+    // puts the high surrogate at index 999.
+    const dir = await mkdtemp(path.join(tmpdir(), 'session-title-surrogate-'));
+    try {
+      const outputLanguageFilePath = path.join(dir, 'output-language.md');
+      await writeFile(
+        outputLanguageFilePath,
+        '# Output language preference: English\n<!-- qwen-code:llm-output-language: English -->',
+      );
+      const history: Content[] = [
+        userText('a'.repeat(993) + '😀' + 'TAIL_DROPPED'),
+        modelText('Reply'),
+      ];
 
-    let transcript = '';
-    const { config } = makeConfig({
-      fastModel: 'qwen-turbo',
-      history,
-      generateJsonResult: async (opts: unknown) => {
-        const text =
-          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
-        transcript =
-          text.match(
-            /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
-          )?.[1] ?? '';
-        return { title: 'Handle surrogate cutoff' };
-      },
-    });
+      let transcript = '';
+      const { config } = makeConfig({
+        fastModel: 'qwen-turbo',
+        history,
+        outputLanguageFilePath,
+        generateJsonResult: async (opts: unknown) => {
+          const text =
+            (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ??
+            '';
+          transcript =
+            text.match(
+              /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
+            )?.[1] ?? '';
+          return { title: 'Handle surrogate cutoff' };
+        },
+      });
 
-    await tryGenerateSessionTitle(
-      config,
-      new AbortController().signal,
-      [],
-      new Set(),
-      { preferOpening: true },
-    );
+      await tryGenerateSessionTitle(
+        config,
+        new AbortController().signal,
+        [],
+        new Set(),
+        { preferOpening: true },
+      );
 
-    expect(transcript).toHaveLength(999);
-    expect(transcript).not.toMatch(/[\uD800-\uDBFF]$/);
-    expect(transcript).not.toContain('TAIL_DROPPED');
+      expect(transcript).toHaveLength(999);
+      expect(transcript).not.toMatch(/[\uD800-\uDBFF]$/);
+      expect(transcript).not.toContain('TAIL_DROPPED');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('keeps tail slicing for channel display projections even with preferOpening', async () => {
@@ -1132,6 +1152,103 @@ describe('tryGenerateSessionTitle', () => {
     );
 
     expect(captured).toContain('PR_TITLE_MARKER: fix lock contention');
+  });
+
+  it('skips the post-compaction summary prefix when anchoring on the opening', async () => {
+    const compacted = await composePostCompactHistory(
+      [],
+      'COMPACTION_SUMMARY_SCAFFOLD '.repeat(60),
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+      userText('REAL_FIRST_PROMPT_AFTER_COMPACT: audit the retry budget'),
+      modelText('Inspecting the retry budget.'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Audit the retry budget' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('REAL_FIRST_PROMPT_AFTER_COMPACT');
+    expect(captured).not.toContain('COMPACTION_SUMMARY_SCAFFOLD');
+    expect(captured).not.toContain('Resume the prior task');
+  });
+
+  it('reserves the latest user language sample inside the head budget', async () => {
+    const history: Content[] = [
+      userText(`Fix this trace: ${'Error: boom. '.repeat(120)}`),
+      modelText('Checking the stack.'),
+      userText('请修复这个错误并补充回归测试。CHINESE_WORKING_LANGUAGE'),
+      modelText('好的，我来修复。'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: '修复报错并补充回归测试' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    const transcript =
+      captured.match(
+        /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
+      )?.[1] ?? '';
+    expect(transcript).toContain('User (language sample):');
+    expect(transcript).toContain('CHINESE_WORKING_LANGUAGE');
+    expect(transcript.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('omits the language sample when the opening already carries the latest user message', async () => {
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history: DIALOG_HISTORY,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Fix the mobile login button' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    expect(captured).toContain('my login button is broken on mobile');
+    expect(captured).not.toContain('User (language sample):');
   });
 });
 

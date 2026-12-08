@@ -573,6 +573,13 @@ const requestWithout = (...parts: unknown[]) =>
     expect.not.arrayContaining(parts),
     expect.any(AbortSignal),
   ] as const;
+/**
+ * Shape-independent absence check. `requestWithout(memoryRecallPart(...))` only
+ * rejects a part carrying the recall marker, so a delivery reverted to a bare
+ * string would slip past it; this pins the text itself.
+ */
+const expectLatestRequestLacks = (text: string) =>
+  expect(JSON.stringify(mockTurnRunFn.mock.lastCall?.[1])).not.toContain(text);
 /** turn.run args whose request is exactly `parts`. */
 const exactRequest = (...parts: unknown[]) =>
   ['test-model', parts, expect.any(AbortSignal)] as const;
@@ -8719,6 +8726,7 @@ Other open files:
           memoryRecallPart(expect.stringContaining('Slow memory result')),
         ),
       );
+      expectLatestRequestLacks('Slow memory result');
     });
 
     it('should end the initial wait early when recall settles inside the budget', async () => {
@@ -8837,6 +8845,7 @@ Other open files:
           memoryRecallPart(expect.stringContaining('Relevant memory')),
         ),
       );
+      expectLatestRequestLacks('Relevant memory');
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
         expect.objectContaining({
@@ -8885,6 +8894,7 @@ Other open files:
           memoryRecallPart(expect.stringContaining('Deferred memory result')),
         ),
       );
+      expectLatestRequestLacks('Deferred memory result');
       expect(recallSignal?.aborted).toBe(false);
 
       resolveRecall!(modelResult('Deferred memory result.', [userMemoryDoc()]));
@@ -9590,6 +9600,7 @@ Other open files:
           memoryRecallPart(expect.stringContaining('Relevant memory')),
         ),
       );
+      expectLatestRequestLacks('Relevant memory');
       await done;
     });
 
@@ -9617,6 +9628,7 @@ Other open files:
           memoryRecallPart(expect.stringContaining('Relevant memory')),
         ),
       );
+      expectLatestRequestLacks('Relevant memory');
       await done;
     });
 

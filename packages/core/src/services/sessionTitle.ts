@@ -224,7 +224,7 @@ export async function tryGenerateSessionTitle(
       parseOutputLanguageMarker(preference ?? '')?.toLowerCase() === 'auto';
     const useConversationLanguage = preference === undefined || isAuto;
     const conversationText = anchorOpening
-      ? flattenToHead(selectedHistory)
+      ? flattenToHead(selectedHistory, dialog, useConversationLanguage)
       : flattenToTail(selectedHistory, useConversationLanguage);
     if (!conversationText) return { ok: false, reason: 'empty_history' };
 
@@ -385,7 +385,9 @@ function filterToDialog(
   modPromptKeys: ReadonlySet<string>,
 ): Content[] {
   const out: Content[] = [];
-  for (const msg of history.slice(getStartupContextLength(history))) {
+  for (const msg of history.slice(
+    getStartupContextLength(history, { includeCompressed: true }),
+  )) {
     if (msg.role !== 'user' && msg.role !== 'model') continue;
     if (isApiHistoryDirectoryContext(msg)) continue;
     if (isModPrompt(msg, modPromptKeys)) continue;
@@ -454,12 +456,56 @@ function formatDialogTranscript(history: Content[]): {
   return { transcript, latestUser };
 }
 
-function flattenToHead(history: Content[]): string {
-  const { transcript } = formatDialogTranscript(history);
-  if (transcript.length <= MAX_CONVERSATION_CHARS) return transcript;
-  return transcript
-    .slice(0, MAX_CONVERSATION_CHARS)
-    .replace(/[\uD800-\uDBFF]$/, '');
+/**
+ * Keep the opening turns for the title topic. The opening can predate the
+ * language the session settled into, so when the title follows the user's
+ * language, reserve space for their latest message inside the same budget.
+ */
+function flattenToHead(
+  history: Content[],
+  dialog: Content[],
+  preserveUserLanguage: boolean,
+): string {
+  const { transcript, latestUser } = formatDialogTranscript(history);
+
+  let latestUserText: string | undefined;
+  if (preserveUserLanguage) {
+    for (let i = dialog.length - 1; i >= 0; i--) {
+      const msg = dialog[i];
+      if (msg?.role !== 'user') continue;
+      const text = (msg.parts ?? [])
+        .map((p) => p.text ?? '')
+        .join('')
+        .trim();
+      if (text) {
+        latestUserText = text;
+        break;
+      }
+    }
+  }
+
+  // The sample is only needed when the retained head cannot carry the latest
+  // user message: either it sits past the opening window, or the cut lands
+  // inside it. Mirrors the tail path's `latestUser.offset < overflow` test.
+  const latestSurvivesHead =
+    latestUser !== undefined &&
+    latestUser.text === latestUserText &&
+    latestUser.offset + latestUser.text.length <= MAX_CONVERSATION_CHARS;
+  const userSample =
+    latestUserText && !latestSurvivesHead
+      ? latestUserText
+          .slice(0, MAX_USER_LANGUAGE_SAMPLE_CHARS)
+          .replace(/[\uD800-\uDBFF]$/, '')
+      : '';
+  const prefix = userSample
+    ? `User (language sample): ${userSample}\n\nOpening conversation excerpt:\n`
+    : '';
+  return (
+    prefix +
+    transcript
+      .slice(0, MAX_CONVERSATION_CHARS - prefix.length)
+      .replace(/[\uD800-\uDBFF]$/, '')
+  );
 }
 
 /**

@@ -183,25 +183,59 @@ const TITLE_SCHEMA = {
 标题容易被“Called grep on auth module”这类实现细节带偏。
 
 `filterToDialog` 仅保留有非空文本的 `user` 和 `model` 条目，并排除
-`thought` 和 `thoughtSignature` 片段。`takeRecentDialog` 取最近 20 条消息，
-避免从脱离上下文的模型回复或工具响应开始。`flattenToTail` 将消息转成
-“角色: 文本”格式，并将会话记录限制在 1,000 个 UTF-16 代码单元内。
+`thought` 和 `thoughtSignature` 片段。它还会跳过启动前导语与压缩后的摘要
+前缀（`getStartupContextLength` 传 `includeCompressed`）、由
+`isApiHistoryDirectoryContext` 标记的目录上下文条目，以及由
+`isAutoMemoryRecallPart` 标记的自动记忆召回片段。这些排除是结构化的：
+`/cd` 的 worktree 目录清单或数千字符的 `## Relevant memory` 块否则会占满
+整个预算，让标题描述注入的上下文而不是用户的请求。判定只看标记，因此用户
+自己书写的、恰好提到这类标题的文本会被保留。
+
+随后按 `SessionTitleOptions.preferOpening` 选择窗口：
+
+| 模式                          | 窗口                | 展平函数        |
+| ----------------------------- | ------------------- | --------------- |
+| 尾部（默认）                  | `takeRecentDialog`  | `flattenToTail` |
+| 开头（`preferOpening: true`） | `takeInitialDialog` | `flattenToHead` |
+
+`takeRecentDialog` 取最近 20 条消息，避免从脱离上下文的模型回复或工具响应
+开始。`takeInitialDialog` 从第一条真实 `user` 条目开始，最多取 20 条消息。
+两个展平函数都将消息转成“角色: 文本”格式，并将会话记录限制在 1,000 个
+UTF-16 代码单元内。
 
 ### 截取末尾 1000 个字符
 
-如果会话以 `help me debug X` 开头，随后转向重构 Y，标题应描述 Y。按开头命名
-会把会话固定在最初的描述上，截取末尾则能反映对话最后聚焦的任务。
+如果会话以 `help me debug X` 开头，随后转向重构 Y，标题应描述 Y。对于显式的
+`/rename --auto`，截取末尾能反映对话最后聚焦的任务。
 
 标题跟随会话语言时，如果尾部截取会丢掉最近一条用户消息的开头，就从该消息
 保留一段有标记的原文，最多 200 个代码单元。这段原文来自过滤后的历史或用户
 可见文本。其余预算保留最近的对话细节。固定语言和自定义偏好沿用原来的尾部截取。
 
+### 自动命名锚定开头
+
+`ChatRecordingService.maybeTriggerAutoTitle` 传入 `preferOpening: true`。
+自动命名只在会话开始附近命名一次，而尝试次数上限是按进程计的：若最初几次
+尝试失败、之后由新 worker 恢复会话，尾部截取会用恰好排在最后的通用跟进指令
+给一个数小时前的特性会话命名。锚定开头能让标题始终对应创建会话时的目标。
+显式 `/rename --auto` 与频道展示投影沿用尾部行为——投影中用于区分的关键文本
+位于末尾，在样板文字之后。
+
+当保留的开头无法容纳最近一条用户消息时，`flattenToHead` 会在同样的 1,000
+代码单元预算内保留同样最多 200 代码单元的带标记语言样本，因此以英文堆栈
+开头、随后改用中文的会话仍会得到中文标题。
+
 ### 处理 UTF-16 代理项
 
 按 UTF-16 代码单元截取时，切到 CJK 补充字符或 emoji 可能留下孤立的代理项。
-部分服务商会拒绝无效的 UTF-16。`flattenToTail` 会移除用户样本末尾的高位
-代理项和对话尾部开头的低位代理项。`sanitizeTitle` 在截断输出后也会清理
-孤立的代理项。
+部分服务商会拒绝无效的 UTF-16。
+
+| 展平函数        | 样本边界         | 会话记录边界     |
+| --------------- | ---------------- | ---------------- |
+| `flattenToTail` | 末尾的高位代理项 | 开头的低位代理项 |
+| `flattenToHead` | 末尾的高位代理项 | 末尾的高位代理项 |
+
+`sanitizeTitle` 在截断输出后也会清理孤立的代理项。
 
 ## 持久化
 
