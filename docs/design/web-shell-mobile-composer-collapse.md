@@ -2,7 +2,7 @@
 
 [English](web-shell-mobile-composer-collapse.md) | [简体中文](web-shell-mobile-composer-collapse.zh-CN.md)
 
-Status: Implemented (2026-11-30)
+Status: Implemented (2026-11-30; updated 2026-12-07 to remove the collapsed Stop button in favor of a non-destructive running ring on the expand trigger)
 
 ## Problem Statement and Current State
 
@@ -19,9 +19,9 @@ The touch composer already supports expanding upward (`Expand editor` full-scree
 
 ## Goals
 
-- Allow touch-composer users to collapse the chat composer into a compact bottom-right floating action cluster, reclaiming the full bottom in-flow height for the message list.
+- Allow touch-composer users to collapse the chat composer into a compact bottom-right floating expand trigger, reclaiming the full bottom in-flow height for the message list.
 - Preserve 100% of unsent composer state (draft text, cursor/selection, pasted images, file attachments, tags, queued prompts, and upload progress) across collapse and expand cycles.
-- Keep critical controls reachable while collapsed: a visible unsent-draft indicator and a direct one-tap Stop button whenever a turn is running.
+- Keep critical state visible while collapsed without exposing a destructive one-tap cancel control in the thumb zone: show a visible unsent-draft indicator and a non-destructive running ring around the expand button while a turn is in flight.
 - Maintain zero width regressions on the 320px compact editing row (7 keys maximum) and zero geometric overlap with the centered scroll-to-bottom button, floating `TodoPanel`, and the last message in the transcript.
 
 ## Scope Boundaries
@@ -30,7 +30,7 @@ In scope:
 
 - Main chat view (`mainView === 'chat'`) rendered through `App.tsx` and `ChatSurface` on touch composers (`useIsTouchComposer() === true`).
 - Default composer variant (`composerVariant !== 'simple'`) when the conversation has messages (`!isChatEmptyState`).
-- All four shipped Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`) and corresponding parity tests.
+- All five shipped Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) and corresponding parity tests.
 
 Out of scope:
 
@@ -63,14 +63,14 @@ When `effectiveComposerCollapsed` is true:
 
 - **Hide without unmounting**: `App.tsx` passes `styles.composerHidden` (`display: none`) in `composerClassName` to `ChatSurface`, keeping `ChatEditor` and its internal `useComposerCore` / `useFileUpload` hooks mounted so no draft, selection, tag, attachment, or upload state is lost.
 - **Hide built-in `ComposerUsageStats`**: The usage strip in `footerTrailing` is suppressed while collapsed so the footer collapses to 0px in-flow height (unless a host `CustomFooter` is present).
-- **Render bottom-right floating action cluster** (`data-web-shell-collapsed-composer-fab`): Positioned inside `.footer` at `bottom: calc(100% + 12px); right: max(16px, env(safe-area-inset-right))` with `pointer-events: none` on the wrapper and `pointer-events: auto` on buttons:
-  - **Expand button** (`data-web-shell-collapsed-composer-expand`): 44×44px circular button using `PanelBottomOpenIcon` and the same translucent frosted-glass styling as `.scrollToBottomButton`.
-  - **Draft/queue indicator** (`data-web-shell-collapsed-composer-draft-dot`): When `hasComposerText || Boolean(hasComposerAttachments) || queuedPrompts.length > 0`, displays an 8px accent badge dot on the top-right corner of the expand button and updates `aria-label` to `composerMobile.expandComposerWithDraft`.
-  - **Running Stop button** (`data-web-shell-collapsed-composer-stop`): When `streamingState !== 'idle' || sessionHasActivePrompt`, renders a separate 44×44px circular stop button 8px to the left of the expand button, invoking `handleCancel` directly (disabled while `isPreparingPrompt || isStartingNewSessionSuggestion`).
+- **Render bottom-right floating expand trigger** (`data-web-shell-collapsed-composer-fab`): Positioned inside `.footer` at `bottom: calc(100% + 12px); right: max(16px, env(safe-area-inset-right))` with `pointer-events: none` on the wrapper and `pointer-events: auto` on the button:
+  - **Expand button** (`data-web-shell-collapsed-composer-expand`): Single 44×44px circular button using `PanelBottomOpenIcon` and the same translucent frosted-glass styling as `.scrollToBottomButton`. No Stop button is rendered in the collapsed bar so thumb taps in the bottom-right scroll/expand zone can never accidentally abort a running turn.
+  - **Draft/queue indicator** (`data-web-shell-collapsed-composer-draft-dot`): When `hasComposerText || Boolean(hasComposerAttachments) || queuedPrompts.length > 0`, displays a 9px accent badge dot on the top-right corner of the expand button (`z-index: 1`) and updates `aria-label` to `composerMobile.expandComposerWithDraft` (or `composerMobile.expandComposerRunningWithDraft` while a turn is running).
+  - **Running state ring** (`data-web-shell-collapsed-composer-running-indicator`): When `streamingState !== 'idle' || sessionHasActivePrompt`, renders a non-interactive (`pointer-events: none`) animated ring around the expand button using `--status-running-fg` (falling back to a static tinted border under `prefers-reduced-motion: reduce`) and updates `aria-label` to `composerMobile.expandComposerRunning` (or `composerMobile.expandComposerRunningWithDraft`). Cancelling a turn uses the two-step safe path: tap Expand (without popping the soft keyboard) and tap Stop inside the composer or `StreamingStatus`.
 
 ### 3. Layout Coordination with Floating Panels and Transcript
 
-- **Separation from `scrollToBottomButton`**: The 34px scroll-to-bottom button stays horizontally centered; the 44px expand button (and optional 44px stop button + 8px gap = 96px total) aligns to `right: max(16px, env(safe-area-inset-right))`. Above `280px` viewport width (e.g. 320px, where `scrollToBottom` spans 143px–177px and the dual-button cluster spans 208px–304px, leaving 31px horizontal clearance), `scrollToBottomLayer` aligns vertically with the midline of the floating cluster when `showBottomPanels` is false. At `max-width: 280px` (covering 240px ultra-narrow viewports where the two layers would otherwise collide at `<= 258px`), `.scrollToBottomLayerCollapsed` stacks vertically above the floating cluster (`bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px)`) so taps on the scroll button can never hit Stop.
+- **Separation from `scrollToBottomButton`**: The 34px scroll-to-bottom button stays horizontally centered; the 44px expand button aligns to `right: max(16px, env(safe-area-inset-right))`. Above `280px` viewport width (e.g. 320px, where `scrollToBottom` spans 143px–177px and the expand button spans 260px–304px, leaving 83px horizontal clearance), `scrollToBottomLayer` aligns vertically with the midline of the expand button when `showBottomPanels` is false. At `max-width: 280px` (covering 240px ultra-narrow viewports), `.scrollToBottomLayerCollapsed` stacks vertically above the floating trigger (`bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px)`) to keep generous touch separation.
 - **Vertical clearance for `TodoPanel` (`bottomPanels`)**: `contentStyle` publishes `--web-shell-collapsed-composer-inset: 56px` while collapsed (`0px` otherwise). `.bottomPanels` adds this variable to its `bottom` offset, and `.scrollToBottomLayerWithTodos` adds it above `bottomPanels`.
 - **Bottom reading clearance in `MessageList` and `.btwPanel`**: `MessageList.module.css` consumes `--web-shell-bottom-panel-inset` for `padding-bottom` and `scroll-padding-bottom`, while `.btwPanel` adds `--web-shell-collapsed-composer-inset` to its bottom padding (plus `--web-shell-collapsed-scroll-clearance: 42px` at `max-width: 280px` while `canScrollMessageListToBottom` is true and `!showBottomPanels`, so the stacked scroll-to-bottom button never overlaps `/btw` text). When collapsed without `TodoPanel`, only the bottom-most in-flow element owns the `56px` clearance: if a `/btw` card is active, `bottomPanelInset` stays `0` so `.btwPanel` alone provides the `56px` clearance without leaving an empty band between the transcript and the card; otherwise `App.tsx` supplies `56px` to `MessageList` (giving 64px total bottom padding). When collapsed with `TodoPanel`, the existing `useLayoutEffect` re-measures `footerRect.top - panelRect.top` with `effectiveComposerCollapsed` in its dependency list, automatically including the shifted `TodoPanel` height.
 - **Multiline textarea height resync on expand**: On browsers without CSS `field-sizing: content` (such as Safari/WebKit fallback), `useComposerCore` observes width transitions on the touch textarea via `ResizeObserver` so multiline drafts written while collapsed (`display: none`, where `scrollHeight === 0`) automatically expand to their full height when shown again.
@@ -91,38 +91,38 @@ When `effectiveComposerCollapsed` is true:
 
 ## Key Design Decisions and Rationale
 
-| Decision                | Chosen Approach                                                            | Alternative Considered & Why Rejected                                                                                                                               |
-| ----------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Collapse entry point    | Reuse slot 6 in `.mobileEditingTail` when blurred (`PanelBottomCloseIcon`) | Adding an 8th button to `.mobileEditingKeys` overflows 320px viewports on WebKit; adding a new row defeats reclaiming vertical space.                               |
-| Hide mechanism          | CSS `display: none` (`styles.composerHidden`) keeping `ChatEditor` mounted | Unmounting `ChatEditor` would tear down `useComposerCore`, `useFileUpload`, textarea selection, and live voice refs.                                                |
-| Expand focus behavior   | Expand composer without auto-focusing textarea                             | Programmatic focus outside a direct textarea tap is unreliable on iOS Safari and obscures half the screen with a keyboard when the user only wants toolbar actions. |
-| Session switch behavior | Auto-expand when switching sessions                                        | Persisting collapse across sessions risks disorienting users who switch to a conversation intending to type.                                                        |
-| Blocking banners        | Auto-expand on rising edge (`false -> true`)                               | Permanently disabling collapse while a banner is active would prevent users from reading history in a stopped or degraded session.                                  |
-| Running stop control    | Separate 44px Stop button 8px left of Expand button                        | Merging Stop and Expand into a single pill increases accidental stop taps on coarse touch targets.                                                                  |
+| Decision                | Chosen Approach                                                                                                | Alternative Considered & Why Rejected                                                                                                                                                                                                                    |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Collapse entry point    | Reuse slot 6 in `.mobileEditingTail` when blurred (`PanelBottomCloseIcon`)                                     | Adding an 8th button to `.mobileEditingKeys` overflows 320px viewports on WebKit; adding a new row defeats reclaiming vertical space.                                                                                                                    |
+| Hide mechanism          | CSS `display: none` (`styles.composerHidden`) keeping `ChatEditor` mounted                                     | Unmounting `ChatEditor` would tear down `useComposerCore`, `useFileUpload`, textarea selection, and live voice refs.                                                                                                                                     |
+| Expand focus behavior   | Expand composer without auto-focusing textarea                                                                 | Programmatic focus outside a direct textarea tap is unreliable on iOS Safari and obscures half the screen with a keyboard when the user only wants toolbar actions.                                                                                      |
+| Session switch behavior | Auto-expand when switching sessions                                                                            | Persisting collapse across sessions risks disorienting users who switch to a conversation intending to type.                                                                                                                                             |
+| Blocking banners        | Auto-expand on rising edge (`false -> true`)                                                                   | Permanently disabling collapse while a banner is active would prevent users from reading history in a stopped or degraded session.                                                                                                                       |
+| Running turn handling   | Omit Stop while collapsed; show a non-destructive running ring on the expand button and cancel after expanding | Placing a one-tap Stop FAB beside Expand in the bottom-right thumb zone led to accidental turn cancellations on iOS touch browsers even after muting its color; expanding without popping the keyboard makes cancel a low-friction two-tap confirmation. |
 
 ## Files Affected
 
 - `packages/web-shell/client/components/ChatEditor.tsx` — add optional `onCollapseComposer` prop and reuse slot 6 in `.mobileEditingTail` when blurred.
-- `packages/web-shell/client/App.tsx` — wire `useIsTouchComposer()`, `mobileComposerCollapsed` state, draft text tracking (`hasComposerText`), auto-expand triggers, `ComposerUsageStats` suppression, `--web-shell-collapsed-composer-inset` / bottom inset coordination, and floating expand/stop buttons.
-- `packages/web-shell/client/App.module.css` — add floating cluster styles, draft dot badge, running stop button styling, `.btwPanel` collapsed bottom padding, and collapsed offset support for `.bottomPanels` and `.scrollToBottomLayer`.
+- `packages/web-shell/client/App.tsx` — wire `useIsTouchComposer()`, `mobileComposerCollapsed` state, draft text tracking (`hasComposerText`), auto-expand triggers, `ComposerUsageStats` suppression, `--web-shell-collapsed-composer-inset` / bottom inset coordination, and the floating expand button with non-destructive running ring.
+- `packages/web-shell/client/App.module.css` — add floating trigger styles, draft dot badge, animated running ring (with reduced-motion fallback), `.btwPanel` collapsed bottom padding, and collapsed offset support for `.bottomPanels` and `.scrollToBottomLayer`.
 - `packages/web-shell/client/hooks/useComposerCore.ts` — resync multiline touch textarea height via a per-element `ResizeObserver` when returning from `display: none` on browsers without CSS `field-sizing: content`.
-- `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru-part2.ts`, `i18n.test.ts` — add localized labels and catalog parity checks for the 3 new `composerMobile.*` keys.
-- `packages/web-shell/client/components/ChatEditor.test.tsx`, `packages/web-shell/client/App.test.tsx`, `packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`, `packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — unit and mobile Playwright E2E coverage.
+- `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru-part2.ts`, `i18n/ar-interactive.ts`, `i18n.test.ts` — add localized labels and catalog parity checks for the `composerMobile.*` collapse/expand keys.
+- `packages/web-shell/client/components/ChatEditor.test.tsx`, `packages/web-shell/client/AppPresentation.test.tsx`, `packages/web-shell/client/App.css.test.ts`, `packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`, `packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — unit, CSS contract, and mobile Playwright E2E coverage.
 - `docs/design/web-shell-mobile-composer-collapse.md` & `docs/design/web-shell-mobile-composer-collapse.zh-CN.md` — bilingual design documentation.
 
 ## Constraints and Risks
 
-- **Local WebKit execution gap**: The local Linux host cannot run Playwright WebKit due to missing system libraries (`libx264` etc.). Local E2E runs against `mobile-chromium` (Pixel 7 and 320px narrow viewports), while WebKit validation relies on CI smoke shards. Because slot 6 keeps the key count strictly at 7 with zero CSS layout changes to `.mobileEditingKeys`, WebKit overflow risk is minimized.
+- **Local WebKit execution gap**: The local Linux host cannot run Playwright WebKit directly due to missing host system libraries (`libx264` etc.), so WebKit validation runs in a `node:22-bookworm` container or CI smoke shards alongside local `mobile-chromium` (Pixel 7 and 320px narrow viewports). Because slot 6 keeps the key count strictly at 7 with zero CSS layout changes to `.mobileEditingKeys`, WebKit overflow risk is minimized.
 - **Draft state sync**: `hasComposerText` is synced from `composerTextRef` at collapse time and updated inside `handleComposerTextChange` only while collapsed (`mobileComposerCollapsedRef.current === true`), avoiding any `App`-level state updates or rerenders on the desktop or expanded mobile typing path. Verified in `useComposerCore.ts` (`onInputTextChange` prop across edit, session load, clear, and submit paths).
 
 ## Validation Plan and Acceptance Criteria
 
 1. **Slot 6 state transitions (`ChatEditor.test.tsx`)**: Blurred with `onCollapseComposer` shows enabled `Hide input` button (even when `disabled=true`), closes open slash/`@`/history search panels without refocusing, and calls `onCollapseComposer`; focused shows `Hide keyboard`; blurred without `onCollapseComposer` retains the hidden placeholder.
-2. **State lifecycle & preservation (`App.test.tsx`)**: Collapsing hides the composer and `ComposerUsageStats`, shows the bottom-right expand button, preserves draft text and attachments with the draft dot indicator, shows the direct Stop button while running, hides the floating cluster during approvals and restores it afterwards, and auto-expands on session switch, empty state, rising-edge blocking banners, and explicit composer-writing actions.
+2. **State lifecycle & preservation (`AppPresentation.test.tsx`, `App.css.test.ts`)**: Collapsing hides the composer and `ComposerUsageStats`, shows only the bottom-right expand button (never a collapsed Stop button), preserves draft text and attachments with the draft dot indicator, displays the non-interactive running ring and updated `aria-label` while a turn is running, hides the floating trigger during approvals and restores it afterwards, and auto-expands on session switch, empty state, rising-edge blocking banners, and explicit composer-writing actions.
 3. **Mobile browser E2E (`web-shell.composer.mobile.spec.ts`)**:
    - Collapsing on a populated mobile session increases the visible message list height by at least 150px.
    - 320px viewport keeps all 7 editing keys within the row with zero horizontal overflow.
-   - Floating expand/stop buttons do not overlap `scrollToBottomButton`, `TodoPanel`, or the last message's content when scrolled to bottom.
+   - While running, the collapsed bar renders only the expand button with its running ring (no Stop button), never overlaps `scrollToBottomButton`, `TodoPanel`, `/btw`, or the last message's content, and expanding (without focusing) lets the user cancel from the in-composer Stop button.
    - Draft text and attachments survive collapse -> scroll -> expand and submit cleanly.
    - Desktop / fine-pointer sessions show neither the collapse button nor the floating trigger.
 4. **Build and static gates**: `npm run build`, `npm run typecheck`, `npm run lint`, and targeted vitest + Playwright runs pass.

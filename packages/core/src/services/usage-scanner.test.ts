@@ -2379,7 +2379,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     );
 
     // Store transcript under projectA's dir with header cwd = projectB
-    writeSessionTranscript(projectA, sid, [
+    const transcriptPath = writeSessionTranscript(projectA, sid, [
       makeTranscriptHeader(sid, projectB, '2026-12-01T10:00:00.000Z'),
       makeApiResponseLine({
         sessionId: sid,
@@ -2401,6 +2401,27 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
         durationMs: 25,
       }),
     ]);
+
+    // Direct witness: prove Rust actually returns status:'ok' (not fallback)
+    // with cwd = projectB and filters out the 10:05 edit tool under afterMs = t1,
+    // so the parity assertion below pins the post-return expectedAfterMs !== sentAfterMs
+    // rejection branch rather than a generic fallback path.
+    const direct = await summarizeUsageTranscriptsWithRust([
+      {
+        filePath: transcriptPath,
+        size: fs.statSync(transcriptPath).size,
+        afterMs: t1,
+      },
+    ]);
+    const directRes = direct?.get(transcriptPath);
+    expect(directRes?.status).toBe('ok');
+    if (directRes?.status === 'ok') {
+      expect(directRes.data.cwd).toBe(projectB);
+      expect(directRes.data.toolTotalCalls).toBe(0);
+      expect(directRes.data.toolsByName.some((t) => t.name === 'edit')).toBe(
+        false,
+      );
+    }
 
     const recs = await runUsageHistoryParity({
       sinceMs: 0,

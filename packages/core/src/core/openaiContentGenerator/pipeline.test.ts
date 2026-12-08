@@ -2627,6 +2627,7 @@ describe('ContentGenerationPipeline', () => {
         },
         {
           authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
           reasoning: { effort: 'xhigh' },
         },
         'qwen4-max',
@@ -2637,6 +2638,43 @@ describe('ContentGenerationPipeline', () => {
         reasoning_effort: undefined,
       });
     });
+
+    it.each([
+      ['qwen4-max', 'xhigh', 4000, 2000],
+      ['qwen4-max', 'xhigh', 200000, 191808],
+      ['qwen4-max', 'xhigh', 300000, 262144],
+      ['qwen4-max', 'low', 4096, 2048],
+      ['qwen3.8-max', 'xhigh', 4000, 32768],
+    ] as const)(
+      'fits the injected %s %s thinking_budget under max_tokens %d',
+      async (model, effort, maxOutputTokens, budget) => {
+        mockCliConfig = {
+          getResolvedModelConfig: vi.fn().mockReturnValue({
+            capabilities: {
+              reasoning: {
+                thinking: true,
+                efforts: ['low', 'high', 'xhigh'],
+                defaultEffort: 'high',
+                disableField: 'reasoning_effort',
+              },
+            },
+          }),
+        } as unknown as Config;
+        mockConfig = { ...mockConfig, cliConfig: mockCliConfig };
+        pipelineWith({
+          model,
+          baseUrl: 'https://example.com/v1',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
+          reasoning: { effort },
+        });
+        await executeOk(userRequest(model, { maxOutputTokens }), 'main');
+        expectFields(sentBody(-1), {
+          max_tokens: maxOutputTokens,
+          thinking_budget: budget,
+        });
+      },
+    );
 
     it('keeps subscription wire budget mapping for advertised effort levels', async () => {
       const wire = await executeWithCapability(

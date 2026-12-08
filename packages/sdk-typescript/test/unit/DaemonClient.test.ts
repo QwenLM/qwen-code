@@ -1031,7 +1031,7 @@ describe('DaemonClient', () => {
 
       expect(res).toEqual(body);
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
       );
       expect(calls[0]?.method).toBe('GET');
     });
@@ -1048,7 +1048,7 @@ describe('DaemonClient', () => {
       });
 
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
       );
       // The client composes the caller signal with its timeout signal.
       const seen = calls[0]?.signal;
@@ -6998,6 +6998,13 @@ describe('DaemonClient', () => {
 
       expect(calls[0]?.url).toBe(
         'http://daemon/session/main-1/tasks?includeSubSessions=true',
+      );
+      await client.sessionTasks('main-1', undefined, {
+        includeSubSessions: true,
+        includeRemoteSubSessions: true,
+      });
+      expect(calls[1]?.url).toBe(
+        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeRemoteSubSessions=true',
       );
     });
   });

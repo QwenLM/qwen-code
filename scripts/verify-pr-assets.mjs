@@ -30,7 +30,7 @@ function githubApi(deadline) {
           encoding: 'utf8',
           timeout: Math.min(20_000, remaining),
           stdio: ['pipe', 'pipe', 'pipe'],
-          maxBuffer: 4 * 1024 * 1024,
+          maxBuffer: 8 * 1024 * 1024,
         }),
       );
     } catch (error) {
@@ -42,10 +42,47 @@ function githubApi(deadline) {
   };
 }
 
+const DEFAULT_MAX_FILES = 8;
+const MAX_ALLOWED_FILES = 26;
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+const MAX_ALLOWED_BYTES = 3 * 1024 * 1024;
+const PNG_MAGIC = '89504e470d0a1a0a';
+const GIF_MAGICS = new Set(['474946383961', '474946383761']);
+
+function parsePositiveCap(raw, fallback, ceiling, flagName) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > ceiling) {
+    throw new Error(`${flagName} must be an integer between 1 and ${ceiling}`);
+  }
+  return value;
+}
+
 export function publishAssets(
-  { repo, branch, prefix, files, reviewedRepo },
+  {
+    repo,
+    branch,
+    prefix,
+    files,
+    reviewedRepo,
+    allowGif = false,
+    maxFiles = DEFAULT_MAX_FILES,
+    maxBytes = DEFAULT_MAX_BYTES,
+  },
   api = githubApi(Date.now() + 240_000),
 ) {
+  const fileCap = parsePositiveCap(
+    maxFiles,
+    DEFAULT_MAX_FILES,
+    MAX_ALLOWED_FILES,
+    '--max-files',
+  );
+  const byteCap = parsePositiveCap(
+    maxBytes,
+    DEFAULT_MAX_BYTES,
+    MAX_ALLOWED_BYTES,
+    '--max-bytes',
+  );
   if (
     !/^[\w.-]+\/[\w.-]+$/.test(repo || '') ||
     [reviewedRepo, 'QwenLM/qwen-code'].some(
@@ -72,24 +109,33 @@ export function publishAssets(
     )
       throw new Error('Invalid assets branch or path prefix');
   }
-  if (!files.length || files.length > 8)
-    throw new Error('Expected 1–8 PNG images');
+  if (!files.length || files.length > fileCap)
+    throw new Error(
+      `Expected 1–${fileCap} ${allowGif ? 'PNG/GIF' : 'PNG'} images`,
+    );
+  const namePattern = allowGif
+    ? /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,75}\.(?:png|gif)$/
+    : /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,75}\.png$/;
   const names = new Set();
   const images = files.map((file) => {
     const name = basename(file);
     const stat = lstatSync(file);
     if (
-      !/^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,75}\.png$/.test(name) ||
+      !namePattern.test(name) ||
       names.has(name) ||
       !stat.isFile() ||
-      stat.size > 2097152
+      stat.size > byteCap
     ) {
       throw new Error(
-        'Images must be unique regular PNG files, at most 2 MiB each',
+        `Images must be unique regular ${allowGif ? 'PNG/GIF' : 'PNG'} files, at most ${byteCap} bytes each`,
       );
     }
     const data = readFileSync(file);
-    if (data.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    if (name.endsWith('.gif')) {
+      if (!GIF_MAGICS.has(data.subarray(0, 6).toString('hex'))) {
+        throw new Error(`Invalid GIF: ${name}`);
+      }
+    } else if (data.subarray(0, 8).toString('hex') !== PNG_MAGIC) {
       throw new Error(`Invalid PNG: ${name}`);
     }
     names.add(name);
@@ -159,6 +205,9 @@ if (
         'assets-branch': { type: 'string' },
         'reviewed-repo': { type: 'string' },
         prefix: { type: 'string' },
+        'allow-gif': { type: 'boolean', default: false },
+        'max-files': { type: 'string' },
+        'max-bytes': { type: 'string' },
       },
       allowPositionals: true,
     });
@@ -177,6 +226,9 @@ if (
         reviewedRepo: values['reviewed-repo'] || process.env.GITHUB_REPOSITORY,
         prefix: values.prefix,
         files: positionals,
+        allowGif: values['allow-gif'],
+        maxFiles: values['max-files'],
+        maxBytes: values['max-bytes'],
       }),
     );
   } catch (error) {

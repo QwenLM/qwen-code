@@ -1,9 +1,9 @@
 {
   "name": "qwen-code-vscode-ide-companion",
   "private": true,
-  "displayName": "Qwen Code Companion",
-  "description": "Enable Qwen Code with direct access to your VS Code workspace.",
-  "version": "0.29.5",
+  "displayName": "%qwen-code.displayName%",
+  "description": "%qwen-code.description%",
+  "version": "0.29.6",
   "publisher": "qwenlm",
   "icon": "assets/icon.png",
   "repository": {
@@ -70,50 +70,50 @@
     "commands": [
       {
         "command": "qwen.diff.accept",
-        "title": "Qwen Code: Accept Current Diff",
+        "title": "%qwen-code.command.acceptDiff%",
         "icon": "$(check)"
       },
       {
         "command": "qwen.diff.cancel",
-        "title": "Qwen Code: Close Diff Editor",
+        "title": "%qwen-code.command.closeDiff%",
         "icon": "$(close)"
       },
       {
         "command": "qwen-code.runQwenCode",
-        "title": "Qwen Code: Run"
+        "title": "%qwen-code.command.run%"
       },
       {
         "command": "qwen-code.showNotices",
-        "title": "Qwen Code: View Third-Party Notices"
+        "title": "%qwen-code.command.showNotices%"
       },
       {
         "command": "qwen-code.openChat",
-        "title": "Qwen Code: Open",
+        "title": "%qwen-code.command.open%",
         "icon": "./assets/icon.png"
       },
       {
         "command": "qwen-code.auth",
-        "title": "Qwen Code: Auth"
+        "title": "%qwen-code.command.auth%"
       },
       {
         "command": "qwen-code.logout",
-        "title": "Qwen Code: Logout"
+        "title": "%qwen-code.command.logout%"
       },
       {
         "command": "qwen-code.upgrade",
-        "title": "Qwen Code: Upgrade"
+        "title": "%qwen-code.command.upgrade%"
       },
       {
         "command": "qwen-code.focusChat",
-        "title": "Qwen Code: Focus Chat View"
+        "title": "%qwen-code.command.focusChat%"
       },
       {
         "command": "qwen-code.newConversation",
-        "title": "Qwen Code: New Conversation"
+        "title": "%qwen-code.command.newConversation%"
       },
       {
         "command": "qwen-code.showLogs",
-        "title": "Qwen Code: Show Logs"
+        "title": "%qwen-code.command.showLogs%"
       },
       {
         "command": "qwen-code.copyMessage",

@@ -789,6 +789,8 @@ export interface CreateSubSessionInfo {
    */
   workspace?: string;
   workspaceGeneration?: string;
+  /** A linked daemon to run it on; `workspace` names a workspace there. */
+  daemon?: string;
   /** Revalidate YOLO because the calling tool skipped one-time approval. */
   requiresYolo?: true;
   /** Revalidate AUTO because the authorization was automatic, not human. */
@@ -837,7 +839,8 @@ export type CreateSubSessionHandler = (
 export type ResolveSubSessionWorkspaceHandler = (
   callerSessionId: string,
   workspace: string,
-) => SubSessionWorkspaceBinding;
+  daemon?: string,
+) => Promise<SubSessionWorkspaceBinding>;
 
 export interface CurrentSessionScheduledTaskCreateInfo {
   callerSessionId: string;

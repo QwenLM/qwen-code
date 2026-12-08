@@ -1037,7 +1037,7 @@ export function isManagedOwnerRecord(record: unknown): boolean {
 export function isManagedFirstRecord(record: unknown): boolean {
   if (!record || typeof record !== 'object') return false;
   return (
-    (record as { subtype?: unknown }).subtype === 'managed_session_header_v1' ||
+    (record as { subtype?: unknown }).subtype === MANAGED_HEADER_SUBTYPE ||
     isManagedOwnerRecord(record)
   );
 }
