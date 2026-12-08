@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.harness;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
@@ -195,7 +196,7 @@ final class HarnessRequestChannel extends HttpClient {
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
         queued.run();
-        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation, deadlineNanos, leased);
+        Wait wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased);
         if (wait.document() != null) {
             return response(request, new HarnessRequestStore.Reply(200,
                     Map.of("content-type", "application/json"), wait.document()), handler);
@@ -217,17 +218,21 @@ final class HarnessRequestChannel extends HttpClient {
     private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
 
     /**
-     * Waits for the answer, never giving up before the item's stored deadline: its queued bound, which a leased
-     * caller renews, and from its delivery the holder's time to answer. A hand-off still stops at its dispatch
-     * deadline. On timeout the item is closed, so no later poll delivers it.
+     * Waits for the answer while this holder keeps live ownership of the Session, never giving up on a live holder
+     * before the item's stored deadline: its queued bound, which a leased caller renews while the holder stays live,
+     * and from its delivery the holder's time to answer. A hand-off still stops at its dispatch deadline. Once SQL
+     * shows the holder lost ownership, or on timeout, the item is closed so no later poll delivers or answers it.
      */
-    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation,
+    private Wait await(Placement placement, String requestId, Duration timeout, boolean negotiation,
             Long dispatchDeadline, BooleanSupplier leased) throws InterruptedException {
+        String tenant = placement.tenantId();
+        String sessionId = placement.sessionId();
         long timeoutNanos = timeout.toNanos();
         long deadline = System.nanoTime() + timeoutNanos;
         boolean delivered = false;
         boolean refused = false;
-        try (var signal = waits.item(tenant, requestId)) {
+        boolean checkHolder = false;
+        try (var signal = waits.item(tenant, requestId, sessionId)) {
             while (true) {
                 Outcome outcome = requests.find(tenant, requestId);
                 if (outcome == null) {
@@ -247,25 +252,38 @@ final class HarnessRequestChannel extends HttpClient {
                 }
                 long now = System.nanoTime();
                 if (outcome.delivered() != delivered) {
-                    // A delivery restarted the stored deadline before this read; a return to the queue kept it.
+                    // A delivery restarted the stored deadline up to one wait before this read, and a return to the
+                    // queue kept it. A dead holder's open poll also takes items, so waiting longer delays the retry.
                     delivered = outcome.delivered();
-                    deadline = now + timeoutNanos;
+                    long remainingMillis = requests.remainingMillis(tenant, requestId);
+                    now = System.nanoTime();
+                    deadline = now + TimeUnit.MILLISECONDS.toNanos(remainingMillis);
                     refused = false;
                 }
                 boolean renewing = !delivered && leased.getAsBoolean();
-                if (renewing && deadline - now < timeoutNanos / 2) {
+                boolean dueToRenew = renewing && deadline - now < timeoutNanos / 2;
+                if (checkHolder || dueToRenew) {
+                    checkHolder = false;
+                    if (!stillHolds(placement)) {
+                        // A holder whose claim reservation or writer lease lapsed can neither renew nor commit;
+                        // close now so the caller retries and records the demand a successor claims.
+                        Outcome closed = requests.close(tenant, requestId);
+                        return new Wait(closed == null ? GONE : closed, true, null);
+                    }
+                }
+                if (dueToRenew) {
                     if (requests.extendQueued(tenant, requestId)) {
                         deadline = System.nanoTime() + timeoutNanos;
                         refused = false;
                         continue;
-                    }
-                    if (!refused) {
+                    } else if (!refused) {
                         // A poll took the item and may have returned it since, or it lapsed; the next read tells.
                         refused = true;
                         continue;
+                    } else {
+                        // Refused again while it is still pending: it lapsed.
+                        deadline = now;
                     }
-                    // Refused again while it is still pending: it lapsed.
-                    deadline = now;
                 }
                 long end = dispatchDeadline == null ? deadline : Math.min(deadline, dispatchDeadline);
                 long remaining = end - System.nanoTime();
@@ -274,12 +292,25 @@ final class HarnessRequestChannel extends HttpClient {
                     return new Wait(closed == null ? GONE : closed, true, null);
                 }
                 long wait = renewing ? Math.min(remaining, deadline - timeoutNanos / 2 - now) : remaining;
-                signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
+                boolean woken = signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
+                // Negotiation polls in-memory capabilities every 100 ms; skip per-recheck holder reads unless woken.
+                checkHolder = woken || !negotiation;
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);
             throw interrupted;
         }
+    }
+
+    private boolean stillHolds(Placement placement) {
+        Holder holder = placements.holder(placement.tenantId(), placement.sessionId());
+        Placement current = holder.placement();
+        return holder.pullHeld() && holder.live()
+                && current != null
+                && !"RELEASED".equals(current.state())
+                && instanceId.equals(current.instanceId())
+                && bootId.equals(current.bootId())
+                && current.epoch() == placement.epoch();
     }
 
     private static <T> HttpResponse<T> response(HttpRequest request, HarnessRequestStore.Reply reply,

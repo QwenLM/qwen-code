@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
+import { constants as zlibConstants, gzipSync } from 'node:zlib';
 import type { Application } from 'express';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
@@ -12,6 +14,7 @@ import {
 } from '../capabilities.js';
 import type { getAdvertisedServeFeatures } from '../capabilities.js';
 import { MAX_UPLOAD_BYTES } from '../fs/index.js';
+import { acceptsGzip, GZIP_MIN_RESPONSE_BYTES } from '../gzip-response.js';
 import {
   MAX_SKILL_ARCHIVE_BYTES,
   MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
@@ -73,6 +76,62 @@ function workflowsEnabledForRuntime(
   );
 }
 
+interface CachedCapabilitiesResponse {
+  cacheKey: string;
+  etag: string;
+  jsonBuffer: Buffer;
+  gzipBuffer: Buffer | undefined;
+}
+
+function stripWeakPrefix(tag: string): string {
+  return tag.startsWith('W/') ? tag.slice(2) : tag;
+}
+
+function matchesIfNoneMatch(
+  headerValue: string | undefined,
+  etag: string,
+): boolean {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
+  if (trimmed === '*') return true;
+  const target = stripWeakPrefix(etag);
+  // Quote-aware scan over comma-separated entity-tags (RFC 9110 §8.8.3) so a
+  // quoted tag containing `,*,` cannot be split into a wildcard match.
+  let pos = 0;
+  while (pos < trimmed.length) {
+    while (
+      pos < trimmed.length &&
+      (trimmed[pos] === ',' || trimmed[pos] === ' ' || trimmed[pos] === '\t')
+    ) {
+      pos += 1;
+    }
+    if (pos >= trimmed.length) break;
+    const start = pos;
+    if (trimmed.startsWith('W/', pos)) {
+      pos += 2;
+    }
+    if (trimmed[pos] === '"') {
+      const close = trimmed.indexOf('"', pos + 1);
+      if (close === -1) break;
+      const candidate = trimmed.slice(start, close + 1);
+      pos = close + 1;
+      while (
+        pos < trimmed.length &&
+        (trimmed[pos] === ' ' || trimmed[pos] === '\t')
+      ) {
+        pos += 1;
+      }
+      if (pos === trimmed.length || trimmed[pos] === ',') {
+        if (stripWeakPrefix(candidate) === target) return true;
+      }
+    }
+    while (pos < trimmed.length && trimmed[pos] !== ',') {
+      pos += 1;
+    }
+  }
+  return false;
+}
+
 export function registerCapabilitiesRoutes(
   app: Application,
   deps: RegisterCapabilitiesRoutesDeps,
@@ -86,7 +145,9 @@ export function registerCapabilitiesRoutes(
     configuredPollIntervalMs <= 2_147_483_647
       ? configuredPollIntervalMs
       : 5_000;
-  app.get('/capabilities', (_req, res) => {
+  let cached: CachedCapabilitiesResponse | undefined;
+
+  app.get('/capabilities', (req, res) => {
     const entries = deps.workspaceRegistry
       .listAllEntries()
       .filter(
@@ -102,95 +163,165 @@ export function registerCapabilitiesRoutes(
       ? hostedPersonaServeFeatures()
       : deps.currentServeFeatures();
     const runtimeRemoval = features.includes('workspace_runtime_removal');
-    const envelope: CapabilitiesEnvelope = {
-      v: CAPABILITIES_SCHEMA_VERSION,
-      ...(deps.hostedHarness ? { hostedHarness: deps.hostedHarness } : {}),
-      protocolVersions: getServeProtocolVersions(),
-      ...(deps.qwenCodeVersion
-        ? { qwenCodeVersion: deps.qwenCodeVersion }
-        : {}),
-      mode: deps.mode,
-      features,
-      sessionLiveStatePollIntervalMs,
-      modelServices: [],
-      // Surface the primary workspace so clients can omit `cwd` on
-      // `POST /session`; multi-workspace clients use `workspaces[]`.
-      workspaceCwd: deps.boundWorkspace,
-      // Advertise supported transport families so SDK clients can
-      // auto-negotiate the best available transport via negotiateTransport().
-      transports: ['rest'],
-      // Active mediation policy under the `policy` namespace.
-      policy: {
-        permission:
-          activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy,
-      },
-      limits: {
-        maxRegisteredWorkspaces: deps.maxRegisteredWorkspaces,
-        ...(deps.maxChannelControlWorkspaces !== undefined
-          ? { maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces }
-          : {}),
-        maxPendingPromptsPerSession: advertisedMaxPendingPromptsPerSession(
-          deps.maxPendingPromptsPerSession,
-        ),
-        sessionRestoreTimeoutMs: deps.sessionRestoreTimeoutMs,
-        ...(features.includes('workspace_file_upload')
-          ? { maxWorkspaceFileUploadBytes: MAX_UPLOAD_BYTES }
-          : {}),
-        ...(features.includes('skill_archive_install') ||
-        features.includes('skill_zip_file_source')
-          ? {
-              maxSkillArchiveBytes: MAX_SKILL_ARCHIVE_BYTES,
-              maxSkillArchiveExpandedBytes: MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
-              maxSkillArchiveEntries: MAX_SKILL_ARCHIVE_ENTRIES,
-              maxSkillArchiveManifestBytes: MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
-            }
-          : {}),
-        ...(multipleAdmissionPools || deps.maxTotalSessions !== undefined
-          ? {
-              maxSessionsPerWorkspace: advertisedMaxSessions(
-                deps.maxSessionsPerWorkspace,
-              ),
-              maxTotalSessions:
-                deps.maxTotalSessions === undefined ||
-                deps.maxTotalSessions === 0 ||
-                deps.maxTotalSessions === Number.POSITIVE_INFINITY
-                  ? null
-                  : deps.maxTotalSessions,
-            }
-          : {}),
-      },
-      workspaces: entries.map((entry) => ({
-        id: entry.workspaceId,
-        cwd: entry.workspaceCwd,
-        ...(entry.current?.runtime.routeFileSystemFactory.sshWorkspace
-          ? { ssh: entry.current.runtime.routeFileSystemFactory.sshWorkspace }
-          : {}),
-        ...(entry.displayName !== undefined
-          ? { displayName: entry.displayName }
-          : {}),
-        primary: entry.primary,
-        trusted:
-          entry.state === 'active' && entry.current?.runtime.trusted === true,
-        ...(features.includes('agent_collaboration_v1')
-          ? {
-              agentCollaborationEnabled:
-                entry.state === 'active' &&
-                entry.current?.runtime.trusted === true &&
-                deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) ===
-                  true,
-            }
-          : {}),
+    const agentCollaborationFeature = features.includes(
+      'agent_collaboration_v1',
+    );
+    const permissionPolicy =
+      activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const workspaceSnapshots = entries.map((entry) => {
+      const activeRuntime =
+        entry.state === 'active' ? entry.current?.runtime : undefined;
+      const trusted = activeRuntime?.trusted === true;
+      return {
+        entry,
+        ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
+        trusted,
+        agentCollaborationEnabled: agentCollaborationFeature
+          ? trusted &&
+            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+          : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
-          entry.state === 'active' ? entry.current?.runtime : undefined,
+          activeRuntime,
           deps.daemonEnv,
         ),
-        ...(runtimeRemoval ? { removable: entry.removable } : {}),
-        ...(entry.current?.runtime.provenance === 'live-conversation'
-          ? { kind: 'live' as const }
+        kind:
+          entry.current?.runtime.provenance === 'live-conversation'
+            ? ('live' as const)
+            : undefined,
+      };
+    });
+
+    const cacheKey = JSON.stringify([
+      deps.workspaceRegistry.revision ?? null,
+      features,
+      permissionPolicy ?? null,
+      workspaceSnapshots.map((snapshot) => [
+        snapshot.entry.workspaceId,
+        snapshot.entry.workspaceCwd,
+        snapshot.ssh ?? null,
+        snapshot.entry.displayName ?? null,
+        snapshot.entry.primary,
+        snapshot.trusted,
+        snapshot.agentCollaborationEnabled ?? null,
+        snapshot.workflowsEnabled,
+        runtimeRemoval ? snapshot.entry.removable : null,
+        snapshot.kind ?? null,
+      ]),
+    ]);
+
+    if (!cached || cached.cacheKey !== cacheKey) {
+      const envelope: CapabilitiesEnvelope = {
+        v: CAPABILITIES_SCHEMA_VERSION,
+        ...(deps.hostedHarness ? { hostedHarness: deps.hostedHarness } : {}),
+        protocolVersions: getServeProtocolVersions(),
+        ...(deps.qwenCodeVersion
+          ? { qwenCodeVersion: deps.qwenCodeVersion }
           : {}),
-      })),
-      supportedLanguages: deps.languageCodes,
-    };
-    res.status(200).json(envelope);
+        mode: deps.mode,
+        features,
+        sessionLiveStatePollIntervalMs,
+        modelServices: [],
+        // Surface the primary workspace so clients can omit `cwd` on
+        // `POST /session`; multi-workspace clients use `workspaces[]`.
+        workspaceCwd: deps.boundWorkspace,
+        // Advertise supported transport families so SDK clients can
+        // auto-negotiate the best available transport via negotiateTransport().
+        transports: ['rest'],
+        // Active mediation policy under the `policy` namespace.
+        policy: {
+          permission: permissionPolicy,
+        },
+        limits: {
+          maxRegisteredWorkspaces: deps.maxRegisteredWorkspaces,
+          ...(deps.maxChannelControlWorkspaces !== undefined
+            ? { maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces }
+            : {}),
+          maxPendingPromptsPerSession: advertisedMaxPendingPromptsPerSession(
+            deps.maxPendingPromptsPerSession,
+          ),
+          sessionRestoreTimeoutMs: deps.sessionRestoreTimeoutMs,
+          ...(features.includes('workspace_file_upload')
+            ? { maxWorkspaceFileUploadBytes: MAX_UPLOAD_BYTES }
+            : {}),
+          ...(features.includes('skill_archive_install') ||
+          features.includes('skill_zip_file_source')
+            ? {
+                maxSkillArchiveBytes: MAX_SKILL_ARCHIVE_BYTES,
+                maxSkillArchiveExpandedBytes: MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
+                maxSkillArchiveEntries: MAX_SKILL_ARCHIVE_ENTRIES,
+                maxSkillArchiveManifestBytes: MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
+              }
+            : {}),
+          ...(multipleAdmissionPools || deps.maxTotalSessions !== undefined
+            ? {
+                maxSessionsPerWorkspace: advertisedMaxSessions(
+                  deps.maxSessionsPerWorkspace,
+                ),
+                maxTotalSessions:
+                  deps.maxTotalSessions === undefined ||
+                  deps.maxTotalSessions === 0 ||
+                  deps.maxTotalSessions === Number.POSITIVE_INFINITY
+                    ? null
+                    : deps.maxTotalSessions,
+              }
+            : {}),
+        },
+        workspaces: workspaceSnapshots.map((snapshot) => ({
+          id: snapshot.entry.workspaceId,
+          cwd: snapshot.entry.workspaceCwd,
+          ...(snapshot.ssh ? { ssh: snapshot.ssh } : {}),
+          ...(snapshot.entry.displayName !== undefined
+            ? { displayName: snapshot.entry.displayName }
+            : {}),
+          primary: snapshot.entry.primary,
+          trusted: snapshot.trusted,
+          ...(snapshot.agentCollaborationEnabled !== undefined
+            ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
+            : {}),
+          workflowsEnabled: snapshot.workflowsEnabled,
+          ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(snapshot.kind ? { kind: snapshot.kind } : {}),
+        })),
+        supportedLanguages: deps.languageCodes,
+      };
+      const jsonBuffer = Buffer.from(JSON.stringify(envelope), 'utf8');
+      const etag = `W/"${createHash('sha256')
+        .update(jsonBuffer)
+        .digest('base64url')
+        .slice(0, 22)}"`;
+      let gzipBuffer: Buffer | undefined;
+      if (jsonBuffer.byteLength >= GZIP_MIN_RESPONSE_BYTES) {
+        const compressed = gzipSync(jsonBuffer, {
+          level: zlibConstants.Z_DEFAULT_COMPRESSION,
+        });
+        if (compressed.byteLength < jsonBuffer.byteLength) {
+          gzipBuffer = compressed;
+        }
+      }
+      cached = { cacheKey, etag, jsonBuffer, gzipBuffer };
+    }
+
+    // Weak ETag stays valid across identity and gzip representations
+    // (RFC 9110 §8.8.3.2), and writing the pre-compressed buffer via `res.end`
+    // avoids both per-request gzip CPU and `gzipJsonResponses` stripping ETag.
+    res.setHeader('ETag', cached.etag);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.vary('Accept-Encoding');
+    if (matchesIfNoneMatch(req.header('if-none-match'), cached.etag)) {
+      res.status(304).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (acceptsGzip(req.headers['accept-encoding']) && cached.gzipBuffer) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(cached.gzipBuffer.byteLength));
+      res
+        .status(200)
+        .end(req.method === 'HEAD' ? undefined : cached.gzipBuffer);
+      return;
+    }
+    res.setHeader('Content-Length', String(cached.jsonBuffer.byteLength));
+    res.status(200).end(req.method === 'HEAD' ? undefined : cached.jsonBuffer);
   });
 }

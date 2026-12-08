@@ -56,6 +56,9 @@ export { parkNeedsNoRuntimeSettlement } from './hosted-harness-session/turn-canc
 export { settleCancelledHookTurn } from './hosted-harness-session/turn-cancellation.js';
 export { attributeShellReceipts } from './hosted-harness-session/workspace-restore.js';
 
+// The most Turn slots the control plane accepts in one poll.
+const MAX_TURN_SLOTS = 100;
+
 export function registerHostedHarnessSessionRoutes(
   app: Application,
   contract: HostedHarnessContract,
@@ -69,6 +72,7 @@ export function registerHostedHarnessSessionRoutes(
   instanceState: () => 'ACCEPTING' | 'QUIESCING' | 'DRAINED';
   isDrained: () => boolean;
   freeClaimSlots: () => number;
+  freeTurnSlots: (delivering: ReadonlySet<string>) => number | undefined;
   stopWriterRenewal: (id: string) => void;
   beginOperation?: () => () => void;
   suspensionStats: () => HostedSuspensionStats;
@@ -355,6 +359,21 @@ export function registerHostedHarnessSessionRoutes(
       // A reopening resident appears in both collections until its open finishes.
       const held = new Set([...sessions.keys(), ...openings.inFlight]).size;
       return Math.max(0, Math.min(freeColdOpenSlots(), max - held));
+    },
+    // Undefined without a limit or while draining, so prompts are not held
+    // back: a draining Harness refuses them at once.
+    freeTurnSlots: (delivering) => {
+      const max = options?.maxTurns;
+      if (max === undefined || !acceptingWork()) return undefined;
+      const busy = new Set([...delivering].map((id) => id.toLowerCase()));
+      for (const [id, session] of sessions)
+        if (
+          session.active
+            ? !session.active.childWaits
+            : session.recoveredTurn !== undefined
+        )
+          busy.add(id.toLowerCase());
+      return Math.min(MAX_TURN_SLOTS, Math.max(0, max - busy.size));
     },
     stopWriterRenewal: (id) => {
       const session =

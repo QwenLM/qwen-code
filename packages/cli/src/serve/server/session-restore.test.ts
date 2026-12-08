@@ -172,7 +172,7 @@ beforeEach(() => {
   mocks.assertSessionRestorable.mockResolvedValue(undefined);
   mocks.readLoadableLiveConversationMetadata.mockResolvedValue({});
   mocks.reconcileDanglingPromptTerminals.mockResolvedValue(undefined);
-  mocks.readRecentPromptTerminals.mockReturnValue([]);
+  mocks.readRecentPromptTerminals.mockResolvedValue([]);
   mocks.sessionService.readCreationMetadata.mockResolvedValue({});
   mocks.sessionService.getWorktreeSessionPath.mockImplementation(
     (id: string) => `/store/${id}.worktree.json`,

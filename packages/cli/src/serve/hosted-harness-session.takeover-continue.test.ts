@@ -51,6 +51,7 @@ import {
   HostedToolRecoveryRequiredError,
   hostedRuntimeSessionId,
 } from './hosted-workspace-tool-turn.js';
+import { HostedModelRoundLimitError } from './hosted-harness-model.js';
 import * as stdio from '../utils/stdioHelpers.js';
 
 describe('Hosted Harness Runtime turn takeover', () => {
@@ -2547,6 +2548,79 @@ describe('Hosted Harness Runtime turn takeover', () => {
         /[\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/,
       );
     }
+    await replacementHeaders(
+      supertest(server).delete(`/session/${SESSION_ID}`),
+    );
+  });
+
+  it('passes consumed rounds to takeover continuation and classifies HostedModelRoundLimitError', async () => {
+    await parkToolTurn();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ text: 'written' }],
+    } as never);
+    const { server, loaded } = await loadReplacement();
+    expect(loaded.status).toBe(200);
+    const clientId = loaded.body.clientId as string;
+    const recovery = loaded.body._meta?.[
+      'qwen.daemon.managedRuntimeRecovery'
+    ] as {
+      checkpointId: string;
+      activationId: string;
+    };
+
+    let observed: { initialRound?: number; resumeCount: number } | undefined;
+    state.model.mockImplementationOnce(
+      async ({ initialRound, resumeFromToolResults }) => {
+        observed = {
+          initialRound,
+          resumeCount: resumeFromToolResults?.length ?? 0,
+        };
+        throw new HostedModelRoundLimitError();
+      },
+    );
+    await replacementHeaders(
+      supertest(server).post(`/session/${SESSION_ID}/managed-runtime/continue`),
+    )
+      .set('X-Qwen-Client-Id', clientId)
+      .send({
+        promptId: PROMPT_ID,
+        checkpointId: recovery.checkpointId,
+        activationId: recovery.activationId,
+      })
+      .expect(200);
+    await vi.waitFor(
+      async () => {
+        const status = await replacementHeaders(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        )
+          .set('X-Qwen-Client-Id', clientId)
+          .expect(200);
+        expect(status.body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked: false,
+        });
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    expect(observed?.initialRound).toBe(1);
+    expect(observed?.resumeCount).toBeGreaterThan(0);
+    const transcript = await replacementHeaders(
+      supertest(server).get(`/session/${SESSION_ID}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', clientId)
+      .expect(200);
+    expect(transcript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_error',
+          promptId: PROMPT_ID,
+          data: expect.objectContaining({
+            code: 'hosted_turn_limit_exceeded',
+          }),
+        }),
+      ]),
+    );
     await replacementHeaders(
       supertest(server).delete(`/session/${SESSION_ID}`),
     );

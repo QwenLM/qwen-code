@@ -714,6 +714,10 @@ const gateRunsOn = (cond, event, results = {}) => {
     // re-derive this helper's verdict before adding such a gate.
     [/needs\.classify_pr\.outputs\.skip_ci/g, '"false"'],
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
+    [
+      /needs\.classify_pr\.outputs\.web_shell_smoke/g,
+      JSON.stringify(results.web_shell_smoke ?? 'true'),
+    ],
     // One rule per result term: an earlier constant would consume the term
     // before `results` could override it. `?? 'success'` is a normal run.
     [
@@ -755,6 +759,13 @@ it('defers PR browser smoke until every required check passes', () => {
   const noIntegration = { integration_no_ak_result: 'skipped' };
   expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
   expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: 'false' })).toBe(
+    false,
+  );
+  expect(gateRunsOn(smoke, 'pull_request', { web_shell_smoke: '' })).toBe(true);
+  expect(
+    gateRunsOn(smoke, 'workflow_dispatch', { web_shell_smoke: 'false' }),
+  ).toBe(true);
 });
 
 it('reports the browser smoke result only when the shards ran', () => {
@@ -772,6 +783,61 @@ it('reports the browser smoke result only when the shards ran', () => {
       web_shell_e2e_smoke: 'skipped',
     }),
   ).toBe(false);
+});
+
+it('fails open when the web-shell smoke classifier misbehaves', () => {
+  // The gate (`web_shell_e2e_smoke`) reads `web_shell_smoke || 'true'`, so the
+  // only thing stopping a non-verdict classifier output (`False`, noise, a
+  // mode name) or a non-zero classifier exit from silently skipping both smoke
+  // shards is this guard. Execute the real extracted step against a stubbed
+  // classifier: a non-`true`/`false` verdict must fall back to `true`, as must
+  // a classifier that prints `false` while exiting non-zero.
+  const step = ci.jobs.classify_pr.steps.find((s) => s.id === 'ci_profile');
+  expect(step, 'classify_pr ci_profile step missing').toBeDefined();
+  const run = String(step.run);
+
+  const classify = (webShellOut, webShellRc) => {
+    const root = mkdtempSync(join(tmpdir(), 'classify-guard-'));
+    try {
+      const stubDir = join(root, 'trusted-ci-classifier/.github/scripts/ci');
+      mkdirSync(stubDir, { recursive: true });
+      // The step calls the classifier twice: once for the profile (no mode →
+      // must answer `full` so the smoke branch is reached) and once with mode
+      // `web_shell_smoke` (arg 3), which feeds the controlled output here.
+      writeFileSync(
+        join(stubDir, 'classify-pr-profile.sh'),
+        `#!/bin/bash
+if [ "$3" = "web_shell_smoke" ]; then
+  printf '%s' '${webShellOut}'
+  exit ${webShellRc}
+fi
+echo full
+exit 0
+`,
+      );
+      chmodSync(join(stubDir, 'classify-pr-profile.sh'), 0o755);
+      const out = join(root, 'output');
+      execFileSync('bash', ['-c', run], {
+        cwd: root,
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: 'pull_request',
+          PR_NUMBER: '42',
+          GITHUB_REPOSITORY: 'o/r',
+          GITHUB_OUTPUT: out,
+        },
+        stdio: 'pipe',
+      });
+      const m = readFileSync(out, 'utf8').match(/web_shell_smoke=(\S+)/);
+      return m ? m[1] : null;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  expect(classify('false', 0)).toBe('false');
+  expect(classify('nonsense', 0)).toBe('true');
+  expect(classify('false', 3)).toBe('true');
 });
 
 // Asserts both directions: the jobs that must run on `event` do, and every
@@ -1662,10 +1728,6 @@ describe('post-merge push lane', () => {
     );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
-    const CACHE_HELPERS = new Set([
-      'Restore Prettier cache',
-      'Report Prettier cache',
-    ]);
     // Order and completeness in one shot: the full-gated steps that are not
     // part of the shared prelude must be exactly this list, in this order.
     expect(
@@ -1673,62 +1735,33 @@ describe('post-merge push lane', () => {
         .filter(
           (x) =>
             String(x.if ?? '').includes("ci_profile == 'full'") &&
-            !prelude.has(x.name) &&
-            !CACHE_HELPERS.has(x.name),
+            !prelude.has(x.name),
         )
         .map((x) => x.name),
     ).toEqual(FULL_PAYLOAD);
-    const stepNames = steps.map((x) => x.name);
-    const restorePrettier = stepByName.get('Restore Prettier cache');
-    const savePrettier = stepByName.get('Save Prettier cache');
-    expect(restorePrettier?.uses).toContain('actions/cache/restore@');
-    // The report step names this id; without it the cache-hit report is
-    // empty and a cold cache stays green.
-    expect(restorePrettier?.id).toBe('prettier_cache');
-    expect(restorePrettier?.['continue-on-error']).toBe(true);
-    expect(restorePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
-    const prettierKey = String(restorePrettier?.with?.key ?? '');
-    expect(prettierKey).not.toContain('github.sha');
-    // The key must rotate on every input Prettier hashes into its store
-    // bucket, or a restored entry stays stale (nested Prettier configs) or
-    // cold (root .editorconfig/.gitignore) with both steps green.
-    expect(prettierKey).toContain("hashFiles('**/.prettierrc*'");
-    expect(prettierKey).toContain("'.editorconfig'");
-    expect(prettierKey).toContain("'.gitignore'");
-    expect(prettierKey).toContain("'pnpm-lock.yaml'");
-    expect(prettierKey).toContain("'**/.prettierignore'");
-    expect(prettierKey).toContain("'**/prettier.config.*'");
-    expect(String(restorePrettier?.with?.['restore-keys'] ?? '')).toBe(
-      `${prettierKey}-`,
+    // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
+    // cross-runner restores miss prettier --experimental-cli's absolute-path
+    // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
+    expect(stepByName.has('Restore Prettier cache')).toBe(false);
+    expect(stepByName.has('Save Prettier cache')).toBe(false);
+    expect(stepByName.has('Report Prettier cache')).toBe(false);
+    const runPrettierBody = String(stepByName.get('Run Prettier')?.run ?? '');
+    expect(runPrettierBody).toContain(`cache_dst="${PRETTIER_CACHE_LOCATION}"`);
+    expect(runPrettierBody).toContain(
+      'cache_src="${XDG_CACHE_HOME:-}/prettier-cli-cache.json"',
     );
-    expect(stepNames.indexOf('Restore Prettier cache')).toBe(
-      stepNames.indexOf('Run Prettier') - 1,
+    expect(runPrettierBody).toContain('"${GITHUB_EVENT_NAME:-}" = "push"');
+    expect(runPrettierBody).toContain('mv -f "$tmp_cache" "$cache_src"');
+    const copyInIdx = runPrettierBody.indexOf(
+      'cp -f "$cache_src" "$cache_dst"',
     );
-    // actions/cache entries are immutable, so the save key must carry a
-    // per-run component; otherwise the first push wins and later runs never
-    // refresh the entry.
-    expect(String(savePrettier?.with?.key)).toBe(
-      `${prettierKey}-` + '${{ github.run_id }}',
+    const lintRunIdx = runPrettierBody.indexOf(
+      'node scripts/lint.js --prettier',
     );
-    expect(savePrettier?.uses).toContain('actions/cache/save@');
-    expect(savePrettier?.['continue-on-error']).toBe(true);
-    expect(savePrettier?.with?.path).toBe(PRETTIER_CACHE_LOCATION);
-    expect(String(savePrettier?.if)).toContain(
-      "steps.run_prettier.outcome == 'success'",
-    );
-    // The guard above is only meaningful if the step it names actually
-    // carries that id: a rename leaves `steps.run_prettier.outcome` empty and
-    // the save step silently never runs.
-    expect(stepByName.get('Run Prettier')?.id).toBe('run_prettier');
-    expect(String(savePrettier?.if)).toContain("github.event_name == 'push'");
-    // The save guard's path must match the constant, or a one-sided rename
-    // silently stops persisting the cache while both suites stay green.
-    expect(String(savePrettier?.if)).toContain(
-      `hashFiles('${PRETTIER_CACHE_LOCATION}') != ''`,
-    );
-    expect(stepNames.indexOf('Save Prettier cache')).toBe(
-      stepNames.indexOf('Run Prettier') + 1,
-    );
+    const saveIdx = runPrettierBody.indexOf('mv -f "$tmp_cache" "$cache_src"');
+    expect(copyInIdx).toBeGreaterThan(-1);
+    expect(lintRunIdx).toBeGreaterThan(copyInIdx);
+    expect(saveIdx).toBeGreaterThan(lintRunIdx);
     const generateNotices = stepByName.get(
       'Generate Web Shell and VS Code companion notices',
     ).run;
@@ -1804,24 +1837,6 @@ describe('post-merge push lane', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
-    // The restore runs wherever Run Prettier does. The incremental PR lane
-    // restores a ~1.6 MB entry nobody opens, but a full-scope PR run (lint
-    // config or dependency change) opens the store and needs the warm entry.
-    expect(String(restorePrettier?.if)).toBe(PRETTIER_GATE);
-    // A restore miss and a hit are indistinguishable at the step level, so
-    // the report step is the only observable signal for a cold cache.
-    const reportPrettier = stepByName.get('Report Prettier cache');
-    expect(String(reportPrettier?.if)).toBe(PRETTIER_GATE);
-    expect(String(reportPrettier?.run)).toContain(
-      'steps.prettier_cache.outputs.cache-matched-key',
-    );
-    expect(String(reportPrettier?.run)).toContain('$GITHUB_STEP_SUMMARY');
-    // The report step reads the restore step's output, so it must follow it:
-    // a reorder resolves `cache-matched-key` empty and the summary prints a
-    // bare `Prettier cache matched=` on every run while the suite stays green.
-    expect(stepNames.indexOf('Report Prettier cache')).toBeGreaterThan(
-      stepNames.indexOf('Restore Prettier cache'),
-    );
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const WIDENED_GATES = {

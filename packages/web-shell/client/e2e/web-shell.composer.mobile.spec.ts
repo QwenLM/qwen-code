@@ -2813,7 +2813,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   );
 });
 
-test('collapsed mobile composer exposes a direct Stop button while running and clears cleanly on 320px viewports @smoke', async ({
+test('collapsed mobile composer omits Stop while running, shows a non-destructive running ring on Expand, and clears cleanly on 320px viewports @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 844 });
@@ -2830,7 +2830,7 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   await gotoSession(page, scenario, daemon);
 
   // Start a streaming turn and emit an active todo_write so both the running
-  // Stop button and floating TodoPanel are active on the 320px viewport.
+  // expand indicator and floating TodoPanel are active on the 320px viewport.
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('run long analysis');
   await page.locator('[data-web-shell-composer-submit]').tap();
@@ -2874,33 +2874,44 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   ).toBe(true);
 
   await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
-  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
+  const fabButtons = page.locator(
+    '[data-web-shell-collapsed-composer-fab] button',
+  );
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
-  await expect(stopButton).toBeVisible();
+  const runningIndicator = page.locator(
+    '[data-web-shell-collapsed-composer-running-indicator]',
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-stop]'),
+  ).toHaveCount(0);
+  await expect(fabButtons).toHaveCount(1);
   await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute(
+    'aria-label',
+    'Show input (response in progress)',
+  );
+  await expect(runningIndicator).toBeVisible();
 
-  // Hierarchy on the collapsed bar: stop stays neutral-bordered and muted,
-  // expand keeps the foreground glyph as the primary tap target.
-  const fabTones = await page.evaluate(() => {
-    const stop = document.querySelector(
-      '[data-web-shell-collapsed-composer-stop]',
-    )!;
-    const expand = document.querySelector(
-      '[data-web-shell-collapsed-composer-expand]',
-    )!;
-    const s = getComputedStyle(stop);
-    const e = getComputedStyle(expand);
+  const ringMetrics = await runningIndicator.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
     return {
-      stopColor: s.color,
-      stopBorder: s.borderTopColor,
-      expandColor: e.color,
-      expandBorder: e.borderTopColor,
+      width: rect.width,
+      height: rect.height,
+      pointerEvents: cs.pointerEvents,
+      borderRadius: cs.borderRadius,
+      borderTopColor: cs.borderTopColor,
+      animationName: cs.animationName,
     };
   });
-  expect(fabTones.stopBorder).toBe(fabTones.expandBorder);
-  expect(fabTones.stopColor).not.toBe(fabTones.expandColor);
+  expect(ringMetrics.width).toBeGreaterThanOrEqual(43);
+  expect(ringMetrics.height).toBeGreaterThanOrEqual(43);
+  expect(ringMetrics.pointerEvents).toBe('none');
+  expect(ringMetrics.borderRadius).toBe('50%');
+  expect(ringMetrics.borderTopColor).not.toBe('rgba(0, 0, 0, 0)');
+  expect(ringMetrics.animationName).not.toBe('none');
 
   // Scroll up with an explicit user-scroll intent event so MessageList leaves
   // follow-bottom mode even during the post-collapse bottomOverlayInset
@@ -2921,16 +2932,10 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
     })
     .toBe(true);
 
-  const stopBox = (await stopButton.boundingBox())!;
   const expandBox = (await expandButton.boundingBox())!;
   const scrollBox = (await scrollToBottom.boundingBox())!;
-  expect(stopBox.width).toBeGreaterThanOrEqual(44);
-  expect(stopBox.height).toBeGreaterThanOrEqual(44);
   expect(expandBox.width).toBeGreaterThanOrEqual(44);
   expect(expandBox.height).toBeGreaterThanOrEqual(44);
-  expect(expandBox.x - (stopBox.x + stopBox.width)).toBeGreaterThanOrEqual(6);
-  expect(boxesOverlap(stopBox, expandBox)).toBe(false);
-  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
   expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
 
   const todoPanel = page.getByRole('region', {
@@ -2939,12 +2944,9 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   });
   await expect(todoPanel).toBeVisible();
   const todoBox = (await todoPanel.boundingBox())!;
-  expect(boxesOverlap(stopBox, todoBox)).toBe(false);
   expect(boxesOverlap(expandBox, todoBox)).toBe(false);
   expect(boxesOverlap(scrollBox, todoBox)).toBe(false);
-  expect(todoBox.y + todoBox.height).toBeLessThanOrEqual(
-    Math.min(stopBox.y, expandBox.y) + 1,
-  );
+  expect(todoBox.y + todoBox.height).toBeLessThanOrEqual(expandBox.y + 1);
   expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(todoBox.y + 1);
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
@@ -2953,7 +2955,7 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
 
   // Scroll back to the bottom and verify the bottom-most transcript block
   // (after status rows and the emitted todo_write card) clears above the
-  // floating TodoPanel + collapsed bar.
+  // floating TodoPanel + collapsed expand FAB.
   await messageList.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
@@ -2968,9 +2970,21 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
     path: testInfo.outputPath('mobile-composer-collapsed-320-running.png'),
   });
 
-  // Tapping Stop cancels the turn directly while still collapsed, and once the
-  // daemon settles the turn as cancelled the Stop button disappears.
-  await stopButton.tap();
+  // Tapping Expand restores the composer without cancelling or opening the
+  // keyboard; cancelling happens from the in-composer Stop button, and once
+  // settled, re-collapsing drops the running indicator ring.
+  await expandButton.tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).not.toBeFocused();
+  expect(
+    daemon.requests.some((request) => request.path.endsWith('/cancel')),
+  ).toBe(false);
+
+  const composerStop = page
+    .locator('[data-web-shell-composer]')
+    .getByRole('button', { name: 'Stop', exact: true });
+  await expect(composerStop).toBeVisible();
+  await composerStop.tap();
   await expect
     .poll(() =>
       daemon.requests.some((request) => request.path.endsWith('/cancel')),
@@ -2981,10 +2995,14 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
       id: 101,
     }),
   );
-  await expect(stopButton).toHaveCount(0);
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute('aria-label', 'Show input');
+  await expect(runningIndicator).toHaveCount(0);
 });
 
-test('collapsed mobile composer stacks scroll-to-bottom above the running Stop cluster at 240px so taps never cancel @smoke', async ({
+test('collapsed mobile composer stacks scroll-to-bottom above the running expand FAB at 240px without exposing Stop @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 240, height: 844 });
@@ -3006,7 +3024,7 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   // Open an active /btw card first so we verify the stacked scroll-to-bottom
-  // button at <=280px clears both the running Stop cluster below and the
+  // button at <=280px clears both the collapsed expand FAB below and the
   // /btw card above.
   await textarea.fill('/btw Quick side check');
   await page.locator('[data-web-shell-composer-submit]').tap();
@@ -3019,12 +3037,16 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
   await textarea.evaluate((el) => el.blur());
 
   await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
-  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
-  await expect(stopButton).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-stop]'),
+  ).toHaveCount(0);
   await expect(expandButton).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
+  ).toBeVisible();
 
   const messageList = page.locator('[data-web-shell-message-list]');
   const scrollToBottom = page.getByRole('button', {
@@ -3042,22 +3064,18 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
     })
     .toBe(true);
 
-  const stopBox = (await stopButton.boundingBox())!;
   const expandBox = (await expandButton.boundingBox())!;
   const scrollBox = (await scrollToBottom.boundingBox())!;
   const btwCard = page.locator('[class*="btwPanel"] > *').first();
   await expect(btwCard).toBeVisible();
   const btwCardBox = (await btwCard.boundingBox())!;
-  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
   expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
   expect(boxesOverlap(btwCardBox, scrollBox)).toBe(false);
-  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(
-    Math.min(stopBox.y, expandBox.y) + 1,
-  );
+  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(expandBox.y + 1);
   expect(btwCardBox.y + btwCardBox.height).toBeLessThanOrEqual(scrollBox.y + 1);
 
   // Hit-testing and tapping the center of Scroll to bottom must resolve to the
-  // scroll button itself and must never fire /cancel on the Stop button.
+  // scroll button itself and must never fire /cancel.
   const centerHitLabel = await page.evaluate(
     ({ x, y }) => {
       const hit = document.elementFromPoint(x, y);

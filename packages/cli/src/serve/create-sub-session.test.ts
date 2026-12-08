@@ -5,10 +5,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -36,6 +39,8 @@ import {
 import * as worktreeSessionService from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
+import type { DaemonLink } from './daemon-links.js';
+import { registerDaemonLinkRoutes } from './routes/daemon-link.js';
 
 /** Captures the launcher's operator-facing stderr output. */
 const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
@@ -3070,7 +3075,7 @@ describe('sub-sessions in another workspace', () => {
 
   it("lists a first-turn launch in another workspace on the caller's launcher", async () => {
     const { a, launcherA, launcherB } = twoWorkspaces();
-    const binding = launcherA.resolveDestination('caller', WS_B);
+    const binding = await launcherA.resolveDestination('caller', WS_B);
     await launcherA.launch({
       prompt: 'read QWEN.md',
       completion: 'first-turn',
@@ -3105,7 +3110,7 @@ describe('sub-sessions in another workspace', () => {
 
   it('first-turn: runs in the target workspace and returns its result', async () => {
     const { a, b, launcherA } = twoWorkspaces();
-    const binding = launcherA.resolveDestination('caller', WS_B);
+    const binding = await launcherA.resolveDestination('caller', WS_B);
     expect(binding.workspaceCwd).toBe(WS_B);
     expect(b.spawns).toEqual([]);
     const res = await launcherA.launch({
@@ -3721,11 +3726,15 @@ describe('sub-sessions in another workspace', () => {
 
   it('runs locally when the named workspace is the caller own', async () => {
     const { a, b, launcherA } = twoWorkspaces();
-    expect(launcherA.resolveDestination('caller', WS_A)).toMatchObject({
+    await expect(
+      launcherA.resolveDestination('caller', WS_A),
+    ).resolves.toMatchObject({
       workspaceGeneration: 'generation-a',
       sameWorkspace: true,
     });
-    expect(launcherA.resolveDestination('caller', WS_B)).toMatchObject({
+    await expect(
+      launcherA.resolveDestination('caller', WS_B),
+    ).resolves.toMatchObject({
       workspaceGeneration: 'generation-b',
       sameWorkspace: false,
     });
@@ -3741,9 +3750,11 @@ describe('sub-sessions in another workspace', () => {
     expect(a.modeChanges).toEqual([]);
   });
 
-  it('distinguishes the current launcher from a replaced launcher under the same selector', () => {
+  it('distinguishes the current launcher from a replaced launcher under the same selector', async () => {
     const { launcherA } = twoWorkspaces({ replaceOwnLauncher: true });
-    expect(launcherA.resolveDestination('caller', WS_A)).toMatchObject({
+    await expect(
+      launcherA.resolveDestination('caller', WS_A),
+    ).resolves.toMatchObject({
       workspaceId: 'ws-a',
       workspaceCwd: WS_A,
       sameWorkspace: false,
@@ -4287,7 +4298,7 @@ describe('sub-session workspace index', () => {
       isTrusted: (bridge) => index.isTrusted(callerCwd, bridge),
     });
     const selector = runtimes[1]!.workspaceId;
-    const approval = caller.resolveDestination('caller', selector);
+    const approval = await caller.resolveDestination('caller', selector);
     const replacement = makeFakeBridge();
     const newRuntime = { ...runtimes[1]!, bridge: replacement.bridge };
     runtimes[1] = newRuntime;
@@ -5320,4 +5331,292 @@ describe('following up a sub-session', () => {
     });
     expect(b.modeChanges).toEqual([]);
   });
+});
+
+describe('launches on a linked daemon', () => {
+  const WS_A = '/tmp/ws-a';
+  const WS_B = '/tmp/ws-b';
+  const BINDING = {
+    workspaceId: 'ws-b',
+    workspaceCwd: WS_B,
+    workspaceGeneration: 'generation-b',
+  };
+  const servers: http.Server[] = [];
+
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map(
+        (server) =>
+          new Promise((resolve) => {
+            server.closeAllConnections();
+            server.close(resolve);
+          }),
+      ),
+    );
+  });
+
+  async function listen(app: http.RequestListener): Promise<string> {
+    const server = http.createServer(app);
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+
+  /** A caller launcher on A with one link, `devbox`, to `url`. */
+  function caller(
+    url: string,
+    opts?: { canAcceptBackgroundNotifications?: boolean },
+  ) {
+    const a = makeFakeBridge({
+      approvalModes: { caller: 'default' },
+      titles: { caller: 'Fix CI' },
+      ...(opts?.canAcceptBackgroundNotifications === false
+        ? { canAcceptBackgroundNotifications: false }
+        : {}),
+    });
+    const link: DaemonLink = {
+      name: 'devbox',
+      url,
+      secret: 'good-secret',
+      createdAt: '',
+    };
+    const launcherA = createSubSessionLauncher({
+      getBridge: () => a.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS_A,
+      isTrusted: () => true,
+      readDaemonLinks: () => [link],
+    });
+    return { a, launcherA };
+  }
+
+  /** B: a real launcher behind the real link routes. */
+  async function linkedTarget(opts: Parameters<typeof makeFakeBridge>[0] = {}) {
+    const b = makeFakeBridge({
+      defaultMode: 'yolo',
+      parentSessionPersisted: true,
+      events: (pid) => [chunk('from b'), turnComplete(pid)],
+      ...opts,
+    });
+    const launcherB = createSubSessionLauncher({
+      getBridge: () => b.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      isTrusted: () => true,
+      boundWorkspace: WS_B,
+    });
+    const app = express();
+    const grant = {
+      id: 'grant-1',
+      label: 'laptop',
+      secretHash: '0'.repeat(64),
+      createdAt: '',
+    };
+    registerDaemonLinkRoutes(app, {
+      authenticator: {
+        authenticate: async (secret: string) =>
+          secret === 'good-secret' ? grant : undefined,
+        currentGrant: () => grant,
+      },
+      workspaces: {
+        resolve: (selector) =>
+          selector === WS_B || selector === 'ws-b'
+            ? {
+                kind: 'found',
+                launcher: launcherB,
+                ...BINDING,
+                assertCurrent: () => {},
+              }
+            : {
+                kind: 'refused',
+                code: 'workspace_not_found',
+                reason: 'not found',
+              },
+        listTargets: () => [{ workspaceId: 'ws-b', workspaceCwd: WS_B }],
+      },
+      workspaceRegistry: { getByWorkspaceId: () => undefined },
+    });
+    return { b, url: await listen(app) };
+  }
+
+  const launchInfo = (
+    completion: 'sent' | 'first-turn',
+    workspaceGeneration = 'generation-b',
+  ) => ({
+    prompt: 'read QWEN.md',
+    completion,
+    workspace: WS_B,
+    workspaceGeneration,
+    daemon: 'devbox',
+    callerSessionId: 'caller',
+  });
+
+  it('resolves a workspace there, never as the same workspace', async () => {
+    const { url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.resolveDestination('caller', WS_B, 'devbox'),
+    ).resolves.toEqual({ ...BINDING, sameWorkspace: false });
+  });
+
+  it('refuses an unknown link with the linked names', async () => {
+    const { launcherA } = caller('http://127.0.0.1:9');
+    await expect(
+      launcherA.resolveDestination('caller', WS_B, 'nope'),
+    ).rejects.toThrow('No daemon is linked as "nope". Linked daemons: devbox.');
+  });
+
+  it("passes on the target's refusal with its workspaces", async () => {
+    const { url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.resolveDestination('caller', '/elsewhere', 'devbox'),
+    ).rejects.toThrow('Workspaces this link can use: /tmp/ws-b (ws-b).');
+  });
+
+  it('returns the first-turn result and lists the launch under the link', async () => {
+    const { b, url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(launcherA.launch(launchInfo('first-turn'))).resolves.toEqual({
+      sessionId: 'sub-1',
+      workspaceCwd: WS_B,
+      result: 'from b',
+      stopReason: 'end_turn',
+    });
+    expect(b.prompts).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')).toEqual([
+        expect.objectContaining({
+          sessionId: 'sub-1',
+          daemonLink: 'devbox',
+          ...BINDING,
+          status: 'completed',
+        }),
+      ]),
+    );
+  });
+
+  it('delivers one sent completion that links to nothing here', async () => {
+    const { url } = await linkedTarget({
+      events: (pid) => [
+        chunk(`Comparison: a < b & c > d, "quoted" and 'literal &lt;'.`),
+        turnComplete(pid),
+      ],
+    });
+    const { a, launcherA } = caller(url);
+    await expect(launcherA.launch(launchInfo('sent'))).resolves.toMatchObject({
+      sessionId: 'sub-1',
+      taskId: 'sub-1',
+    });
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    expect(a.notifications).toHaveLength(1);
+    const { notification } = a.notifications[0]!;
+    expect(notification).toMatchObject({
+      taskId: 'sub-1',
+      status: 'completed',
+      displayText: 'Sub-session sub-1 on daemon "devbox": completed.',
+    });
+    expect(notification).not.toHaveProperty('fromSession');
+    expect(notification.modelText).toContain('<daemon>devbox</daemon>');
+    expect(notification.modelText).toContain(
+      '<result>Comparison: a &lt; b &amp; c &gt; d, &quot;quoted&quot; and &apos;literal &amp;lt;&apos;.</result>',
+    );
+    expect(notification.modelText).not.toContain('qwen-session://');
+  });
+
+  it('refuses a launch whose workspace changed since approval, before sending it', async () => {
+    const { b, url } = await linkedTarget();
+    const { launcherA } = caller(url);
+    await expect(
+      launcherA.launch(launchInfo('first-turn', 'stale')),
+    ).rejects.toThrow('The workspace target changed');
+    expect(b.prompts).toEqual([]);
+  });
+
+  /** A target that resolves, accepts the launch, then writes `tail`. */
+  async function scriptedTarget(tail: string) {
+    const launches: string[] = [];
+    const url = await listen((req, res) => {
+      if (req.url?.endsWith('/resolve')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ protocolVersion: 1, ...BINDING }));
+        return;
+      }
+      launches.push(req.url ?? '');
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(
+        `event: accepted\ndata: ${JSON.stringify({ sessionId: 'child', ...BINDING })}\n\n${tail}`,
+      );
+    });
+    return { url, launches };
+  }
+
+  it('says a first-turn launch may still be running when contact is lost, and never resends', async () => {
+    const { url, launches } = await scriptedTarget('');
+    const { launcherA } = caller(url);
+    await expect(launcherA.launch(launchInfo('first-turn'))).rejects.toThrow(
+      'Lost contact with daemon "devbox". Sub-session child may still be running on daemon "devbox".',
+    );
+    expect(launches).toHaveLength(1);
+    expect(launcherA.listOutgoing('caller')).toEqual([
+      expect.objectContaining({ status: 'failed', lostContact: true }),
+    ]);
+  });
+
+  it('gives a sent launch a failed completion when contact is lost before its result', async () => {
+    const { url } = await scriptedTarget('');
+    const { a, launcherA } = caller(url);
+    await launcherA.launch(launchInfo('sent'));
+    await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
+    expect(a.notifications[0]!.notification).toMatchObject({
+      taskId: 'child',
+      status: 'failed',
+      displayText: 'Sub-session child on daemon "devbox": lost contact.',
+    });
+    expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+      status: 'failed',
+      lostContact: true,
+    });
+  });
+
+  it.each([
+    { description: 'the result is readable', suffix: '', result: 'done' },
+    {
+      description: 'extra text follows the closing tag',
+      suffix: '\nExtra text.',
+      result: 'The linked daemon did not provide a readable result.',
+    },
+  ])(
+    'delivers one local completion when the stream drops and $description',
+    async ({ suffix, result }) => {
+      const completion = {
+        notification: {
+          displayText: 'x',
+          modelText: `<task-notification><task-id>target-task</task-id><status>failed</status><summary>Target-side summary.</summary><session-link>qwen-session://child</session-link><result>done</result></task-notification>${suffix}`,
+          taskId: 'target-task',
+          status: 'completed',
+          kind: 'agent',
+        },
+      };
+      const { url } = await scriptedTarget(
+        `event: completion\ndata: ${JSON.stringify(completion)}\n\n`,
+      );
+      const { a, launcherA } = caller(url);
+      await launcherA.launch(launchInfo('sent'));
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+      );
+      expect(a.notifications).toHaveLength(1);
+      expect(a.notifications[0]!.notification).toMatchObject({
+        status: 'completed',
+        modelText: `<task-notification><task-id>child</task-id><status>completed</status><summary>Sub-session &quot;read QWEN.md&quot; completed.</summary><daemon>devbox</daemon><result>${result}</result></task-notification>`,
+      });
+      expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+        'lostContact',
+      );
+    },
+  );
 });

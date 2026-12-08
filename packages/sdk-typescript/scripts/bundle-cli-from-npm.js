@@ -27,8 +27,9 @@ import {
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  NATIVE_PLATFORM_SPECS,
+  CORE_NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
+  selectNativePlatformSpecsForManifest,
 } from '../../../scripts/release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -147,14 +148,18 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
 
   const cliManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const optionalDeps = cliManifest?.optionalDependencies ?? {};
-  const declaredSpecs = NATIVE_PLATFORM_SPECS.filter((spec) =>
-    Object.hasOwn(optionalDeps, spec.packageName),
-  );
+  // release-sdk.yml's npm_latest mode can pair an older SDK commit with a newer
+  // CLI that adds platform packages unknown to this commit; the workflow has
+  // already pre-merged those packages into vendor/ and validates the final SDK
+  // tarball against the workflow ref's manifest.
+  const selectedSpecs = selectNativePlatformSpecsForManifest(cliManifest, {
+    strict: false,
+  });
   const sdkVendorDir = join(sdkCliDistDir, 'vendor');
-  if (declaredSpecs.length === 0) {
+  if (selectedSpecs.length === 0) {
     // Legacy pre-split CLI tarball: verify ripgrep binaries were actually
     // copied from vendor/ rather than silently shipping a stripped tree.
-    for (const spec of NATIVE_PLATFORM_SPECS) {
+    for (const spec of CORE_NATIVE_PLATFORM_SPECS) {
       const rgLeaf = spec.os === 'win32' ? 'rg.exe' : 'rg';
       const rgPath = join(sdkVendorDir, 'ripgrep', spec.vendorDir, rgLeaf);
       if (!existsSync(rgPath)) {
@@ -166,7 +171,7 @@ function bundleSplitNativePackages(cliDistDir, sdkCliDistDir) {
     return;
   }
 
-  for (const spec of NATIVE_PLATFORM_SPECS) {
+  for (const spec of selectedSpecs) {
     const expectedVersion = optionalDeps[spec.packageName];
     if (typeof expectedVersion !== 'string' || !expectedVersion) {
       throw new Error(

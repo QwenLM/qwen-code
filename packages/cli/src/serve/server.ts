@@ -239,6 +239,7 @@ import {
 } from './workspace-service/index.js';
 import { registerBrandRoutes } from './routes/brand.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
+import { createAgentCollaborationSettingsReader } from './server/agent-collaboration-settings.js';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_WORK_URL_ENV,
@@ -252,6 +253,7 @@ import { createHostedHarnessLocalDispatch } from './hosted-harness-local-dispatc
 import {
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  hostedHarnessMaxTurns,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
@@ -1902,32 +1904,12 @@ export function createServeApp(
   // without a daemon restart. A daemon that joined another coordinator as an
   // Agent Host may still coordinate its own workspace when that workspace
   // opts in (plan decision 5: being a runtime is independent of the flag).
-  // A settings file caught mid-edit (half-written JSON) keeps the last answer
-  // read for that workspace: reading it as "off" would strand every live run
-  // there within one recovery tick. The load asks the loader to report a
-  // broken workspace file rather than recover it — recovery rewrites the file
-  // to `{}`, which this predicate could not tell from a real opt-out, and the
-  // rewrite would make the opt-out permanent. User and system scopes already
-  // throw on a parse error.
-  const lastAgentCollaborationSetting = new Map<string, boolean>();
+  const readAgentCollaborationSetting =
+    createAgentCollaborationSettingsReader();
   const isAgentCollaborationEnabledFor = (workspaceCwd: string): boolean => {
     if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
       return true;
-    try {
-      // A daemon-level probe, evaluated at boot and per request: its settings
-      // diagnostics belong to no session, and writing them into whichever one
-      // is ambient breaks untrusted-read log isolation.
-      const settings = runWithoutDebugLogSession(() =>
-        loadSettings(workspaceCwd, {
-          preserveInvalidWorkspaceSettings: true,
-        }),
-      );
-      const enabled = settings.merged.experimental?.agentCollaboration === true;
-      lastAgentCollaborationSetting.set(workspaceCwd, enabled);
-      return enabled;
-    } catch {
-      return lastAgentCollaborationSetting.get(workspaceCwd) ?? false;
-    }
+    return readAgentCollaborationSetting(workspaceCwd);
   };
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
@@ -2857,6 +2839,7 @@ export function createServeApp(
         sseAdmissionCaps,
         daemonLog,
         maxSessions: hostedHarnessMaxSessions(),
+        maxTurns: hostedHarnessMaxTurns(),
         // Only the validated work origin may carry both plaintext protocols.
         ...(workUrl?.protocol === 'http:'
           ? { insecureSessionStoreOrigin: workUrl.origin }
@@ -2889,6 +2872,7 @@ export function createServeApp(
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeClaimSlots,
         preparationSlots: preparation.freeSlots,
+        turnSlots: ordinary.freeTurnSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
         health,
