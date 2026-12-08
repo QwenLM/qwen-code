@@ -50,7 +50,7 @@ import {
   WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
 } from '../constants/sessions';
-import { isSessionArchivedHttpError } from '../daemon/session/DaemonSessionProvider';
+import { isSessionArchivedHttpError } from '../daemon/session/httpErrors';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import {
