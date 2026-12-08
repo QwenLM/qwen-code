@@ -1344,9 +1344,10 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
       // this guard site would escape the shared discovery cap; this count is
       // what catches the canonical `if (!stats)` shape. A retry gated on a
-      // condition this fixture does not satisfy (e.g. `ENOENT`) is not caught,
-      // nor is one routed through `fs.statSync` — the spy only wraps
-      // `fs.promises.stat`.
+      // condition this fixture does not satisfy (e.g. `ENOENT`) is not caught.
+      // A retry routed through `fs.statSync` is invisible to this COUNT (the
+      // spy only wraps `fs.promises.stat`), though the suite still catches it
+      // via the skip-message assertion when it assigns the recovered stat.
       for (const p of [coveredPath, ordinaryPath]) {
         expect(debugMock).toHaveBeenCalledWith(
           expect.stringContaining(`rebuildFromSessionJsonl: cannot stat ${p}:`),
