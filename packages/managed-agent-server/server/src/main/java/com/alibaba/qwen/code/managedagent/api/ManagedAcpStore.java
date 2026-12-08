@@ -180,42 +180,27 @@ public final class ManagedAcpStore {
     }
 
     ControlAttachment openControlStream(TenantContext tenant, String connectionId, Long lastEventId) {
-        if (lastEventId != null) {
-            for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
-                Connection connection = requireConnection(tenant, connectionId);
-                if (connection.controlStreamGen() == 0L || lastEventId > maxControlEmittedId(connection)) {
-                    throw replayExpired();
-                }
-                long nextGen = connection.controlStreamGen() + 1L;
-                int updated = jdbc.update("UPDATE ma_acp_connection SET control_stream_gen = ?,"
-                                + " control_lease_until = " + NOW + " + ?, expires_at = " + NOW + " + ?,"
-                                + " gmt_modified = " + NOW
-                                + " WHERE connection_hash = ? AND closed_at IS NULL AND expires_at > " + NOW
-                                + " AND control_stream_gen = ?",
-                        nextGen, STREAM_LEASE.toMillis(), ACTIVE_TTL.toMillis(),
-                        connection.hash(), connection.controlStreamGen());
-                if (updated == 1) {
-                    return new ControlAttachment(connection, nextGen);
-                }
+        for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+            Connection connection = requireConnection(tenant, connectionId);
+            if (lastEventId != null
+                    && (connection.controlStreamGen() == 0L || lastEventId > maxControlEmittedId(connection))) {
+                throw replayExpired();
             }
-            requireConnection(tenant, connectionId);
-            throw busyStream();
+            long nextGen = connection.controlStreamGen() + 1L;
+            int updated = jdbc.update("UPDATE ma_acp_connection SET control_stream_gen = ?,"
+                            + " control_lease_until = " + NOW + " + ?, expires_at = " + NOW + " + ?,"
+                            + " gmt_modified = " + NOW
+                            + " WHERE connection_hash = ? AND closed_at IS NULL AND expires_at > " + NOW
+                            + " AND control_stream_gen = ?",
+                    nextGen, STREAM_LEASE.toMillis(), ACTIVE_TTL.toMillis(),
+                    connection.hash(), connection.controlStreamGen());
+            if (updated == 1) {
+                Connection refreshed = requireConnection(tenant, connectionId);
+                return new ControlAttachment(refreshed, nextGen);
+            }
         }
-        Connection connection = requireConnection(tenant, connectionId);
-        long nextGen = connection.controlStreamGen() + 1L;
-        int updated = jdbc.update("UPDATE ma_acp_connection SET control_stream_gen = ?,"
-                        + " control_lease_until = " + NOW + " + ?, expires_at = " + NOW + " + ?,"
-                        + " gmt_modified = " + NOW
-                        + " WHERE connection_hash = ? AND closed_at IS NULL AND expires_at > " + NOW
-                        + " AND control_stream_gen = ?"
-                        + " AND (control_lease_until IS NULL OR control_lease_until <= " + NOW + ")",
-                nextGen, STREAM_LEASE.toMillis(), ACTIVE_TTL.toMillis(),
-                connection.hash(), connection.controlStreamGen());
-        if (updated != 1) {
-            requireConnection(tenant, connectionId);
-            throw busyStream();
-        }
-        return new ControlAttachment(connection, nextGen);
+        requireConnection(tenant, connectionId);
+        throw busyStream();
     }
 
     boolean isControlWriterActive(String connectionHash, long generation) {
@@ -251,32 +236,7 @@ public final class ManagedAcpStore {
     SessionAttachment openSessionStream(TenantContext tenant, String connectionId, String sessionId,
             Long lastEventId, long sessionLastSequence) {
         Connection connection = requireConnection(tenant, connectionId);
-        long nextGen;
-        if (lastEventId != null) {
-            nextGen = claimSessionReconnectGeneration(connection.hash(), sessionId, lastEventId, sessionLastSequence);
-        } else {
-            SessionBinding binding = requireBinding(connection.hash(), sessionId);
-            if (binding.streamClosedAt() != null) {
-                throw closedStream();
-            }
-            if (isDetachedIdle(binding)) {
-                requireSessionSpace(connection.hash());
-            }
-            nextGen = binding.streamGen() + 1L;
-            int updated = jdbc.update("UPDATE ma_acp_session_binding SET stream_gen = ?,"
-                            + " stream_lease_until = " + NOW + " + ?, gmt_modified = " + NOW
-                            + " WHERE connection_hash = ? AND session_id = ? AND stream_closed_at IS NULL"
-                            + " AND stream_gen = ?"
-                            + " AND (stream_lease_until IS NULL OR stream_lease_until <= " + NOW + ")",
-                    nextGen, STREAM_LEASE.toMillis(), connection.hash(), sessionId, binding.streamGen());
-            if (updated != 1) {
-                SessionBinding current = requireBinding(connection.hash(), sessionId);
-                if (current.streamClosedAt() != null) {
-                    throw closedStream();
-                }
-                throw busyStream();
-            }
-        }
+        long nextGen = claimSessionGeneration(connection.hash(), sessionId, lastEventId, sessionLastSequence);
         touchConnection(connection.hash());
         SessionBinding refreshed = requireBinding(connection.hash(), sessionId);
         if (claimAdoptionIfPending(refreshed)) {
@@ -285,18 +245,22 @@ public final class ManagedAcpStore {
         return new SessionAttachment(connection, refreshed, nextGen);
     }
 
-    private long claimSessionReconnectGeneration(String connectionHash, String sessionId,
-            long lastEventId, long sessionLastSequence) {
+    private long claimSessionGeneration(String connectionHash, String sessionId,
+            Long lastEventId, long sessionLastSequence) {
         long seqBound = sessionLastSequence <= Long.MAX_VALUE / SESSION_STRIDE - 1L
                 ? (sessionLastSequence + 1L) * SESSION_STRIDE - 1L : Long.MAX_VALUE;
         for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
             SessionBinding binding = requireBinding(connectionHash, sessionId);
-            if (binding.streamClosedAt() != null || binding.streamGen() == 0L) {
-                throw replayExpired();
-            }
-            long maxId = Math.max(binding.lastEmittedId(), seqBound);
-            if (lastEventId > maxId) {
-                throw replayExpired();
+            if (lastEventId != null) {
+                if (binding.streamClosedAt() != null || binding.streamGen() == 0L) {
+                    throw replayExpired();
+                }
+                long maxId = Math.max(binding.lastEmittedId(), seqBound);
+                if (lastEventId > maxId) {
+                    throw replayExpired();
+                }
+            } else if (binding.streamClosedAt() != null) {
+                throw closedStream();
             }
             if (isDetachedIdle(binding)) {
                 requireSessionSpace(connectionHash);
@@ -313,7 +277,7 @@ public final class ManagedAcpStore {
         }
         SessionBinding current = requireBinding(connectionHash, sessionId);
         if (current.streamClosedAt() != null) {
-            throw replayExpired();
+            throw lastEventId != null ? replayExpired() : closedStream();
         }
         throw busyStream();
     }
@@ -516,7 +480,7 @@ public final class ManagedAcpStore {
 
     private ControlReservation reservePending(String connectionHash, String rpcIdJson, String streamScope,
             String method, String sessionId, String workspaceId, String cwdRelative) {
-        requireControlCapacity(connectionHash, rpcIdJson, streamScope, sessionId);
+        requireControlCapacity(connectionHash, rpcIdJson, streamScope, method, sessionId);
         String requestKey = controlRequestKey(connectionHash, rpcIdJson);
         try {
             jdbc.update("INSERT INTO ma_acp_control_request (connection_hash, request_key, rpc_id_json, stream_scope,"
@@ -845,18 +809,23 @@ public final class ManagedAcpStore {
         return UUID.nameUUIDFromBytes((connectionHash + ":" + rpcIdJson).getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    private void requireControlCapacity(String connectionHash, String rpcIdJson, String streamScope, String sessionId) {
+    private void requireControlCapacity(String connectionHash, String rpcIdJson, String streamScope,
+            String method, String sessionId) {
         requireUniquePendingRpcId(connectionHash, rpcIdJson);
-        Integer pending = SCOPE_SESSION.equals(streamScope)
-                ? jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
-                        + " WHERE connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
-                        + " AND state = 'PENDING'",
-                        Integer.class, connectionHash, sessionId)
-                : jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
-                        + " WHERE connection_hash = ? AND stream_scope = 'CONTROL' AND state = 'PENDING'",
-                        Integer.class, connectionHash);
-        if (pending != null && pending > 0) {
-            throw new ManagedAgentException(409, "acp_busy", "The ACP stream already has a request in progress.");
+        // Synchronous permission votes must not be blocked by an unrelated pending control request (e.g. session/load).
+        if (!"session/permission".equals(method)) {
+            Integer pending = SCOPE_SESSION.equals(streamScope)
+                    ? jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
+                            + " WHERE connection_hash = ? AND stream_scope = 'SESSION' AND session_id = ?"
+                            + " AND state = 'PENDING'",
+                            Integer.class, connectionHash, sessionId)
+                    : jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
+                            + " WHERE connection_hash = ? AND stream_scope = 'CONTROL' AND state = 'PENDING'"
+                            + " AND method <> 'session/permission'",
+                            Integer.class, connectionHash);
+            if (pending != null && pending > 0) {
+                throw new ManagedAgentException(409, "acp_busy", "The ACP stream already has a request in progress.");
+            }
         }
         Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_control_request"
                         + " WHERE connection_hash = ?",

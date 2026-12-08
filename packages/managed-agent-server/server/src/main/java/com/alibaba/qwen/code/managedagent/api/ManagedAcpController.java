@@ -200,6 +200,7 @@ public class ManagedAcpController {
         StreamingResponseBody body;
         if (sessionId == null) {
             ControlAttachment attachment = store.openControlStream(tenant, connectionId, resumeAfter);
+            signalControl(attachment.connection().hash());
             body = output -> serveControlStream(attachment, resumeAfter, sseSink(output));
         } else {
             long lastSequence = requireReadable(tenant, sessionId).lastSequence();
@@ -234,7 +235,7 @@ public class ManagedAcpController {
         return reader.readTree(payload);
     }
 
-    void dispatchMessage(TenantContext tenant, Connection connection, String sessionId, JsonNode frame)
+    String dispatchMessage(TenantContext tenant, Connection connection, String sessionId, JsonNode frame)
             throws IOException {
         JsonNode id = frame.get("id");
         String method = frame.path("method").asText();
@@ -246,19 +247,19 @@ public class ManagedAcpController {
             if (sessionId != null) {
                 store.requireOpenBinding(connection.hash(), sessionId);
             }
-            acceptApproval(tenant, connection, sessionId, frame);
-            return;
+            return acceptApproval(tenant, connection, sessionId, frame);
         }
         if ("session/cancel".equals(method) && id == null) {
             String targetSessionId = resolveSessionId(sessionId, params);
             requireMatchingSessionParam(targetSessionId, params);
             store.requireOpenBinding(connection.hash(), targetSessionId);
             cancelActiveTurn(tenant, connection, targetSessionId);
-            return;
+            return targetSessionId;
         }
         if (id != null) {
-            acceptRequest(connection, sessionId, id, method, params);
+            return acceptRequest(connection, sessionId, id, method, params);
         }
+        return null;
     }
 
     private ResponseEntity<JsonNode> initialize(TenantContext tenant, JsonNode id, JsonNode params) {
@@ -268,30 +269,65 @@ public class ManagedAcpController {
                 .body(ManagedAcpFrames.result(id, ManagedAcpFrames.initializeResult()));
     }
 
-    private void acceptRequest(Connection connection, String sessionId,
+    private String acceptRequest(Connection connection, String sessionId,
             JsonNode id, String method, JsonNode params) throws IOException {
         if (CONTROL_METHODS.contains(method) && !"session/permission".equals(method) && sessionId != null) {
             throw badParams("Use the ACP stream for this method.");
         }
         String rpcIdJson = mapper.writeValueAsString(id);
         switch (method) {
-            case "authenticate" -> handleAuthenticate(connection, rpcIdJson);
-            case "session/new" -> handleSessionNew(connection, rpcIdJson, params);
-            case "session/load" -> handleSessionLoad(connection, rpcIdJson, params);
-            case "session/resume" -> handleSessionResume(connection, rpcIdJson, params);
-            case "session/list" -> handleSessionList(connection, rpcIdJson, params);
-            case "session/close" -> handleSessionClose(connection, rpcIdJson, params);
-            case "session/permission" -> handleSessionPermission(connection, sessionId, rpcIdJson, params);
-            case "session/prompt" ->
-                    handleSessionPrompt(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/cancel" ->
-                    handleSessionCancelRequest(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/set_config_option" -> handleSessionSetConfigOption(
-                    connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/set_mode" ->
-                    handleSessionSetMode(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
-            case "session/set_model" ->
-                    handleSessionSetModel(connection, resolveSessionId(sessionId, params), rpcIdJson, params);
+            case "authenticate" -> {
+                handleAuthenticate(connection, rpcIdJson);
+                return null;
+            }
+            case "session/new" -> {
+                handleSessionNew(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/load" -> {
+                handleSessionLoad(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/resume" -> {
+                handleSessionResume(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/list" -> {
+                handleSessionList(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/close" -> {
+                handleSessionClose(connection, rpcIdJson, params);
+                return null;
+            }
+            case "session/permission" -> {
+                return handleSessionPermission(connection, sessionId, rpcIdJson, params);
+            }
+            case "session/prompt" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionPrompt(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/cancel" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionCancelRequest(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/set_config_option" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionSetConfigOption(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/set_mode" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionSetMode(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
+            case "session/set_model" -> {
+                String targetSessionId = resolveSessionId(sessionId, params);
+                handleSessionSetModel(connection, targetSessionId, rpcIdJson, params);
+                return targetSessionId;
+            }
             default -> throw new ManagedAgentException(400, "acp_method_not_found", "Unknown ACP method.");
         }
     }
@@ -387,8 +423,7 @@ public class ManagedAcpController {
     }
 
     private void handleSessionList(Connection connection, String rpcIdJson, JsonNode params) throws IOException {
-        WorkspaceSelection cwdFilter = params.has("cwd") && !params.get("cwd").isNull()
-                ? parseCwd(params.get("cwd")) : null;
+        WorkspaceSelection cwdFilter = parseOptionalListWorkspace(params);
         String cursor = optionalNonEmptyString(params.get("cursor"), "cursor");
         String archiveState = parseListArchiveState(params);
         String titleQuery = optionalNonEmptyString(params.get("titleQuery"), "titleQuery");
@@ -456,7 +491,7 @@ public class ManagedAcpController {
         }
     }
 
-    private void handleSessionPermission(Connection connection, String headerSessionId, String rpcIdJson,
+    private String handleSessionPermission(Connection connection, String headerSessionId, String rpcIdJson,
             JsonNode params) throws IOException {
         String rawRequestId = params.path("requestId").isTextual() ? params.path("requestId").asText() : "";
         String actionId = rawRequestId.startsWith(PERMISSION_PREFIX)
@@ -476,6 +511,7 @@ public class ManagedAcpController {
         ControlReservation reservation = store.reserveControlPending(connection.hash(), rpcIdJson,
                 "session/permission", explicitSessionId, null, null);
         TenantContext tenant = connection.tenant();
+        String resolvedSessionId = null;
         try {
             ResolvedAction resolved = resolveActionForPermissionRpc(tenant, connection, explicitSessionId, actionId);
             JsonNode rawAnswers = params.has("answers") ? params.get("answers") : outcome.get("answers");
@@ -484,7 +520,8 @@ public class ManagedAcpController {
             if (!applied) {
                 throw alreadyResolvedPermission();
             }
-            store.completeControlRequest(reservation.id(), resolved.binding().sessionId(),
+            resolvedSessionId = resolved.binding().sessionId();
+            store.completeControlRequest(reservation.id(), resolvedSessionId,
                     mapper.writeValueAsString(ManagedAcpFrames.object()));
         } catch (ManagedAgentException refused) {
             store.failControlRequest(reservation.id(), refused.getStatus(), refused.getCode(), refused.getMessage());
@@ -494,6 +531,7 @@ public class ManagedAcpController {
         } finally {
             signalControl(connection.hash());
         }
+        return resolvedSessionId;
     }
 
     private void handleSessionCancelRequest(Connection connection, String sessionId, String rpcIdJson,
@@ -1497,24 +1535,25 @@ public class ManagedAcpController {
         }
     }
 
-    private void acceptApproval(TenantContext tenant, Connection connection, String sessionId, JsonNode response) {
+    private String acceptApproval(TenantContext tenant, Connection connection, String sessionId, JsonNode response) {
         String rpcId = response.path("id").asText();
         if (!rpcId.startsWith(PERMISSION_PREFIX)) {
-            return;
+            return null;
         }
         String actionId = rpcId.substring(PERMISSION_PREFIX.length());
         if (actionId.isEmpty()) {
-            return;
+            return null;
         }
         ResolvedAction resolved = resolveActionForReply(tenant, connection, sessionId, actionId);
         if (resolved == null) {
-            return;
+            return null;
         }
         JsonNode result = response.path("result");
         JsonNode outcome = result.path("outcome");
         JsonNode rawAnswers = result.has("answers") ? result.get("answers") : outcome.get("answers");
         applyActionDecision(tenant, connection, resolved.binding(), actionId, resolved.action(),
                 response.has("error"), outcome, rawAnswers);
+        return resolved.binding().sessionId();
     }
 
     private ResolvedAction resolveActionForReply(TenantContext tenant, Connection connection,
@@ -2044,9 +2083,21 @@ public class ManagedAcpController {
         return filterRel.equals(wsRel);
     }
 
+    private static WorkspaceSelection parseOptionalListWorkspace(JsonNode params) {
+        JsonNode cwdNode = params.get("cwd");
+        JsonNode workspaceCwdNode = params.get("workspaceCwd");
+        WorkspaceSelection cwd = cwdNode != null && !cwdNode.isNull() ? parseCwd(cwdNode) : null;
+        WorkspaceSelection workspaceCwd = workspaceCwdNode != null && !workspaceCwdNode.isNull()
+                ? parseCwd(workspaceCwdNode) : null;
+        if (cwd != null && workspaceCwd != null && !cwd.equals(workspaceCwd)) {
+            throw badParams("The ACP working directory parameters differ.");
+        }
+        return cwd != null ? cwd : workspaceCwd;
+    }
+
     private static WorkspaceSelection workspace(JsonNode params) {
-        JsonNode mcp = params.path("mcpServers");
-        if (!mcp.isArray() || !mcp.isEmpty()) {
+        JsonNode mcp = params.get("mcpServers");
+        if (mcp != null && !mcp.isNull() && (!mcp.isArray() || !mcp.isEmpty())) {
             throw badParams("Use an empty mcpServers array with a Managed Agent Workspace.");
         }
         return parseCwd(params.path("cwd"));
