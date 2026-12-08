@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import { findGitRoot } from './gitUtils.js';
-import { ghEnv, ghErrorMessage, resolveGhBinary } from './github-prs.js';
+import {
+  execTrackedGhSubprocess,
+  ghEnv,
+  ghErrorMessage,
+  resolveGhBinary,
+} from './github-prs.js';
 
 const GH_TIMEOUT_MS = 10_000;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
@@ -185,48 +189,43 @@ export function parsePullRequestIssuesResponse(
   return result;
 }
 
-function runGhGraphql(
+async function runGhGraphql(
   gitRoot: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   query: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const childEnv = ghEnv(env);
-  return new Promise((resolve, reject) => {
-    execFile(
-      resolveGhBinary(childEnv, gitRoot),
-      [
-        'api',
-        'graphql',
-        '-F',
-        'owner={owner}',
-        '-F',
-        'name={repo}',
-        '-f',
-        `query=${query}`,
-      ],
-      {
-        cwd: gitRoot,
-        timeout: GH_TIMEOUT_MS,
-        maxBuffer: GH_MAX_BUFFER,
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (error, stdout, stderr) => {
-        // gh exits non-zero whenever the response carries GraphQL errors,
-        // even with the data of every other alias intact (a NOT_FOUND on
-        // one number). Hand the payload back and let the parser decide; a
-        // timeout kill leaves a truncated payload and must keep its message.
-        if (error && (error.killed || !stdout.trim())) {
-          // execFile's error carries no stderr of its own; the caller
-          // classifies gh's repository-resolution diagnostics from it.
-          reject(Object.assign(error, { stderr }));
-        } else {
-          resolve(stdout);
-        }
-      },
-    );
-  });
+  const { error, stdout, stderr, aborted } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, gitRoot),
+    [
+      'api',
+      'graphql',
+      '-F',
+      'owner={owner}',
+      '-F',
+      'name={repo}',
+      '-f',
+      `query=${query}`,
+    ],
+    {
+      cwd: gitRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+      signal,
+    },
+  );
+  // gh exits non-zero whenever the response carries GraphQL errors,
+  // even with the data of every other alias intact (a NOT_FOUND on
+  // one number). Hand the payload back and let the parser decide; a
+  // timeout kill or abort leaves no usable payload and must reject.
+  if (error && (aborted || error.killed || !stdout.trim())) {
+    // execFile's error carries no stderr of its own; the caller
+    // classifies gh's repository-resolution diagnostics from it.
+    throw Object.assign(error, { stderr });
+  }
+  return stdout;
 }
 
 /**
@@ -240,6 +239,7 @@ export async function fetchGitHubPullRequestIssues(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   numbers: readonly number[],
+  options?: { signal?: AbortSignal },
 ): Promise<FetchGitHubPullRequestIssuesResult> {
   const gitRoot = findGitRoot(cwd);
   if (!gitRoot) return { kind: 'not_a_repo' };
@@ -251,6 +251,13 @@ export async function fetchGitHubPullRequestIssues(
   ];
   const pullRequests = new Map<number, GitHubPullRequestIssues>();
   for (let i = 0; i < valid.length; i += GITHUB_PR_ISSUES_BATCH_SIZE) {
+    if (options?.signal?.aborted) {
+      return {
+        kind: 'failed',
+        message: 'The operation was aborted',
+        gitRoot,
+      };
+    }
     const chunk = valid.slice(i, i + GITHUB_PR_ISSUES_BATCH_SIZE);
     let stdout: string;
     try {
@@ -258,6 +265,7 @@ export async function fetchGitHubPullRequestIssues(
         gitRoot,
         env,
         buildPullRequestIssuesQuery(chunk),
+        options?.signal,
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
