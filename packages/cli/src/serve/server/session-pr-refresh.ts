@@ -124,7 +124,7 @@ export interface SessionPrRefreshOptions {
   sweepStart?: number;
   /** Injectable clock for the aggregate view budget (tests substitute). */
   now?: () => number;
-  /** Daemon log sink for deduped warnings when malformed derived snapshots are dropped. */
+  /** Daemon log sink for deduped warnings when malformed sidecar fields are dropped. */
   daemonLog?: DaemonLogger;
   /**
    * The PR watch's storage seam. Present only when the watch is enabled, so

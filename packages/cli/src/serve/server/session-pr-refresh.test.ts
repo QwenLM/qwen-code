@@ -1426,7 +1426,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     // and never for healthy SESSION_B.
     expect(daemonLog.warn).toHaveBeenCalledTimes(1);
     expect(daemonLog.warn).toHaveBeenCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       { sessionId: SESSION_A, dropped: '#44 (issues)' },
     );
 
@@ -1486,7 +1486,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     ]);
     expect(daemonLog.warn).toHaveBeenCalledTimes(2);
     expect(daemonLog.warn).toHaveBeenLastCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       { sessionId: SESSION_C, dropped: '#46 (issues)' },
     );
 
@@ -2059,7 +2059,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     // The archived half must be reported at all, and labelled as archived.
     expect(daemonLog.warn).toHaveBeenCalledTimes(1);
     expect(daemonLog.warn).toHaveBeenCalledWith(
-      'session PR sidecar dropped malformed derived snapshot',
+      'session PR sidecar dropped malformed field',
       {
         sessionId: SESSION_A,
         dropped: '#44 (issues)',
@@ -5470,7 +5470,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(daemonLog.warn).toHaveBeenCalledWith(
-        'session PR sidecar dropped malformed derived snapshot',
+        'session PR sidecar dropped malformed field',
         { sessionId: SESSION_A, dropped: '#42 (issues)' },
       );
     });
