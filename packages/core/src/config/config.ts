@@ -932,6 +932,8 @@ export type ExtensionOriginSource =
 export type ExtensionNetworkPolicy = 'public';
 
 export interface ExtensionInstallMetadata {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   source: string;
   type:
     | 'git'
