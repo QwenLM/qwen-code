@@ -88,9 +88,6 @@ describe('DW04: native SDK session Workflow mode', () => {
       QWEN_CODE_SYSTEM_SETTINGS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_DISABLE_WORKFLOWS: '0',
-      // CI's current leg sets this to '0'; headless ignores it, but agents the
-      // session spawns would inherit it.
-      QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '1',
       // The session stays off the kernel, so it runs the shared loop's
       // procedural path even where the kernel is on by default.
       QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: '0',

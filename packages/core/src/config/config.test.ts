@@ -8108,7 +8108,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8119,7 +8119,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);

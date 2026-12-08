@@ -9,24 +9,28 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  Extension,
+  ExtensionInstallMetadata,
+  ExtensionManager,
+  ExtensionStoreSnapshot,
+  ClaudeMarketplaceConfig,
+  ExtensionSetting,
+  ExtensionCredentialPersistence,
+  ExtensionGitCredential,
+} from '@qwen-code/qwen-code-core';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
-  parseInstallSource,
-  redactUrlCredentials,
-  getErrorMessage,
   SettingScope,
-  type Extension,
-  type ExtensionInstallMetadata,
-  type ExtensionManager,
-  type ExtensionStoreSnapshot,
-  type ClaudeMarketplaceConfig,
-  type ExtensionSetting,
-  type ExtensionCredentialPersistence,
-  type ExtensionGitCredential,
   ExtensionNotUpdatableError,
-  isSupportedArchiveUrl,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { isSupportedArchiveUrl } from '@qwen-code/qwen-code-core/extension/github.js';
+import {
   qualifySkillName,
   validateSkillName,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/skills/types.js';
 import { isNpmPackage } from '@qwen-code/qwen-code-core/extension/npm.js';
 import express, {
   type Application,
