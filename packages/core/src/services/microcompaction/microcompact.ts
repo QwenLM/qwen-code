@@ -5,6 +5,7 @@
  */
 
 import type { Content, Part } from '@google/genai';
+import { createHash } from 'node:crypto';
 
 import type { ClearContextOnIdleSettings } from '../../config/config.js';
 import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '../../config/clearContextDefaults.js';
@@ -12,6 +13,7 @@ import { sanitizeMimeForPlaceholder } from '../compactionInputSlimming.js';
 import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { isPersistedOutputStub } from '../../tools/truncation.js';
 import { getToolOutputRecovery } from '../../tools/tool-output-recovery.js';
+import { getApiHistoryPromptId } from '../../utils/api-history-metadata.js';
 
 export const MICROCOMPACT_CLEARED_MESSAGE = '[Old tool result content cleared]';
 export const MICROCOMPACT_CLEARED_IMAGE_PREFIX = '[Old inline media cleared:';
@@ -322,6 +324,12 @@ export function evaluateTimeBasedTrigger(
 
 type PartKind = 'tool' | 'media' | 'nested-media';
 
+export interface MicrocompactionEdit {
+  source: string;
+  occurrence: number;
+  kind: PartKind;
+}
+
 /** Pointer to a single compactable part. */
 interface PartRef {
   contentIndex: number;
@@ -482,6 +490,126 @@ function stripNestedMedia(
     parts?: unknown;
   };
   return rest;
+}
+
+function clearPart(part: Part, kind: PartKind): Part {
+  if (kind === 'media' && (part.inlineData || part.fileData)) {
+    const mime =
+      part.inlineData?.mimeType ??
+      part.fileData?.mimeType ??
+      'application/octet-stream';
+    return {
+      text: `${MICROCOMPACT_CLEARED_IMAGE_PREFIX} ${sanitizeMimeForPlaceholder(mime)}]`,
+    };
+  }
+  if (part.functionResponse) {
+    if (kind === 'tool') {
+      return {
+        functionResponse: {
+          ...stripNestedMedia(part.functionResponse),
+          response: { output: MICROCOMPACT_CLEARED_MESSAGE },
+        },
+      };
+    }
+    if (kind === 'nested-media') {
+      return { functionResponse: stripNestedMedia(part.functionResponse) };
+    }
+  }
+  return part;
+}
+
+function editSource(
+  content: Content,
+  part: Part,
+  includeAnonymousParts: boolean,
+): string | undefined {
+  if (part.functionResponse?.id) {
+    return `call:${part.functionResponse.id}`;
+  }
+  if (includeAnonymousParts) {
+    const payload = part.functionResponse ?? part.inlineData ?? part.fileData;
+    if (payload) {
+      const owner = part.functionResponse
+        ? undefined
+        : getApiHistoryPromptId(content);
+      return `part:${createHash('sha256')
+        .update(JSON.stringify([owner, payload]))
+        .digest('hex')}`;
+    }
+  }
+  return undefined;
+}
+
+export function collectMicrocompactionEdits(
+  before: readonly Content[],
+  after: readonly Content[],
+): MicrocompactionEdit[] {
+  const includeAnonymousParts = before.some(
+    (content, index) =>
+      content !== after[index] &&
+      content.parts?.some(
+        (part, offset) =>
+          part !== after[index]?.parts?.[offset] && !part.functionResponse?.id,
+      ),
+  );
+  const occurrences = new Map<string, number>();
+  const edits: MicrocompactionEdit[] = [];
+  for (const [index, content] of before.entries()) {
+    if (content.role !== 'user' || !content.parts) continue;
+    for (const [offset, part] of content.parts.entries()) {
+      const source = editSource(content, part, includeAnonymousParts);
+      if (source === undefined) continue;
+      const occurrence = occurrences.get(source) ?? 0;
+      occurrences.set(source, occurrence + 1);
+      const replacement = after[index]?.parts?.[offset];
+      if (replacement === undefined || replacement === part) continue;
+      let kind: PartKind = 'media';
+      if (part.functionResponse) {
+        kind = isAlreadyCleared(replacement) ? 'tool' : 'nested-media';
+      }
+      edits.push({ source, occurrence, kind });
+    }
+  }
+  return edits;
+}
+
+export function replayMicrocompactionEdits(
+  history: Content[],
+  edits: readonly MicrocompactionEdit[],
+): void {
+  const bySource = new Map<string, Map<number, PartKind>>();
+  for (const edit of edits) {
+    if (!edit || typeof edit.source !== 'string') continue;
+    let occurrences = bySource.get(edit.source);
+    if (!occurrences) {
+      occurrences = new Map();
+      bySource.set(edit.source, occurrences);
+    }
+    occurrences.set(edit.occurrence, edit.kind);
+  }
+  const includeAnonymousParts = [...bySource.keys()].some((key) =>
+    key.startsWith('part:'),
+  );
+  const occurrences = new Map<string, number>();
+  for (const [index, content] of history.entries()) {
+    if (content.role !== 'user' || !content.parts) continue;
+    let replacementParts: Part[] | undefined;
+    for (const [offset, part] of content.parts.entries()) {
+      const source = editSource(content, part, includeAnonymousParts);
+      if (source === undefined) continue;
+      const targets = bySource.get(source);
+      if (!targets) continue;
+      const occurrence = occurrences.get(source) ?? 0;
+      occurrences.set(source, occurrence + 1);
+      const kind = targets.get(occurrence);
+      if (kind === undefined) continue;
+      replacementParts ??= [...content.parts];
+      replacementParts[offset] = clearPart(part, kind);
+    }
+    if (replacementParts) {
+      history[index] = { ...content, parts: replacementParts };
+    }
+  }
 }
 
 function getPart(history: Content[], ref: PartRef): Part | undefined {
@@ -1036,9 +1164,7 @@ export function microcompactHistory(
             tokensSaved += estimateNestedMediaTokens(part);
             mediaCleared++;
             touched = true;
-            return {
-              functionResponse: stripNestedMedia(part.functionResponse),
-            };
+            return clearPart(part, 'nested-media');
           }
           tokensSaved += estimatePartTokens(part);
           toolsCleared++;
@@ -1076,12 +1202,7 @@ export function microcompactHistory(
               }
             }
           }
-          return {
-            functionResponse: {
-              ...stripNestedMedia(part.functionResponse),
-              response: { output: MICROCOMPACT_CLEARED_MESSAGE },
-            },
-          };
+          return clearPart(part, 'tool');
         }
 
         if (
@@ -1094,22 +1215,14 @@ export function microcompactHistory(
           tokensSaved += estimatePartTokens(part);
           mediaCleared++;
           touched = true;
-          return {
-            functionResponse: stripNestedMedia(part.functionResponse),
-          };
+          return clearPart(part, 'nested-media');
         }
 
         if (kind === 'media' && (part.inlineData || part.fileData)) {
-          const mime =
-            part.inlineData?.mimeType ??
-            part.fileData?.mimeType ??
-            'application/octet-stream';
           tokensSaved += estimatePartTokens(part);
           mediaCleared++;
           touched = true;
-          return {
-            text: `${MICROCOMPACT_CLEARED_IMAGE_PREFIX} ${sanitizeMimeForPlaceholder(mime)}]`,
-          };
+          return clearPart(part, 'media');
         }
 
         return part;

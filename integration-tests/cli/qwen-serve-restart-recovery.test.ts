@@ -21,6 +21,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  fakeToolCall,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -659,4 +660,170 @@ describeDaemon('qwen serve — restart recovery', () => {
       startDaemon(workspace, qwenHome, fake.baseUrl, '/nonexistent/qwen-cli'),
     ).rejects.toThrow(/daemon exited before listening.+Cannot find module/s);
   });
+});
+
+describeDaemon('qwen serve — microcompaction after restart', () => {
+  it('sends the same cleared tool results after loading the session', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'qwen-microcompaction-'));
+    const workspace = path.join(root, 'workspace');
+    const qwenHome = path.join(root, 'qwen-home');
+    const seedPrompt = 'Read the two microcompaction fixtures.';
+    const warmPrompt = 'Inspect the warm history.';
+    const coldPrompt = 'Inspect the restored history.';
+    const oldText = 'Content from the older file.';
+    const recentText = 'Content from the recent file.';
+    let fake: FakeOpenAIServer | undefined;
+    let daemon: RunningDaemon | undefined;
+    const waitForRuntime = (baseUrl: string) =>
+      expect
+        .poll(
+          () =>
+            jsonFetch(baseUrl, '/sessions/recovery', {
+              method: 'POST',
+              body: JSON.stringify({ workspaces: [workspace] }),
+            }),
+          { timeout: 30_000 },
+        )
+        .toMatchObject({ status: 200 });
+    const writeSettings = (toolResultsThresholdMinutes: number) =>
+      writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          security: { auth: { selectedType: 'openai' } },
+          telemetry: { enabled: false },
+          memory: {
+            enableManagedAutoMemory: false,
+            enableManagedAutoDream: false,
+          },
+          context: {
+            clearContextOnIdle: {
+              toolResultsThresholdMinutes,
+              toolResultsNumToKeep: 1,
+              toolResultsTotalCharsThreshold: -1,
+            },
+          },
+        }),
+      );
+    try {
+      mkdirSync(workspace);
+      mkdirSync(qwenHome);
+      writeFileSync(path.join(workspace, 'older.txt'), oldText.repeat(100));
+      writeFileSync(path.join(workspace, 'recent.txt'), recentText);
+      writeSettings(0);
+      fake = await startFakeOpenAIServer(
+        ({ body }) => {
+          const messages = (body['messages'] as unknown[] | undefined) ?? [];
+          const last = asRecord(messages.at(-1));
+          if (
+            body['stream'] === true &&
+            last?.['role'] === 'user' &&
+            JSON.stringify(last['content'] ?? '').includes(seedPrompt)
+          ) {
+            return {
+              toolCalls: [
+                fakeToolCall(
+                  'read_file',
+                  { file_path: path.join(workspace, 'older.txt') },
+                  'call_old',
+                ),
+                fakeToolCall(
+                  'read_file',
+                  { file_path: path.join(workspace, 'recent.txt') },
+                  'call_recent',
+                ),
+              ],
+            };
+          }
+          return { content: 'Done.' };
+        },
+        { listenHost: '127.0.0.1', baseUrlHost: '127.0.0.1' },
+      );
+      daemon = await startDaemon(workspace, qwenHome, fake.baseUrl);
+      await waitForRuntime(daemon.baseUrl);
+      const created = await jsonFetch(daemon.baseUrl, '/session', {
+        method: 'POST',
+        body: JSON.stringify({
+          cwd: workspace,
+          sessionScope: 'thread',
+          approvalMode: 'yolo',
+        }),
+      });
+      expect(created.status).toBe(200);
+      const sessionId = asRecord(created.body)?.['sessionId'];
+      if (typeof sessionId !== 'string') {
+        throw new Error('session create returned no sessionId');
+      }
+
+      async function sendPrompt(baseUrl: string, text: string): Promise<void> {
+        const route = `/session/${sessionId}/prompt`;
+        const accepted = await jsonFetch(baseUrl, route, {
+          method: 'POST',
+          body: JSON.stringify({ prompt: [{ type: 'text', text }] }),
+        });
+        expect(accepted.status).toBe(202);
+        const promptId = asRecord(accepted.body)?.['promptId'];
+        expect(typeof promptId).toBe('string');
+        await expect
+          .poll(
+            async () =>
+              (
+                await jsonFetch(
+                  baseUrl,
+                  `/session/${sessionId}/turns/${promptId}`,
+                )
+              ).body,
+            { timeout: 30_000 },
+          )
+          .toMatchObject({ state: 'completed', resultText: 'Done.' });
+      }
+
+      const modelToolResults = (text: string) => {
+        const request = fake!.requests.find(({ body }) => {
+          const messages = (body['messages'] as unknown[] | undefined) ?? [];
+          const last = asRecord(messages.at(-1));
+          return (
+            body['stream'] === true &&
+            last?.['role'] === 'user' &&
+            JSON.stringify(last['content'] ?? '').includes(text)
+          );
+        });
+        expect(request, `missing model request for ${text}`).toBeDefined();
+        return (request!.body['messages'] as unknown[])
+          .map(asRecord)
+          .filter((message) => message?.['role'] === 'tool')
+          .map((message) => ({
+            id: message!['tool_call_id'],
+            content: message!['content'],
+          }));
+      };
+
+      await sendPrompt(daemon.baseUrl, seedPrompt);
+      await sendPrompt(daemon.baseUrl, warmPrompt);
+      const warm = modelToolResults(warmPrompt);
+      expect(warm.map(({ id }) => id)).toEqual(['call_old', 'call_recent']);
+      expect(JSON.stringify(warm[0]?.content)).toContain(
+        '[Old tool result content cleared]',
+      );
+      expect(JSON.stringify(warm[0]?.content)).not.toContain(oldText);
+      expect(JSON.stringify(warm[1]?.content)).toContain(recentText);
+
+      await stopDaemon(daemon);
+      // Any clearing in the first request after restart must come from replay.
+      writeSettings(-1);
+      daemon = await startDaemon(workspace, qwenHome, fake.baseUrl);
+      await waitForRuntime(daemon.baseUrl);
+      const restored = await jsonFetch(
+        daemon.baseUrl,
+        `/session/${sessionId}/load`,
+        { method: 'POST', body: JSON.stringify({ cwd: workspace }) },
+      );
+      expect(restored.status).toBe(200);
+      await sendPrompt(daemon.baseUrl, coldPrompt);
+      expect(modelToolResults(coldPrompt)).toEqual(warm);
+    } finally {
+      if (daemon) await stopDaemon(daemon);
+      await fake?.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

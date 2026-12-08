@@ -11,6 +11,7 @@ import type {
   ChatCompressionRecordPayload,
   ChatRecord,
   GoalTurnEndRecordPayload,
+  MicrocompactionRecordPayload,
   NotificationRecordPayload,
   SlashCommandRecordPayload,
   TurnResultRecordPayload,
@@ -35,6 +36,7 @@ import {
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
 } from '../utils/api-history-metadata.js';
+import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 
 export {
   cloneApiHistory,
@@ -410,6 +412,7 @@ export function selectApiHistoryRecordUuids({
     if (
       position === compressionPosition ||
       ((entry?.type !== 'system' ||
+        entry?.subtype === 'microcompaction' ||
         entry?.subtype === 'memory_catalog_snapshot' ||
         entry?.subtype === 'permission_context_snapshot' ||
         entry?.subtype === 'goal_turn_end' ||
@@ -452,6 +455,15 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'microcompaction') {
+        const payload = record.systemPayload as
+          | MicrocompactionRecordPayload
+          | undefined;
+        if (Array.isArray(payload?.edits)) {
+          replayMicrocompactionEdits(this.history, payload.edits);
+        }
+        return;
+      }
       if (record.subtype === 'background_notification_delivery') {
         const taskId = getBackgroundNotificationReplayTaskId(record);
         if (taskId) this.pendingBackgroundNotifications.delete(taskId);

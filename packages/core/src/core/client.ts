@@ -3841,8 +3841,9 @@ export class LlmClient {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
       const owner = this.config.getProjectMemoryOwner?.();
+      const history = this.getHistoryShallow();
       const mcResult = microcompactHistory(
-        this.getHistoryShallow(),
+        history,
         lastCompletionTimestamp,
         this.config.getClearContextOnIdle(),
         {
@@ -3858,6 +3859,9 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
+        this.config
+          .getChatRecordingService()
+          ?.recordMicrocompaction(history, mcResult.history);
         // setHistory conservatively clears loaded-skill tracking.
         this.getChat().setHistory(
           mcResult.history,

@@ -35,6 +35,10 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import {
+  collectMicrocompactionEdits,
+  type MicrocompactionEdit,
+} from './microcompaction/microcompact.js';
+import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
   type SessionExecutionEnginePayload,
@@ -500,6 +504,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
   /** Optional subtype for distinguishing non-standard records */
   subtype?:
     | 'chat_compression'
+    | 'microcompaction'
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
     | 'slash_command'
@@ -642,6 +647,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
    */
   systemPayload?:
     | ChatCompressionRecordPayload
+    | MicrocompactionRecordPayload
     | SlashCommandRecordPayload
     | UiTelemetryRecordPayload
     | AtCommandRecordPayload
@@ -801,6 +807,10 @@ export interface ChatCompressionRecordPayload {
   /** Internal directory context, without changing the model-facing snapshot. */
   directoryContextIndices?: number[];
   completedToolCallIds?: string[];
+}
+
+export interface MicrocompactionRecordPayload {
+  edits: MicrocompactionEdit[];
 }
 
 export interface GoalTurnEndRecordPayload {
@@ -4692,7 +4702,8 @@ export class ChatRecordingService {
             record.type === 'assistant' ||
             record.type === 'tool_result' ||
             record.subtype === 'rewind' ||
-            record.subtype === 'chat_compression',
+            record.subtype === 'chat_compression' ||
+            record.subtype === 'microcompaction',
         )
       )
         throw new Error(
@@ -4863,6 +4874,23 @@ export class ChatRecordingService {
       });
     } catch (error) {
       debugLogger.error('Error saving permission context snapshot:', error);
+    }
+  }
+
+  recordMicrocompaction(
+    before: readonly Content[],
+    after: readonly Content[],
+  ): void {
+    try {
+      const edits = collectMicrocompactionEdits(before, after);
+      if (!edits.length) return;
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'microcompaction',
+        systemPayload: { edits },
+      });
+    } catch (error) {
+      debugLogger.error('Error saving microcompaction record:', error);
     }
   }
 
