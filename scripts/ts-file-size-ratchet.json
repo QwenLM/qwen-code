@@ -36,6 +36,6 @@
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5754,
     "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12129,
     "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7665,
-    "packages/web-shell/client/hooks/useComposerCore.ts": 7362
+    "packages/web-shell/client/hooks/useComposerCore.ts": 7482
   }
 }
