@@ -607,6 +607,7 @@ export async function openRegularTranscriptFileWithStat(
           fs.constants.O_RDONLY | nonBlock,
         );
       } catch (fallbackError) {
+        signal?.throwIfAborted();
         const fallbackCode = (fallbackError as NodeJS.ErrnoException).code;
         if (
           fallbackCode === 'ELOOP' ||
@@ -620,6 +621,7 @@ export async function openRegularTranscriptFileWithStat(
         throw fallbackError;
       }
     } else {
+      signal?.throwIfAborted();
       const code = (error as NodeJS.ErrnoException).code;
       if (
         isUnverifiableIdentityError(error) ||

@@ -84,10 +84,6 @@ import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
 import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-} from '../utils/no-follow-open.js';
-import {
   clearRuntimeStatus,
   readRuntimeStatus,
 } from '../utils/runtimeStatus.js';
@@ -3044,11 +3040,14 @@ export class SessionService {
   ): Promise<CatalogTranscriptMetadata | null | undefined> {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      signal?.throwIfAborted();
-      const initial = await handle.stat();
-      if (!initial.isFile() || initial.size === 0) return null;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return null;
+      handle = opened.handle;
+      const initial = opened.stats;
+      if (initial.size === 0) return null;
 
       const head = await readCatalogHeadWindow(
         handle,
@@ -3146,12 +3145,7 @@ export class SessionService {
       };
     } catch (error) {
       signal?.throwIfAborted();
-      const code = (error as NodeJS.ErrnoException).code;
-      if (
-        code === 'ENOENT' ||
-        code === 'ELOOP' ||
-        isUnverifiableIdentityError(error)
-      ) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null;
       }
       return undefined;
@@ -3174,14 +3168,15 @@ export class SessionService {
   > {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      const stat = await handle.stat();
-      signal?.throwIfAborted();
-      if (!stat.isFile()) return undefined;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return undefined;
+      handle = opened.handle;
       const tailSource = this.readSessionSourceFromTail(filePath, tailBuffer, {
         fd: handle.fd,
-        size: stat.size,
+        size: opened.stats.size,
       });
       const stream = handle.createReadStream();
       // The line reader closes the stream and its handle.
