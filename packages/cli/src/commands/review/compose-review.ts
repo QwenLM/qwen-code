@@ -196,7 +196,7 @@ export const APPROACH_ROUNDS_DEFAULT = 5;
  * body needs its own budget: measured once, trimmed in a fixed order, and
  * disclosed. A probe composed 67,039 characters on a real shape.
  */
-const BODY_MAX_CHARS = 65536;
+export const BODY_MAX_CHARS = 65536;
 
 /**
  * Room held back for the ledger marker (appended after the body composes)
@@ -2100,7 +2100,7 @@ function asListLine(text: string, pr: PrIdentity | null): string {
  * marker line, no footer span and no trailing footer at once — the
  * closure a caller can rely on without knowing which strip ran last.
  */
-function quotedProse(text: string, attribution: boolean): string {
+export function quotedProse(text: string, attribution: boolean): string {
   let current = text;
   for (;;) {
     const inert = stripCommentGrammar(

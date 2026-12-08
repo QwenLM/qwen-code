@@ -33,7 +33,7 @@ import {
 } from './lib/authorization.js';
 import { join } from 'node:path';
 import { promptRecordDir, briefPath } from './lib/prompt-record.js';
-import { parseLedger } from './lib/ledger.js';
+import { parseLedger, stripLedgerMarker } from './lib/ledger.js';
 import { carriedFindingOf } from './lib/thread-lifecycle.js';
 
 const ghMock = vi.hoisted(() =>
@@ -3727,6 +3727,155 @@ describe('trusted CI COMMENT-only publication', () => {
     ).toMatchObject({
       posted: true,
       inlineComments: 2,
+    });
+  });
+
+  describe('retry body integrity', () => {
+    const rejected = Object.assign(new Error('moved anchor'), {
+      stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+    });
+
+    function submitWithMovedAnchor(
+      comments: Array<Record<string, unknown>>,
+      commentOnly = true,
+    ) {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      ghApiMock.mockReturnValue(snapshot);
+      ghRawMock.mockReturnValueOnce(
+        [
+          'diff --git a/a.ts b/a.ts',
+          '--- a/a.ts',
+          '+++ b/a.ts',
+          '@@ -40 +40 @@',
+          '-old',
+          '+replacement',
+        ].join('\n'),
+      );
+      ghMock.mockImplementationOnce(() => {
+        throw rejected;
+      });
+      runSubmit({
+        ...args({ userAuthorized: true, commentOnly }),
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(forkDraft({ commit_id: reviewedCommit, comments })),
+        ),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+    }
+
+    it('keeps a count-capped ledger partial when every finding moves to the body', () => {
+      submitWithMovedAnchor(
+        Array.from({ length: 52 }, (_, index) => ({
+          path: 'a.ts',
+          line: index + 100,
+          body: `**[Suggestion]** Explain item ${index}.`,
+        })),
+      );
+
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const first = JSON.parse(ghMock.mock.calls[0][0]);
+      const retry = JSON.parse(ghMock.mock.calls[1][0]);
+      const ledger = parseLedger(first.body);
+      expect(ledger).toMatchObject({ dropped: 2, posted: 52 });
+      expect(ledger?.findings).toHaveLength(50);
+      expect(parseLedger(retry.body)).toEqual({
+        ...ledger,
+        posted: 0,
+        fresh: undefined,
+      });
+      expect(parseLedger(retry.body)).not.toHaveProperty('sha');
+      expect(retry.comments).toEqual([]);
+      expect(first.body).toContain('Suggestions are inline.');
+      expect(retry.body).not.toContain('Suggestions are inline.');
+      expect(retry.body).toContain('R1-52: Explain item 51.');
+    });
+
+    it('keeps quoted marker text and a moved LEFT location separate from body metadata', () => {
+      submitWithMovedAnchor([
+        {
+          path: 'a <!-- qwen-review-ledger fixture.ts',
+          line: 39,
+          side: 'LEFT',
+          body: [
+            '**[Suggestion]** Keep this branch.',
+            '',
+            '~~~html',
+            '<span>Literal code</span>',
+            '~~~',
+            '',
+            '<details>Example',
+            '<!-- qwen-review-ledger example',
+            'Last visible line.',
+          ].join('\r\n'),
+        },
+        {
+          path: 'a.ts',
+          line: 40,
+          body: '**[Suggestion]** Explain the replacement.',
+        },
+      ]);
+
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const retry = JSON.parse(ghMock.mock.calls[1][0]);
+      expect(retry.comments).toHaveLength(1);
+      expect(retry.body.match(/<!--/g)).toHaveLength(1);
+      expect(parseLedger(retry.body)?.posted).toBe(1);
+      const prose = stripLedgerMarker(retry.body);
+      expect(prose).toContain('line 39 (old side)');
+      expect(prose).toContain('&lt;details>Example');
+      expect(prose).toContain('> <span>Literal code</span>');
+      expect(prose).toContain('> Last visible line.');
+    });
+
+    it('treats a null single-line side as omitted during recovery', () => {
+      submitWithMovedAnchor([
+        { path: 'a.ts', line: 12, body: '**[Suggestion]** Explain item one.' },
+        {
+          path: 'a.ts',
+          line: 40,
+          side: null,
+          body: '**[Suggestion]** Explain item two.',
+        },
+      ]);
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const retry = JSON.parse(ghMock.mock.calls[1][0]);
+      expect(retry.comments).toHaveLength(1);
+      expect(retry.comments[0].line).toBe(40);
+      expect(retry.comments[0]).not.toHaveProperty('side');
+    });
+
+    it('preserves the original 422 when the complete retry body would exceed the limit', () => {
+      expect(() =>
+        submitWithMovedAnchor([
+          {
+            path: 'a.ts',
+            line: 12,
+            body: `**[Suggestion]** Explain the failure.\n\n${'text '.repeat(13_080)}`,
+          },
+        ]),
+      ).toThrow(rejected);
+      expect(ghMock).toHaveBeenCalledOnce();
+      expect(ghApiMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(ghMock.mock.calls[0][0]).body.length).toBeLessThan(
+        65_536,
+      );
+      expect(writeStderrSpy.mock.calls.flat().join('\n')).toContain(
+        '65,536-character review limit',
+      );
+    });
+
+    it('does not read recovery metadata in the ordinary publishing lane', () => {
+      expect(() =>
+        submitWithMovedAnchor(
+          [{ path: 'a.ts', line: 12, body: '**[Suggestion]** Explain this.' }],
+          false,
+        ),
+      ).toThrow(rejected);
+      expect(ghMock).toHaveBeenCalledOnce();
+      expect(ghApiMock).not.toHaveBeenCalled();
+      expect(ghRawMock).not.toHaveBeenCalled();
     });
   });
 

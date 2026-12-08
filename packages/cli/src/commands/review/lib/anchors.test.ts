@@ -10,6 +10,7 @@ import {
   collectNewSideLines,
   resolveAnchor,
   resolveAnchors,
+  validateGitHubAnchors,
   validateNewSideAnchors,
 } from './anchors.js';
 
@@ -956,6 +957,41 @@ const MULTI_DIFF = [
   '-q',
   '',
 ].join('\n');
+
+describe('validateGitHubAnchors', () => {
+  const counts = { changed_files: 2, additions: 3, deletions: 2 };
+
+  it('checks each side and keeps ranges within one hunk', () => {
+    expect(
+      validateGitHubAnchors(
+        MULTI_DIFF,
+        [
+          { path: 'multi.ts', line: 23, startLine: 22, side: 'RIGHT' },
+          { path: 'multi.ts', line: 22, startLine: 4, side: 'RIGHT' },
+          { path: 'gone.ts', line: 2, side: 'RIGHT' },
+          { path: 'gone.ts', line: 4, side: 'LEFT' },
+          { path: 'gone.ts', line: 5, side: 'LEFT' },
+          { path: 'absent.ts', line: 22 },
+        ],
+        counts,
+      ),
+    ).toEqual([true, false, false, true, false, false]);
+  });
+
+  it('declines to classify anchors when the comparison has duplicate paths', () => {
+    const oneFile = MULTI_DIFF.slice(
+      0,
+      MULTI_DIFF.indexOf('diff --git a/gone'),
+    );
+    expect(
+      validateGitHubAnchors(
+        oneFile + oneFile,
+        [{ path: 'multi.ts', line: 22 }],
+        { changed_files: 2, additions: 6, deletions: 0 },
+      ),
+    ).toBeUndefined();
+  });
+});
 
 describe('validateNewSideAnchors — the Aone write-path gate', () => {
   it('accepts a line inside a new-side hunk', () => {

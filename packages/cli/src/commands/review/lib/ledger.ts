@@ -650,6 +650,24 @@ export const LEDGER_MAX_BYTES = 8192;
 const OPEN = '<!-- qwen-review-ledger ';
 const CLOSE = ' -->';
 
+function formatLedgerMarker(payload: Ledger): string {
+  return `${OPEN}${JSON.stringify(payload).replace(/--/g, '-\\u002d')}${CLOSE}`;
+}
+
+/** Update only the inline volume of a marker already emitted by the composer. */
+export function updateLedgerInlineVolume(
+  marker: string,
+  posted: number,
+): string {
+  const payload = JSON.parse(
+    marker.slice(OPEN.length, -CLOSE.length),
+  ) as Ledger;
+  if (payload.posted === undefined) return marker;
+  // The serialized work list may already be partial and may include
+  // publication-only data the public parser discards.
+  return formatLedgerMarker({ ...payload, posted, fresh: undefined });
+}
+
 /**
  * Serialize for embedding, capped and comment-safe.
  *
@@ -795,7 +813,7 @@ export function serializeLedger(ledger: Ledger): string {
     if (Number.isInteger(ledger.src0) && (ledger.src0 as number) > 0) {
       payload.src0 = ledger.src0;
     }
-    return `${OPEN}${JSON.stringify(payload).replace(/--/g, '-\\u002d')}${CLOSE}`;
+    return formatLedgerMarker(payload);
   };
   // Drop from the END until the whole marker fits. Trailing entries are the
   // highest-numbered, which within a round is the order they were written; a

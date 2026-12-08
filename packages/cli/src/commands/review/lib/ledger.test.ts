@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   serializeLedger,
+  updateLedgerInlineVolume,
   parseLedger,
   stripLedgerMarker,
   LEDGER_ID_READBACK,
@@ -45,6 +46,26 @@ const LEDGER: Ledger = {
 };
 
 describe('ledger marker', () => {
+  it('updates a composed marker without dropping its publication metadata', () => {
+    const marker = serializeLedger({
+      ...LEDGER,
+      posted: 2,
+      fresh: 2,
+      rec: ['review--batch'],
+    });
+    const retry = updateLedgerInlineVolume(marker, 1);
+    expect(parseLedger(retry)).toEqual({
+      ...parseLedger(marker),
+      posted: 1,
+      fresh: undefined,
+    });
+    expect(retry).toContain('"rec":["review-\\u002dbatch"]');
+    expect(retry).not.toContain('"fresh"');
+    expect(updateLedgerInlineVolume(serializeLedger(LEDGER), 0)).toBe(
+      serializeLedger(LEDGER),
+    );
+  });
+
   it('caps the WHOLE marker, not just each field, and says what it dropped', () => {
     // The per-field caps leave the total unbounded: fifty findings at full
     // width serialize to ~17,000 characters, four times the largest review

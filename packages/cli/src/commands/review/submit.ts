@@ -72,6 +72,7 @@ import {
   parseReceiptObject,
 } from './lib/receipt.js';
 import {
+  BODY_MAX_CHARS,
   ENTRY_FENCE_DELIMITER_RE,
   composeReview,
   normalizeSeverityFloor,
@@ -83,6 +84,7 @@ import {
   type DeferredEntry,
   type FixedFinding,
   escapeTagOpeners,
+  quotedProse,
 } from './compose-review.js';
 import {
   carriedFindingOf,
@@ -122,10 +124,16 @@ import {
   validateGitHubAnchors,
   validateNewSideAnchors,
 } from './lib/anchors.js';
-import { parseLedger, serializeLedger, type Ledger } from './lib/ledger.js';
+import {
+  parseLedger,
+  updateLedgerInlineVolume,
+  type Ledger,
+} from './lib/ledger.js';
+import { mdField } from './lib/md-field.js';
 import {
   commentMarker,
   footerVersion,
+  mapLinesAware,
   rendersAsNothing,
   reviewFooter,
   stripForgedFooterLines,
@@ -340,7 +348,7 @@ interface ReviewComment {
   path?: string;
   line?: number;
   start_line?: number;
-  side?: string;
+  side?: string | null;
   start_side?: string;
   body?: string;
 }
@@ -826,33 +834,38 @@ function foldUnavailableAnchors(
   body: string,
   comments: ReviewComment[],
   inlineCount: number,
+  attribution: boolean,
 ): string {
-  const marker = body.lastIndexOf('\n\n<!-- qwen-review-ledger ');
+  const separator = '\n\n';
+  const marker = body.lastIndexOf(`${separator}<!-- qwen-review-ledger `);
   const visible = marker === -1 ? body : body.slice(0, marker);
   const text = stripReviewFooter(visible);
-  const ledger = marker === -1 ? null : parseLedger(body.slice(marker));
-  // The work list includes body findings. Only the inline volume changed.
-  const footer =
-    ledger?.posted === undefined
-      ? body.slice(text.length)
-      : `${visible.slice(text.length)}\n\n${serializeLedger({
-          ...ledger,
-          posted: inlineCount,
-          fresh: undefined,
-        })}`;
-  const section = comments.map(({ path, line, start_line, body }) => {
-    const location = escapeTagOpeners(JSON.stringify(path ?? ''));
+  const footer = visible.slice(text.length);
+  const ledger =
+    marker === -1
+      ? ''
+      : separator +
+        updateLedgerInlineVolume(
+          body.slice(marker + separator.length),
+          inlineCount,
+        );
+  const section = comments.map(({ path, line, start_line, side, body }) => {
     const range = start_line === undefined ? line : `${start_line}–${line}`;
-    const finding = stripReviewFooter(body ?? '')
+    const oldSide = side === 'LEFT' ? ' (old side)' : '';
+    const finding = quotedProse(
+      (body ?? '').replace(/\r\n?/g, '\n'),
+      attribution,
+    )
       .split('\n')
       .map((line) => `> ${line}`)
       .join('\n');
-    return `**${location}, line ${range}**\n\n${finding}`;
+    return `**${mdField(path ?? '')}, line ${range}${oldSide}**\n\n${mapLinesAware(finding, escapeTagOpeners)}`;
   });
   return (
     `${text}\n\n### Findings whose inline locations are unavailable\n\n` +
-    section.join('\n\n') +
-    footer
+    section.join(separator) +
+    footer +
+    ledger
   );
 }
 
@@ -2444,7 +2457,7 @@ function submit(
       typeof err.stderr !== 'string' ||
       !/^gh: .*\(HTTP 422\)\s*$/m.test(err.stderr) ||
       post.comments.some(
-        ({ side }) => side !== undefined && side !== 'LEFT' && side !== 'RIGHT',
+        ({ side }) => side != null && side !== 'LEFT' && side !== 'RIGHT',
       )
     ) {
       throw err;
@@ -2464,16 +2477,28 @@ function submit(
     const unavailable = post.comments.filter((_, index) => !valid[index]);
     if (unavailable.length === 0) throw err;
 
-    post.comments = post.comments.filter((_, index) => valid[index]);
+    const remaining = post.comments.filter((_, index) => valid[index]);
     const stillInline = (payload.comments ?? []).filter(
       (_, index) => valid[index],
     );
-    post.body = foldUnavailableAnchors(
+    const retryBody = foldUnavailableAnchors(
       countInlineFindings(stillInline).suggestionsInline === 0
         ? (bodyWithoutInlineClause ?? post.body)
         : post.body,
       unavailable,
-      post.comments.length,
+      remaining.length,
+      attribution,
+    );
+    if (retryBody.length > BODY_MAX_CHARS) {
+      writeStderrLine(
+        'COMMENT-only publication cannot move all unavailable findings into ' +
+          `the ${BODY_MAX_CHARS.toLocaleString('en-US')}-character review limit.`,
+      );
+      throw err;
+    }
+    post.body = retryBody;
+    post.comments = remaining.map((comment) =>
+      comment.side === null ? { ...comment, side: undefined } : comment,
     );
     writeStderrLine(
       `COMMENT-only publication moves ${unavailable.length} finding(s) ` +
