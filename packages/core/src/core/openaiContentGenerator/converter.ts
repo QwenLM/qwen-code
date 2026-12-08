@@ -152,6 +152,13 @@ const CUMULATIVE_DETECTION_WINDOW_BYTES = 1024;
  * suffixes. Normalize that shape to incremental suffixes before the Gemini
  * stream layer appends it to the live transcript.
  *
+ * Entering cumulative mode is opt-in per provider via
+ * `enableCumulativeNormalization` (not content-inferred on standard incremental
+ * endpoints, where coincidental prefixes such as ["1", "10"] or repeated chunks
+ * would otherwise be stripped; see QwenLM/qwen-code#19435). Already-in-
+ * cumulative-mode handling still runs regardless so explicit replay paths
+ * (e.g. tagged-thinking snapshot replays) keep working.
+ *
  * State invariants and lifecycle:
  * - `state` is per-stream and per-channel — the content and reasoning
  *   channels are tracked independently to avoid cross-contamination. State
@@ -175,6 +182,7 @@ const CUMULATIVE_DETECTION_WINDOW_BYTES = 1024;
 function normalizeStreamingTextDelta(
   rawDelta: string,
   state: StreamingTextDeltaState,
+  enableCumulativeNormalization = false,
 ): string {
   if (rawDelta.length === 0) {
     return '';
@@ -216,6 +224,7 @@ function normalizeStreamingTextDelta(
   }
 
   if (
+    enableCumulativeNormalization &&
     rawDelta.length > state.emittedText.length &&
     rawDelta.startsWith(state.emittedText)
   ) {
@@ -251,7 +260,10 @@ function normalizeStreamingTextDelta(
   }
 
   if (rawDelta === state.emittedText) {
-    if (rawDelta.length >= CUMULATIVE_DELTA_EXACT_REPEAT_MIN_LENGTH) {
+    if (
+      enableCumulativeNormalization &&
+      rawDelta.length >= CUMULATIVE_DELTA_EXACT_REPEAT_MIN_LENGTH
+    ) {
       state.cumulativeMode = true;
       debugLogger.debug(
         `normalizeStreamingTextDelta: entered cumulative mode (exact repeat, ${rawDelta.length}b)`,
@@ -1683,6 +1695,7 @@ export function convertOpenAIChunkToLlm(
               emittedLength: 0,
               cumulativeMode: false,
             }),
+            requestContext.cumulativeStreamingDeltas === true,
           );
       const taggedThinkingCandidate =
         (requestContext.pendingThinkingTagCandidate?.text ?? '') +
@@ -1761,6 +1774,7 @@ export function convertOpenAIChunkToLlm(
       const normalizedReasoningText = normalizeStreamingTextDelta(
         reasoningText,
         reasoningDeltaState,
+        requestContext.cumulativeStreamingDeltas === true,
       );
       if (normalizedReasoningText) {
         reasoningDeltaState.emittedTokenUnits =

@@ -751,6 +751,7 @@ export function llmPreparedProviderPin(
     'contextWindowSize',
     'splitToolMedia',
     'toolResultContentFormat',
+    'cumulativeStreamingDeltas',
     'enableCacheControl',
     'enableRequestMetadata',
     'forceGlobalCacheScope',

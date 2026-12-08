@@ -801,8 +801,15 @@ describe('OpenAIContentConverter', () => {
       );
 
     /** Holds each content chunk and the tool-call chunk carrying `tag`, then recovers the call. */
-    const expectRecovered = (held: string[], tag: string) => {
+    const expectRecovered = (
+      held: string[],
+      tag: string,
+      options?: { cumulativeStreamingDeltas?: boolean },
+    ) => {
       const stream = afterReasoning();
+      if (options?.cumulativeStreamingDeltas !== undefined) {
+        stream.cumulativeStreamingDeltas = options.cumulativeStreamingDeltas;
+      }
       const responses = held.map((content) => send(stream, { content }));
       responses.push(emitToolCall(stream, tag));
       const finish = finishStream(stream);
@@ -1221,7 +1228,9 @@ describe('OpenAIContentConverter', () => {
     });
 
     it('ignores cumulative replays of an incomplete closing tag', () => {
-      expectRecovered(['</thi', '</thi'], '</think>');
+      expectRecovered(['</thi', '</thi'], '</think>', {
+        cumulativeStreamingDeltas: true,
+      });
     });
 
     it('releases a split tag-like prefix when it becomes ordinary text', () => {
@@ -2418,8 +2427,12 @@ describe('OpenAIContentConverter', () => {
     const streamReasoningUsage = (
       deltas: string[],
       chunkUsage: Record<string, unknown>,
+      options?: { cumulativeStreamingDeltas?: boolean },
     ) => {
-      const context = withStreamParser();
+      const context: RequestContext = {
+        ...withStreamParser(),
+        ...options,
+      };
       for (const reasoning_content of deltas) {
         streamParts(context, { reasoning_content });
       }
@@ -2591,7 +2604,15 @@ describe('OpenAIContentConverter', () => {
       },
     );
 
-    it.each([
+    it.each<
+      [
+        string,
+        string[],
+        Record<string, unknown>,
+        number,
+        { cumulativeStreamingDeltas?: boolean }?,
+      ]
+    >([
       [
         'estimates reasoning tokens past the streaming detection window',
         ['想'.repeat(1024), '想'],
@@ -2609,6 +2630,7 @@ describe('OpenAIContentConverter', () => {
         ['先仔细想', '先仔细想再检查'],
         usage(1, 0, 1),
         8,
+        { cumulativeStreamingDeltas: true },
       ],
       [
         'clamps estimated streaming reasoning tokens to completion tokens',
@@ -2616,8 +2638,8 @@ describe('OpenAIContentConverter', () => {
         usage(1, 3, 4),
         3,
       ],
-    ])('%s', (_title, deltas, chunkUsage, expected) => {
-      const response = streamReasoningUsage(deltas, chunkUsage);
+    ])('%s', (_title, deltas, chunkUsage, expected, options) => {
+      const response = streamReasoningUsage(deltas, chunkUsage, options);
 
       expect(response.usageMetadata?.thoughtsTokenCount).toBe(expected);
     });
@@ -2641,15 +2663,21 @@ describe('OpenAIContentConverter', () => {
 
   describe('OpenAI -> Gemini reasoning content', () => {
     /** Streams content deltas through one context; returns each chunk's first-part text ('' when none). */
-    const streamContent = (chunks: string[]) => {
-      const ctx = withStreamParser();
+    const streamContent = (
+      chunks: string[],
+      options?: { cumulativeStreamingDeltas?: boolean },
+    ) => {
+      const ctx: RequestContext = { ...withStreamParser(), ...options };
       return chunks.map(
         (content) => streamParts(ctx, { content })?.[0]?.text ?? '',
       );
     };
     /** Same for reasoning_content, returning `{ text, thought }` of each chunk's first part. */
-    const streamReasoning = (chunks: string[]) => {
-      const ctx = withStreamParser();
+    const streamReasoning = (
+      chunks: string[],
+      options?: { cumulativeStreamingDeltas?: boolean },
+    ) => {
+      const ctx: RequestContext = { ...withStreamParser(), ...options };
       return chunks.map((reasoning_content) => {
         const part = streamParts(ctx, { reasoning_content })?.[0];
         return { text: part?.text ?? '', thought: part?.thought ?? false };
@@ -2731,7 +2759,9 @@ describe('OpenAIContentConverter', () => {
         'Here is a Flowchart Syntax Reference:\n| `flowchart TD` | Direction |',
         'Here is a Flowchart Syntax Reference:\n| `flowchart TD` | Direction |\n| `A[Text]` | Node |',
       ];
-      const emitted = streamContent(chunks);
+      const emitted = streamContent(chunks, {
+        cumulativeStreamingDeltas: true,
+      });
 
       expect(emitted).toEqual([
         'Here',
@@ -2748,7 +2778,9 @@ describe('OpenAIContentConverter', () => {
       const content =
         'The following section starts with more than enough text for cumulative-mode detection.';
 
-      expect(streamContent([content, content])).toEqual([content, '']);
+      expect(
+        streamContent([content, content], { cumulativeStreamingDeltas: true }),
+      ).toEqual([content, '']);
     });
 
     it('should preserve repeated short incremental content chunks', () => {
@@ -2761,7 +2793,9 @@ describe('OpenAIContentConverter', () => {
         'Let me think about the request carefully.',
         'Let me think about the request carefully.\nFirst, identify the table format.',
       ];
-      const emitted = streamReasoning(chunks);
+      const emitted = streamReasoning(chunks, {
+        cumulativeStreamingDeltas: true,
+      });
 
       expect(emitted).toEqual([
         thoughtPart('Let me think'),
@@ -2777,11 +2811,14 @@ describe('OpenAIContentConverter', () => {
       // Chunk 2 enters cumulative mode; chunk 3 is not a prefix extension, so
       // the mode exits and it is appended verbatim (no silent loss).
       expectEach(
-        streamContent([
-          'Step one is to gather inputs.',
-          'Step one is to gather inputs.\nStep two is to validate them.',
-          'Brand new unrelated message.',
-        ]),
+        streamContent(
+          [
+            'Step one is to gather inputs.',
+            'Step one is to gather inputs.\nStep two is to validate them.',
+            'Brand new unrelated message.',
+          ],
+          { cumulativeStreamingDeltas: true },
+        ),
         [
           'Step one is to gather inputs.',
           '\nStep two is to validate them.',
@@ -2794,12 +2831,15 @@ describe('OpenAIContentConverter', () => {
       // After the exit (chunk 3 becomes the fresh baseline), chunk 4
       // prefix-extends it and re-enters cumulative mode: suffix only.
       expectEach(
-        streamContent([
-          'Step one is to gather inputs.',
-          'Step one is to gather inputs.\nStep two is to validate them.',
-          'Brand new unrelated message.',
-          'Brand new unrelated message. And more.',
-        ]),
+        streamContent(
+          [
+            'Step one is to gather inputs.',
+            'Step one is to gather inputs.\nStep two is to validate them.',
+            'Brand new unrelated message.',
+            'Brand new unrelated message. And more.',
+          ],
+          { cumulativeStreamingDeltas: true },
+        ),
         [
           'Step one is to gather inputs.',
           '\nStep two is to validate them.',
@@ -2811,21 +2851,25 @@ describe('OpenAIContentConverter', () => {
 
     it('should not poison the baseline when short chunks repeat before threshold', () => {
       // The short repeat must not corrupt emittedText (baseline stays 'Hi').
-      expectEach(streamContent(['Hi', 'Hi', 'Hi there, how are you today?']), [
-        'Hi',
-        'Hi',
-        ' there, how are you today?',
-      ]);
+      expectEach(
+        streamContent(['Hi', 'Hi', 'Hi there, how are you today?'], {
+          cumulativeStreamingDeltas: true,
+        }),
+        ['Hi', 'Hi', ' there, how are you today?'],
+      );
     });
 
     it('should normalize cumulative reasoning_content deltas across multi-line growth (newline-prefixed suffixes)', () => {
       // Suffixes start with '\n', exercising the slice arithmetic there.
       expectEach(
-        streamReasoning([
-          'Let me reason step by step.',
-          'Let me reason step by step.\nFirst: check the inputs.',
-          'Let me reason step by step.\nFirst: check the inputs.\nSecond: validate.',
-        ]),
+        streamReasoning(
+          [
+            'Let me reason step by step.',
+            'Let me reason step by step.\nFirst: check the inputs.',
+            'Let me reason step by step.\nFirst: check the inputs.\nSecond: validate.',
+          ],
+          { cumulativeStreamingDeltas: true },
+        ),
         [
           thoughtPart('Let me reason step by step.'),
           thoughtPart('\nFirst: check the inputs.'),
@@ -2840,20 +2884,25 @@ describe('OpenAIContentConverter', () => {
       const reasoning =
         'The reasoning section also starts with more than enough text to pass detection.';
 
-      expectEach(streamReasoning([reasoning, reasoning]), [
-        thoughtPart(reasoning),
-        { text: '', thought: false },
-      ]);
+      expectEach(
+        streamReasoning([reasoning, reasoning], {
+          cumulativeStreamingDeltas: true,
+        }),
+        [thoughtPart(reasoning), { text: '', thought: false }],
+      );
     });
 
     it('should exit cumulative mode on reasoning_content channel when chunk does not match prior accumulated text', () => {
       // Content-channel exit case, against the reasoning channel's own state.
       expectEach(
-        streamReasoning([
-          'Step one of my reasoning is to gather inputs.',
-          'Step one of my reasoning is to gather inputs.\nStep two: validate.',
-          'Brand new unrelated reasoning.',
-        ]),
+        streamReasoning(
+          [
+            'Step one of my reasoning is to gather inputs.',
+            'Step one of my reasoning is to gather inputs.\nStep two: validate.',
+            'Brand new unrelated reasoning.',
+          ],
+          { cumulativeStreamingDeltas: true },
+        ),
         [
           thoughtPart('Step one of my reasoning is to gather inputs.'),
           thoughtPart('\nStep two: validate.'),
@@ -2865,12 +2914,15 @@ describe('OpenAIContentConverter', () => {
     it('should resume prefix detection on reasoning_content channel after exiting cumulative mode', () => {
       // Content-channel re-entry case, against the reasoning channel's state.
       expectEach(
-        streamReasoning([
-          'Step one of my reasoning is to gather inputs.',
-          'Step one of my reasoning is to gather inputs.\nStep two: validate.',
-          'Brand new unrelated reasoning.',
-          'Brand new unrelated reasoning. And further reflection.',
-        ]),
+        streamReasoning(
+          [
+            'Step one of my reasoning is to gather inputs.',
+            'Step one of my reasoning is to gather inputs.\nStep two: validate.',
+            'Brand new unrelated reasoning.',
+            'Brand new unrelated reasoning. And further reflection.',
+          ],
+          { cumulativeStreamingDeltas: true },
+        ),
         [
           thoughtPart('Step one of my reasoning is to gather inputs.'),
           thoughtPart('\nStep two: validate.'),
@@ -2882,7 +2934,7 @@ describe('OpenAIContentConverter', () => {
 
     it('should deduplicate interleaved reasoning_content and content channels independently', () => {
       // Cumulative detection in one channel must not bleed into the other.
-      expectSteps(withStreamParser(), [
+      expectSteps({ ...withStreamParser(), cumulativeStreamingDeltas: true }, [
         [
           { reasoning_content: 'Let me think about this carefully.' },
           [thoughtPart('Let me think about this carefully.')],
@@ -2905,7 +2957,9 @@ describe('OpenAIContentConverter', () => {
       const atThreshold = 'A'.repeat(64);
 
       expectEach(
-        streamContent([atThreshold, atThreshold, atThreshold + ' and more']),
+        streamContent([atThreshold, atThreshold, atThreshold + ' and more'], {
+          cumulativeStreamingDeltas: true,
+        }),
         [atThreshold, '', ' and more'],
       );
     });
@@ -2915,11 +2969,10 @@ describe('OpenAIContentConverter', () => {
       const belowThreshold = 'A'.repeat(63);
 
       expectEach(
-        streamContent([
-          belowThreshold,
-          belowThreshold,
-          belowThreshold + ' extra',
-        ]),
+        streamContent(
+          [belowThreshold, belowThreshold, belowThreshold + ' extra'],
+          { cumulativeStreamingDeltas: true },
+        ),
         [belowThreshold, belowThreshold, ' extra'],
       );
     });
@@ -2957,11 +3010,12 @@ describe('OpenAIContentConverter', () => {
       const secondChunk = firstChunk + 'B'.repeat(200);
       const thirdChunk = secondChunk + 'C'.repeat(50);
 
-      expectEach(streamContent([firstChunk, secondChunk, thirdChunk]), [
-        firstChunk,
-        'B'.repeat(200),
-        'C'.repeat(50),
-      ]);
+      expectEach(
+        streamContent([firstChunk, secondChunk, thirdChunk], {
+          cumulativeStreamingDeltas: true,
+        }),
+        [firstChunk, 'B'.repeat(200), 'C'.repeat(50)],
+      );
     });
 
     it('should not duplicate emitted bytes when an incremental stream transitions into cumulative mode past the window cap', () => {
@@ -2978,7 +3032,9 @@ describe('OpenAIContentConverter', () => {
       const tail = '|CONTINUATION|'; // 14 bytes
       const cumulativeChunk = incremental.join('') + tail; // 1614 bytes
 
-      const emitted = streamContent([...incremental, cumulativeChunk]);
+      const emitted = streamContent([...incremental, cumulativeChunk], {
+        cumulativeStreamingDeltas: true,
+      });
       const incrementalEmitted = emitted.slice(0, -1);
       const cumulativeEmitted = emitted.at(-1);
 
@@ -2993,7 +3049,9 @@ describe('OpenAIContentConverter', () => {
     it('should suppress cumulative rewind (provider re-sends shorter accumulated string)', () => {
       // 'Hello' after 'Hello World' is a rewind (strict prefix): suppressed.
       expectEach(
-        streamContent(['Hello', 'Hello World', 'Hello', 'Hello World!']),
+        streamContent(['Hello', 'Hello World', 'Hello', 'Hello World!'], {
+          cumulativeStreamingDeltas: true,
+        }),
         ['Hello', ' World', '', '!'],
       );
     });
@@ -3004,7 +3062,10 @@ describe('OpenAIContentConverter', () => {
       // the prefix-extension pair) but must still reach the text conversion
       // for finish-time effects such as flushing buffered tagged thinking. The
       // other cumulative cases all use `finish_reason: null`.
-      const ctx = withStreamParser();
+      const ctx: RequestContext = {
+        ...withStreamParser(),
+        cumulativeStreamingDeltas: true,
+      };
       streamParts(ctx, { content: 'Answer: forty-two' });
       streamParts(ctx, { content: 'Answer: forty-two and more.' });
       const finalChunk = converter.convertOpenAIChunkToLlm(
@@ -3020,6 +3081,63 @@ describe('OpenAIContentConverter', () => {
           ?.map((p) => p.text ?? '')
           .join(''),
       ).toBe('');
+    });
+
+    it('should preserve incremental content chunks with coincidental prefix overlap by default (issue #19435)', () => {
+      const emitted = streamContent(['1', '10', ' days']);
+
+      expect(emitted).toEqual(['1', '10', ' days']);
+      expect(emitted.join('')).toBe('110 days');
+    });
+
+    it('should preserve incremental reasoning chunks with coincidental prefix overlap by default (issue #19435)', () => {
+      const emitted = streamReasoning(['1', '10', ' days']);
+
+      expect(emitted).toEqual([
+        thoughtPart('1'),
+        thoughtPart('10'),
+        thoughtPart(' days'),
+      ]);
+      expect(emitted.map((e) => e.text).join('')).toBe('110 days');
+    });
+
+    it('should keep identical >=64-char incremental chunks verbatim by default on content and reasoning (issue #19435)', () => {
+      const repeated =
+        'The following line is repeated verbatim across two incremental chunks.';
+      expect(repeated.length).toBeGreaterThanOrEqual(64);
+
+      expect(streamContent([repeated, repeated])).toEqual([repeated, repeated]);
+      expect(streamReasoning([repeated, repeated])).toEqual([
+        thoughtPart(repeated),
+        thoughtPart(repeated),
+      ]);
+    });
+
+    it('should pass cumulative-shaped chunks verbatim when cumulativeStreamingDeltas is off, and normalize when opted in (issue #19435)', () => {
+      const snapshots = ['Hel', 'Hello', 'Hello world'];
+
+      expect(streamContent(snapshots)).toEqual(snapshots);
+      expect(streamReasoning(snapshots)).toEqual(
+        snapshots.map((text) => thoughtPart(text)),
+      );
+
+      const normalizedContent = streamContent(snapshots, {
+        cumulativeStreamingDeltas: true,
+      });
+      expect(normalizedContent).toEqual(['Hel', 'lo', ' world']);
+      expect(normalizedContent.join('')).toBe('Hello world');
+
+      const normalizedReasoning = streamReasoning(snapshots, {
+        cumulativeStreamingDeltas: true,
+      });
+      expect(normalizedReasoning).toEqual([
+        thoughtPart('Hel'),
+        thoughtPart('lo'),
+        thoughtPart(' world'),
+      ]);
+      expect(normalizedReasoning.map((e) => e.text).join('')).toBe(
+        'Hello world',
+      );
     });
 
     it('should handle a single chunk delta with both reasoning_content and content simultaneously', () => {
