@@ -501,6 +501,41 @@ describe('createJavaManagedAgentProvider', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ sessionId: 'session-a' });
   });
 
+  it('reads the selected Session Hooks via the public catalog with authentication and cancellation', async () => {
+    const catalog = {
+      object: 'agent.hook_catalog',
+      session_id: 'session/a',
+      catalogs: [],
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(catalog))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example/managed',
+      fetch: fetchImpl,
+      getHeaders: () => ({ authorization: 'Bearer scoped' }),
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await provider.hooks!.list('session/a', { clientId: 'client', signal }),
+    ).toEqual(catalog);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(
+      'https://product.example/managed/v1/agents/sessions/session%2Fa/hook-catalog',
+    );
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    expect(init?.signal).toBe(signal);
+    expect(init?.credentials).toBe('include');
+    expect(new Headers(init?.headers).get('authorization')).toBe(
+      'Bearer scoped',
+    );
+    await expect(
+      provider.hooks!.list('session/a', { clientId: 'client', signal }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
   it('preserves Workspace registration keys and validates directory and operation identities', async () => {
     const operation = {
       operationId: 'registration-a',

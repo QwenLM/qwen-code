@@ -585,6 +585,23 @@ export class JavaManagedAgentClient {
     );
   }
 
+  async getSessionHooks(sessionId: string, signal?: AbortSignal) {
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/json');
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/hook-catalog`,
+      {
+        method: 'GET',
+        headers,
+        credentials: this.credentials,
+        signal,
+        redirect: 'error',
+      },
+    );
+    if (!response.ok) throw await toHttpError(response);
+    return (await response.json()) as Schemas['PublicHookCatalog'];
+  }
+
   /**
    * The transport the client filesystem bridge drives: the WebShell API base
    * plus a fetch that attaches the provider's auth headers (resolved per call

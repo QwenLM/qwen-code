@@ -212,6 +212,18 @@ describe('dedicated Managed Web gateway', () => {
     ).toBe(200);
     expect(calls[1]?.headers.range).toBe('bytes=0-2');
     expect(calls[1]?.headers['if-match']).toBe('"revision"');
+    const hookCatalog =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/hook-catalog';
+    expect((await get(hookCatalog)).status).toBe(200);
+    expect(calls[2]).toMatchObject({
+      url: hookCatalog,
+      headers: {
+        'x-qwen-tenant-id': 'tenant-a',
+        'x-qwen-actor-id': 'operator-a',
+      },
+    });
+    expect((await get(hookCatalog, { method: 'POST' })).status).toBe(404);
+    expect(calls).toHaveLength(3);
   });
 
   it('signs and proxies /acp POST, SSE GET with resume headers, DELETE, and CORS preflight', async () => {

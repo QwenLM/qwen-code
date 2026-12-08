@@ -51,6 +51,7 @@ export function ManagedSessionActions({
   onExport,
   onConfirm,
   onRename,
+  onHooks,
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
@@ -64,13 +65,15 @@ export function ManagedSessionActions({
   onExport?: (sessionId: string, format: 'html' | 'md') => void;
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
+  onHooks?: () => void;
 }) {
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
   const canManage = Object.entries(session.capabilities).some(
     ([key, value]) => key.startsWith('session') && value === true,
   );
-  if (!actions.length && !onExport && !state && !onRename) return null;
+  if (!actions.length && !onExport && !state && !onRename && !onHooks)
+    return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -104,6 +107,11 @@ export function ManagedSessionActions({
             onSelect={onRename}
           >
             {t('sidebar.rename')}
+          </DropdownMenuItem>
+        )}
+        {onHooks && (
+          <DropdownMenuItem onSelect={onHooks}>
+            {t('workspaceHooks.title')}
           </DropdownMenuItem>
         )}
         {exporting && (

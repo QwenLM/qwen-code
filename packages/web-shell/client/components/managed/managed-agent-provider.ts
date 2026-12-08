@@ -57,6 +57,7 @@ export type ManagedInputBlock = components['schemas']['InputBlock'];
 export type ManagedSessionSkills =
   components['schemas']['WebShellSessionSkills'];
 export type ManagedSessionMcp = components['schemas']['PublicMcpCatalog'];
+export type ManagedSessionHooks = components['schemas']['PublicHookCatalog'];
 export type ManagedWorkspaceFileLocator =
   | { sessionId: string; workspaceId?: never; cwdRelative?: never }
   | { sessionId?: never; workspaceId: string; cwdRelative: string };
@@ -518,6 +519,12 @@ export interface ManagedAgentProvider {
       sessionId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionMcp>;
+  };
+  readonly hooks?: {
+    list(
+      sessionId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ManagedSessionHooks>;
   };
   /**
    * The authenticated transport for the client filesystem bridge. The browser
