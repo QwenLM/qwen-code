@@ -527,8 +527,7 @@ interface SharedToolBatchResults {
   promptId: string | undefined;
   /**
    * The session and chat the scheduler completed the batch in, captured
-   * before the batch finalized its results, as the current path captures
-   * them when the scheduler completes its batch.
+   * when it completed the batch, before the batch finalized its results.
    */
   owner: { sessionId: string; chat: unknown };
   /**
@@ -1157,7 +1156,7 @@ export const useLlmStream = (
   // React state can lag by one render; this tracks the actual stream lifetime.
   const activeModelStreamsRef = useRef(0);
   // Shared tool batches that settled during a model stream, waiting for no
-  // stream to be active, as the current path holds such a batch. The drain
+  // stream to be active. The drain
   // resumes them and waits until each is `done`, so their results join the
   // queue it drains.
   const modelStreamsIdleWaitersRef = useRef<
@@ -3862,8 +3861,8 @@ export const useLlmStream = (
               );
             }
           }
-          // As the current path does, the turn's other streams see these
-          // calls as handled from the moment they are scheduled.
+          // The turn's other streams see these calls as handled from the
+          // moment they are scheduled.
           for (const request of executableOnSharedLoop) {
             if (!request.providerCallId) continue;
             recordHandledToolCall(
@@ -6555,9 +6554,9 @@ export const useLlmStream = (
         );
       }
       // The shared batch's results this continuation sends: its executed
-      // calls still in llmTools, and its replay answers. As on the current
-      // path, the replay answers go out only with an executed call: when
-      // history took them all, nothing is sent.
+      // calls still in llmTools, and its replay answers. The replay answers
+      // go out only with an executed call: when history took them all,
+      // nothing is sent.
       const unsentCallIds = new Set(
         completedAndReadyToSubmitTools
           .filter((toolCall) => !llmTools.includes(toolCall))
@@ -7476,9 +7475,9 @@ export const useLlmStream = (
       const batchFinished = new Promise<void>((resolve) => {
         finishBatch = resolve;
       });
-      // The current path holds the scheduler through the next round's whole
-      // stream; this hold ends as the next round is about to be sent, since
-      // its calls need the scheduler, or as the completion step stops.
+      // The batch holds the scheduler until the next round is about to be
+      // sent, since its calls need the scheduler, or until the completion
+      // step stops.
       let releaseScheduler!: () => void;
       const schedulerHold = new Promise<void>((resolve) => {
         releaseScheduler = resolve;
@@ -7674,8 +7673,8 @@ export const useLlmStream = (
       } catch (error) {
         debugLogger.error('Shared tool batch failed:', error);
         // The scheduler already settled the calls: complete them without
-        // the batch's results, as the current path would, so the tool group
-        // is kept and the turn goes on.
+        // the batch's results, so the tool group is kept and the turn goes
+        // on.
         if (!committed) clearUnsentReplays();
         if (!committed && settled.length > 0 && owner) {
           try {

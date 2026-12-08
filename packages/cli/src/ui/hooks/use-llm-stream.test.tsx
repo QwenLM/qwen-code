@@ -26684,7 +26684,7 @@ describe('useLlmStream', () => {
           },
         );
 
-      it('counts a cancelled call as the current path does: not when history already answered it', async () => {
+      it('does not count a cancelled call that history already answered', async () => {
         cancelBatches();
         rounds([toolRequest('read_a'), toolRequest('read_b')]);
         const client = mockConfig.getLlmClient();

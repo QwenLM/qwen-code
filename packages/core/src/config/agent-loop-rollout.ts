@@ -167,8 +167,7 @@ const entryLogger = createDebugLogger('LOOP');
 /**
  * Records the loop path a surface resolved to at its loop entry, including
  * the legacy path, which otherwise logs nothing. Most surfaces log once per
- * turn; ink and opentui read the switch per model round, so they log per
- * round. The wording is deliberately distinct from the shared-loop
+ * turn; ink and opentui log once per model round. The wording is deliberately distinct from the shared-loop
  * round/batch markers the parity suites count, so this line cannot inflate
  * their counts.
  */
