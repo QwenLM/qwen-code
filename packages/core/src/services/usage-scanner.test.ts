@@ -502,7 +502,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(recs[0]?.successfulRequestExecutionIds).toBeUndefined();
   });
 
-  it('matches JS on all fail-closed fallback edge cases (glued lines, forkedFrom, U+2028/U+2029, non-ISO date, lone surrogate, prototype tool name)', async () => {
+  it('matches JS on all fail-closed fallback edge cases (glued lines, U+2028/U+2029, non-ISO date, lone surrogate, prototype tool name)', async () => {
     const project = path.join(tmpHome, 'repo-edge');
 
     // 1. Glued top-level objects `}{`
@@ -528,43 +528,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       })}`,
     ]);
 
-    // 2. Top-level forkedFrom
-    const sFork = '33333333-3333-4333-8333-333333333302';
-    const forkPath = writeSessionTranscript(project, sFork, [
-      makeTranscriptHeader(sFork, project, '2026-12-01T10:00:00.000Z'),
-      JSON.stringify({
-        uuid: 'inherited',
-        sessionId: sFork,
-        timestamp: '2026-12-01T10:00:01.000Z',
-        type: 'system',
-        subtype: 'ui_telemetry',
-        forkedFrom: { sessionId: 'parent' },
-        systemPayload: {
-          uiEvent: {
-            'event.name': 'qwen-code.api_response',
-            'event.timestamp': '2026-12-01T10:00:01.000Z',
-            model: 'm1',
-            duration_ms: 999,
-            input_token_count: 999,
-            output_token_count: 999,
-            cached_content_token_count: 0,
-            thoughts_token_count: 0,
-            total_token_count: 1998,
-          },
-        },
-      }),
-      makeApiResponseLine({
-        sessionId: sFork,
-        cwd: project,
-        timestamp: '2026-12-01T10:00:05.000Z',
-        model: 'm1',
-        durationMs: 50,
-        input: 10,
-        output: 5,
-      }),
-    ]);
-
-    // 3. Literal UTF-8 U+2028 inside tool_call line (Node 26 readline splits raw U+2028/U+2029 while Node 22 does not; fallback guarantees cross-Node parity)
+    // 2. Literal UTF-8 U+2028 inside tool_call line (Node 26 readline splits raw U+2028/U+2029 while Node 22 does not; fallback guarantees cross-Node parity)
     const sU2028 = '33333333-3333-4333-8333-333333333303';
     const u2028Line = makeToolCallLine({
       sessionId: sU2028,
@@ -667,21 +631,14 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     ]);
 
     const direct = await summarizeUsageTranscriptsWithRust(
-      [
-        gluedPath,
-        forkPath,
-        u2028Path,
-        rfcPath,
-        surrPath,
-        u2029Path,
-        protoPath,
-      ].map((p) => ({
-        filePath: p,
-        size: fs.statSync(p).size,
-      })),
+      [gluedPath, u2028Path, rfcPath, surrPath, u2029Path, protoPath].map(
+        (p) => ({
+          filePath: p,
+          size: fs.statSync(p).size,
+        }),
+      ),
     );
     expect(direct?.get(gluedPath)?.status).toBe('fallback');
-    expect(direct?.get(forkPath)?.status).toBe('fallback');
     expect(direct?.get(u2028Path)?.status).toBe('fallback');
     expect(direct?.get(rfcPath)?.status).toBe('fallback');
     expect(direct?.get(surrPath)?.status).toBe('fallback');
@@ -689,7 +646,488 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(direct?.get(protoPath)?.status).toBe('fallback');
 
     const recs = await runUsageHistoryParity();
-    expect(recs).toHaveLength(7);
+    expect(recs).toHaveLength(6);
+  });
+
+  it('filters top-level forkedFrom rows and accepts nested payload timestamps with JS parity', async () => {
+    const project = path.join(tmpHome, 'repo-fork-multits');
+
+    // Top-level forkedFrom: the inherited telemetry row is dropped, the native
+    // row is kept. Previously the whole file fell back to JS.
+    const sFork = '33333333-3333-4333-8333-333333333302';
+    const forkPath = writeSessionTranscript(project, sFork, [
+      makeTranscriptHeader(sFork, project, '2026-12-01T10:00:00.000Z'),
+      JSON.stringify({
+        uuid: 'inherited',
+        sessionId: sFork,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        forkedFrom: { sessionId: 'parent' },
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': '2026-12-01T10:00:01.000Z',
+            model: 'm1',
+            duration_ms: 999,
+            input_token_count: 999,
+            output_token_count: 999,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 1998,
+          },
+        },
+      }),
+      makeApiResponseLine({
+        sessionId: sFork,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:05.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+    ]);
+
+    // forkedFrom as the FIRST line: the header must come from a later native
+    // row, exactly like JS retainTranscriptRows dropping the inherited head.
+    const sForkHead = '33333333-3333-4333-8333-333333333308';
+    const forkHeadPath = writeSessionTranscript(project, sForkHead, [
+      JSON.stringify({
+        uuid: 'inherited-head',
+        sessionId: sForkHead,
+        cwd: project,
+        timestamp: '2026-12-01T09:00:00.000Z',
+        type: 'user',
+        forkedFrom: 'parent',
+        message: { role: 'user', parts: [{ text: 'inherited' }] },
+      }),
+      makeTranscriptHeader(sForkHead, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sForkHead,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:05.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+    ]);
+
+    // Nested-only forkedFrom (a payload key, not a top-level key): JS keeps and
+    // re-stringifies the row, which the Rust scan cannot reproduce -> fallback.
+    const sNestedFork = '33333333-3333-4333-8333-333333333309';
+    const nestedForkPath = writeSessionTranscript(project, sNestedFork, [
+      makeTranscriptHeader(sNestedFork, project, '2026-12-01T10:00:00.000Z'),
+      JSON.stringify({
+        uuid: 'nested-fork',
+        sessionId: sNestedFork,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        type: 'user',
+        cwd: project,
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+        payload: { forkedFrom: 'parent' },
+      }),
+      makeApiResponseLine({
+        sessionId: sNestedFork,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:05.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+    ]);
+
+    // Non-telemetry line whose nested payload timestamp precedes its own
+    // top-level timestamp: JS extractJsonStringField reads the first raw match
+    // (the nested one) for the row time (`lastTsFallback` & `maxObservedTime`),
+    // while `endTimestamp` stays the top-level value. Placing a LATER nested
+    // timestamp pins both fields directly on the Rust payload.
+    const sMultiTs = '33333333-3333-4333-8333-333333333310';
+    const multiTsPath = writeSessionTranscript(project, sMultiTs, [
+      makeTranscriptHeader(sMultiTs, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sMultiTs,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      JSON.stringify({
+        uuid: 'tool-result-multits',
+        sessionId: sMultiTs,
+        type: 'tool_result',
+        cwd: project,
+        toolCallResult: {
+          output: { timestamp: '2026-12-01T10:09:00.000Z', data: 'x' },
+        },
+        timestamp: '2026-12-01T10:01:00.000Z',
+      }),
+    ]);
+
+    // Tail line with ONLY a nested timestamp (no top-level timestamp): the
+    // first-match `lastTsFallback` becomes `UsageSummaryRecord.timestamp`.
+    const sNestedOnlyTs = '33333333-3333-4333-8333-333333333311';
+    const nestedOnlyTsPath = writeSessionTranscript(project, sNestedOnlyTs, [
+      makeTranscriptHeader(sNestedOnlyTs, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sNestedOnlyTs,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      JSON.stringify({
+        uuid: 'tail-nested-only',
+        sessionId: sNestedOnlyTs,
+        type: 'tool_result',
+        cwd: project,
+        toolCallResult: {
+          output: { timestamp: '2026-12-01T10:07:00.000Z' },
+        },
+      }),
+    ]);
+
+    // Telemetry line with a nested timestamp BEFORE the top-level one and an
+    // empty event.timestamp, so row_time (first raw match) drives effectiveTime.
+    const sTeleMultiTs = '33333333-3333-4333-8333-333333333312';
+    const teleMultiTsPath = writeSessionTranscript(project, sTeleMultiTs, [
+      makeTranscriptHeader(sTeleMultiTs, project, '2026-12-01T10:00:00.000Z'),
+      JSON.stringify({
+        uuid: 'tele-multits',
+        sessionId: sTeleMultiTs,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        cwd: project,
+        meta: { timestamp: '2026-12-01T10:04:00.000Z' },
+        timestamp: '2026-12-01T10:02:00.000Z',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': '',
+            model: 'm1',
+            duration_ms: 40,
+            input_token_count: 10,
+            output_token_count: 5,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 15,
+          },
+        },
+      }),
+    ]);
+
+    // Large (>64 KiB) tail line with nested timestamp before top-level: JS uses
+    // extractLastTopLevelTimestamp (not JSON.parse) for endTs; must still match.
+    const sLargeMultiTs = '33333333-3333-4333-8333-333333333313';
+    const largeMultiTsPath = writeSessionTranscript(project, sLargeMultiTs, [
+      makeTranscriptHeader(sLargeMultiTs, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sLargeMultiTs,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      JSON.stringify({
+        uuid: 'large-tail-multits',
+        sessionId: sLargeMultiTs,
+        type: 'tool_result',
+        cwd: project,
+        toolCallResult: {
+          output: {
+            timestamp: '2026-12-01T10:08:00.000Z',
+            pad: 'P'.repeat(70_000),
+          },
+        },
+        timestamp: '2026-12-01T10:03:00.000Z',
+      }),
+    ]);
+
+    // All-forkedFrom file -> empty; escaped top-level forkedFrom -> fallback.
+    const sAllFork = '33333333-3333-4333-8333-333333333314';
+    const allForkPath = writeSessionTranscript(project, sAllFork, [
+      JSON.stringify({
+        uuid: 'only-fork',
+        sessionId: sAllFork,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:00.000Z',
+        type: 'user',
+        forkedFrom: 'parent',
+      }),
+    ]);
+    const sEscFork = '33333333-3333-4333-8333-333333333315';
+    const escForkPath = writeSessionTranscript(project, sEscFork, [
+      makeTranscriptHeader(sEscFork, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sEscFork,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }).replace('"uuid":', '"forked\\u0046rom":"parent","uuid":'),
+    ]);
+
+    // Glued forked + native record on the LAST line (both orders): line_fork_check
+    // must NOT drop the physical line — it returns Fallback so JS recovers the
+    // native record and sets endTimestamp to the trailing native record's ts.
+    const sGluedForkFirst = '33333333-3333-4333-8333-333333333316';
+    const gluedForkFirstPath = writeSessionTranscript(
+      project,
+      sGluedForkFirst,
+      [
+        makeTranscriptHeader(
+          sGluedForkFirst,
+          project,
+          '2026-12-01T10:00:00.000Z',
+        ),
+        `${JSON.stringify({
+          uuid: 'forked-part',
+          sessionId: sGluedForkFirst,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:02.000Z',
+          type: 'user',
+          forkedFrom: 'parent',
+        })}${makeApiResponseLine({
+          sessionId: sGluedForkFirst,
+          cwd: project,
+          timestamp: '2026-12-01T10:05:00.000Z',
+          model: 'm1',
+          durationMs: 60,
+          input: 12,
+          output: 6,
+        })}`,
+      ],
+    );
+    const sGluedForkSecond = '33333333-3333-4333-8333-333333333317';
+    const gluedForkSecondPath = writeSessionTranscript(
+      project,
+      sGluedForkSecond,
+      [
+        makeTranscriptHeader(
+          sGluedForkSecond,
+          project,
+          '2026-12-01T10:00:00.000Z',
+        ),
+        `${makeApiResponseLine({
+          sessionId: sGluedForkSecond,
+          cwd: project,
+          timestamp: '2026-12-01T10:06:00.000Z',
+          model: 'm1',
+          durationMs: 70,
+          input: 14,
+          output: 7,
+        })}${JSON.stringify({
+          uuid: 'forked-tail',
+          sessionId: sGluedForkSecond,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:03.000Z',
+          type: 'user',
+          forkedFrom: 'parent',
+        })}`,
+      ],
+    );
+
+    // Invalid JSON escape inside the FIRST raw `"timestamp"` match on a
+    // row_ts_differs line: first_timestamp_field must return Err (whole-file
+    // fallback) rather than advancing to the later top-level timestamp.
+    const sBadEscTs = '33333333-3333-4333-8333-333333333318';
+    const badEscTsPath = writeSessionTranscript(project, sBadEscTs, [
+      makeTranscriptHeader(sBadEscTs, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sBadEscTs,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      `{"uuid":"bad-esc","sessionId":"${sBadEscTs}","type":"tool_result","cwd":${JSON.stringify(project)},"payload":{"timestamp":"\\qbad"},"timestamp":"2026-12-01T10:08:00.000Z"}`,
+    ]);
+
+    // Corrupt <=64 KiB UTF-16 trailing line (including a 90 KiB UTF-8 CJK
+    // line whose UTF-16 length is <= 65536) with nested-before-top timestamp:
+    // Rust must fail closed so JS parseLineTolerant falls back to lastTsFallback.
+    const sCorruptNested = '33333333-3333-4333-8333-333333333319';
+    const corruptNestedPath = writeSessionTranscript(project, sCorruptNested, [
+      makeTranscriptHeader(sCorruptNested, project, '2026-12-01T10:00:00.000Z'),
+      makeApiResponseLine({
+        sessionId: sCorruptNested,
+        cwd: project,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        model: 'm1',
+        durationMs: 50,
+        input: 10,
+        output: 5,
+      }),
+      `{"uuid":"corrupt-cjk","sessionId":"${sCorruptNested}","type":"tool_result","cwd":${JSON.stringify(project)},"payload":{"timestamp":"2026-12-01T10:09:00.000Z","cjk":"${'中'.repeat(30_000)}"},"timestamp":"2026-12-01T10:02:00.000Z",}`,
+    ]);
+
+    // Missing comma before depth-1 `"timestamp":` on a >64 KiB trailing line:
+    // JS extractLastTopLevelTimestamp still extracts the depth-1 timestamp, so
+    // Rust must fall back instead of ignoring it and returning the nested ts.
+    const sMissingCommaLarge = '33333333-3333-4333-8333-333333333320';
+    const missingCommaLargePath = writeSessionTranscript(
+      project,
+      sMissingCommaLarge,
+      [
+        makeTranscriptHeader(
+          sMissingCommaLarge,
+          project,
+          '2026-12-01T10:00:00.000Z',
+        ),
+        makeApiResponseLine({
+          sessionId: sMissingCommaLarge,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:01.000Z',
+          model: 'm1',
+          durationMs: 50,
+          input: 10,
+          output: 5,
+        }),
+        `{"uuid":"missing-comma","sessionId":"${sMissingCommaLarge}","type":"tool_result","cwd":${JSON.stringify(project)},"payload":{"timestamp":"2026-12-01T10:03:00.000Z"} "timestamp":"2026-12-01T10:09:00.000Z","pad":"${'P'.repeat(70_000)}"}`,
+      ],
+    );
+
+    // Corrupt `"subtype":"timestamp":"..."` on a >64 KiB trailing line: the
+    // `"subtype"` branch must verify `,` or `}` after its value so it does not
+    // swallow `"timestamp"` and bypass the depth-1 guard.
+    const sSubtypeTsColon = '33333333-3333-4333-8333-333333333321';
+    const subtypeTsColonPath = writeSessionTranscript(
+      project,
+      sSubtypeTsColon,
+      [
+        makeTranscriptHeader(
+          sSubtypeTsColon,
+          project,
+          '2026-12-01T10:00:00.000Z',
+        ),
+        makeApiResponseLine({
+          sessionId: sSubtypeTsColon,
+          cwd: project,
+          timestamp: '2026-12-01T10:00:01.000Z',
+          model: 'm1',
+          durationMs: 50,
+          input: 10,
+          output: 5,
+        }),
+        `{"uuid":"subtype-ts-colon","sessionId":"${sSubtypeTsColon}","type":"tool_result","cwd":${JSON.stringify(project)},"payload":{"timestamp":"2026-12-01T10:03:00.000Z"},"subtype":"timestamp":"2026-12-01T10:09:00.000Z","pad":"${'P'.repeat(70_000)}"}`,
+      ],
+    );
+
+    const direct = await summarizeUsageTranscriptsWithRust(
+      [
+        forkPath,
+        forkHeadPath,
+        nestedForkPath,
+        multiTsPath,
+        nestedOnlyTsPath,
+        teleMultiTsPath,
+        largeMultiTsPath,
+        allForkPath,
+        escForkPath,
+        gluedForkFirstPath,
+        gluedForkSecondPath,
+        badEscTsPath,
+        corruptNestedPath,
+        missingCommaLargePath,
+        subtypeTsColonPath,
+      ].map((p) => ({
+        filePath: p,
+        size: fs.statSync(p).size,
+      })),
+    );
+    expect(direct?.get(forkPath)?.status).toBe('ok');
+    expect(direct?.get(forkHeadPath)?.status).toBe('ok');
+    expect(direct?.get(nestedForkPath)?.status).toBe('fallback');
+    expect(direct?.get(allForkPath)?.status).toBe('empty');
+    expect(direct?.get(escForkPath)?.status).toBe('fallback');
+    expect(direct?.get(gluedForkFirstPath)?.status).toBe('fallback');
+    expect(direct?.get(gluedForkSecondPath)?.status).toBe('fallback');
+    expect(direct?.get(badEscTsPath)?.status).toBe('fallback');
+    expect(direct?.get(corruptNestedPath)?.status).toBe('fallback');
+    expect(direct?.get(missingCommaLargePath)?.status).toBe('fallback');
+    expect(direct?.get(subtypeTsColonPath)?.status).toBe('fallback');
+
+    // Pin the exact row_ts_differs -> first_timestamp_field wiring directly on
+    // the Rust payload: endTimestamp is structural top-level, while
+    // lastTsFallback and maxObservedTime reflect the earlier-in-line nested ts.
+    const multiTsRes = direct?.get(multiTsPath);
+    expect(multiTsRes?.status).toBe('ok');
+    if (multiTsRes?.status === 'ok') {
+      expect(multiTsRes.data.endTimestamp).toBe('2026-12-01T10:01:00.000Z');
+      expect(multiTsRes.data.lastTsFallback).toBe('2026-12-01T10:09:00.000Z');
+      expect(multiTsRes.data.maxObservedTime).toBe(
+        Date.parse('2026-12-01T10:09:00.000Z'),
+      );
+    }
+    const nestedOnlyRes = direct?.get(nestedOnlyTsPath);
+    expect(nestedOnlyRes?.status).toBe('ok');
+    if (nestedOnlyRes?.status === 'ok') {
+      expect(nestedOnlyRes.data.endTimestamp).toBeNull();
+      expect(nestedOnlyRes.data.lastTsFallback).toBe(
+        '2026-12-01T10:07:00.000Z',
+      );
+    }
+    const teleMultiRes = direct?.get(teleMultiTsPath);
+    expect(teleMultiRes?.status).toBe('ok');
+    if (teleMultiRes?.status === 'ok') {
+      expect(teleMultiRes.data.endTimestamp).toBe('2026-12-01T10:02:00.000Z');
+      expect(teleMultiRes.data.lastTsFallback).toBe('2026-12-01T10:04:00.000Z');
+      expect(teleMultiRes.data.firstEventTime).toBe(
+        Date.parse('2026-12-01T10:04:00.000Z'),
+      );
+    }
+    expect(direct?.get(largeMultiTsPath)?.status).toBe('ok');
+
+    const recs = await runUsageHistoryParity();
+    // allForkPath is empty (no retained rows). escForkPath has an escaped
+    // `"forked\u0046rom"` key: JS retainTranscriptRows gates on the raw
+    // `'"forkedFrom"'` substring so it KEEPS the row; Rust falls back so both
+    // arms retain it. Plus the 6 glued-fork (2) / bad-escape / corrupt-nested /
+    // missing-comma / subtype-ts-colon fallback sessions -> 14 records.
+    expect(recs).toHaveLength(14);
+    const gluedFirstRec = recs.find((r) => r.sessionId === sGluedForkFirst);
+    expect(gluedFirstRec?.timestamp).toBe(
+      Date.parse('2026-12-01T10:05:00.000Z'),
+    );
+    expect(gluedFirstRec?.models['m1']?.requests).toBe(1);
+    const gluedSecondRec = recs.find((r) => r.sessionId === sGluedForkSecond);
+    expect(gluedSecondRec?.timestamp).toBe(
+      Date.parse('2026-12-01T10:06:00.000Z'),
+    );
+    expect(gluedSecondRec?.models['m1']?.requests).toBe(1);
+    // The inherited 999-token row must NOT be counted; only the native row.
+    const forkRec = recs.find((r) => r.sessionId === sFork);
+    expect(forkRec?.models['m1']).toMatchObject({
+      requests: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      totalLatencyMs: 50,
+    });
+    const forkHeadRec = recs.find((r) => r.sessionId === sForkHead);
+    expect(forkHeadRec?.models['m1']?.requests).toBe(1);
+    expect(forkHeadRec?.startTime).toBe(
+      new Date('2026-12-01T10:00:00.000Z').getTime(),
+    );
+    const nestedOnlyRec = recs.find((r) => r.sessionId === sNestedOnlyTs);
+    expect(nestedOnlyRec?.timestamp).toBe(
+      Date.parse('2026-12-01T10:07:00.000Z'),
+    );
+    const largeMultiRec = recs.find((r) => r.sessionId === sLargeMultiTs);
+    expect(largeMultiRec?.timestamp).toBe(
+      Date.parse('2026-12-01T10:03:00.000Z'),
+    );
   });
 
   it('matches JS at the exact MAX_TRACKED_EXECUTION_IDS = 10_000 overflow boundary', async () => {
@@ -2379,7 +2817,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     );
 
     // Store transcript under projectA's dir with header cwd = projectB
-    writeSessionTranscript(projectA, sid, [
+    const transcriptPath = writeSessionTranscript(projectA, sid, [
       makeTranscriptHeader(sid, projectB, '2026-12-01T10:00:00.000Z'),
       makeApiResponseLine({
         sessionId: sid,
@@ -2401,6 +2839,27 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
         durationMs: 25,
       }),
     ]);
+
+    // Direct witness: prove Rust actually returns status:'ok' (not fallback)
+    // with cwd = projectB and filters out the 10:05 edit tool under afterMs = t1,
+    // so the parity assertion below pins the post-return expectedAfterMs !== sentAfterMs
+    // rejection branch rather than a generic fallback path.
+    const direct = await summarizeUsageTranscriptsWithRust([
+      {
+        filePath: transcriptPath,
+        size: fs.statSync(transcriptPath).size,
+        afterMs: t1,
+      },
+    ]);
+    const directRes = direct?.get(transcriptPath);
+    expect(directRes?.status).toBe('ok');
+    if (directRes?.status === 'ok') {
+      expect(directRes.data.cwd).toBe(projectB);
+      expect(directRes.data.toolTotalCalls).toBe(0);
+      expect(directRes.data.toolsByName.some((t) => t.name === 'edit')).toBe(
+        false,
+      );
+    }
 
     const recs = await runUsageHistoryParity({
       sinceMs: 0,

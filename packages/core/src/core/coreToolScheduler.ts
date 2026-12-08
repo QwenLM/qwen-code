@@ -1249,6 +1249,7 @@ const VALIDATION_RETRY_LOOP_THRESHOLD = 3;
 type SchedulerToolCallRequestInfo = ToolCallRequestInfo & {
   modelFacingName?: string;
   modelFacingArgs?: Record<string, unknown>;
+  originalShellCommand?: string | null;
   bridgeResolutionError?: {
     error: Error;
     type: ToolErrorType;
@@ -1732,9 +1733,8 @@ interface BatchAbortState {
  * Returns true if a tool call can safely execute concurrently with other
  * safe tools (no side effects, no shared mutable state). Code Mode Bash
  * calls use a separate source-aware rule because the model explicitly
- * batches independent calls. Shared by the interactive scheduler's batch
- * partitioning and the headless runner (`runNonInteractive`) so both
- * runtimes parallelize exactly the same set of tools.
+ * batches independent calls. Shared by every caller that partitions a batch,
+ * so they all parallelize exactly the same set of tools.
  *
  * `kind` is the resolved tool's {@link Kind}; pass `undefined` when the tool
  * cannot be resolved from the registry, which is treated as unsafe (the call
@@ -1781,7 +1781,7 @@ export function isToolCallConcurrencySafe(
  * edit cannot be modified there or in the IDE diff: the hook reviewed the
  * content it was asked about.
  */
-function withPreToolUseAskReason(
+export function withPreToolUseAskReason(
   details: ToolCallConfirmationDetails,
   reason: string,
 ): ToolCallConfirmationDetails {
@@ -1843,9 +1843,8 @@ function isConcurrencySafe(
  * safe items are merged into a single parallel batch, and each unsafe item
  * forms its own sequential batch. Order is preserved.
  *
- * Shared by the interactive scheduler ({@link partitionToolCalls}) and the
- * headless runner (`partitionHeadlessToolCalls` in nonInteractiveCli) via the
- * {@link isToolCallConcurrencySafe} predicate, so the two runtimes partition
+ * Used by the scheduler ({@link partitionToolCalls}) with the
+ * {@link isToolCallConcurrencySafe} predicate, so every caller partitions
  * using one algorithm and can't silently diverge.
  *
  * Example: [Read, Read, Edit, Read] → [[Read,Read](parallel), [Edit](seq), [Read](seq)]
@@ -3881,6 +3880,11 @@ export class CoreToolScheduler {
         hook: Awaited<ReturnType<CoreToolScheduler['requestPreToolUse']>>,
       ): ToolCall => {
         if (signal.aborted) return cancelCall(reqInfo, toolInstance);
+        if (toolInstance.name === ToolNames.SHELL) {
+          const command = reqInfo.args['command'];
+          reqInfo.originalShellCommand =
+            typeof command === 'string' ? command : null;
+        }
         if (hook) {
           const terminal = this.applyPreToolUse(reqInfo, toolInstance, hook);
           if (terminal) return terminal;
@@ -6918,6 +6922,15 @@ export class CoreToolScheduler {
         }
       };
 
+      const { originalShellCommand } =
+        scheduledCall.request as SchedulerToolCallRequestInfo;
+      if (
+        originalShellCommand !== undefined &&
+        scheduledCall.request.source !== 'code_mode'
+      ) {
+        invocation.setOriginalShellCommand?.(originalShellCommand);
+      }
+
       if (invocation instanceof ShellToolInvocation) {
         const setPidCallback = (pid: number) => {
           this.toolCalls = this.toolCalls.map((tc) =>
@@ -6977,6 +6990,8 @@ export class CoreToolScheduler {
                 setPidCallback,
                 setPromoteAbortControllerCallback,
                 canPromoteForegroundShell,
+                undefined,
+                { originalCommand: originalShellCommand },
               );
             };
             return scheduledCall.request.name === ToolNames.EXEC

@@ -622,9 +622,12 @@ describe.skipIf(process.platform === 'win32')(
         finish: async () => {},
         setStarted: () => {},
         setProcessResult: () => {},
-        finalize: async (): Promise<ToolResultEnvelope> => ({
-          executionStatus: 'success',
-          responseParts: [],
+        finalize: async (
+          executionStatus: ToolResultEnvelope['executionStatus'],
+          responseParts: readonly unknown[],
+        ): Promise<ToolResultEnvelope> => ({
+          executionStatus,
+          responseParts,
           capture: {
             captureStatus: 'complete',
             captureReason: null,
@@ -668,7 +671,17 @@ describe.skipIf(process.platform === 'win32')(
           .readLedgerDocument(ledgerFile)
           ?.groups.some((group) => group.pgid === pgid),
       ).toBe(true);
-      expect((await running).state).toBe('settled');
+      expect(await running).toMatchObject({
+        state: 'settled',
+        result: {
+          executionStatus: 'success',
+          responseParts: [
+            {
+              text: expect.stringMatching(/^Command: sleep 0\.2\nDirectory: /),
+            },
+          ],
+        },
+      });
       const retirementId = '550e8400-e29b-41d4-a716-446655440000';
       await expect(exec.retireSsh(retirementId)).rejects.toBeInstanceOf(
         ManagedToolUnavailableError,
@@ -2863,7 +2876,7 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it.each(['', '1'])(
-      'leaves it out of a Shell result that wrote a file (QWEN_CODE_ENABLE_ARTIFACT=%j)',
+      'keeps the command header and omits artifact guidance from a Shell result (QWEN_CODE_ENABLE_ARTIFACT=%j)',
       async (flag) => {
         vi.stubEnv('QWEN_CODE_ENABLE_ARTIFACT', flag);
         const exec = ManagedToolExecutor.forWorkspace(
@@ -2877,6 +2890,7 @@ describe.skipIf(process.platform === 'win32')(
         expect(await readFile(path.join(workspace, 'notes.md'), 'utf8')).toBe(
           'hello\n',
         );
+        expect(text).toMatch(/^Command: echo hello > notes\.md\nDirectory: /);
         expect(text).not.toContain('record_artifact');
         // The reminder was the only reason this path parsed the command, and
         // loading the parser is what grows each resident Worker.

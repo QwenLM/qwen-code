@@ -2,9 +2,9 @@
 
 [English](2026-12-07-rust-usage-scanner.md) | [简体中文](2026-12-07-rust-usage-scanner.zh-CN.md)
 
-- **状态：** 实现中
+- **状态：** 已实现（PR #19321，提交 `03075499867`；PR #19421 针对 #19402 更新）
 - **日期：** 2026-12-07
-- **关联 PR / Issue：** 承接 PR #19011（`qwen-session-scan` 会话目录扫描器）、PR #19163（转录索引加速）、PR #19167（跨会话全文搜索）与 PR #19268（按平台可选原生包分发）；并行跟进 Issue #19307、#19308、#19309
+- **关联 PR / Issue：** 实现于 PR #19321（`03075499867`）；合入后跟进 Issue #19364（已由 #19368 关闭）与 #19402（PR #19421 部分覆盖：顶层 `forkedFrom` 行级过滤、前置嵌套 `"timestamp"` 支持与 Phase-1 异步发现）。承接 PR #19011（`qwen-session-scan` 会话目录扫描器）、PR #19163（转录索引加速）、PR #19167（跨会话全文搜索）与 PR #19268（按平台可选原生包分发）；并行跟进 Issue #19307（已由 #19319 关闭）、#19308、#19309、#19310（已关闭）、#19311（已由 #19325 关闭）
 
 ## 背景与问题
 
@@ -25,7 +25,7 @@
 3. 与 `usageHistoryService.ts` 和 `tokenUsageService.ts` 保持 **100% 行为等价**：
    - 精确一致的 `UsageSummaryRecord` 计数（`models` 保持首次出现插入顺序、`tools`、`files`、`totalLatencyMs`、`durationMs`、`requestExecutionIds`、`successfulRequestExecutionIds`，含 `MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出清空语义）。
    - 精确一致的 `TokenUsageDailyByModel` 计数（含 `outputIncludesThoughts` 厂商归一化与 `componentTotal || record.totalTokens`）、`sessionIds`、`unidentifiedSessionIds`、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 执行证据预算（原样保留未知字段与原始键序）、`latestLedgerDayEvidence` 以及 `dropped` 告警行为。
-   - 精确一致的 fail-closed 符号链接 / FIFO / 非常规文件拒绝，以及面对畸形、粘连（`}{`）、分叉（`forkedFrom`）、硬边界或边缘输入时的无缝 JS 回退。
+   - 精确一致的 fail-closed 符号链接 / FIFO / 非常规文件拒绝、原始顶层 `forkedFrom` 记录的行级丢弃，以及面对畸形、粘连（`}{`）、嵌套/转义/畸形 `forkedFrom`、硬边界或边缘输入时的无缝 JS 回退。
 4. 复用现有零外部依赖 `qwen-session-scan` 单二进制与分平台分发管线（`#19011`、`#19268`），**不引入新二进制或外部 crate**，并通过独立编排模块 `usage-scanner.ts` 保持 `usageHistoryService.ts` 与 `tokenUsageService.ts` 改动极薄。
 
 ## 非目标
@@ -54,9 +54,9 @@ qwen-session-scan summarize-usage --files-stdin [--threads N]
 - **文件安全与严格 fail-closed 回退**：
   - 复用 `open_regular_nofollow`（`O_NOFOLLOW | O_NONBLOCK` + `fstat().is_file()` + Unix `dev/ino` 校验）：软链、FIFO、目录与 `ENOENT` 返回 `"skip"`；其余 I/O 错误返回 `"fallback"`，确保 TypeScript 保留“读错抛异常、不误缓存为无用量”的精确语义。
   - 256 KiB 分块物理行切分完全对齐 Node `readline`（`crlfDelay: Infinity`，切分 `\n`、`\r\n` 与独立 `\r`），单行上限 `64 MiB`（超限即 `"fallback"`）。若行内含未转义原始 UTF-8 `U+2028`（行分隔符）或 `U+2029`（段分隔符）也返回 `"fallback"`——因为新版 Node.js 运行时（在 Node v26.12.1 实测为 3 行）会在 `readline` 中按 `U+2028`/`U+2029` 切行，而 Node v22 保持单行，回退 JS 可确保跨 Node 版本完全一致（35 天窗口 5,240 个真实会话中，共 25 个回退：1 个命中 `U+2028` 守卫 + 24 个分叉或语法损坏文件）。
-  - 凡遇到 `"forkedFrom"`、顶层粘连对象（`}{` 或闭合 `}` 后存在尾随字符）、转义顶层关键键（如 `"timest\u0061mp"`）、非对象/损坏 JSON、孤立 UTF-16 代理对、关键键重复、非严格 ISO-8601 时间戳（不匹配 `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)`）、缺失或非有限数值字段、或 `Object.prototype` 模型/工具名，均对该单文件返回 `"fallback"` 交由 TypeScript 执行 `summarizeTranscriptFile`。
+  - 在逐行解析前，深度 1 的 `line_fork_check` 镜像 JS `retainTranscriptRows` / `hasTopLevelForkedFrom`：单个良构 JSON 对象若带有原始顶层 `"forkedFrom"` 键（前后由 `{` 或 `,` 与 `:` 界定），仅跳过该行而将其余行留在快路径。凡遇到仅嵌套、畸形或 `}{` 粘连的 `"forkedFrom"` 标记、顶层粘连对象（`}{` 或闭合 `}` 后存在尾随字符）、转义顶层关键键（如 `"forked\u0046rom"` 或 `"timest\u0061mp"`）、非对象/损坏 JSON、孤立 UTF-16 代理对、关键键重复、非严格 ISO-8601 时间戳（不匹配 `YYYY-MM-DDTHH:MM:SS(.d{1,3})?(Z|[+-]HH:MM)`）、匹配的原始 `"timestamp"` 值中含非法转义、缺失或非有限数值字段、或 `Object.prototype` 模型/工具名，均对该单文件返回 `"fallback"` 交由 TypeScript 执行 `summarizeTranscriptFile`。
 - **双层单行高速通道**：
-  - **非 telemetry 行（占 90%+ 字节，含数 MB 的 `tool_result`）**：单遍 SWAR 加速扫描（`find_quote_or_backslash`）验证单个顶层 JSON 对象无粘连尾、无 `"forkedFrom"` 且无前置嵌套 `"timestamp"`，零 DOM 分配直接提取顶层 `"timestamp"`。
+  - **非 telemetry 行（占 90%+ 字节，含数 MB 的 `tool_result`）**：单遍 SWAR 加速扫描（`find_quote_or_backslash`）验证单个顶层 JSON 对象无粘连尾，零 DOM 分配提取顶层 `"timestamp"` 字符串（`JSON.parse` / `extractLastTopLevelTimestamp` 语义，用作结束时间戳）。当嵌套 `"timestamp"` 子串先于顶层键出现（或无顶层键仅存在嵌套 `"timestamp"`）时，行时间单独经 `first_timestamp_field` 解析（镜像 JS `extractJsonStringField` 深度无关的首个原始匹配），使两套时间戳口径均与 JS 逐字节一致且不为常见行增加第二遍扫描。
   - **`"ui_telemetry"` 行**：零 DOM 流式 `JsonParser` 仅提取 `UiTelemetryService` 所需标量字段：
     - 直接零分配跳过 `request_lifecycle`、`tool_lifecycle` 与 `hook_lifecycle`。
     - 累加 `qwen-code.api_response`、`qwen-code.api_error` 与 `qwen-code.tool_call`（含 `metadata.model_added_lines` / `metadata.model_removed_lines`，忽略字面量 `null` 以对齐 `UiTelemetryService`）到紧凑单文件计数器，并精确执行 `MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出清空语义。
@@ -85,6 +85,9 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 新增 `packages/core/src/services/usage-scanner.ts`（避免膨胀 `usageHistoryService.ts` 与 `tokenUsageService.ts`）：
 
+- **两阶段有界异步 Phase-1 发现（`rebuildFromSessionJsonl`）**：
+  - 顶层 `projectsDir` 存在性检查（`fs.promises.access`）与目录列出（`fs.promises.readdir`）每次调用各异步执行一次；随后的各项目 `chats/` 枚举（`fs.promises.readdir`）与展平的候选文件 `fs.promises.stat` 通过两个有界异步工作池执行，并共享模块级 `async-mutex` `Semaphore` 并发信号量（`DISCOVERY_CONCURRENCY = 16`），确保无论面对数千个项目目录、单个目录内数千份转录，还是多 runtime root 并发看板加载（`loadUsageDashboardSources`），既不阻塞事件循环也不突破 16 并发上限。
+  - 单目录 `readdir` 异常被隔离在该目录槽位内（记录 `cannot read chatsDir` 调试日志），不会中止其余目录；随后的筛选按预分配的目录/文件槽位顺序遍历，保证候选序、`pathsBySessionId` 与 `TranscriptScope` 与同步扫描完全一致。
 - **`summarize-usage` 双重边界守卫**：
   - 调用 Rust 前，`rebuildFromSessionJsonl` 划分未命中内存缓存的 `replayCandidates`：仅将文件名 `sessionId` 出现在硬时间/归属表（`beforeMsBySession`、`futureOwnedRequestIdsBySession`、`futureWindowsBySession`、`beforeMsByCallerSession`）的文件直接送交 `summarizeTranscriptFile`；仅带 `afterMs` / `excludedRequestIds` 的 `runScoped` 会话（含 `usedSupplementalExemption` 候选）全部进入 Rust 批扫；`afterMsByExpectedPath` 按 `Storage(project).getProjectDir()/chats/<sid>.jsonl` 精确索引预期路径，避免主仓启动后 `/cd` 进入 worktree 的会话将 worktree 的 `afterMs` 误套用到主仓转录文件。
   - Rust 返回 `"ok"` 及权威 `header.sessionId` / `header.cwd` 后，TypeScript 重新计算 `projectKey = "${sessionId}\0${cwd}"`，先校验 `usedSupplementalExemption` 的 `expectedSupplementalKey` 拒绝条件，再二次核对所有硬边界表以及 `expectedAfterMs === sentAfterMs`；任何不匹配均对该单文件透明回退 `summarizeTranscriptFile` 重算。
@@ -119,9 +122,9 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 ## 验证计划与验收标准
 
 1. **单元测试与双轨对拍（`usage-scanner.test.ts`）**：
-   - 在强制 Rust（`MIN_FILES=0`、`MIN_BYTES=0`）与强制 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`）双模式下断言 `deepStrictEqual`（并附显式 spawn/直调 `ok` 执行见证），覆盖：多模型 `api_response`/`api_error`（含 `errorLatencyMs`）、`tool_call` + `model_added_lines`/`model_removed_lines`（含字面量 `null`）、模型与工具首次出现插入顺序、`MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出、生命周期事件跳过、超大 `tool_result` 行、转义顶层 `"timest\u0061mp"`、`forkedFrom` 回退、`}{` 粘连行回退、`U+2028`/`U+2029` 回退、非标时间戳回退、孤立代理对回退、`Object.prototype` 工具名回退、软链/FIFO 拒绝、`afterMs` 过滤与 `/cd` worktree 路径分离、热缓存重写 header `cwd`、全部 `AuthType` 的 `outputIncludesThoughts` 分支、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 精确临界点（`10_000` 保留 vs `10_001` 丢弃）、浮点与负数近 `2^53` 多线程逐位一致、非有限 `1e308` 累加溢出回退、原样未知字段与键序保留、截断语法损坏行跳过 vs 非法对象计入 `dropped` vs 非对象行跳过、非 `{` 开头含可恢复 `{` 的账本行回退、闭合残头粘连行回退、未来 `schemaVersion` 回退、多月 `table` 累加，以及无二进制依赖的客户端容错套件（紧急开关、小输入旁路、`exit 1`/`exit 2` 淘汰、`child.on('error')` 永久/瞬时区分、`30 s` 看门狗与单调帧校验、错元数畸形载荷、`64 MiB` 账本 stdout 溢出、截断输出与跨语言 `SCHEMA_VERSION` 钉死）。
+   - 在强制 Rust（`MIN_FILES=0`、`MIN_BYTES=0`）与强制 JS（`QWEN_DISABLE_RUST_USAGE_SCAN=1`）双模式下断言 `deepStrictEqual`（并附显式 spawn/直调 `ok` 执行见证），覆盖：多模型 `api_response`/`api_error`（含 `errorLatencyMs`）、`tool_call` + `model_added_lines`/`model_removed_lines`（含字面量 `null`）、模型与工具首次出现插入顺序、`MAX_TRACKED_EXECUTION_IDS = 10_000` 溢出、生命周期事件跳过、超大 `tool_result` 行、转义顶层 `"timest\u0061mp"`、顶层 `forkedFrom` 行级过滤（中间行、首行 header、全 fork 返回 `empty`）及仅嵌套/转义/粘连 `forkedFrom` 回退、前置嵌套 `"timestamp"`（非 telemetry、空 `event.timestamp` 的 telemetry、仅嵌套尾行、`> 64 KiB` 尾行及非法转义回退）、`}{` 粘连行回退、`U+2028`/`U+2029` 回退、非标时间戳回退、孤立代理对回退、`Object.prototype` 工具名回退、软链/FIFO 拒绝、`afterMs` 过滤与 `/cd` worktree 路径分离、热缓存重写 header `cwd`、全部 `AuthType` 的 `outputIncludesThoughts` 分支、`MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS = 10_000` 精确临界点（`10_000` 保留 vs `10_001` 丢弃）、浮点与负数近 `2^53` 多线程逐位一致、非有限 `1e308` 累加溢出回退、原样未知字段与键序保留、截断语法损坏行跳过 vs 非法对象计入 `dropped` vs 非对象行跳过、非 `{` 开头含可恢复 `{` 的账本行回退、闭合残头粘连行回退、未来 `schemaVersion` 回退、多月 `table` 累加，以及无二进制依赖的客户端容错套件（紧急开关、小输入旁路、`exit 1`/`exit 2` 淘汰、`child.on('error')` 永久/瞬时区分、`30 s` 看门狗与单调帧校验、错元数畸形载荷、`64 MiB` 账本 stdout 溢出、截断输出与跨语言 `SCHEMA_VERSION` 钉死）。
 2. **既有测试套件**：
-   - `usageHistoryService.test.ts`（仅在单个 JS 大尾行 `JSON.parse` 守卫用例中显式固定 `QWEN_DISABLE_RUST_USAGE_SCAN=1`，确保存在 helper 二进制时仍验证 JS 大尾行守卫）、`tokenUsageService.test.ts` 与 `usage-dashboard-service.test.ts` 全部通过。
+   - `usageHistoryService.test.ts`（含发现阶段零同步 I/O 守卫、多目录与单目录有界并发及乱序完成保序用例、单目录 `readdir` 拒绝隔离用例，以及在 JS 大尾行 `JSON.parse` 守卫用例中显式固定 `QWEN_DISABLE_RUST_USAGE_SCAN=1`）、`statsDataService.history.test.ts`（异步 `fs.promises.readdir` spy）、`tokenUsageService.test.ts` 与 `usage-dashboard-service.test.ts`（含多 root `<= 16` `stat` 并发上限断言）全部通过。
 3. **真实语料 A/B 对拍与基准**：
    - 在本机真实 `~/.qwen/usage/token-usage-2026-{10,11,12}.jsonl`（233.4 MiB）和 `~/.qwen/projects` 真实会话上对比 Rust 与 `QWEN_DISABLE_RUST_USAGE_SCAN=1` 的输出，断言 100% 深度相等并记录实测加速比。
 4. **仓库与 CI 门禁**：
@@ -141,4 +144,6 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 | 端到端 `loadTokenUsageDailyByModel('2026-12-06')`（**19.5 MiB**，`complete=true`）                            |                                  126.8 ms |                                                                   **45.7 ms** |  **2.8x** | **0 差异**（100% 精确一致） |
 | 单月 `aggregate-token-ledger`（`2026-11`，**186.4 MiB**，487,682 行）                                         |                                1,211.7 ms |                                                                  **229.9 ms** |  **5.3x** | **0 差异**（0 fallback）    |
 
-单元测试：`usage-scanner.test.ts`（24：18 项依赖二进制 + 6 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `367 / 367` 全部通过，并附 Rust 单元测试（`rustc --test`）。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制均已同步至源码摘要 `bf6adc7c556f`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
+单元测试（初始 PR #19321 落地）：`usage-scanner.test.ts`（24：18 项依赖二进制 + 6 项跨平台无关）、`usageHistoryService.test.ts`（196）、`tokenUsageService.test.ts`（50）与 `usage-dashboard-service.test.ts`（97）共计 `367 / 367` 全部通过，并附 Rust 单元测试（`rustc --test`）。全部四个目标平台（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）预编译二进制曾同步至源码摘要 `bf6adc7c556f`，并经 `.github/workflows/verify-session-scan-helper.yml` 校验。
+
+PR #19421 增量更新（Part of #19402）：在 5,211 份转录 / 12.41 GiB 真实语料上收回全部 9 份 `forkedFrom` 转录（`358.8 MiB`，回退文件 `39 → 30`，节省约 3.0 s 串行 JS 回放，且对已走快路径的文件保持性能中性），消除 Phase-1 发现期同步阻塞（`8,601` 次 `readdirSync` + `8,600` 次 `statSync` → `0 / 0`），并将测试扩展至 `packages/core` `372 / 372`（`usage-scanner.test.ts` 25、`usageHistoryService.test.ts` 200、`tokenUsageService.test.ts` 50、`usage-dashboard-service.test.ts` 97）、`statsDataService.history.test.ts` `10 / 10` 及 Rust 单元测试 `8 / 8`（5 项用量/账本测试 + 来自 `main` 的 3 项 PR 回填扫描测试），四个目标平台二进制重新经 `.github/workflows/verify-session-scan-helper.yml` 同步校验。

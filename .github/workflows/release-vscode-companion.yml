@@ -121,11 +121,36 @@ jobs:
           node-version-file: '.nvmrc'
           package-manager-cache: false
 
-      - name: 'Install Dependencies'
+      # A bare `corepack pnpm install` has no retry, and this is the workflow
+      # where one costs the most: run 47863353815's darwin-x64 leg died at this
+      # step on a ConnectTimeoutError fetching pnpm itself from
+      # registry.npmjs.org, `publish` was skipped behind it, and 0.29.6 reached
+      # neither marketplace (#19429). The same job's `git fetch` had timed out
+      # three minutes earlier and actions/checkout's own retry absorbed it, so
+      # the transient was provably recoverable on that runner. This is the
+      # bounded retry e2e.yml and qwen-autofix.yml already wrap their installs
+      # in; a deterministically broken tree fails all three attempts and stays
+      # red. `shell: bash` is load-bearing, not cosmetic — the build matrix
+      # includes windows-latest, whose default shell is pwsh and which cannot
+      # parse this loop.
+      - &install_dependencies
+        name: 'Install Dependencies'
         env:
           NPM_CONFIG_PREFER_OFFLINE: 'true'
+        shell: 'bash'
         run: |-
-          corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+          for attempt in 1 2 3; do
+            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
+              if [[ "${attempt}" != "1" ]]; then
+                echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step also runs prepare's build, so check the failure class before counting it toward #11726."
+              fi
+              break
+            fi
+            if [[ "${attempt}" == "3" ]]; then
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
 
       - name: 'Verify published export renderer'
         # An exported transcript loads its renderer from unpkg, pinned to this
@@ -283,11 +308,7 @@ jobs:
           node-version-file: '.nvmrc'
           package-manager-cache: false
 
-      - name: 'Install Dependencies'
-        env:
-          NPM_CONFIG_PREFER_OFFLINE: 'true'
-        run: |-
-          corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+      - *install_dependencies
 
       - name: 'Install VSCE'
         run: |-
