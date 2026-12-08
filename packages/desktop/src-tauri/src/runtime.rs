@@ -545,7 +545,6 @@ fn runtime_arguments(workspace: &Path, conversations_dir: Option<&Path>) -> Vec<
         OsString::from("--require-auth"),
         OsString::from("--workspace"),
         workspace.as_os_str().to_owned(),
-        OsString::from("--no-open"),
     ]
     .into_iter()
     .collect();
@@ -553,6 +552,7 @@ fn runtime_arguments(workspace: &Path, conversations_dir: Option<&Path>) -> Vec<
         args.push(OsString::from("--conversations-dir"));
         args.push(dir.as_os_str().to_owned());
     }
+    args.push(OsString::from("--no-open"));
     args
 }
 
@@ -802,9 +802,9 @@ mod tests {
                 "--require-auth",
                 "--workspace",
                 "/tmp/workspace",
-                "--no-open",
                 "--conversations-dir",
                 "/Users/dev/QwenConversations",
+                "--no-open",
             ]
         );
     }

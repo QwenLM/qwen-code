@@ -139,7 +139,7 @@ export function DesktopConversationsSection() {
             className="min-w-0 flex-1 truncate"
             title={displayedDir ?? undefined}
           >
-            {displayedDir ?? t('desktopConversations.defaultRoot')}
+            {displayedDir ?? t('desktopConversations.daemonDefault')}
           </span>
           {!state.configuredDir && (
             <Badge variant="secondary">

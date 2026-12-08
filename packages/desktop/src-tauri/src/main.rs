@@ -559,6 +559,11 @@ fn conversations_dir_state(
 // creates the root lazily on first use; the shell must not pre-create it.
 fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<(), String> {
     let state = app.state::<ApplicationState>();
+    if state.settings.conversations_dir() == dir {
+        // Re-selecting the current folder (or resetting when already on the
+        // default) must not restart the runtime and interrupt live sessions.
+        return Ok(());
+    }
     match &dir {
         Some(dir) => state.settings.set_conversations_dir(dir.clone())?,
         None => state.settings.clear_conversations_dir()?,
@@ -664,7 +669,6 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
         // Read the persisted root inside the start task so a restart always
         // uses the latest choice, even when several restarts race.
         let conversations_dir = state.settings.conversations_dir();
-        *lock(&state.last_conversations_dir) = conversations_dir.clone();
         // Creating the default workspace touches ~/Documents, which can raise
         // the macOS TCC prompt, so it runs here (off the main thread) instead
         // of during setup.
@@ -760,6 +764,10 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
                     .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
+                    // Only a runtime that actually reached "ready" becomes the
+                    // effective Conversations root; a failed start must not
+                    // report the pending choice as in use.
+                    *lock(&state.last_conversations_dir) = conversations_dir.clone();
                     let _ = app.emit("runtime-ready", canonical.to_string_lossy().into_owned());
                 }
             }
@@ -789,6 +797,7 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
         .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst)
         .ok();
     *lock(&state.origin) = None;
+    *lock(&state.last_conversations_dir) = None;
     let failure = RuntimeFailure {
         message: error,
         kind: classify_failure(state.is_rosetta, is_runtime_failure),

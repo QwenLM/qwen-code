@@ -71,10 +71,10 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.category.Desktop': 'Desktop',
   'desktopConversations.title': 'Conversations folder',
   'desktopConversations.description':
-    'Where standalone conversations keep their working files. Choose a local folder outside iCloud to keep these files off iCloud storage. The default is ~/Documents/Qwen Code/Conversations.',
+    'Where standalone conversations keep their working files. Choose a local folder outside iCloud to keep these files off iCloud storage. With no folder chosen, the daemon’s default applies.',
   'desktopConversations.warning':
     'Changing the folder restarts Qwen Code. Existing conversations stay in the old folder — nothing is moved or deleted — and only new conversations use the new folder.',
-  'desktopConversations.defaultRoot': '~/Documents/Qwen Code/Conversations',
+  'desktopConversations.daemonDefault': 'Daemon default',
   'desktopConversations.default': 'Default',
   'desktopConversations.choose': 'Choose folder…',
   'desktopConversations.reset': 'Use default',
@@ -308,10 +308,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.category.Desktop': '桌面',
   'desktopConversations.title': '会话文件夹',
   'desktopConversations.description':
-    '独立会话存放工作文件的位置。选择 iCloud 之外的本地文件夹，可避免这些文件占用 iCloud 存储空间。默认位置为 ~/Documents/Qwen Code/Conversations。',
+    '独立会话存放工作文件的位置。选择 iCloud 之外的本地文件夹，可避免这些文件占用 iCloud 存储空间。未选择文件夹时，使用守护进程的默认位置。',
   'desktopConversations.warning':
     '更换文件夹会重启 Qwen Code。已有会话仍保留在旧文件夹中——不会移动或删除任何文件——只有新会话使用新文件夹。',
-  'desktopConversations.defaultRoot': '~/Documents/Qwen Code/Conversations',
+  'desktopConversations.daemonDefault': '守护进程默认',
   'desktopConversations.default': '默认',
   'desktopConversations.choose': '选择文件夹…',
   'desktopConversations.reset': '使用默认位置',
@@ -670,10 +670,10 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.category.Desktop': 'Десктоп',
   'desktopConversations.title': 'Папка разговоров',
   'desktopConversations.description':
-    'Где автономные разговоры хранят рабочие файлы. Выберите локальную папку вне iCloud, чтобы эти файлы не занимали хранилище iCloud. По умолчанию — ~/Documents/Qwen Code/Conversations.',
+    'Где автономные разговоры хранят рабочие файлы. Выберите локальную папку вне iCloud, чтобы эти файлы не занимали хранилище iCloud. Если папка не выбрана, применяется значение по умолчанию демона.',
   'desktopConversations.warning':
     'Смена папки перезапускает Qwen Code. Существующие разговоры остаются в старой папке — ничего не перемещается и не удаляется — и только новые разговоры используют новую папку.',
-  'desktopConversations.defaultRoot': '~/Documents/Qwen Code/Conversations',
+  'desktopConversations.daemonDefault': 'По умолчанию демона',
   'desktopConversations.default': 'По умолчанию',
   'desktopConversations.choose': 'Выбрать папку…',
   'desktopConversations.reset': 'Использовать по умолчанию',
@@ -1170,10 +1170,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.category.Desktop': 'سطح المكتب',
   'desktopConversations.title': 'مجلد المحادثات',
   'desktopConversations.description':
-    'مكان حفظ ملفات عمل المحادثات المستقلة. اختر مجلداً محلياً خارج iCloud لإبقاء هذه الملفات بعيداً عن تخزين iCloud. الموقع الافتراضي هو ~/Documents/Qwen Code/Conversations.',
+    'مكان حفظ ملفات عمل المحادثات المستقلة. اختر مجلداً محلياً خارج iCloud لإبقاء هذه الملفات بعيداً عن تخزين iCloud. عند عدم اختيار مجلد، يُطبَّق الافتراضي الخاص بالخادم الخفي.',
   'desktopConversations.warning':
     'تغيير المجلد يعيد تشغيل Qwen Code. تبقى المحادثات الحالية في المجلد القديم — لا يُنقل أو يُحذف أي شيء — وتستخدم المحادثات الجديدة فقط المجلد الجديد.',
-  'desktopConversations.defaultRoot': '~/Documents/Qwen Code/Conversations',
+  'desktopConversations.daemonDefault': 'الافتراضي للخادم الخفي',
   'desktopConversations.default': 'افتراضي',
   'desktopConversations.choose': 'اختيار مجلد…',
   'desktopConversations.reset': 'استخدام الافتراضي',

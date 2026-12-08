@@ -72,12 +72,10 @@ describe('DesktopConversationsSection', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it('shows the default root and the no-migration warning', async () => {
+  it('shows the daemon default and the no-migration warning', async () => {
     await render();
     expect(container.textContent).toContain('Conversations folder');
-    expect(container.textContent).toContain(
-      '~/Documents/Qwen Code/Conversations',
-    );
+    expect(container.textContent).toContain('Daemon default');
     expect(container.textContent).toContain('nothing is moved or deleted');
     expect(container.textContent).toContain('Default');
     expect(invoke).toHaveBeenCalledWith('conversations_dir_state');
