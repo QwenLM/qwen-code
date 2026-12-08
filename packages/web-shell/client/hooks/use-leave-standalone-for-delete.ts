@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, type RefObject } from 'react';
+import { useCallback, useRef, type RefObject } from 'react';
 import type {
   useConnection,
   DaemonProductSessionContext,
@@ -49,13 +49,13 @@ export type NewSessionIntent =
 
 export function useLeaveStandaloneForDelete({
   connectionRef,
-  currentSessionRunningRef,
+  currentSessionRunning,
   createNewSession,
   pushToast,
   t,
 }: {
   connectionRef: RefObject<ReturnType<typeof useConnection>>;
-  currentSessionRunningRef: RefObject<boolean>;
+  currentSessionRunning: boolean;
   createNewSession: (
     intent: NewSessionIntent,
     options: { requireDetachSessionId: string },
@@ -63,6 +63,8 @@ export function useLeaveStandaloneForDelete({
   pushToast: (tone: 'warning', message: string) => void;
   t: ReturnType<typeof useI18n>['t'];
 }) {
+  const currentSessionRunningRef = useRef(currentSessionRunning);
+  currentSessionRunningRef.current = currentSessionRunning;
   return useCallback(
     (sessionId: string) => {
       const current = connectionRef.current;
@@ -94,6 +96,6 @@ export function useLeaveStandaloneForDelete({
         { requireDetachSessionId: sessionId },
       );
     },
-    [connectionRef, createNewSession, currentSessionRunningRef, pushToast, t],
+    [connectionRef, createNewSession, pushToast, t],
   );
 }

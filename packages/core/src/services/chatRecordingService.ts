@@ -600,6 +600,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
   model?: string;
   /** Hosted assistant batch synthesized from explicit user Skill invocations. */
   clientInitiatedSkills?: true;
+  /** Hosted model round that produced this tool-call batch. */
+  hostedModelRound?: number;
   /** Effective session settings when user input reaches the recorder. */
   executionContext?: {
     modelId: string;

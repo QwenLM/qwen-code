@@ -1411,6 +1411,16 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.collapseComposer',
   'composerMobile.expandComposer',
   'composerMobile.expandComposerWithDraft',
+  'composerMobile.expandComposerRunning',
+  'composerMobile.expandComposerRunningWithDraft',
+] as const;
+
+const MOBILE_COLLAPSE_KEYS = [
+  'composerMobile.collapseComposer',
+  'composerMobile.expandComposer',
+  'composerMobile.expandComposerWithDraft',
+  'composerMobile.expandComposerRunning',
+  'composerMobile.expandComposerRunningWithDraft',
 ] as const;
 
 describe('touch follow-up catalog parity', () => {
@@ -1422,6 +1432,17 @@ describe('touch follow-up catalog parity', () => {
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+      }
+    }
+    for (const key of MOBILE_COLLAPSE_KEYS) {
+      const en = getTranslator('en')(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
       }
     }
   });
@@ -1591,6 +1612,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.startFailed',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
+  'autofixPr.action.startInSessionHint',
   'autofixPr.action.resume',
   'autofixPr.action.resumeHint',
   'autofixPr.action.watching',

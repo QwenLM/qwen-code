@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, realpathSync, promises as fsp } from 'node:fs';
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  promises as fsp,
+} from 'node:fs';
 import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import {
@@ -115,6 +120,7 @@ import {
   Storage,
   TrustGateError,
   readSessionPrs,
+  toSessionPrInfo,
   updateCronTasks,
   updateSessionPrStates,
   writeSessionPrs,
@@ -142,7 +148,7 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import {
   appendPromptLedgerRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   CancelSentinelCollisionError,
@@ -21017,7 +21023,12 @@ describe('createServeApp', () => {
             hasActivePrompt: false,
           }),
           fireDeferredRestoreAskUserQuestionPromptImpl: () => {
-            expect(readPromptLedgerRecords(ledgerPath)).toEqual([
+            expect(
+              readFileSync(ledgerPath, 'utf8')
+                .trim()
+                .split('\n')
+                .map((line) => JSON.parse(line)),
+            ).toEqual([
               {
                 v: 1,
                 promptId: 'p-original',
@@ -21060,7 +21071,9 @@ describe('createServeApp', () => {
           expect(res.body.hasActivePrompt).toBe(promptAdmitted);
           if (promptAdmitted) {
             expect(res.body.promptTerminals).toBeUndefined();
-            expect(readPromptLedgerRecords(ledgerPath)).toHaveLength(1);
+            expect(await readPromptLedgerRecordsAsync(ledgerPath)).toHaveLength(
+              1,
+            );
           } else {
             expect(res.body.promptTerminals).toEqual([
               expect.objectContaining({
@@ -21069,7 +21082,9 @@ describe('createServeApp', () => {
                 code: 'daemon_lost',
               }),
             ]);
-            expect(readPromptLedgerRecords(ledgerPath)).toHaveLength(2);
+            expect(await readPromptLedgerRecordsAsync(ledgerPath)).toHaveLength(
+              2,
+            );
           }
         } finally {
           mockWt.readSidecar = undefined;
@@ -29071,6 +29086,233 @@ describe('createServeApp', () => {
       }
     });
 
+    it('hydrates valid bindings and writes a live daemonLog warning when a derived PR snapshot is malformed without QWEN_DEBUG_LOG_FILE', async () => {
+      const sessionId = 's-pr-hydrate-dropped-snapshot';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const logDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-daemon-pr-drop-log-'),
+      );
+      const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+      delete process.env['QWEN_DEBUG_LOG_FILE'];
+      // The documented opt-out yields a stderr-only logger with no log path;
+      // this test reads the file, so it must not inherit that setting.
+      const prevDaemonLogFile = process.env['QWEN_DAEMON_LOG_FILE'];
+      delete process.env['QWEN_DAEMON_LOG_FILE'];
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(
+        sidecarPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 19134,
+              url: 'https://github.com/QwenLM/qwen-code/pull/19134',
+              createdAt: '2026-12-03T22:06:28.323Z',
+              state: 'open',
+              source: 'create',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      const { initDaemonLogger } = await import('./daemon-logger.js');
+      const daemonLog = await initDaemonLogger({
+        boundWorkspace: WS_BOUND,
+        baseDir: logDir,
+        runId: 'pr-drop-test',
+        pid: process.pid,
+      });
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const recordSeed = bridge.seedSessionPrs.bind(bridge);
+      bridge.seedSessionPrs = (id, prs) => {
+        recordSeed(id, prs);
+        if (id === sessionId && !liveSummary.prs?.length) {
+          // Use the production projection itself, so this test cannot
+          // manufacture the absence it asserts.
+          liveSummary.prs = prs.map(toSessionPrInfo);
+        }
+      };
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBeUndefined();
+        // `toSessionPrInfo` publishes neither createdAt nor the bookkeeping
+        // marker, so the expected body carries only wire fields.
+        expect(res.body.prs).toEqual([
+          {
+            number: 19134,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19134',
+            state: 'open',
+            source: 'create',
+          },
+        ]);
+        expect(JSON.stringify(res.body)).not.toContain('issuesDropped');
+        // Repeat the identical status read against the unchanged sidecar:
+        // dedupe must keep the daemon log to a single WARN line.
+        const second = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(second.status).toBe(200);
+        await daemonLog.flush();
+        const logPath = daemonLog.getLogPath();
+        expect(logPath.length).toBeGreaterThan(0);
+        const logText = await fsp.readFile(logPath, 'utf-8');
+        const matchingLines = logText
+          .split('\n')
+          .filter((line) =>
+            line.includes(
+              'session PR sidecar dropped malformed derived snapshot',
+            ),
+          );
+        expect(matchingLines).toHaveLength(1);
+        expect(matchingLines[0]).toContain(sessionId);
+        expect(matchingLines[0]).toContain('#19134 (issues)');
+      } finally {
+        await daemonLog.close();
+        if (prevDebugLogFile === undefined) {
+          delete process.env['QWEN_DEBUG_LOG_FILE'];
+        } else {
+          process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
+        }
+        if (prevDaemonLogFile === undefined) {
+          delete process.env['QWEN_DAEMON_LOG_FILE'];
+        } else {
+          process.env['QWEN_DAEMON_LOG_FILE'] = prevDaemonLogFile;
+        }
+        await fsp.rm(sidecarPath, { force: true });
+        await fsp.rm(logDir, { recursive: true, force: true });
+      }
+    });
+
+    it('routes the bindings scan dropped-snapshot warning through the app daemon log', async () => {
+      // Drives the real app so the wiring from createServeApp into the
+      // bindings route is load-bearing: a unit harness that hands `daemonLog`
+      // straight to registerSessionPrBindingsRoutes cannot catch a missing
+      // forward.
+      // The bindings scan enumerates chats-dir files, which only accepts
+      // UUID-shaped sidecar names.
+      const sessionId = '00000000-0000-4000-8000-000000000197';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const logDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-daemon-pr-bindings-log-'),
+      );
+      const prevDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+      delete process.env['QWEN_DEBUG_LOG_FILE'];
+      const prevDaemonLogFile = process.env['QWEN_DAEMON_LOG_FILE'];
+      delete process.env['QWEN_DAEMON_LOG_FILE'];
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      const transcriptPath = path.join(
+        path.dirname(sidecarPath),
+        `${sessionId}.jsonl`,
+      );
+      await fsp.writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          uuid: `${sessionId}-user-1`,
+          parentUuid: null,
+          sessionId,
+          timestamp: '2026-12-03T22:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+          cwd: WS_BOUND,
+        })}\n`,
+        'utf-8',
+      );
+      await fsp.writeFile(
+        sidecarPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 19134,
+              url: 'https://github.com/QwenLM/qwen-code/pull/19134',
+              createdAt: '2026-12-03T22:06:28.323Z',
+              state: 'open',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      const { initDaemonLogger } = await import('./daemon-logger.js');
+      const daemonLog = await initDaemonLogger({
+        boundWorkspace: WS_BOUND,
+        baseDir: logDir,
+        runId: 'pr-bindings-drop-test',
+        pid: process.pid,
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: fakeBridge(), daemonLog },
+      );
+      try {
+        const res = await request(app)
+          .get('/sessions/pr-bindings')
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        const row = (
+          res.body as {
+            bindings: Array<{
+              sessionId: string;
+              prs: Array<{ number: number }>;
+            }>;
+          }
+        ).bindings.find((entry) => entry.sessionId === sessionId);
+        expect(row?.prs[0]?.number).toBe(19134);
+        await daemonLog.flush();
+        const bindingsLogPath = daemonLog.getLogPath();
+        expect(bindingsLogPath.length).toBeGreaterThan(0);
+        const logText = await fsp.readFile(bindingsLogPath, 'utf-8');
+        const matchingLines = logText
+          .split('\n')
+          .filter((line) =>
+            line.includes(
+              'session PR sidecar dropped malformed derived snapshot',
+            ),
+          );
+        expect(matchingLines).toHaveLength(1);
+        expect(matchingLines[0]).toContain(sessionId);
+        expect(matchingLines[0]).toContain('#19134 (issues)');
+      } finally {
+        await daemonLog.close();
+        if (prevDebugLogFile === undefined) {
+          delete process.env['QWEN_DEBUG_LOG_FILE'];
+        } else {
+          process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogFile;
+        }
+        if (prevDaemonLogFile === undefined) {
+          delete process.env['QWEN_DAEMON_LOG_FILE'];
+        } else {
+          process.env['QWEN_DAEMON_LOG_FILE'] = prevDaemonLogFile;
+        }
+        await fsp.rm(sidecarPath, { force: true });
+        await fsp.rm(transcriptPath, { force: true });
+        await fsp.rm(logDir, { recursive: true, force: true });
+      }
+    });
+
     it('200 omits displayName when the live session has none', async () => {
       const summary: BridgeSessionSummary = {
         sessionId: 's-2',
@@ -33187,6 +33429,45 @@ describe('createServeApp', () => {
           runtimeMs: 4_000,
         }),
         expect.objectContaining({ id: 'kid:p2', runtimeMs: 500 }),
+      ]);
+    });
+
+    it('lists launches on a linked daemon only to clients that ask for them', async () => {
+      const listOutgoing = vi.fn(() => [
+        {
+          id: 'here',
+          sessionId: 'here',
+          workspaceCwd: '/work/b',
+          label: 'local',
+          status: 'running' as const,
+          startTime: 1_000,
+          byPerson: false,
+          waitingForInput: false,
+        },
+        {
+          id: 'there',
+          sessionId: 'there',
+          workspaceCwd: '/srv/b',
+          label: 'remote',
+          status: 'running' as const,
+          startTime: 1_000,
+          byPerson: false,
+          waitingForInput: false,
+          daemonLink: 'devbox',
+        },
+      ]);
+      const app = appWithOutgoing(listOutgoing);
+      const legacy = await get(app, '?includeSubSessions=true');
+      expect(
+        legacy.body.subSessions.map((task: { id: string }) => task.id),
+      ).toEqual(['here']);
+      const current = await get(
+        app,
+        '?includeSubSessions=true&includeRemoteSubSessions=true',
+      );
+      expect(current.body.subSessions).toEqual([
+        expect.objectContaining({ id: 'here' }),
+        expect.objectContaining({ id: 'there', daemonLink: 'devbox' }),
       ]);
     });
 

@@ -751,6 +751,7 @@ describe('local container recipe pins', () => {
     const { parseShellCommand } = await import(
       '@qwen-code/qwen-code-core/utils/shellAstParser.js'
     );
+    expect(skill).toContain('node <trusted-clone>/scripts/verify-pr-clone.mjs');
     expect(skill).toContain(
       'cd <pr-clone> && node <trusted-clone>/scripts/verify-pr-prepare.mjs',
     );
@@ -995,6 +996,14 @@ describe('local container recipe pins', () => {
         .replaceAll('<round-id>', 'roundId')
         .replaceAll('pr<n>', 'prN')
         .replaceAll('<owner>/<repo>', 'owner/repo');
+      if (kind === 'clone') {
+        const match = text.match(
+          exact(
+            String.raw` <n> --repo (${repo}) --dest (${pathValue}) --force`,
+          ),
+        );
+        return match !== null && match[2] === '<pr-clone>';
+      }
       if (kind === 'prepare') {
         return (
           validCoordinate(text) ||
@@ -2914,6 +2923,7 @@ describe('local container recipe pins', () => {
         '~/.config/gcloud',
         '~/.config/qwen-verify/review-openai-key',
         '~/.cache/qwen-verify/pr<n>/pr.json',
+        '~/.cache/qwen-verify/repo-cache/',
         '~/.local/share/qwen-verify/vm/',
         '/var/lib/qwen-verify/vm/',
       ]);
@@ -7649,7 +7659,8 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 30 &&
+        calls.length === 31 &&
+        families.filter((family) => family === 'clone').length === 1 &&
         families.filter((family) => family === 'prepare').length === 4 &&
         families.filter((family) => family === 'check').length === 5 &&
         families.filter((family) => family === 'guard').length === 3 &&
@@ -7702,6 +7713,34 @@ describe('local container recipe pins', () => {
     // Hostile mutations of the new guard-start, guard-refresh, guard-verdict,
     // VM execution record, and --require-guard gate must be rejected by the AST auditor.
     for (const [label, mutated] of [
+      [
+        'clone helper run from untrusted PR clone',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <pr-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+        ),
+      ],
+      [
+        'clone helper escapes --dest via parent traversal',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ../escape --force',
+        ),
+      ],
+      [
+        'clone helper retargets --dest onto host guard state',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest ~/.cache/qwen-verify-guard/pr<n>/<round-id> --force',
+        ),
+      ],
+      [
+        'clone helper omits --force required for re-runs',
+        skill.replace(
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone> --force',
+          'node <trusted-clone>/scripts/verify-pr-clone.mjs <n> --repo <owner>/<repo> --dest <pr-clone>',
+        ),
+      ],
       [
         'assets call with a filename in place of the literal ellipsis',
         skill.replace('<evidence-file.png> ...', '<evidence-file.png> abc'),
@@ -9994,10 +10033,10 @@ describe('local container recipe pins', () => {
       'capture malformed duplicate and out-of-root arguments',
     );
     expect(skill).not.toMatch(
-      /node <pr-clone>\/scripts\/verify-pr-(prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)/,
+      /node <pr-clone>\/scripts\/verify-pr-(clone|prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)/,
     );
     expect(skill).not.toMatch(
-      /node scripts\/verify-pr-(prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)\.mjs/,
+      /node scripts\/verify-pr-(clone|prepare|check|model-proxy|guard|watch-state|watch-gate|credential-scan)\.mjs/,
     );
     for (const [index, option, value, expected] of [
       [0, '--context', '<../forged.json>', false],

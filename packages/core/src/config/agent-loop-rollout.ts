@@ -47,6 +47,12 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   hosted: false,
 };
 
+// Surfaces whose legacy loop is removed (#17045 step 5): they always run the
+// shared loop, so the unified switch no longer applies to them.
+export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
+  'headless',
+]);
+
 export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   headless: true,
   acp: true,

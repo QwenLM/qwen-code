@@ -7,10 +7,13 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
-import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import {
+  openManagedSession,
+  type ManagedSession,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { MANAGED_SESSION_LIMITS } from '@qwen-code/qwen-code-core/utils/managed-session-format.js';
 import { HostedTextDeltaStream } from './hosted-text-deltas.js';
 
@@ -68,15 +71,15 @@ describe('HostedTextDeltaStream', () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it('commits every chunk as an activation-scoped message.delta event', async () => {
+  it('commits text as activation-scoped message.delta events', async () => {
     const session = await openSession(root);
     try {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
       await stream.delta('Hello, ');
       await stream.delta('world');
-      const messageId = stream.takeMessageId();
+      const messageId = await stream.takeMessageId();
       expect(messageId).toBeDefined();
-      expect(stream.takeMessageId()).toBeUndefined();
+      expect(await stream.takeMessageId()).toBeUndefined();
       const events = session.authority
         .eventsInSequenceRange(1, session.authority.committedSequence)
         .filter((event) => event.kind === 'message.delta');
@@ -146,6 +149,7 @@ describe('HostedTextDeltaStream', () => {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
       await stream.delta('line one\nline two');
       await stream.delta('\tindented\r\n');
+      await stream.flush();
       const events = session.authority
         .eventsInSequenceRange(1, session.authority.committedSequence)
         .filter((event) => event.kind === 'message.delta');
@@ -162,9 +166,9 @@ describe('HostedTextDeltaStream', () => {
     try {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
       await stream.delta('first');
-      const first = stream.takeMessageId();
+      const first = await stream.takeMessageId();
       await stream.delta('second');
-      const second = stream.takeMessageId();
+      const second = await stream.takeMessageId();
       expect(first).toBeDefined();
       expect(second).toBeDefined();
       expect(first).not.toBe(second);
@@ -186,9 +190,9 @@ describe('HostedTextDeltaStream', () => {
         `wake-recovery:${'a'.repeat(64)}`,
       );
       await stream.delta('first');
-      const first = stream.takeMessageId();
+      const first = await stream.takeMessageId();
       await stream.delta('second');
-      const second = stream.takeMessageId();
+      const second = await stream.takeMessageId();
       const deltas = session.authority
         .eventsInSequenceRange(1, session.authority.committedSequence)
         .filter((event) => event.kind === 'message.delta');
@@ -230,6 +234,7 @@ describe('HostedTextDeltaStream', () => {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
       await stream.delta('orphaned ');
       await stream.delta('prefix');
+      await stream.flush();
       const deltas = session.authority
         .eventsInSequenceRange(1, session.authority.committedSequence)
         .filter((event) => event.kind === 'message.delta');
@@ -251,7 +256,7 @@ describe('HostedTextDeltaStream', () => {
 
       // The replay publishes under a fresh identity.
       await stream.delta('recovered');
-      const recoveredId = stream.takeMessageId();
+      const recoveredId = await stream.takeMessageId();
       expect(recoveredId).toBeDefined();
       expect(recoveredId).not.toBe(deltas[0]!.payload['messageId']);
     } finally {
@@ -265,7 +270,7 @@ describe('HostedTextDeltaStream', () => {
       const stream = new HostedTextDeltaStream(session, 'turn-1');
       const before = session.authority.committedSequence;
       await stream.delta('');
-      expect(stream.takeMessageId()).toBeUndefined();
+      expect(await stream.takeMessageId()).toBeUndefined();
       expect(session.authority.committedSequence).toBe(before);
       await stream.retract();
       const retractions = session.authority
@@ -311,5 +316,148 @@ describe('HostedTextDeltaStream surrogate safety', () => {
     } finally {
       await session.close();
     }
+  });
+});
+
+describe('HostedTextDeltaStream coalescing', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function fakeStream() {
+    const commits: string[] = [];
+    const append = vi.fn(async () => undefined as void);
+    const session = {
+      activation: { activationId: 'activation-1', epoch: 1 },
+      authority: {
+        sessionHeader: { sessionKey: {} },
+        appendExecutionEvent: async (
+          _command: unknown,
+          event: (sequence: number) => {
+            kind: string;
+            payload: { text?: string };
+          },
+        ) => {
+          await append();
+          const sequence = commits.length + 1;
+          const { kind, payload } = event(sequence);
+          commits.push(payload.text ?? kind);
+          return { firstSequence: sequence };
+        },
+      },
+    } as unknown as ManagedSession;
+    return {
+      commits,
+      append,
+      stream: new HostedTextDeltaStream(session, 'turn-1'),
+    };
+  }
+
+  it('commits the first text at once and later text once per window', async () => {
+    const { stream, commits } = fakeStream();
+    await stream.delta('a');
+    expect(commits).toEqual(['a']);
+    await stream.delta('b');
+    await vi.advanceTimersByTimeAsync(100);
+    await stream.delta('c');
+    await vi.advanceTimersByTimeAsync(99);
+    expect(commits).toEqual(['a']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(commits).toEqual(['a', 'bc']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not delay chunks slower than the window', async () => {
+    const { stream, commits } = fakeStream();
+    for (const text of ['a', 'b', 'c']) {
+      await stream.delta(text);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(commits.at(-1)).toBe(text);
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    expect(commits).toEqual(['a', 'b', 'c']);
+  });
+
+  it('joins text that arrives during a slow commit', async () => {
+    const { stream, commits, append } = fakeStream();
+    await stream.delta('a');
+    let release!: () => void;
+    append.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    await stream.delta('b');
+    await vi.advanceTimersByTimeAsync(500);
+    for (const text of ['c', 'd', 'e']) {
+      await stream.delta(text);
+      await vi.advanceTimersByTimeAsync(300);
+    }
+    expect(commits).toEqual(['a']);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commits).toEqual(['a', 'b', 'cde']);
+  });
+
+  it('waits for the commit of a full buffer', async () => {
+    const { stream, commits } = fakeStream();
+    await stream.delta('a');
+    await stream.delta('b'.repeat(3071));
+    expect(commits).toHaveLength(1);
+    await stream.delta('c');
+    expect(commits).toEqual(['a', `${'b'.repeat(3071)}c`]);
+  });
+
+  it('commits buffered text before it hands over the message ID', async () => {
+    const { stream, commits } = fakeStream();
+    await stream.delta('a');
+    await stream.delta('tail');
+    expect(await stream.takeMessageId()).toBeDefined();
+    expect(commits).toEqual(['a', 'tail']);
+    expect(vi.getTimerCount()).toBe(0);
+    await stream.delta('next message');
+    expect(commits).toEqual(['a', 'tail', 'next message']);
+  });
+
+  it('drops buffered text on a retraction', async () => {
+    const { stream, commits } = fakeStream();
+    await stream.delta('orphan');
+    await stream.delta(' tail');
+    await stream.retract();
+    await stream.delta('replay');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(commits).toEqual(['orphan', 'message.retracted', 'replay']);
+  });
+
+  it('retracts a commit that is still in flight', async () => {
+    const { stream, commits, append } = fakeStream();
+    await stream.delta('orphan');
+    let release!: () => void;
+    append.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    await stream.delta(' tail');
+    await vi.advanceTimersByTimeAsync(200);
+    const retracted = stream.retract();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(commits).toEqual(['orphan']);
+    release();
+    await retracted;
+    expect(commits).toEqual(['orphan', ' tail', 'message.retracted']);
+    await stream.delta('replay');
+    expect(commits.at(-1)).toBe('replay');
+  });
+
+  it('reports a failed background commit to the next caller', async () => {
+    const { stream, commits, append } = fakeStream();
+    await stream.delta('a');
+    append.mockRejectedValueOnce(new Error('store failed'));
+    await stream.delta('b');
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(stream.delta('c')).rejects.toThrow('store failed');
+    await expect(stream.retract()).rejects.toThrow('store failed');
+    await expect(stream.takeMessageId()).rejects.toThrow('store failed');
+    expect(commits).toEqual(['a']);
   });
 });

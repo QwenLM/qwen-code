@@ -4181,7 +4181,14 @@ export function createDaemonSessionActions({
       try {
         return await withActionTimeout(
           session.tasks(
-            opts?.includeSubSessions ? { includeSubSessions: true } : {},
+            opts?.includeSubSessions
+              ? {
+                  includeSubSessions: true,
+                  ...(opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                }
+              : {},
           ),
           'Get tasks timed out',
         );

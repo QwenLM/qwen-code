@@ -3508,6 +3508,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
+    options: { originalCommand?: string | null; legacyCommandEcho?: true } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4198,9 +4199,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : '(none)';
 
       llmContent = [
-        ...(getCurrentToolCallSource()?.kind === 'code_mode'
-          ? []
-          : [`Command: ${this.params.command}`]),
         `Directory: ${this.params.directory || '(root)'}`,
         `Output (stdout and stderr combined): ${result.output || '(empty)'}`,
         `Execution Error: ${finalError}`, // Use the cleaned error string.
@@ -4312,47 +4310,46 @@ export class ShellToolInvocation extends BaseToolInvocation<
         `aborted=${result.aborted} signal=${result.signal} → ${shouldAppendLongRunHint ? 'fire' : 'suppress'}`,
     );
 
-    // returnDisplayMessage build order — chronologically:
-    //   1. Initial value: in debug mode, snapshot of pre-truncation
-    //      `llmContent`; in non-debug mode, terse output-or-status.
-    //   2. Truncation block (below) appends `Output too long and was
-    //      saved to: <path>` if truncation fired (BOTH modes).
-    //   3. Long-run hint append (further below) appends the hint
-    //      itself with append-style re-sync (BOTH modes), so the user
-    //      sees the same advisory the agent does — otherwise the
-    //      agent would suddenly suggest `is_background: true` with no
-    //      visible trigger in the TUI.
-    // The pre-existing debug snapshot is captured here (pre-truncation,
-    // pre-hint); both subsequent steps APPEND to it rather than
-    // replacing, so all information accumulates rather than being lost
-    // when later steps fire.
+    // Debug display keeps the full pre-truncation result with its command.
+    // Both displays later append the output file notice and long-run advice
+    // so the user sees the same follow-up information as the model.
+    const isCodeMode = getCurrentToolCallSource()?.kind === 'code_mode';
+    const debug = this.config.getDebugMode();
+    const { originalCommand, legacyCommandEcho } = options;
+    const commandLine =
+      !result.aborted && !isCodeMode && (debug || legacyCommandEcho)
+        ? `Command: ${this.params.command}\n`
+        : '';
     let returnDisplayMessage = '';
-    if (this.config.getDebugMode()) {
-      returnDisplayMessage = llmContent;
-    } else {
-      if (result.output.trim()) {
-        returnDisplayMessage = wasTimeout
-          ? `${timeoutSummary}\n${result.output}`
-          : result.output;
-      } else {
-        if (result.aborted) {
-          returnDisplayMessage = wasTimeout
-            ? `${timeoutSummary} There was no output before it timed out.`
-            : wasPromoteRefused
-              ? 'Command finished before background-promote could be honoured.'
-              : 'Command cancelled by user.';
-        } else if (isSignalTermination(result.signal)) {
-          returnDisplayMessage = `Command terminated by signal: ${result.signal}`;
-        } else if (result.error) {
-          returnDisplayMessage = `Command failed: ${getErrorMessage(
-            result.error,
-          )}`;
-        } else if (result.exitCode !== null && result.exitCode !== 0) {
-          returnDisplayMessage = `Command exited with code: ${result.exitCode}`;
-        }
-        // If output is empty and command succeeded (code 0, no error/signal/abort),
-        // returnDisplayMessage will remain empty, which is fine.
-      }
+    if (debug) {
+      returnDisplayMessage = commandLine + llmContent;
+    } else if (result.output.trim()) {
+      returnDisplayMessage = wasTimeout
+        ? `${timeoutSummary}\n${result.output}`
+        : result.output;
+    } else if (result.aborted) {
+      returnDisplayMessage = wasTimeout
+        ? `${timeoutSummary} There was no output before it timed out.`
+        : wasPromoteRefused
+          ? 'Command finished before background-promote could be honoured.'
+          : 'Command cancelled by user.';
+    } else if (isSignalTermination(result.signal)) {
+      returnDisplayMessage = `Command terminated by signal: ${result.signal}`;
+    } else if (result.error) {
+      returnDisplayMessage = `Command failed: ${getErrorMessage(result.error)}`;
+    } else if (result.exitCode !== null && result.exitCode !== 0) {
+      returnDisplayMessage = `Command exited with code: ${result.exitCode}`;
+    }
+
+    if (legacyCommandEcho) {
+      llmContent = commandLine + llmContent;
+    } else if (
+      (!result.aborted || pid !== undefined) &&
+      !isCodeMode &&
+      originalCommand !== undefined &&
+      originalCommand !== this.params.command
+    ) {
+      llmContent = `Executed Command: ${JSON.stringify(this.params.command)}\n${llmContent}`;
     }
 
     let codeModeOutput = result.capturePreview?.output ?? result.output;
@@ -4428,7 +4425,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ShellTool.Name,
         llmContent,
         // Per-tool char budget: ShellTool.maxOutputChars minus the metadata
-        // reserved above. keep='both' preserves the command's start AND its
+        // reserved above. keep='both' preserves the output's start AND its
         // trailing exit/error summary
         // (where shell failures report). Kept in-tool (not deferred to the
         // scheduler) so the long-run hint below is appended OUTSIDE the
@@ -7006,27 +7003,16 @@ function getShellExecutionWrapper(
 function getShellQuotingGuidance(shell: ShellType): string {
   switch (shell) {
     case 'bash':
-      return `- **Shell argument quoting and special characters**: The active shell is Bash. When passing arguments that contain special characters (parentheses \`()\`, backticks \`\`\`\`, dollar signs \`$\`, backslashes \`\\\`, semicolons \`;\`, pipes \`|\`, angle brackets \`<>\`, ampersands \`&\`, exclamation marks \`!\`, etc.), you MUST ensure they are properly quoted to prevent Bash from misinterpreting them as shell syntax:
-  - **Single quotes** \`'...'\` pass everything literally, but cannot contain a literal single quote.
-  - **ANSI-C quoting** \`$'...'\` supports escape sequences (e.g. \`\\n\` for newline, \`\\'\` for single quote) and is the safest approach for multi-line strings or strings with single quotes.
-  - **Heredoc** is the most robust approach for large, multi-line text with mixed quotes:
-    \`\`\`bash
-    gh pr create --title "My Title" --body "$(cat <<'HEREDOC'
-    Multi-line body with (parentheses), \`backticks\`, and 'single-quotes'.
-    HEREDOC
-    )"
-    \`\`\`
-  - NEVER use unescaped single quotes inside single-quoted strings (e.g. \`'it\\'s'\` is wrong; use \`$'it\\'s'\` or \`"it's"\` instead).
-  - If unsure, prefer double-quoting arguments and escape inner double-quotes as \`\\"\`.`;
+      return `- **Shell argument quoting and special characters**: The active shell is Bash. Quote arguments with shell metacharacters. Single quotes prevent expansion but cannot contain a literal single quote. Use ANSI-C quoting (\`$'...'\`) for escapes or a quoted heredoc for multiline literal text.`;
     case 'powershell':
-      return `- **Shell argument quoting and special characters**: The active shell is PowerShell. When passing arguments that contain special characters (parentheses \`()\`, backticks \`\`\`\`, dollar signs \`$\`, backslashes \`\\\`, semicolons \`;\`, pipes \`|\`, angle brackets \`<>\`, ampersands \`&\`, exclamation marks \`!\`, etc.), you MUST ensure they are properly quoted to prevent PowerShell from misinterpreting them as shell syntax:
+      return `- **Shell argument quoting and special characters**: The active shell is PowerShell. Quote arguments with shell metacharacters.
   - **Single quotes** \`'...'\` pass everything literally. To include a literal single quote, double it (e.g. \`'it''s'\`).
   - **Double quotes** \`"..."\` expand variables and subexpressions; use them only when that expansion is intended.
   - Escape PowerShell metacharacters with the backtick escape character when they must be literal.
   - For large, multi-line text, prefer a single-quoted here-string (\`@' ... '@\`) so content is not interpolated.
   - Do NOT use Bash-only forms such as ANSI-C quoting (\`$'...'\`) or Bash heredocs.`;
     case 'cmd':
-      return `- **Shell argument quoting and special characters**: The active shell is cmd.exe. When passing arguments that contain special characters (parentheses \`()\`, backticks \`\`\`\`, dollar signs \`$\`, backslashes \`\\\`, semicolons \`;\`, pipes \`|\`, angle brackets \`<>\`, ampersands \`&\`, exclamation marks \`!\`, etc.), you MUST ensure they are properly quoted to prevent cmd.exe from misinterpreting them as shell syntax:
+      return `- **Shell argument quoting and special characters**: The active shell is cmd.exe.
   - Use double quotes around arguments that contain spaces or metacharacters.
   - Escape literal cmd.exe metacharacters such as \`&\`, \`|\`, \`<\`, \`>\`, and \`^\` with caret (\`^\`).
   - Single quotes do not quote arguments in cmd.exe.
@@ -7112,22 +7098,9 @@ IMPORTANT: This tool is for terminal operations like git, npm, docker, etc. DO N
 ${getShellQuotingGuidance(shellConfiguration.shell)}
 ${getShellCommandSequencingGuidance(shellConfiguration)}
 - Try to maintain your current working directory throughout the session by using absolute paths and avoiding usage of \`cd\`. You may use \`cd\` if the User explicitly requests it.
-  <good-example>
-  pytest /foo/bar/tests
-  </good-example>
-  <bad-example>
-  cd /foo/bar && pytest tests
-  </bad-example>
 
 **Background vs Foreground Execution:**
-- You should decide whether commands should run in background or foreground based on their nature:
-- Use background execution (is_background: true) for:
-  - Long-running development servers: \`npm run start\`, \`npm run dev\`, \`yarn dev\`, \`bun run start\`
-  - Build watchers: \`npm run watch\`, \`webpack --watch\`
-  - Database servers: \`mongod\`, \`mysql\`, \`redis-server\`
-  - Web servers: \`python -m http.server\`, \`php -S localhost:8000\`
-  - Any command expected to run indefinitely until manually stopped
-${processGroupNote}${processStopNote}
+- Run servers, watchers, and other persistent commands with \`is_background: true\`.${processGroupNote}${processStopNote}
 - Use foreground execution (the default) for commands that finish on their own, such as builds, installs, git operations, and test runs.
 `;
 }

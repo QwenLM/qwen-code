@@ -412,7 +412,17 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(runtimeDir, { recursive: true, force: true });
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
+    await fsp.rm(runtimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 2,
+      retryDelay: 50,
+    });
   }
 }
 
@@ -1313,7 +1323,17 @@ describe('multi-workspace session dispatch', () => {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(testRuntimeDir, { recursive: true, force: true });
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
+    await fsp.rm(testRuntimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 2,
+      retryDelay: 50,
+    });
   });
 
   it('advertises workspaces and multi_workspace_sessions only when multiple runtimes are registered', async () => {

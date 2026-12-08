@@ -28,7 +28,6 @@
 set -euo pipefail
 
 BIN_DIR="${CUA_DRIVER_BIN_DIR:-$HOME/.local/bin}"
-NO_MODIFY_PATH="${CUA_DRIVER_NO_MODIFY_PATH:-0}"
 
 # Rust implementation delegation target. The Rust install logic is a private
 # helper script colocated with this one — _install-rust.sh — so that
@@ -71,7 +70,7 @@ while [[ $# -gt 0 ]]; do
             fi
             BIN_DIR="$2"; FORWARDED_ARGS+=("$1" "$2"); shift 2 ;;
         --bin-dir=*)         BIN_DIR="${1#*=}"; FORWARDED_ARGS+=("$1"); shift ;;
-        --no-modify-path)    NO_MODIFY_PATH=1; FORWARDED_ARGS+=("$1"); shift ;;
+        --no-modify-path)    FORWARDED_ARGS+=("$1"); shift ;;
         --)                  PASSTHROUGH=1; shift ;;  # forward the rest verbatim
         *)                   FORWARDED_ARGS+=("$1"); shift ;;
     esac

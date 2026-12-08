@@ -257,6 +257,9 @@ export const RU_PART2: Record<
   'composerMobile.expandComposer': 'Показать поле ввода',
   'composerMobile.expandComposerWithDraft':
     'Показать поле ввода (есть неотправленный черновик)',
+  'composerMobile.expandComposerRunning': 'Показать поле ввода (идёт ответ)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'Показать поле ввода (идёт ответ, есть неотправленный черновик)',
   'composerMobile.done': 'Готово',
   'composerMobile.photos': 'Фото',
   'composerMobile.camera': 'Сделать фото',
