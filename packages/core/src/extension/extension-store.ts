@@ -1519,19 +1519,25 @@ export class ExtensionStore {
         await this.writeSnapshotUnlocked(targetSnapshot);
         return targetSnapshot;
       }
-      const nameConflict = Object.entries(snapshot.extensions).find(
+      const sameNamePolicies = Object.entries(snapshot.extensions).filter(
         ([extensionId, policy]) =>
           extensionId !== input.identity.id &&
           policy.name.toLowerCase() === input.identity.name.toLowerCase(),
       );
+      const nameConflict = sameNamePolicies[0];
       // A plain copy and a versioned sibling are the shape this store exists
       // to hold, so either side may arrive first or be updated in place.
       // Anything else with a duplicate name is still a conflict.
       const allowCoexistence =
         input.operation !== 'uninstall' &&
-        nameConflict?.[1].name === input.identity.name &&
+        sameNamePolicies.length > 0 &&
+        sameNamePolicies.every(
+          ([, policy]) => policy.name === input.identity.name,
+        ) &&
         (versionSlot !== undefined ||
-          nameConflict?.[1].versionSlot !== undefined);
+          sameNamePolicies.every(
+            ([, policy]) => policy.versionSlot !== undefined,
+          ));
       const currentPolicyIsAdoptable =
         input.operation === 'install' &&
         !!currentPolicy &&
