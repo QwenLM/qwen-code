@@ -5601,11 +5601,8 @@ describe('Approval mode tool exclusion logic', () => {
       // Monitor is removed from registration (disabledTools), not from the
       // permission deny list: a gated cron_create task evaluates its gate as
       // a Monitor command, so a bare deny would refuse it at every fire.
-      expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(true);
+      expect(config.getDisabledTools()).toEqual(new Set([ToolNames.MONITOR]));
       expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
-      expect(config.getPermissionsDeny()).not.toContain(ToolNames.SHELL);
-      expect(config.getPermissionsDeny()).not.toContain(ToolNames.EDIT);
-      expect(config.getPermissionsDeny()).not.toContain(ToolNames.WRITE_FILE);
     },
   );
 

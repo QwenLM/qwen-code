@@ -22,10 +22,24 @@ describe('monitor-tool', () => {
 
     const result = await rig.run(
       'Do you have access to a tool called "monitor"? Reply with just "yes" or "no".',
+      '--allowed-tools',
+      'monitor',
     );
 
     validateModelOutput(result, null, 'monitor tool registered');
     expect(result.toLowerCase()).toContain('yes');
+  });
+
+  it('should not have monitor tool in a plain one-shot YOLO run', async () => {
+    rig = new TestRig();
+    await rig.setup('monitor-tool-disabled-one-shot');
+
+    const result = await rig.run(
+      'Do you have access to a tool called "monitor"? Reply with just "yes" or "no".',
+    );
+
+    validateModelOutput(result, null, 'monitor tool disabled');
+    expect(result.toLowerCase()).toContain('no');
   });
 
   it('should call monitor tool when asked to watch a command', async () => {
@@ -44,6 +58,8 @@ describe('monitor-tool', () => {
     const resultPromise = rig.run(
       'Use the monitor tool to watch this command: for i in 1 2 3; do echo "EVENT_$i"; sleep 0.3; done. ' +
         'Set description to "test events". After starting the monitor, just say "Monitor launched."',
+      '--allowed-tools',
+      'monitor',
     );
 
     const [result, foundMonitor] = await Promise.all([
