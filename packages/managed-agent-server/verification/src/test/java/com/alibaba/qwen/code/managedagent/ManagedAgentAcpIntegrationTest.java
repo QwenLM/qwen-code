@@ -1952,7 +1952,7 @@ class ManagedAgentAcpIntegrationTest {
     void sessionPermissionRpcHandlesPermissionQuestionsAndErrorStatuses() throws Exception {
         stubApproval();
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Approved"), false));
                     return null;
                 });
@@ -2121,7 +2121,7 @@ class ManagedAgentAcpIntegrationTest {
                 eq("yolo"), eq(0L), isNull()))
                 .thenReturn(new WebShellApprovalChangeResult(SESSION, "yolo", 1L, false, false, null));
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(invocation -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(invocation -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1",
                             Map.of("text", "WS Approved"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
@@ -2239,7 +2239,7 @@ class ManagedAgentAcpIntegrationTest {
                 return new CommandAdmission(SESSION, "turn-ws-2", "running", false);
             });
             when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq("act-ws-2"), anyString(), eq("permission"),
-                    any(), eq("policy-2"), eq("allow"))).thenAnswer(inv -> {
+                    any(), eq("policy-2"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                         events.add(event(11, "turn-ws-2", "turn.completed", null,
                                 Map.of("stopReason", "end_turn"), true));
                         return null;
