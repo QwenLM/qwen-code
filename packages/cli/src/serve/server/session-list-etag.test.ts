@@ -16,11 +16,13 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from '@qwen-code/qwen-code-core';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import { createServeApp } from '../server.js';
+import { PersistedSessionListCache } from './persisted-session-list-cache.js';
 import { clearPersistedSessionListCacheForTest } from './session-list.js';
 import {
   clearSessionListEtagCache,
@@ -128,7 +130,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       getSessionSummary: vi.fn((id: string) => {
         const hit = liveSessions.find((s) => s.sessionId === id);
         if (!hit) {
-          throw new Error(`not found: ${id}`);
+          throw new SessionNotFoundError(id);
         }
         return hit;
       }),
@@ -158,6 +160,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     const { get } = makeApp();
     const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
     const promptSpy = vi.spyOn(SessionService.prototype, 'getLastUserPromptAt');
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
 
     // Wait past the 50ms coarse FS clock window after creating fixtures so the
     // cached directory stat settles before measuring the 304 fast path.
@@ -175,12 +178,24 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     expect(initial.headers['content-encoding']).toBe('gzip');
     expect(listSpy).toHaveBeenCalledTimes(1);
 
-    // Wait past the 50ms coarse window from scan installation.
+    // Wait past the 50ms coarse window from scan installation; the first 304
+    // reconciles chats/ mtime after initial lazily persisted .prompt-time.json,
+    // and once settled the next conditional request must hit the pre-scan 304
+    // short-circuit without entering PersistedSessionListCache.lookup at all.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', etag as string)
+      .expect(304);
     await new Promise((r) => setTimeout(r, 80));
     listSpy.mockClear();
     promptSpy.mockClear();
+    lookupSpy.mockClear();
 
-    // 2. Conditional request returns 304 without invoking listSessions or getLastUserPromptAt.
+    // 2. Conditional request hits the pre-scan 304 short-circuit without even
+    // entering PersistedSessionListCache.lookup, listSessions, or getLastUserPromptAt.
     const notModified = await get(
       `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
     )
@@ -188,6 +203,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       .set('If-None-Match', etag as string)
       .expect(304);
     expect(notModified.headers['etag']).toBe(etag);
+    expect(lookupSpy).not.toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
 
@@ -215,7 +231,17 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       )?.hasActivePrompt,
     ).toBe(true);
 
-    // 4. Organization store change (pin) invalidates fast 304 -> 200.
+    // Confirm etagAfterLive is memoized on the pre-scan 304 path before mutating
+    // ONLY session-organization.json (chats/ and liveSessions stay untouched).
+    lookupSpy.mockClear();
+    await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etagAfterLive)
+      .expect(304);
+    expect(lookupSpy).not.toHaveBeenCalled();
+
+    // 4. Organization store change (pin) invalidates fast 304 -> 200 via orgStamp.
     await Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
       new SessionOrganizationService(workspaceCwd).updateSessionOrganization(
         sessionB,
@@ -290,14 +316,71 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
 
     await new Promise((r) => setTimeout(r, 80));
     promptSpy.mockClear();
+    lookupSpy.mockClear();
     const fastAfterAppend = await get(
       `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
     )
       .set('If-None-Match', etagAfterAppend)
       .expect(304);
     expect(fastAfterAppend.headers['etag']).toBe(etagAfterAppend);
+    expect(lookupSpy).not.toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
+  });
+
+  it('invalidates memoized fast 304 when an existing .ledger.jsonl sidecar is appended in place without changing chats/ mtime', async () => {
+    await writeTranscript(
+      sessionA,
+      'ledger session',
+      '2026-06-01T00:01:00.000Z',
+    );
+    const ledgerPath = path.join(chatsDir, `${sessionA}.ledger.jsonl`);
+    await fs.writeFile(
+      ledgerPath,
+      [
+        JSON.stringify({ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }),
+        JSON.stringify({ v: 1, promptId: 'p1', terminal: 'completed', at: 2 }),
+      ].join('\n') + '\n',
+    );
+
+    const { get } = makeApp();
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+
+    await new Promise((r) => setTimeout(r, 80));
+    const initial = await get(url).expect(200);
+    expect(initial.body.sessions[0]?.needsContinuation).toBeUndefined();
+    const etag = initial.headers['etag'] as string;
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    // Wait past coarse clock window and confirm fast 304 short-circuits lookup.
+    // (If initial lazily wrote .prompt-time.json, one 304 reconciles dir mtime.)
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+    listSpy.mockClear();
+    lookupSpy.mockClear();
+    await get(url).set('If-None-Match', etag).expect(304);
+    expect(lookupSpy).not.toHaveBeenCalled();
+
+    // Append in place to the existing .ledger.jsonl: chats/ directory mtime does
+    // not change, so only sidecarVersion guards against serving a stale 304.
+    const dirStatBefore = await fs.stat(chatsDir);
+    await fs.appendFile(
+      ledgerPath,
+      `${JSON.stringify({ v: 1, promptId: 'p2', state: 'in_flight', at: 3 })}\n`,
+    );
+    const dirStatAfter = await fs.stat(chatsDir);
+    expect(dirStatAfter.mtimeMs).toBe(dirStatBefore.mtimeMs);
+
+    await new Promise((r) => setTimeout(r, 80));
+    const afterLedgerAppend = await get(url)
+      .set('If-None-Match', etag)
+      .expect(200);
+    expect(afterLedgerAppend.headers['etag']).not.toBe(etag);
+    expect(afterLedgerAppend.body.sessions[0]?.needsContinuation).toBe(true);
+    expect(listSpy).not.toHaveBeenCalled();
   });
 
   it('does not bypass workspace trust checks when a conditional If-None-Match header matches a cached ETag', async () => {
