@@ -724,8 +724,16 @@ const documentRendererHashSegment = integrityToHashSegment(
 const documentRendererCssHashSegment = integrityToHashSegment(
   documentRendererCssIntegrity,
 );
-const documentRendererUrl = `${rendererBaseUrl}/${documentRendererHashSegment}/export-transcript-document.js`;
-const documentRendererCssUrl = `${rendererBaseUrl}/${documentRendererCssHashSegment}/export-transcript-document.css`;
+// Delegated builds point at a renderer already published to npm/unpkg, the
+// only hosting that serves every published version while the npm tarball still
+// ships the renderer assets. Local builds publish to OSS and derive
+// content-addressed URLs from their own SRI digests.
+const documentRendererUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`
+  : `${rendererBaseUrl}/${documentRendererHashSegment}/export-transcript-document.js`;
+const documentRendererCssUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`
+  : `${rendererBaseUrl}/${documentRendererCssHashSegment}/export-transcript-document.css`;
 if (rendererDelegateIdentity) {
   console.log(
     `Document export delegates its renderer to ${documentRendererUrl} ` +

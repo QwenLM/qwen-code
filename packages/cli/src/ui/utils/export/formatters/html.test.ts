@@ -538,18 +538,12 @@ describe('HTML export formatter', () => {
       }
       expect(html).toContain(`"schemaVersion":${schemaMaxVersion}`);
       if (delegated) {
-        const hashHex = Buffer.from(
-          rendererIntegrity.slice('sha384-'.length),
-          'base64',
-        )
-          .toString('hex')
-          .slice(0, 32);
         expect(template).toContain(rendererIntegrity);
         expect(template).toContain(cssIntegrity);
         expect(html).toContain(rendererIntegrity);
         expect(html).toContain(cssIntegrity);
         expect(html).toContain(
-          `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-${hashHex}/export-transcript-document.js`,
+          `https://unpkg.com/@qwen-code/qwen-code@${identity.split('+')[0]}/export-transcript-document.js`,
         );
       }
     },
