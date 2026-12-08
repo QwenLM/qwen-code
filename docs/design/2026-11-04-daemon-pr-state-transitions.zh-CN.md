@@ -11,7 +11,7 @@ daemon 对每个会话绑定的 PR 状态跟踪了两遍，用两套凭据、两
 1. `packages/cli/src/serve/server/session-pr-refresh.ts` 已经每 5 分钟（`QWEN_SESSION_PR_REFRESH_MINUTES`）扫一遍每个受信 workspace 的 PR sidecar，用 daemon 宿主的 `gh` 凭据跑 `gh pr list`，重写每个 sidecar 的 `state`（open / merged / closed）和关闭的 issue。Web Shell 侧栏读取结果。不会向会话投递任何东西。
 2. GitHub channel 的 PR 状态监视（`packages/channels/github/src/GithubAdapter.ts` 里的 `runPrStateWatch`）每次 channel 轮询（默认 60 秒）用 channel 自己的 token 经 Octokit 轮询每个绑定 PR：每个 PR 一次 `pulls.get`，加上按条件调度的 `checks.listForRef` 与合并状态，上限 30 个 PR，带自己的 `github-pr-watch.json` 状态文件、pending 队列、fired 环、死信和 reconcile 规则。它检测 `ci_failure`、`merge_conflict`、`head_change`、`state_change`，并通过 daemon 的 prompt 路由投递到绑定会话。
 
-第二个轮询器只在运维者配置了带 `deliverToBoundSessions` 与 `prWatchEvents` 的 GitHub channel 时才存在。没有这样的 channel 的会话永远听不到自己的 PR CI 变红。两者同时运行时，同一个 PR 被抓取两次；channel 的 CI 聚合排除 `cancelled` / `stale`，而 core 的 rollup（`packages/core/src/utils/github-prs.ts` 的 `aggregateChecks`）把它们算进去（2026-12-08 更新：core 的 rollup 现已同样排除它们，详见关键决策 5）；channel 在上限处的 API 预算约为每小时 1,800 次 `pulls.get` 加有界复查，而刷新是每 workspace 每小时 12 次 `gh pr list`。
+第二个轮询器只在运维者配置了带 `deliverToBoundSessions` 与 `prWatchEvents` 的 GitHub channel 时才存在。没有这样的 channel 的会话永远听不到自己的 PR CI 变红。在 2026-11-04 提案时两者同时运行，同一个 PR 被抓取两次，旧 channel 监视排除 `cancelled` / `stale` 而 core 的 rollup（`packages/core/src/utils/github-prs.ts` 的 `aggregateChecks`）曾将它们计入（自 2026-12-08 起 core 同样排除它们并按检查项收敛重跑，详见关键决策 5）；channel 在上限处的 API 预算约为每小时 1,800 次 `pulls.get` 加有界复查，而刷新是每 workspace 每小时 12 次 `gh pr list`。
 
 ## 现状
 
@@ -91,7 +91,7 @@ owner 在一次完整扫描（无 `partial`，§4）发现某 PR 没有任何绑
 
 ### 3. 转换规则
 
-沿用 channel 监视的转换规则，迁移过来的运维者看到相同的转换，只有一处刻意的 CI 判定差异（关键决策 5，已于 2026-11-14 定案：core 的 rollup 把 `cancelled` / `stale` 算作失败，channel 的聚合排除了它们；**2026-12-08 更新**——core 现已排除 `CANCELLED` / `STALE` 并按检查项收敛到最新的决定性或活跃运行，详见关键决策 5）：
+沿用 channel 监视的转换规则，迁移过来的运维者看到相同的转换；在 CI 聚合方面，core 排除 `CANCELLED` 与 `STALE` 并按检查项将多次运行收敛到最新的决定性或活跃运行（关键决策 5，2026-12-08 更新并取代 2026-11-14 的旧权衡；独立的托管 GitHub channel REST 轮询器仍保留保守短路谓词）：
 
 | 事件             | 触发条件                                                                                                                                                                                                                         |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -138,9 +138,9 @@ B 之后的第一个 minor 版本在 `connect()` 以同一条信息拒绝全部�
 
 1. **daemon 拥有 PR 状态。** 它已经为侧栏用宿主凭据轮询这些状态；多加三个字段和一个投递步骤比第二个轮询器便宜，而且服务所有绑定会话，而不只是配置了 channel 的那些。
 2. **按 URL 的逐 PR `gh pr view`，而非批量 rollup。** 刷新的 slim 批量列表之所以存在，是因为 rollup 字段在大的 `--state all` 查询上超时；单个 PR 的 view 避开了这一点，按 URL 执行使指向别的仓库的绑定也能抓对，且受 view 集合——open 绑定 PR 加上列表没有返回的 closed PR（§1）——约束：每次扫描上限 30，旋转，受一个 tick 截止时间约束。
-3. **与 channel 监视相同的选择与转换规则**，包括角色化动作，迁移过来的运维者看到的事件相同，只有一处刻意的 CI 判定差异（决策 5，已于 2026-11-14 定案；**2026-12-08 更新**为排除 `CANCELLED`/`STALE` 并按检查项收敛重跑，详见决策 5）。
+3. **与 channel 监视相同的选择与转换规则**，包括角色化动作，迁移过来的运维者看到的事件相同；core 的 CI 谓词已更新为排除 `CANCELLED`/`STALE` 并按检查项收敛重跑（决策 5，2026-12-08 更新，取代 2026-11-14 的旧权衡）。
 4. **每个 PR 一个监视文件，既是快照也是队列。** PR 状态按 PR 存在，因此基线、待投递转换与已投递记录在一个由 daemon 持有的小文件中每个 PR 只存一份，而不是存在每个绑定者的 sidecar 中。没有副本会落后，因此设计不需要任何从陈旧副本采用、合并或重新检测的规则，sidecar 也只保留侧栏读取的内容。
-5. **单一 CI 定义**（core 的 rollup），`cancelled` 与 `stale` 算作失败。2026-11-14 定案：channel 相反的理由——被取代 run 的取消不是本 head 的 CI 失败——已记录在增量设计里、并未被驳倒；本仓库经常取消被取代的 run，因此这份反复出现的噪声被明确接受，而不是在 core 的 `aggregateChecks` 里对这些结论做特判——它遍历 rollup 条目，读取每个条目自己的 state 或 conclusion。**2026-12-08 更新：** core 的 `aggregateChecks` 与 `parseGhPrView` 现将 `CANCELLED` 与 `STALE` 移出失败结论（视为非决定性结果；当无其他决定性或通过项时返回 `none`），并按同一检查项（check run 按 `workflowName` + `name`，status context 按 `context`）折叠到最新的决定性或活跃运行（按 `startedAt`、`completedAt`、并列或未开始排队重跑时的同仓库 Actions job ID、最后按 rollup 顺序排序；非决定性的 `SKIPPED`/`CANCELLED`/`STALE` 永不掩盖先前已执行的尝试），消除并发取消与已重跑转绿造成的 `failing` 误报。
+5. **core rollup 的统一 CI 定义**（`aggregateChecks` 与 `parseGhPrView`）：将 `CANCELLED` 与 `STALE` 移出失败结论，并通过顺序无关的分组归约收敛同一检查项的多次尝试（2026-12-08 更新，取代 2026-11-14 曾接受 `cancelled`/`stale` 与历史条目噪声的旧定案）。Actions check run 按 `workflowName` + `name` 分组，非 Actions check run 按 `detailsUrl` host + `name`（缺失 URL 时回退到纯 `name`）分组，status context 按 `context` 分组（匿名项各自独立）。决定性或活跃运行始终优先于非决定性运行（`SKIPPED`、`CANCELLED`、`STALE`），避免后续跳过或取消掩盖先前失败；带时间戳的运行按 `startedAt ?? completedAt` 的严格全序排序（依次以进行中优先、`completedAt`、要求非空 `workflowName` 的同仓库 Actions job ID 与 rollup 索引决胜）；无时间戳 pending 项仅在其同仓库 Actions job ID 严格大于该检查项全部带时间戳运行的最大 job ID 时才覆盖既有结论（无 job-ID 证据的非 Actions 无时间戳排队项在产出真实 `startedAt` 前不会覆盖带时间戳结论）；仅剩 `CANCELLED` 或 `STALE` 项时返回 `none`（单独 `SKIPPED` 仍返回 `passing`）。
 6. **一个版本弃用窗口**，覆盖全部四个弃用键——`prWatchEvents`、`watch:*` 动作，以及已失效的 `prWatchLimit` / `prWatchBudgetReserve`——别名只适用于前两者：v0.26.7 已发布该设置（#16117，2026-11-04 发布），v0.26.8 已发布 `watch:*` 动作（#16258，2026-11-05 发布），两者都在发布说明中点名，因此都不能见到就拒绝；采用量大概率接近于零（只有几天、需在 `deliverToBoundSessions` 之后可选开启），所以一个 minor 版本内旧字段告警、前两者被读作别名——在承载 channel 的 daemon 持有监视且运行其刷新定时器期间，对 daemon 的 `gh` 能 view 的 PR，已配置的运维者在第一次扫描之后不会断事件，不能 view 的 PR 由 daemon 告警——就足够，之后再由 `connect()` 拒绝全部四个。两个 limit 旋钮从来不是发布说明里的选项，其效果也已消失；它们走同一个窗口，好让只带着其中一个的运维者在被拒绝前先收到告警。
 7. **本次改动默认关闭**；默认开启是之后的产品决策。
 8. **自推抑制按收件者、依据推送账本，而不是依据 GitHub 账号**（§4）。账号无法区分同一运维者的两个会话，而抑制转换本身会饿死 fix 会话的 push 本该唤醒的 review 与 verify 角色。只抑制 `head_change`、只抑制账本记录了该 head 的那个会话、且只在账本存在时抑制；执行 push 的 helper 已经记了一本账，因此 daemon 读它，而不是解析 shell 命令或安装钩子。

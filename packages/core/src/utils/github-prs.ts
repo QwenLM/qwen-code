@@ -648,8 +648,11 @@ function rollupEntryIdentity(
   const workflow = typeof workflowName === 'string' ? workflowName : '';
   if (workflow !== '') return `check:${workflow}\0${name}`;
   // Non-Actions apps omit `workflowName`; use the `detailsUrl` host when
-  // present so two different apps sharing a check name stay distinct while
-  // retries from the same app still collapse.
+  // present so distinct honest apps sharing a check name stay separate while
+  // retries from the same app still collapse. Because `detailsUrl` is
+  // app-controlled (the rollup carries no server-derived app id), a second
+  // repo-installed app can target the same host+name key; branch protection
+  // still gates merges.
   const host = extractUrlHost(detailsUrl);
   return host !== undefined ? `check-app:${host}\0${name}` : `check:\0${name}`;
 }
@@ -689,111 +692,188 @@ function rollupStartTimestamp(
   return parseRollupTimestamp((entry as GhStatusContext).createdAt);
 }
 
-function isNewerRollupEntry(
-  candidate: GitHubCheckRollupEntry,
-  current: GitHubCheckRollupEntry,
-): boolean {
-  const candStart = rollupStartTimestamp(candidate);
-  const currStart = rollupStartTimestamp(current);
+interface IndexedRollupEntry {
+  entry: GitHubCheckRollupEntry;
+  index: number;
+  done: number | undefined;
+  effectiveTime: number | undefined;
+  pending: boolean;
+  jobRef: { repoPrefix: string; jobId: bigint } | undefined;
+}
 
-  // Real execution start timestamps win over job-creation IDs so a job created
-  // earlier but queued and executed later (and failing) is not masked by a
-  // newer-created job that ran and succeeded earlier.
-  if (candStart !== undefined && currStart !== undefined) {
-    if (candStart !== currStart) return candStart > currStart;
-    const candPending = isPendingRollupEntry(candidate);
-    const currPending = isPendingRollupEntry(current);
-    if (candPending !== currPending) return candPending;
+function sharedActionsRepoPrefix(
+  items: readonly IndexedRollupEntry[],
+): string | undefined {
+  let prefix: string | undefined;
+  for (const item of items) {
+    if (item.jobRef === undefined) return undefined;
+    if (prefix === undefined) {
+      prefix = item.jobRef.repoPrefix;
+    } else if (prefix !== item.jobRef.repoPrefix) {
+      return undefined;
+    }
+  }
+  return prefix;
+}
+
+function compareDatedRollupEntries(
+  a: IndexedRollupEntry,
+  b: IndexedRollupEntry,
+  sharedRepoPrefix: string | undefined,
+): number {
+  // Lexicographic comparison over pure per-entry keys forms a strict total
+  // order, guaranteeing order-independent selection across 3+ attempts.
+  if (a.effectiveTime! !== b.effectiveTime!) {
+    return a.effectiveTime! > b.effectiveTime! ? 1 : -1;
+  }
+  if (a.pending !== b.pending) return a.pending ? 1 : -1;
+  const aDone = a.done ?? -Infinity;
+  const bDone = b.done ?? -Infinity;
+  if (aDone !== bDone) return aDone > bDone ? 1 : -1;
+  if (sharedRepoPrefix !== undefined && a.jobRef!.jobId !== b.jobRef!.jobId) {
+    return a.jobRef!.jobId > b.jobRef!.jobId ? 1 : -1;
+  }
+  return a.index - b.index;
+}
+
+function selectLatestRollupEntry(
+  group: readonly IndexedRollupEntry[],
+): GitHubCheckRollupEntry {
+  if (group.length === 1) return group[0]!.entry;
+
+  // Non-decisive runs (`SKIPPED`, `CANCELLED`, `STALE`) never hide an executed
+  // or active attempt of the same check, regardless of rollup order.
+  const decisive = group.filter(
+    (item) => !isNonDecisiveRollupEntry(item.entry),
+  );
+  const pool = decisive.length > 0 ? decisive : group;
+  if (pool.length === 1) return pool[0]!.entry;
+
+  const dated: IndexedRollupEntry[] = [];
+  const undated: IndexedRollupEntry[] = [];
+  for (const item of pool) {
+    if (item.effectiveTime !== undefined) {
+      dated.push(item);
+    } else {
+      undated.push(item);
+    }
   }
 
-  const candDone =
-    candidate.__typename === 'StatusContext'
-      ? undefined
-      : parseRollupTimestamp((candidate as GhCheckRun).completedAt);
-  const currDone =
-    current.__typename === 'StatusContext'
-      ? undefined
-      : parseRollupTimestamp((current as GhCheckRun).completedAt);
-  if (
-    candDone !== undefined &&
-    currDone !== undefined &&
-    candDone !== currDone
-  ) {
-    return candDone > currDone;
+  if (dated.length === 0) {
+    const repoPrefix = sharedActionsRepoPrefix(undated);
+    let best = undated[0]!;
+    for (let i = 1; i < undated.length; i += 1) {
+      const cand = undated[i]!;
+      const wins =
+        repoPrefix !== undefined && cand.jobRef!.jobId !== best.jobRef!.jobId
+          ? cand.jobRef!.jobId > best.jobRef!.jobId
+          : cand.index > best.index;
+      if (wins) best = cand;
+    }
+    return best.entry;
   }
 
-  // When one entry carries only `startedAt` and the other carries only
-  // `completedAt`, compare those timestamps rather than falling back to array
-  // order. Do not run when both carry `completedAt` (which already tied above).
-  if (
-    (candStart === undefined &&
-      candDone !== undefined &&
-      currStart !== undefined &&
-      currDone === undefined) ||
-    (currStart === undefined &&
-      currDone !== undefined &&
-      candStart !== undefined &&
-      candDone === undefined)
-  ) {
-    const candTime = candStart ?? candDone!;
-    const currTime = currStart ?? currDone!;
-    if (candTime !== currTime) return candTime > currTime;
+  // Real execution timestamps (`startedAt ?? completedAt`) win over job
+  // creation IDs so an earlier-created job that queued longer and failed is
+  // not masked by a newer-created job that ran and succeeded earlier.
+  const datedRepoPrefix = sharedActionsRepoPrefix(dated);
+  let bestDated = dated[0]!;
+  for (let i = 1; i < dated.length; i += 1) {
+    if (compareDatedRollupEntries(dated[i]!, bestDated, datedRepoPrefix) > 0) {
+      bestDated = dated[i]!;
+    }
   }
 
-  // Same-repo GitHub Actions job ID settles remaining ties — including an
-  // unstarted queued rerun (Go zero-time `startedAt`/`completedAt`) vs a
-  // completed attempt, or two runs with identical/absent timestamps.
-  const candJob = extractActionsJobRef(candidate);
-  const currJob = extractActionsJobRef(current);
-  if (
-    candJob !== undefined &&
-    currJob !== undefined &&
-    candJob.repoPrefix === currJob.repoPrefix &&
-    candJob.jobId !== currJob.jobId
-  ) {
-    return candJob.jobId > currJob.jobId;
+  if (undated.length === 0) return bestDated.entry;
+
+  if (datedRepoPrefix !== undefined) {
+    let maxDatedJobId = dated[0]!.jobRef!.jobId;
+    for (let i = 1; i < dated.length; i += 1) {
+      const id = dated[i]!.jobRef!.jobId;
+      if (id > maxDatedJobId) maxDatedJobId = id;
+    }
+
+    // An undated same-repo Actions entry (most commonly a Go zero-time `QUEUED`
+    // rerun) supersedes `bestDated` only when its job ID exceeds the maximum
+    // job ID of *all* dated attempts of this identity, keeping 3+ attempt
+    // reductions independent of rollup order. Without Actions job-ID evidence,
+    // undated pending entries (including genuine queued non-Actions retries
+    // until they emit a real `startedAt`) never override a dated verdict.
+    let bestNewerJob: IndexedRollupEntry | undefined;
+    for (const item of undated) {
+      if (
+        item.jobRef !== undefined &&
+        item.jobRef.repoPrefix === datedRepoPrefix &&
+        item.jobRef.jobId > maxDatedJobId &&
+        (bestNewerJob === undefined ||
+          item.jobRef.jobId > bestNewerJob.jobRef!.jobId ||
+          (item.jobRef.jobId === bestNewerJob.jobRef!.jobId &&
+            item.index > bestNewerJob.index))
+      ) {
+        bestNewerJob = item;
+      }
+    }
+    if (bestNewerJob !== undefined) return bestNewerJob.entry;
   }
 
-  // Without Actions job-ID evidence, an undated/zero-time pending entry (e.g.
-  // an abandoned queued check from a per-retry non-Actions app) must not
-  // override a completed attempt that carries real timestamps, in either
-  // rollup order.
-  const candHasTime = candStart !== undefined || candDone !== undefined;
-  const currHasTime = currStart !== undefined || currDone !== undefined;
-  if (!candHasTime && currHasTime && isPendingRollupEntry(candidate)) {
-    return false;
+  let bestUndatedConcluded: IndexedRollupEntry | undefined;
+  for (const item of undated) {
+    if (item.pending) continue;
+    if (
+      datedRepoPrefix !== undefined &&
+      item.jobRef !== undefined &&
+      item.jobRef.repoPrefix === datedRepoPrefix
+    ) {
+      continue;
+    }
+    if (
+      item.index > bestDated.index &&
+      (bestUndatedConcluded === undefined ||
+        item.index > bestUndatedConcluded.index)
+    ) {
+      bestUndatedConcluded = item;
+    }
   }
-
-  return true;
+  return bestUndatedConcluded !== undefined
+    ? bestUndatedConcluded.entry
+    : bestDated.entry;
 }
 
 function latestRollupEntries(
   rollup: readonly GitHubCheckRollupEntry[],
 ): GitHubCheckRollupEntry[] {
-  const latest = new Map<string, GitHubCheckRollupEntry>();
+  const groups = new Map<string, IndexedRollupEntry[]>();
   for (let i = 0; i < rollup.length; i += 1) {
     const entry = rollup[i];
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
       continue;
     }
     const key = rollupEntryIdentity(entry, i);
-    const seen = latest.get(key);
-    if (!seen) {
-      latest.set(key, entry);
-      continue;
-    }
-    // Non-decisive runs (`SKIPPED`, `CANCELLED`, `STALE`) never hide an
-    // executed or active attempt of the same check.
-    const seenNonDecisive = isNonDecisiveRollupEntry(seen);
-    const entryNonDecisive = isNonDecisiveRollupEntry(entry);
-    if (
-      (seenNonDecisive && !entryNonDecisive) ||
-      (seenNonDecisive === entryNonDecisive && isNewerRollupEntry(entry, seen))
-    ) {
-      latest.set(key, entry);
+    const start = rollupStartTimestamp(entry);
+    const done =
+      entry.__typename === 'StatusContext'
+        ? undefined
+        : parseRollupTimestamp((entry as GhCheckRun).completedAt);
+    const indexed: IndexedRollupEntry = {
+      entry,
+      index: i,
+      done,
+      effectiveTime: start ?? done,
+      pending: isPendingRollupEntry(entry),
+      jobRef: extractActionsJobRef(entry),
+    };
+    const list = groups.get(key);
+    if (list) {
+      list.push(indexed);
+    } else {
+      groups.set(key, [indexed]);
     }
   }
-  return [...latest.values()];
+  const result: GitHubCheckRollupEntry[] = [];
+  for (const group of groups.values()) {
+    result.push(selectLatestRollupEntry(group));
+  }
+  return result;
 }
 
 function aggregateLatestChecks(
@@ -831,11 +911,16 @@ function aggregateLatestChecks(
  * else `passing`, or `none` when no decisive or passing check exists. One
  * definition for the PR panel and the daemon's PR-state watch.
  *
- * Multiple runs of the same check (`workflowName` + `name` for check runs,
- * `context` for status contexts) collapse to the latest run, preferring any
- * decisive/active run over a non-decisive (`SKIPPED`, `CANCELLED`, `STALE`)
- * one so a later skipped or cancelled attempt cannot mask an earlier failure
- * while a rerun that turned green or is in progress supersedes it.
+ * Multiple runs of the same check (`workflowName` + `name` for Actions check
+ * runs, `detailsUrl` host + `name` or `name` alone for non-Actions check runs,
+ * `context` for status contexts) collapse via an order-independent reduction:
+ * decisive/active attempts always beat non-decisive (`SKIPPED`, `CANCELLED`,
+ * `STALE`) ones; dated attempts are ordered totally by `startedAt ?? completedAt`
+ * (with pending-over-completed, `completedAt`, same-repo Actions job ID, and
+ * rollup index breaking ties); and an undated pending entry supersedes a dated
+ * verdict only when its same-repo Actions job ID exceeds the maximum job ID of
+ * all dated attempts of that check (so genuine queued non-Actions retries stay
+ * invisible until they emit a real `startedAt`).
  */
 export function aggregateChecks(
   rollup: readonly GitHubCheckRollupEntry[] | undefined,

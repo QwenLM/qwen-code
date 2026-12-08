@@ -847,32 +847,93 @@ describe('aggregateChecks', () => {
         run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
       ]),
     ).toBe('passing');
-    // When completedAt ties and one entry also has an earlier startedAt, do not
-    // compare the other entry's completedAt against that earlier startedAt.
-    expect(
-      aggregateChecks([
-        run('FAILURE', {
-          startedAt: '2026-11-07T10:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-        }),
-        run('SUCCESS', {
-          startedAt: '0001-01-01T00:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-        }),
-      ]),
-    ).toBe('passing');
-    expect(
-      aggregateChecks([
-        run('SUCCESS', {
-          startedAt: '0001-01-01T00:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-        }),
-        run('FAILURE', {
-          startedAt: '2026-11-07T10:00:00Z',
-          completedAt: '2026-11-07T10:05:00Z',
-        }),
-      ]),
-    ).toBe('failing');
+
+    // Three-entry order-independence across all 6 permutations:
+    // 1) Creation-vs-execution inversion plus a middle-ID zero-time QUEUED run:
+    //    Q (job 850 < max dated job 900) must not supersede F (started 12:10);
+    //    Q2 (job 950 > max dated job 900) supersedes in every permutation.
+    const permute3 = <T>(a: T, b: T, c: T): Array<[T, T, T]> => [
+      [a, b, c],
+      [a, c, b],
+      [b, a, c],
+      [b, c, a],
+      [c, a, b],
+      [c, b, a],
+    ];
+    const triFail = run('FAILURE', {
+      startedAt: '2026-12-08T12:10:00Z',
+      completedAt: '2026-12-08T12:15:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/800',
+    });
+    const triPass = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:00Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+    });
+    const triQueuedMid = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/15/job/850',
+    });
+    const triQueuedNewest = run('', {
+      status: 'QUEUED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/25/job/950',
+    });
+    for (const perm of permute3(triFail, triPass, triQueuedMid)) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+    for (const perm of permute3(triFail, triPass, triQueuedNewest)) {
+      expect(aggregateChecks(perm)).toBe('pending');
+    }
+
+    // 2) Mixed startedAt + zero-time completedAt across 3 entries resolves
+    //    transitively by `startedAt ?? completedAt` in all 6 permutations.
+    const w2Fail = run('FAILURE', {
+      startedAt: '2026-12-08T10:00:00Z',
+      completedAt: '2026-12-08T10:10:00Z',
+    });
+    const w2Pass = run('SUCCESS', {
+      startedAt: '2026-12-08T10:05:00Z',
+      completedAt: '2026-12-08T10:06:00Z',
+    });
+    const w2DoneOnlyPass = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '2026-12-08T10:08:00Z',
+    });
+    for (const perm of permute3(w2Fail, w2Pass, w2DoneOnlyPass)) {
+      expect(aggregateChecks(perm)).toBe('passing');
+    }
+    const w2DoneOnlyFail = run('FAILURE', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '2026-12-08T10:08:00Z',
+    });
+    for (const perm of permute3(
+      run('SUCCESS', {
+        startedAt: '2026-12-08T10:00:00Z',
+        completedAt: '2026-12-08T10:10:00Z',
+      }),
+      w2Pass,
+      w2DoneOnlyFail,
+    )) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+
+    // A queued non-Actions retry without `startedAt` preserves an earlier dated
+    // `SUCCESS` in both orders until it emits a real `startedAt`.
+    const extDatedPass = {
+      __typename: 'CheckRun',
+      name: 'ext-check',
+      status: 'COMPLETED',
+      conclusion: 'SUCCESS',
+      startedAt: '2026-11-07T12:01:00Z',
+      completedAt: '2026-11-07T12:05:00Z',
+      detailsUrl: 'https://ci.example/runs/2',
+    };
+    expect(aggregateChecks([extDatedPass, extAbandonedQueued])).toBe('passing');
+    expect(aggregateChecks([extAbandonedQueued, extDatedPass])).toBe('passing');
 
     // Malformed entries in raw rollups (e.g. from parseGhPrList) do not throw.
     expect(
