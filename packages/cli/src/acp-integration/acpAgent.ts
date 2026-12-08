@@ -6523,11 +6523,7 @@ class QwenAgent implements Agent {
     if (liveSession) {
       const liveConfig = liveSession.getConfig();
       const settings = profiler.timeSync('settings_load', () =>
-        loadSessionSettings(
-          this.config.getTargetDir(),
-          params.cwd,
-          sessionWorkspaceRoot(liveConfig),
-        ),
+        loadSessionSettings(this.config.getTargetDir(), params.cwd),
       );
       return profiler.time('live_restore', async () => {
         await this.assertLiveSessionScope(liveConfig, settings, params.cwd);
@@ -7133,11 +7129,7 @@ class QwenAgent implements Agent {
     if (liveSession) {
       const liveConfig = liveSession.getConfig();
       const settings = profiler.timeSync('settings_load', () =>
-        loadSessionSettings(
-          this.config.getTargetDir(),
-          params.cwd,
-          sessionWorkspaceRoot(liveConfig),
-        ),
+        loadSessionSettings(this.config.getTargetDir(), params.cwd),
       );
       return profiler.time('live_restore', async () => {
         await this.assertLiveSessionScope(liveConfig, settings, params.cwd);
@@ -8435,13 +8427,11 @@ class QwenAgent implements Agent {
   ): Promise<ServeWorkspaceMcpStatus> {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
-      const sessionRoot = sessionWorkspaceRoot(config);
       const settings =
         sessionSettings ??
         loadFreshSettingsForWorkspace(
           this.config.getTargetDir(),
           config.getTargetDir(),
-          sessionRoot,
         );
       const userServers = settings.user?.settings.mcpServers ?? {};
       const systemDefaultServers =
@@ -9276,7 +9266,6 @@ class QwenAgent implements Agent {
       const settings = loadSessionSettings(
         this.config.getTargetDir(),
         workspaceCwd,
-        sessionWorkspaceRoot(config),
       );
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
@@ -12511,7 +12500,6 @@ class QwenAgent implements Agent {
           const fresh = loadFreshSettingsForWorkspace(
             this.config.getTargetDir(),
             config.getTargetDir(),
-            sessionWorkspaceRoot(config),
           );
           const mergedDisabled = fresh.merged.tools?.disabled;
           // Detect and stderr-log malformed `tools.disabled` before
@@ -12712,7 +12700,6 @@ class QwenAgent implements Agent {
           const settings = loadFreshSettingsForWorkspace(
             this.config.getTargetDir(),
             config.getTargetDir(),
-            sessionWorkspaceRoot(config),
           );
           let settingsChanged = false;
           for (const scope of [SettingScope.User, SettingScope.Workspace]) {
@@ -12753,7 +12740,6 @@ class QwenAgent implements Agent {
           const settings = loadFreshSettingsForWorkspace(
             this.config.getTargetDir(),
             config.getTargetDir(),
-            sessionWorkspaceRoot(config),
           );
           const userSettings = settings.forScope(SettingScope.User).settings;
           const workspaceSettings = settings.forScope(
@@ -16074,11 +16060,7 @@ class QwenAgent implements Agent {
           const config = liveSession.getConfig();
           await this.assertLiveSessionScope(
             config,
-            loadSessionSettings(
-              this.config.getTargetDir(),
-              cwd,
-              sessionWorkspaceRoot(config),
-            ),
+            loadSessionSettings(this.config.getTargetDir(), cwd),
             cwd,
           );
           const recording = config.getChatRecordingService();
@@ -18950,7 +18932,6 @@ class QwenAgent implements Agent {
               this.config.getTargetDir(),
               config.getTargetDir(),
               settings.merged,
-              sessionWorkspaceRoot(config),
             );
           } else {
             debugLogger.warn(
@@ -19030,7 +19011,6 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
             settings.merged,
-            sessionWorkspaceRoot(config),
           );
           const providerSettingsChanged =
             !isDeepStrictEqual(

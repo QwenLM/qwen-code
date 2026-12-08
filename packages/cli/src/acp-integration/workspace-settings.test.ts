@@ -1,0 +1,148 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const debugLines: string[] = [];
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: (msg: string) => debugLines.push(msg),
+    warn: () => {},
+    error: () => {},
+  }),
+}));
+
+const loadSettings = vi.fn();
+const loadSettingsCached = vi.fn();
+const reloadEnvironment = vi.fn();
+vi.mock('../config/settings.js', () => ({
+  loadSettings: (...args: unknown[]) => loadSettings(...args),
+  reloadEnvironment: (...args: unknown[]) => reloadEnvironment(...args),
+}));
+vi.mock('../config/settings-cache.js', () => ({
+  loadSettingsCached: (...args: unknown[]) => loadSettingsCached(...args),
+}));
+
+const {
+  isDaemonOwnWorkspace,
+  loadSessionSettings,
+  loadFreshSettingsForWorkspace,
+  reloadWorkspaceEnvironment,
+} = await import('./workspace-settings.js');
+
+describe('workspace-settings boundary', () => {
+  let root: string;
+  let sub: string;
+  let worktree: string;
+  let worktreeSub: string;
+  let outside: string;
+
+  beforeEach(() => {
+    debugLines.length = 0;
+    loadSettings.mockReset().mockReturnValue({ merged: {} });
+    loadSettingsCached.mockReset().mockReturnValue({ merged: {} });
+    reloadEnvironment
+      .mockReset()
+      .mockReturnValue({ updatedKeys: [], removedKeys: [] });
+    root = mkdtempSync(path.join(os.tmpdir(), 'ws-boundary-'));
+    sub = path.join(root, 'packages', 'api');
+    worktree = path.join(root, '.qwen', 'worktrees', 'wt');
+    worktreeSub = path.join(worktree, 'packages', 'api');
+    outside = path.join(root, '..', 'ws-boundary-foreign');
+    mkdirSync(sub, { recursive: true });
+    mkdirSync(worktreeSub, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    // A linked git worktree carries a `.git` FILE; that is what makes it a
+    // separate workspace even though it sits under the daemon root.
+    writeFileSync(
+      path.join(worktree, '.git'),
+      'gitdir: /elsewhere/.git/worktrees/wt\n',
+    );
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('classifies the root, a plain subdirectory, a nested worktree and an outside dir', () => {
+    expect(isDaemonOwnWorkspace(root, root)).toBe(true);
+    // F3: a monorepo subpackage is the SAME workspace, whether admitted there
+    // or reached by `session/cd`.
+    expect(isDaemonOwnWorkspace(root, sub)).toBe(true);
+    // F1: the one-step Web Shell flow targets a worktree under the root.
+    expect(isDaemonOwnWorkspace(root, worktree)).toBe(false);
+    expect(isDaemonOwnWorkspace(root, worktreeSub)).toBe(false);
+    // F2: a request may name any directory it likes.
+    expect(isDaemonOwnWorkspace(root, outside)).toBe(false);
+  });
+
+  it('loads env for the root and a plain subdirectory, and skips it for a worktree', () => {
+    loadSessionSettings(root, root);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(root);
+
+    loadSessionSettings(root, sub);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(sub);
+
+    loadSessionSettings(root, worktree);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(worktree, {
+      skipLoadEnvironment: true,
+    });
+  });
+
+  it('applies the same boundary to the uncached read', () => {
+    loadFreshSettingsForWorkspace(root, sub);
+    expect(loadSettings).toHaveBeenLastCalledWith(sub);
+
+    loadFreshSettingsForWorkspace(root, worktree);
+    expect(loadSettings).toHaveBeenLastCalledWith(worktree, {
+      consumeCorruptionEnvVars: true,
+      skipLoadEnvironment: true,
+    });
+  });
+
+  it('reloads env for a subdirectory but not for a nested worktree', () => {
+    reloadWorkspaceEnvironment(root, sub, {});
+    expect(reloadEnvironment).toHaveBeenCalledWith({}, sub);
+
+    reloadEnvironment.mockClear();
+    expect(reloadWorkspaceEnvironment(root, worktree, {})).toEqual({
+      updatedKeys: [],
+      removedKeys: [],
+    });
+    expect(reloadEnvironment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cached load', (dir: string) => loadSessionSettings(root, dir)],
+    [
+      'uncached load',
+      (dir: string) => loadFreshSettingsForWorkspace(root, dir),
+    ],
+    ['reload', (dir: string) => reloadWorkspaceEnvironment(root, dir, {})],
+  ])(
+    'says so when a %s is suppressed for a foreign workspace',
+    (_name, run) => {
+      run(worktree);
+      expect(
+        debugLines.some(
+          (l) =>
+            l.includes('skipped for foreign workspace') && l.includes(worktree),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it('stays silent when the load is allowed', () => {
+    loadSessionSettings(root, sub);
+    loadFreshSettingsForWorkspace(root, sub);
+    reloadWorkspaceEnvironment(root, sub, {});
+    expect(debugLines.filter((l) => l.includes('skipped'))).toEqual([]);
+  });
+});

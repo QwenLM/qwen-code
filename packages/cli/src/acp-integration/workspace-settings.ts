@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import type { Config } from '@qwen-code/qwen-code-core';
@@ -59,30 +59,55 @@ export function canonicalWorkspacePath(workspacePath: string): string {
 }
 
 /**
- * True when `dir` is the daemon's own bootstrap workspace. A foreign worktree
- * must never publish its `.env` into the shared `process.env`, nor its settings
- * into the process-wide cache. Session-scoped callers pass the session's
- * admission-bound root as `dir`, not its live target dir: `session/cd` moves
- * the latter into a subdirectory, which is still the same workspace.
+ * True when `dir` belongs to the daemon's own workspace, i.e. publishing its
+ * `.env` into the shared `process.env` cannot clobber a sibling session.
+ *
+ * Equality alone is wrong in both directions. A monorepo subdirectory — whether
+ * a session was admitted there or `session/cd` moved into it — is the *same*
+ * workspace and must keep loading its `.env`. A git worktree nested under the
+ * workspace is a *different* checkout and must not publish. So: `dir` is own
+ * when it is the root or sits below it with no nested checkout in between.
+ *
+ * The nested-checkout test is `.git` at that level rather than a hardcoded
+ * `.qwen/worktrees` prefix, because the worktree root is configurable and a
+ * worktree created anywhere else must still be isolated.
+ *
+ * Callers pass the directory they are about to LOAD / publish, not the
+ * session's admission root: deciding on one coordinate and acting on another
+ * is what let a one-step worktree session (admitted at the workspace root,
+ * targeting the worktree) publish the worktree's `.env`.
  */
 export function isDaemonOwnWorkspace(daemonRoot: string, dir: string): boolean {
-  return canonicalWorkspacePath(dir) === canonicalWorkspacePath(daemonRoot);
+  const root = canonicalWorkspacePath(daemonRoot);
+  const target = canonicalWorkspacePath(dir);
+  if (target === root) return true;
+  const rel = path.relative(root, target);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  let cursor = root;
+  for (const segment of rel.split(path.sep)) {
+    cursor = path.join(cursor, segment);
+    // A linked worktree has a `.git` file, a nested clone a `.git` directory;
+    // either starts a separate workspace.
+    if (existsSync(path.join(cursor, '.git'))) return false;
+  }
+  return true;
 }
 
 /**
  * Settings for a session-scoped load. Only the daemon's own workspace may
- * publish its `.env` into the shared process, so a foreign worktree read skips
- * `loadEnvironment` entirely. `identityDir` decides ownership; `loadDir` is
- * where settings are actually read from (they differ after `session/cd`).
+ * publish its `.env` into the shared process, so a foreign read skips
+ * `loadEnvironment` entirely — and says so, because a suppressed load is
+ * otherwise indistinguishable from a directory that simply has no `.env`.
  */
 export function loadSessionSettings(
   daemonRoot: string,
   loadDir: string,
-  identityDir: string = loadDir,
 ): LoadedSettings {
-  return isDaemonOwnWorkspace(daemonRoot, identityDir)
-    ? loadSettingsCached(loadDir)
-    : loadSettingsCached(loadDir, { skipLoadEnvironment: true });
+  if (isDaemonOwnWorkspace(daemonRoot, loadDir)) {
+    return loadSettingsCached(loadDir);
+  }
+  logSkippedEnv('load', daemonRoot, loadDir);
+  return loadSettingsCached(loadDir, { skipLoadEnvironment: true });
 }
 
 /**
@@ -106,11 +131,12 @@ export function loadRequestSettings(settingsCwd: string): LoadedSettings {
 export function loadFreshSettingsForWorkspace(
   daemonRoot: string,
   loadDir: string,
-  identityDir: string = loadDir,
 ): LoadedSettings {
-  return isDaemonOwnWorkspace(daemonRoot, identityDir)
-    ? loadSettings(loadDir)
-    : loadRequestSettings(loadDir);
+  if (isDaemonOwnWorkspace(daemonRoot, loadDir)) {
+    return loadSettings(loadDir);
+  }
+  logSkippedEnv('load', daemonRoot, loadDir);
+  return loadRequestSettings(loadDir);
 }
 
 /**
@@ -122,17 +148,26 @@ export function reloadWorkspaceEnvironment(
   daemonRoot: string,
   targetDir: string,
   merged: Parameters<typeof reloadEnvironment>[0],
-  identityDir: string = targetDir,
 ): { updatedKeys: string[]; removedKeys: string[] } {
-  if (!isDaemonOwnWorkspace(daemonRoot, identityDir)) {
-    // Otherwise a suppressed reload is byte-identical to one that found no
-    // changes, leaving the operator no trace of why their edit did nothing.
-    debugLogger.debug(
-      `env reload skipped for foreign workspace ${targetDir} (daemon workspace ${daemonRoot})`,
-    );
+  if (!isDaemonOwnWorkspace(daemonRoot, targetDir)) {
+    logSkippedEnv('reload', daemonRoot, targetDir);
     return { updatedKeys: [], removedKeys: [] };
   }
   return reloadEnvironment(merged, targetDir);
+}
+
+/**
+ * A suppressed env application is byte-identical to one that found nothing to
+ * change, leaving the operator no trace of why their edit did nothing.
+ */
+function logSkippedEnv(
+  action: 'load' | 'reload',
+  daemonRoot: string,
+  dir: string,
+): void {
+  debugLogger.debug(
+    `env ${action} skipped for foreign workspace ${dir} (daemon workspace ${daemonRoot})`,
+  );
 }
 
 /** `workspaceCwd` for status cells, where a throwing getter must not fail the row. */
