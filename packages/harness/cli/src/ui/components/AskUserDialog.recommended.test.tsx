@@ -193,4 +193,135 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     expect(frame).not.toContain('SQLite (Recommended)');
     expect(frame).not.toContain('PostgreSQL (Recommended)');
   });
+
+  it('keeps the badge on a recommended option inside a multi-select answer', async () => {
+    const questions: Question[] = [
+      {
+        question: 'Pick databases?',
+        header: 'DB',
+        options: [
+          {
+            label: 'PostgreSQL',
+            description: 'Relational',
+            recommended: true,
+          },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: true,
+      },
+      {
+        question: 'Pick a cache?',
+        header: 'Cache',
+        options: [
+          { label: 'Redis', description: 'In-memory' },
+          { label: 'Memcached', description: 'Simple' },
+        ],
+        multiSelect: false,
+      },
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Q1 multi-select: Enter toggles; walk past the custom row to the Done row
+    writeKey(result.stdin, '\r'); // toggle PostgreSQL (recommended)
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // toggle SQLite
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B'); // custom response row
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B'); // Done row
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // Done → Q2
+    await result.waitUntilReady();
+    // Q2 single-select: Redis
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('PostgreSQL (Recommended), SQLite');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        'Pick databases?': 'PostgreSQL, SQLite',
+        'Pick a cache?': 'Redis',
+      }),
+    );
+  });
+
+  it('never decorates typed custom text that equals a recommended label', async () => {
+    const questions: Question[] = [
+      {
+        question: 'Pick a database?',
+        header: 'DB',
+        options: [
+          {
+            label: 'PostgreSQL',
+            description: 'Relational',
+            recommended: true,
+          },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: false,
+      },
+      {
+        question: 'Pick a cache?',
+        header: 'Cache',
+        options: [
+          { label: 'Redis', description: 'In-memory' },
+          { label: 'Memcached', description: 'Simple' },
+        ],
+        multiSelect: false,
+      },
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Q1: walk to the custom response row (index === options.length) and type
+    // the recommended option's exact label.
+    writeKey(result.stdin, '\x1b[B');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\x1b[B');
+    await result.waitUntilReady();
+    writeKey(result.stdin, 'PostgreSQL');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    // Q2: Redis
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).not.toContain('PostgreSQL (Recommended)');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        'Pick a database?': 'PostgreSQL',
+        'Pick a cache?': 'Redis',
+      }),
+    );
+  });
 });

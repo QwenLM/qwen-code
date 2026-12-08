@@ -330,13 +330,41 @@ interface AskUserDialogProps {
 interface ReviewViewProps {
   questions: Question[];
   answers: { [questionText: string]: string };
+  choiceStates: Record<string, ChoiceState>;
   onSubmit: () => void;
   onCancel: () => void;
+}
+
+/**
+ * Renders a review answer from the selection indices rather than re-deriving
+ * them from the joined answer string: a multi-select answer joins labels with
+ * ', ' (so an exact-label lookup would drop every badge), and typed custom text
+ * can equal a recommended label (so a lookup would decorate it wrongly).
+ * Mirrors choiceAnswer's index convention: options.length is the custom row.
+ */
+function reviewAnswerDisplay(
+  question: Question,
+  answer: string,
+  state: ChoiceState | undefined,
+): string {
+  if (!state) return answer;
+  const parts = state.selected
+    .map((index) =>
+      index === question.options.length
+        ? state.text
+        : formatRecommendedLabel(
+            question.options[index]?.label ?? '',
+            question.options[index]?.recommended,
+          ),
+    )
+    .filter((value) => !!value?.trim());
+  return parts.length > 0 ? parts.join(', ') : answer;
 }
 
 const ReviewView: React.FC<ReviewViewProps> = ({
   questions,
   answers,
+  choiceStates,
   onSubmit,
   onCancel,
 }) => {
@@ -400,10 +428,10 @@ const ReviewView: React.FC<ReviewViewProps> = ({
               <Box marginLeft={2}>
                 <Text color={theme.status.success}>
                   →{' '}
-                  {formatRecommendedLabel(
+                  {reviewAnswerDisplay(
+                    q,
                     answers[q.question],
-                    q.options.find((o) => o.label === answers[q.question])
-                      ?.recommended,
+                    choiceStates[q.question],
                   )}
                 </Text>
               </Box>
@@ -1302,6 +1330,7 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         <ReviewView
           questions={questions}
           answers={answers}
+          choiceStates={choiceStates}
           onSubmit={handleReviewSubmit}
           onCancel={onCancel}
         />

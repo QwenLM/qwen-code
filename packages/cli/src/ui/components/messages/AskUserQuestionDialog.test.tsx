@@ -1173,10 +1173,9 @@ describe('<AskUserQuestionDialog />', () => {
         await wait();
         stdin.write('A');
         await waitForFrame(() => {
-          // Ink TextInput's '> ' prompt prefix may lag one frame on slow CI
-          // runners; assert the typed character is present without depending
-          // on the exact prompt rendering timing.
-          expect(clean(lastFrame())).toContain('A');
+          // Anchor on the custom-input row: the option list already renders
+          // 'A', so a bare toContain('A') passes before the keystroke lands.
+          expect(clean(lastFrame())).toMatch(/3\.\s*>\s*A/);
         });
         stdin.write('\r');
         await waitForFrame(() => {
