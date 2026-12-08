@@ -1242,7 +1242,7 @@ function toSessionSummary(
       ...(session.capabilities?.terminal !== undefined
         ? { terminal: session.capabilities.terminal }
         : {}),
-      ...(session.capabilities.userShell !== undefined
+      ...(session.capabilities?.userShell !== undefined
         ? { userShell: session.capabilities.userShell }
         : {}),
       ...(session.capabilities?.clientFiles === true
