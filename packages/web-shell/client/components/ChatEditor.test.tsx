@@ -9793,4 +9793,28 @@ describe('ChatEditor composerIntegrations boundary', () => {
     )!;
     expect(submitAfter.disabled).toBe(true);
   });
+
+  it('notifies onSubmitBlockedChange across submitBlocked, submitPreparing, and unmount', () => {
+    const onSubmitBlockedChange = vi.fn();
+    const container = renderChatEditor({ onSubmitBlockedChange });
+    const entry = mounted.find((item) => item.container === container)!;
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+
+    composerCoreState.submitBlocked = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    composerCoreState.submitBlocked = false;
+    composerCoreState.submitPreparing = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    act(() => entry.root.unmount());
+    mounted.splice(mounted.indexOf(entry), 1);
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+  });
 });

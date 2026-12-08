@@ -4376,8 +4376,7 @@ export class ChatRecordingService {
     ) {
       return;
     }
-    const fastModel = this.config.getFastModel();
-    if (!fastModel) return;
+    if (!this.config.getFastModel()) return;
 
     this.autoTitleAttempts++;
     const controller = new AbortController();
@@ -4390,6 +4389,7 @@ export class ChatRecordingService {
           controller.signal,
           this.userDisplayTextsForTitle,
           this.modPromptKeysForTitle,
+          { preferOpening: true },
         );
         if (!outcome.ok) return;
         if (controller.signal.aborted) return;

@@ -20,7 +20,9 @@ import {
 import {
   clearGitBranchesCacheForTesting,
   getCachedGitBranches,
+  GIT_BRANCHES_BUDGET_EXHAUSTED_TTL_MS,
   GIT_BRANCHES_CACHE_TTL_MS,
+  GIT_BRANCHES_MAX_STAT_ENTRIES,
   invalidateGitBranchesCache,
 } from './git-branches-cache.js';
 import { registerWorkspaceQualifiedGitBranchRoutes } from './workspace-git-branches.js';
@@ -104,13 +106,21 @@ describe('git-branches-cache', () => {
         }),
     );
 
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
     const p1 = getCachedGitBranches(repo, undefined, fetcher);
     const p2 = getCachedGitBranches(repo, undefined, fetcher);
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    // Wait until both concurrent calls have finished their async ref-tree walks
+    // (refs/heads + refs/tags = 2 readdir calls per walk) so p2 attaches to
+    // `inFlight` rather than hitting `cache` after `resolveFetch`.
+    await vi.waitFor(() => {
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(readdirSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+    });
 
     const value = fakeResult('main', 1);
     resolveFetch(value);
     await expect(Promise.all([p1, p2])).resolves.toEqual([value, value]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates immediately when branches, nested refs, HEAD, tags, packed-refs, or config change', async () => {
@@ -187,6 +197,25 @@ describe('git-branches-cache', () => {
     await getCachedGitBranches(symRepo, undefined, warmFetcher);
     expect(warmFetcher).toHaveBeenCalledTimes(2);
 
+    // Bidirectional real git mutations across linked worktrees invalidate
+    // via commonDir fingerprint without calling `invalidateGitBranchesCache`.
+    // Direction 1: warmed on symlinked primary repo -> commit in linked worktree.
+    fs.writeFileSync(path.join(wtDir, 'wt-change.txt'), 'from worktree\n');
+    git(wtDir, 'add', '.');
+    git(wtDir, 'commit', '-q', '-m', 'worktree commit');
+    await getCachedGitBranches(symRepo, undefined, warmFetcher);
+    expect(warmFetcher).toHaveBeenCalledTimes(3);
+
+    // Direction 2: warmed directly on linked worktree -> branch created in primary repo.
+    const wtFetcher = vi.fn(async () => fakeResult('wt-branch', ++calls));
+    await getCachedGitBranches(wtDir, undefined, wtFetcher);
+    await getCachedGitBranches(wtDir, undefined, wtFetcher);
+    expect(wtFetcher).toHaveBeenCalledTimes(1);
+
+    git(repo, 'branch', 'from-primary');
+    await getCachedGitBranches(wtDir, undefined, wtFetcher);
+    expect(wtFetcher).toHaveBeenCalledTimes(2);
+
     // Also verify invalidation while a read is in flight blocks stale write-back.
     clearGitBranchesCacheForTesting();
     let resolveSlow!: (value: GitBranchesResult) => void;
@@ -198,7 +227,9 @@ describe('git-branches-cache', () => {
     );
 
     const slowRead = getCachedGitBranches(repo, undefined, slowFetcher);
-    expect(slowFetcher).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(slowFetcher).toHaveBeenCalledTimes(1);
+    });
 
     invalidateGitBranchesCache(wtDir);
     resolveSlow(fakeResult('main', ++calls));
@@ -207,6 +238,59 @@ describe('git-branches-cache', () => {
     const freshFetcher = vi.fn(async () => fakeResult('main', ++calls));
     await getCachedGitBranches(repo, undefined, freshFetcher);
     expect(freshFetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails open without caching when loose refs exceed MAX_STAT_ENTRIES, memoizes the skip briefly, and recovers after packing', async () => {
+    const repo = makeRepo();
+    const headSha = git(repo, 'rev-parse', 'HEAD').trim();
+    const headsDir = path.join(repo, '.git', 'refs', 'heads');
+    for (let i = 0; i < GIT_BRANCHES_MAX_STAT_ENTRIES + 1; i += 1) {
+      fs.writeFileSync(
+        path.join(headsDir, `bulk-${String(i).padStart(4, '0')}`),
+        `${headSha}\n`,
+      );
+    }
+
+    let now = 2_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    let calls = 0;
+    const fetcher = vi.fn(async () => fakeResult('main', ++calls));
+
+    // First read exhausts the stat budget and falls back to an uncached fetch.
+    await getCachedGitBranches(repo, undefined, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const readdirsAfterFirst = readdirSpy.mock.calls.length;
+    expect(readdirsAfterFirst).toBeGreaterThan(0);
+
+    // Second consecutive read stays uncached (never serves a truncated fingerprint)
+    // and skips repeating the ref-tree walk while budget exhaustion is memoized.
+    await getCachedGitBranches(repo, undefined, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(readdirSpy.mock.calls.length).toBe(readdirsAfterFirst);
+
+    // After packing refs and letting the memoized skip TTL expire, normal caching resumes.
+    git(repo, 'pack-refs', '--all');
+    now += GIT_BRANCHES_BUDGET_EXHAUSTED_TTL_MS;
+    await getCachedGitBranches(repo, undefined, fetcher);
+    await getCachedGitBranches(repo, undefined, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    // Explicit invalidation clears budget exhaustion immediately without waiting for TTL.
+    for (let i = 0; i < GIT_BRANCHES_MAX_STAT_ENTRIES + 1; i += 1) {
+      fs.writeFileSync(
+        path.join(headsDir, `bulk-inv-${String(i).padStart(4, '0')}`),
+        `${headSha}\n`,
+      );
+    }
+    await getCachedGitBranches(repo, undefined, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    git(repo, 'pack-refs', '--all');
+    invalidateGitBranchesCache(repo);
+    await getCachedGitBranches(repo, undefined, fetcher);
+    await getCachedGitBranches(repo, undefined, fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(5);
   });
 
   it('expires cached entries after GIT_BRANCHES_CACHE_TTL_MS', async () => {

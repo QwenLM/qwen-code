@@ -2687,4 +2687,104 @@ describe('EventBus', () => {
       expect(bus.snapshotReplay()?.degraded).toBe(true);
     });
   });
+
+  describe('client subscriber eviction and last-subscriber hook', () => {
+    it('closeClientSubscribers closes only subscriptions matching clientId without firing onLastSubscriberRemoved', async () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const iterA = bus
+        .subscribe({ clientId: 'client-a' })
+        [Symbol.asyncIterator]();
+      const iterB = bus
+        .subscribe({ clientId: 'client-b' })
+        [Symbol.asyncIterator]();
+      const iterAnon = bus.subscribe()[Symbol.asyncIterator]();
+      expect(bus.subscriberCount).toBe(3);
+
+      expect(bus.closeClientSubscribers('client-a')).toBe(1);
+      expect(bus.subscriberCount).toBe(2);
+      expect(await iterA.next()).toEqual({ value: undefined, done: true });
+
+      bus.publish({ type: 'ping', data: 1 });
+      expect((await iterB.next()).value?.type).toBe('ping');
+      expect((await iterAnon.next()).value?.type).toBe('ping');
+
+      expect(bus.closeClientSubscribers('client-b')).toBe(1);
+      expect(bus.subscriberCount).toBe(1);
+      expect(await iterB.next()).toEqual({ value: undefined, done: true });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      await iterAnon.return?.();
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires onLastSubscriberRemoved only on live transition to zero, never on pre-aborted subscribe or bus.close()', () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      bus.subscribe({ signal: preAborted.signal });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      const a = new AbortController();
+      const b = new AbortController();
+      bus.subscribe({ signal: a.signal });
+      bus.subscribe({ signal: b.signal });
+      a.abort();
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+      b.abort();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+
+      const c = new AbortController();
+      bus.subscribe({ signal: c.signal });
+      bus.close();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('defers onLastSubscriberRemoved until after publish fan-out completes on slow-client eviction', () => {
+      const order: string[] = [];
+      const onLastSubscriberRemoved = vi.fn(() => {
+        order.push('last-removed');
+        bus.close();
+      });
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const slowA = new AbortController();
+      const slowB = new AbortController();
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowA.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-a');
+          return true;
+        },
+      });
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowB.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-b');
+          return true;
+        },
+      });
+      bus.publish({ type: 'fill', data: 1 });
+      // Second publish overflows both subscribers; `onLastSubscriberRemoved`
+      // must run only after fan-out finishes evicting every subscriber so
+      // calling `bus.close()` inside it never disrupts in-flight iteration.
+      const published = bus.publish({ type: 'overflow', data: 2 });
+      expect(published?.type).toBe('overflow');
+      expect(order).toEqual(['evicted-a', 'evicted-b', 'last-removed']);
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+  });
 });
