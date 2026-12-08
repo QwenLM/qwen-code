@@ -35,6 +35,7 @@ import type {
 import {
   InvalidCursorError,
   clearPersistedSessionListCacheForTest,
+  hasActivePersistedSessionsCached,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -2235,7 +2236,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(maxEventLoopTickMs).toBeLessThan(1_000);
       expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
-      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      // External single-file writes patch the cached snapshot incrementally
+      // instead of triggering a full directory rescan.
+      expect(listSpy).toHaveBeenCalledTimes(1);
 
       // Replacing chats/ itself (new directory inode) must close the orphaned
       // watcher (when native watching is active) and rebind / rescan so new
@@ -2335,4 +2338,967 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   }, 15_000);
+
+  it('serves default non-organized listings from the persisted cache and paginates with storage cursors', async () => {
+    const ids = [
+      '00000000-0000-4000-8000-000000000301',
+      '00000000-0000-4000-8000-000000000302',
+      '00000000-0000-4000-8000-000000000303',
+    ];
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    for (let i = 0; i < ids.length; i += 1) {
+      const file = path.join(chats, `${ids[i]}.jsonl`);
+      await fs.writeFile(
+        file,
+        `${JSON.stringify({
+          uuid: `${ids[i]}-user`,
+          parentUuid: null,
+          sessionId: ids[i],
+          timestamp: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `session ${i}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      const t = new Date(Date.UTC(2026, 0, 1, 0, i));
+      await fs.utimes(file, t, t);
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      const p1 = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 2 },
+        { runtimeBaseDir },
+      );
+      expect(p1.sessions.map((s) => s.sessionId)).toEqual([ids[2], ids[1]]);
+      expect(p1.nextCursor).toBeDefined();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      const p2 = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 2, cursor: p1.nextCursor },
+        { runtimeBaseDir },
+      );
+      expect(p2.sessions.map((s) => s.sessionId)).toEqual([ids[0]]);
+      expect(p2.nextCursor).toBeUndefined();
+      // Page 2 reused the cached catalog snapshot without rescanning disk.
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('reuses cached prompt times across sortBy=lastUserPromptAt requests and re-reads only updated files', async () => {
+    const idA = '00000000-0000-4000-8000-000000000401';
+    const idB = '00000000-0000-4000-8000-000000000402';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    for (const [id, ts] of [
+      [idA, '2026-06-01T00:01:00.000Z'],
+      [idB, '2026-06-01T00:02:00.000Z'],
+    ] as const) {
+      await fs.writeFile(
+        path.join(chats, `${id}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${id}-u1`,
+          parentUuid: null,
+          sessionId: id,
+          timestamp: ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt ${id}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const promptSpy = vi.spyOn(SessionService.prototype, 'getLastUserPromptAt');
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
+      expect(promptSpy).toHaveBeenCalledTimes(2);
+
+      // Warm repeat must not call getLastUserPromptAt again for cold sessions.
+      promptSpy.mockClear();
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
+      expect(promptSpy).not.toHaveBeenCalled();
+
+      // Appending a newer user prompt to idA invalidates only idA's cached time.
+      await fs.appendFile(
+        path.join(chats, `${idA}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${idA}-u2`,
+          parentUuid: `${idA}-u1`,
+          sessionId: idA,
+          timestamp: '2026-06-01T00:05:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'newer prompt' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          promptSpy.mockClear();
+          const third = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+            { runtimeBaseDir },
+          );
+          expect(third.sessions.map((s) => s.sessionId)).toEqual([idA, idB]);
+        },
+        { timeout: 3_000 },
+      );
+      // Only idA was re-queried on the refresh (or already cached on subsequent poll).
+      expect(promptSpy.mock.calls.every(([calledId]) => calledId === idA)).toBe(
+        true,
+      );
+    } finally {
+      promptSpy.mockRestore();
+    }
+  });
+
+  it('hasActivePersistedSessionsCached detects the first persisted session immediately after chats/ is created', async () => {
+    expect(
+      await hasActivePersistedSessionsCached(workspaceCwd, { runtimeBaseDir }),
+    ).toBe(false);
+
+    const id = '00000000-0000-4000-8000-000000000501';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${id}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${id}-u1`,
+        parentUuid: null,
+        sessionId: id,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'first persisted' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    expect(
+      await hasActivePersistedSessionsCached(workspaceCwd, { runtimeBaseDir }),
+    ).toBe(true);
+  });
+
+  it('does not evict the cold catalog on sidecar writes when 70+ excluded subagent or non-UUID .jsonl files exist in chats/', async () => {
+    const visibleId = '00000000-0000-4000-8000-000000000601';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${visibleId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${visibleId}-u1`,
+        parentUuid: null,
+        sessionId: visibleId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'visible session' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    for (let i = 0; i < 70; i += 1) {
+      const subId = `00000000-0000-4000-8000-${String(1000 + i).padStart(12, '0')}`;
+      await fs.writeFile(
+        path.join(chats, `${subId}.jsonl`),
+        [
+          JSON.stringify({
+            uuid: `${subId}-u1`,
+            parentUuid: null,
+            sessionId: subId,
+            timestamp: '2026-06-01T00:00:00.000Z',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'subagent' }] },
+            cwd: workspaceCwd,
+          }),
+          JSON.stringify({
+            uuid: `${subId}-src`,
+            parentUuid: `${subId}-u1`,
+            sessionId: subId,
+            timestamp: '2026-06-01T00:00:01.000Z',
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'agent' },
+            cwd: workspaceCwd,
+          }),
+        ].join('\n') + '\n',
+      );
+    }
+    await fs.writeFile(path.join(chats, 'scratch-debug.jsonl'), '{}\n');
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([visibleId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Atomic sidecar write updates chats/ mtime; must not overflow dirtyFiles
+      // or evict the catalog due to the 70 excluded subagents / non-UUID file.
+      await new Promise((r) => setTimeout(r, 80));
+      const sidecarPath = sessionArtifactSummarySidecarPath(chats, visibleId);
+      expect(writeSessionArtifactSummarySidecar(sidecarPath, 3)).toBe(true);
+      await fs.appendFile(path.join(chats, 'scratch-debug.jsonl'), '{}\n');
+      await new Promise((r) => setTimeout(r, 60));
+
+      const immediate = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(immediate.sessions.map((s) => s.sessionId)).toEqual([visibleId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      if (process.platform === 'darwin') {
+        // darwin deliberately disables fs.watch, so row sidecars refresh once
+        // PERSISTED_SIDECAR_TTL_MS (2s) expires.
+        await vi.waitFor(
+          async () => {
+            const refreshed = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized', size: 20 },
+              { runtimeBaseDir },
+            );
+            expect(refreshed.sessions.map((s) => s.sessionId)).toEqual([
+              visibleId,
+            ]);
+            expect(refreshed.sessions[0]?.artifactCount).toBe(3);
+          },
+          { timeout: 4_500 },
+        );
+      } else {
+        // Non-darwin platforms have a live watcher, so onSidecarDirty must
+        // invalidate the sidecar well inside the 2s TTL with zero rescans.
+        await vi.waitFor(
+          async () => {
+            const refreshed = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized', size: 20 },
+              { runtimeBaseDir },
+            );
+            expect(refreshed.sessions.map((s) => s.sessionId)).toEqual([
+              visibleId,
+            ]);
+            expect(refreshed.sessions[0]?.artifactCount).toBe(3);
+          },
+          { timeout: 1_000 },
+        );
+        expect(listSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('refreshes dashless 32-hex session ids across title updates, creates, and deletes without rescanning (R1-9 / Verify F1)', async () => {
+    const legacyId = '0123456789abcdef0123456789abcdef';
+    const createdId = 'fedcba9876543210fedcba9876543210';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${legacyId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${legacyId}-u1`,
+        parentUuid: null,
+        sessionId: legacyId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'legacy dashless session' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions.map((s) => s.sessionId)).toEqual([legacyId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Append a custom title to the dashless 32-hex transcript.
+      await fs.appendFile(
+        path.join(chats, `${legacyId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${legacyId}-t1`,
+          parentUuid: `${legacyId}-u1`,
+          sessionId: legacyId,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'system',
+          subtype: 'custom_title',
+          customTitle: 'Legacy Title',
+          titleSource: 'manual',
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          const updated = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(updated.sessions[0]?.displayName).toBe('Legacy Title');
+        },
+        { timeout: 3_000 },
+      );
+
+      // Create a second dashless 32-hex session.
+      await fs.writeFile(
+        path.join(chats, `${createdId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${createdId}-u1`,
+          parentUuid: null,
+          sessionId: createdId,
+          timestamp: '2026-06-01T00:03:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'new dashless' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          const afterCreate = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterCreate.sessions.map((s) => s.sessionId).sort()).toEqual(
+            [legacyId, createdId].sort(),
+          );
+        },
+        { timeout: 3_000 },
+      );
+
+      // Delete the original dashless 32-hex session — must disappear with no ghost row.
+      await fs.unlink(path.join(chats, `${legacyId}.jsonl`));
+      await vi.waitFor(
+        async () => {
+          const afterDelete = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterDelete.sessions.map((s) => s.sessionId)).toEqual([
+            createdId,
+          ]);
+        },
+        { timeout: 3_000 },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('keeps both sessions catalogued when two transcripts differ only by UUID case during incremental refresh (R1-3)', async () => {
+    const lowerId = '550e8400-e29b-41d4-a716-446655440aa1';
+    const upperId = '550E8400-E29B-41D4-A716-446655440AA1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    // Skip only on case-insensitive filesystems where both files alias.
+    await fs.writeFile(
+      path.join(chats, `${lowerId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-lower',
+        parentUuid: null,
+        sessionId: lowerId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'lower twin' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await fs.writeFile(
+      path.join(chats, `${upperId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-upper',
+        parentUuid: null,
+        sessionId: upperId,
+        timestamp: '2026-06-01T00:02:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'upper twin' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    const entries = await fs.readdir(chats);
+    if (
+      !entries.includes(`${lowerId}.jsonl`) ||
+      !entries.includes(`${upperId}.jsonl`)
+    ) {
+      return;
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { view: 'organized', size: 20 },
+      { runtimeBaseDir },
+    );
+    expect(first.sessions.map((s) => s.sessionId).sort()).toEqual(
+      [lowerId, upperId].sort(),
+    );
+
+    // Dirty the uppercase twin; the lowercase twin must never be evicted.
+    await fs.appendFile(
+      path.join(chats, `${upperId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-upper-title',
+        parentUuid: 'u-upper',
+        sessionId: upperId,
+        timestamp: '2026-06-01T00:03:00.000Z',
+        type: 'system',
+        subtype: 'custom_title',
+        customTitle: 'Upper Twin Updated',
+        titleSource: 'manual',
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await vi.waitFor(
+      async () => {
+        const after = await listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { view: 'organized', size: 20 },
+          { runtimeBaseDir },
+        );
+        expect(after.sessions.map((s) => s.sessionId).sort()).toEqual(
+          [lowerId, upperId].sort(),
+        );
+        expect(
+          after.sessions.find((s) => s.sessionId === upperId)?.displayName,
+        ).toBe('Upper Twin Updated');
+      },
+      { timeout: 3_000 },
+    );
+  });
+
+  it('preserves an existing session during a transient EMFILE on incremental refresh and retries once readable (R1-4)', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440bb1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const file = path.join(chats, `${id}.jsonl`);
+    await fs.writeFile(
+      file,
+      `${JSON.stringify({
+        uuid: `${id}-u1`,
+        parentUuid: null,
+        sessionId: id,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'original prompt' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const readSpy = vi.spyOn(
+      SessionService.prototype,
+      'readCatalogSessionItem',
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions.map((s) => s.sessionId)).toEqual([id]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Append a new title, then inject a single transient unreadable (undefined) read.
+      readSpy.mockResolvedValueOnce(undefined);
+      await fs.appendFile(
+        file,
+        `${JSON.stringify({
+          uuid: `${id}-t1`,
+          parentUuid: `${id}-u1`,
+          sessionId: id,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'system',
+          subtype: 'custom_title',
+          customTitle: 'Recovered Title',
+          titleSource: 'manual',
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await new Promise((r) => setTimeout(r, 80));
+
+      // First lookup hits transient undefined: existing row must remain visible (not deleted).
+      const duringEmfile = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(duringEmfile.sessions.map((s) => s.sessionId)).toEqual([id]);
+
+      // Next lookup retries the re-queued dirty file and reflects the updated title.
+      const afterRecovery = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(afterRecovery.sessions.map((s) => s.sessionId)).toEqual([id]);
+      expect(afterRecovery.sessions[0]?.displayName).toBe('Recovered Title');
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readSpy.mockRestore();
+      listSpy.mockRestore();
+    }
+  });
+
+  it('invalidates cached row sidecars in O(1) when record sessionId casing differs from filename casing (R1-8)', async () => {
+    const fileId = '550e8400-e29b-41d4-a716-446655440cc1';
+    const recordId = '550E8400-E29B-41D4-A716-446655440CC1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${fileId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-case',
+        parentUuid: null,
+        sessionId: recordId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'mixed case id' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    expect(
+      writeSessionArtifactSummarySidecar(
+        sessionArtifactSummarySidecarPath(chats, recordId),
+        2,
+      ),
+    ).toBe(true);
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions[0]?.sessionId).toBe(recordId);
+      expect(initial.sessions[0]?.artifactCount).toBe(2);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // On watched platforms (Linux/Windows), update the sidecar well inside
+      // the 2s PERSISTED_SIDECAR_TTL_MS window and assert immediate
+      // invalidation with zero full rescans. On darwin (no fs.watch), allow
+      // the 2s TTL window to settle.
+      expect(
+        writeSessionArtifactSummarySidecar(
+          sessionArtifactSummarySidecarPath(chats, recordId),
+          6,
+        ),
+      ).toBe(true);
+      const isDarwin = process.platform === 'darwin';
+      await vi.waitFor(
+        async () => {
+          const refreshed = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(refreshed.sessions[0]?.artifactCount).toBe(6);
+        },
+        { timeout: isDarwin ? 4_500 : 1_000 },
+      );
+      // Also trigger a lowercase transcript append (mismatched with uppercase recordId)
+      // so the O(1) lowercase index path is exercised alongside sidecar invalidation.
+      await fs.appendFile(
+        path.join(chats, `${fileId}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u-case-title',
+          parentUuid: 'u-case',
+          sessionId: recordId,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'system',
+          subtype: 'custom_title',
+          customTitle: 'Mixed Case Updated',
+          titleSource: 'manual',
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          const afterAppend = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterAppend.sessions[0]?.displayName).toBe(
+            'Mixed Case Updated',
+          );
+          expect(afterAppend.sessions[0]?.artifactCount).toBe(6);
+        },
+        { timeout: isDarwin ? 4_500 : 3_000 },
+      );
+      if (!isDarwin) {
+        expect(listSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('paginates equal-mtime default listings deterministically by filename tie-break using shared core cursor semantics (R1-12)', async () => {
+    const ids = [
+      '00000000-0000-4000-8000-000000000701',
+      '00000000-0000-4000-8000-000000000702',
+      '00000000-0000-4000-8000-000000000703',
+    ];
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const sharedMtime = new Date(Date.UTC(2026, 5, 1, 12, 0, 0));
+    for (const id of ids) {
+      const file = path.join(chats, `${id}.jsonl`);
+      await fs.writeFile(
+        file,
+        `${JSON.stringify({
+          uuid: `${id}-u1`,
+          parentUuid: null,
+          sessionId: id,
+          timestamp: sharedMtime.toISOString(),
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `tie ${id}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await fs.utimes(file, sharedMtime, sharedMtime);
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const p1 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 2 },
+      { runtimeBaseDir },
+    );
+    expect(p1.sessions.map((s) => s.sessionId)).toEqual([ids[0], ids[1]]);
+    expect(p1.nextCursor).toBeDefined();
+
+    const p2 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 2, cursor: p1.nextCursor },
+      { runtimeBaseDir },
+    );
+    expect(p2.sessions.map((s) => s.sessionId)).toEqual([ids[2]]);
+    expect(p2.nextCursor).toBeUndefined();
+  });
+
+  it('preserves existing row when a case-only twin is created after the cold scan and keeps the surviving twin on delete (verify round-4 Finding 1)', async () => {
+    const lowerId = '550e8400-e29b-41d4-a716-446655440dd1';
+    const upperId = '550E8400-E29B-41D4-A716-446655440DD1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    // Skip only on case-insensitive filesystems where both names alias.
+    const probeLower = path.join(chats, 'probe-case.tmp');
+    const probeUpper = path.join(chats, 'PROBE-CASE.tmp');
+    await fs.writeFile(probeLower, 'a');
+    await fs.writeFile(probeUpper, 'b');
+    const isCaseSensitive = (await fs.readFile(probeLower, 'utf8')) === 'a';
+    await fs.rm(probeLower, { force: true });
+    await fs.rm(probeUpper, { force: true });
+    if (!isCaseSensitive) return;
+
+    await fs.writeFile(
+      path.join(chats, `${lowerId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-lower-1',
+        parentUuid: null,
+        sessionId: lowerId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'lower before scan' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions.map((s) => s.sessionId)).toEqual([lowerId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Create the uppercase twin AFTER the cold scan.
+      await fs.writeFile(
+        path.join(chats, `${upperId}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u-upper-1',
+          parentUuid: null,
+          sessionId: upperId,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'upper after scan' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          const afterCreate = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterCreate.sessions.map((s) => s.sessionId).sort()).toEqual(
+            [lowerId, upperId].sort(),
+          );
+        },
+        { timeout: 3_000 },
+      );
+      // Default non-organized listing also sees both twins from the shared cache.
+      const defaultAfterCreate = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(
+        defaultAfterCreate.sessions.map((s) => s.sessionId).sort(),
+      ).toEqual([lowerId, upperId].sort());
+
+      // Deleting the lowercase file must leave the surviving uppercase twin intact.
+      await fs.unlink(path.join(chats, `${lowerId}.jsonl`));
+      await vi.waitFor(
+        async () => {
+          const afterDeleteLower = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterDeleteLower.sessions.map((s) => s.sessionId)).toEqual([
+            upperId,
+          ]);
+        },
+        { timeout: 3_000 },
+      );
+
+      // Deleting the surviving uppercase file empties the listing cleanly.
+      await fs.unlink(path.join(chats, `${upperId}.jsonl`));
+      await vi.waitFor(
+        async () => {
+          const afterDeleteBoth = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterDeleteBoth.sessions).toEqual([]);
+        },
+        { timeout: 3_000 },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('refreshes mixed-case header transcripts on uppercase .title.json writes and falls back to full scan when two files declare the same sessionId', async () => {
+    const fileId = '550e8400-e29b-41d4-a716-446655440ee1';
+    const recordId = '550E8400-E29B-41D4-A716-446655440EE1';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const probeLower = path.join(chats, 'probe-dup.tmp');
+    const probeUpper = path.join(chats, 'PROBE-DUP.tmp');
+    await fs.writeFile(probeLower, 'a');
+    await fs.writeFile(probeUpper, 'b');
+    const isCaseSensitive = (await fs.readFile(probeLower, 'utf8')) === 'a';
+    await fs.rm(probeLower, { force: true });
+    await fs.rm(probeUpper, { force: true });
+    if (!isCaseSensitive) return;
+
+    await fs.writeFile(
+      path.join(chats, `${fileId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-mixed-head',
+        parentUuid: null,
+        sessionId: recordId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'mixed head' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const initial = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(initial.sessions.map((s) => s.sessionId)).toEqual([recordId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Write <recordId>.title.json (uppercase, matching header sessionId rather
+      // than lowercase fileId.jsonl): must refresh fileId.jsonl and not evict recordId.
+      await fs.writeFile(
+        path.join(chats, `${recordId}.title.json`),
+        JSON.stringify({
+          version: 1,
+          displayName: 'Header Cased Sidecar Title',
+          source: 'manual',
+          updatedAt: '2026-06-01T00:02:00.000Z',
+        }),
+      );
+      await vi.waitFor(
+        async () => {
+          const updated = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(updated.sessions.map((s) => s.sessionId)).toEqual([recordId]);
+          expect(updated.sessions[0]?.displayName).toBe(
+            'Header Cased Sidecar Title',
+          );
+        },
+        { timeout: 3_000 },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Creating a second distinct file declaring the EXACT same recordId must
+      // fail closed to a full scan so full-scan mtime precedence governs.
+      await fs.writeFile(
+        path.join(chats, `${recordId}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u-dup-owner',
+          parentUuid: null,
+          sessionId: recordId,
+          timestamp: '2026-06-01T00:03:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'duplicate id file' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
 });
