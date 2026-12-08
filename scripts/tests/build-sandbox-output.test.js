@@ -17,6 +17,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  BUILDER_TARBALL_COPY_LINE,
+  RUNTIME_STAGE_MARKER,
+} from '../build_sandbox_markers.js';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -224,24 +228,19 @@ describe.skipIf(os.platform() === 'win32')(
         path.join(repoRoot, 'Dockerfile'),
         'utf8',
       );
-      expect(dockerfile.split('# Runtime stage')).toHaveLength(2);
+      expect(dockerfile.split(RUNTIME_STAGE_MARKER)).toHaveLength(2);
       const runtimeStage = dockerfile.slice(
-        dockerfile.indexOf('# Runtime stage'),
-      );
-      expect(dockerfile).toContain(
-        'COPY --from=builder /home/node/app/dist/*.tgz /tmp/',
+        dockerfile.indexOf(RUNTIME_STAGE_MARKER),
       );
       // The --prebuilt build context holds only the staged Dockerfile and the
-      // two tarballs, so the runtime stage must not COPY/ADD anything else.
+      // two tarballs, so the runtime stage's COPY/ADD inventory must be exactly
+      // this one builder-sourced tarball copy: a second COPY --from=builder
+      // would reference the absent builder stage and fail the release build.
       expect(
         runtimeStage
           .split('\n')
-          .filter(
-            (line) =>
-              /^\s*(COPY|ADD)\s/i.test(line) &&
-              !line.includes('COPY --from=builder'),
-          ),
-      ).toEqual([]);
+          .filter((line) => /^\s*(COPY|ADD)\s/i.test(line)),
+      ).toEqual([BUILDER_TARBALL_COPY_LINE]);
     });
   },
 );

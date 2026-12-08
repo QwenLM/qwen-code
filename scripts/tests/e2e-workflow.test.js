@@ -1167,7 +1167,20 @@ describe('e2e workflow', () => {
       e2eRunScript.match(/--exclude '\*\*\/sdk-typescript\/\*\*'/g),
     ).toHaveLength(1);
     expect(e2eRunScript).toContain(
-      'run_vitest sdk-typescript cli/qwen-serve-routes.test.ts cli/qwen-serve-liveness-grace.test.ts --poolOptions.forks.maxForks=1',
+      'serial_suites=(sdk-typescript cli/qwen-serve-routes.test.ts)',
+    );
+    expect(e2eRunScript).toContain(
+      'serial_suites+=(cli/qwen-serve-liveness-grace.test.ts)',
+    );
+    expect(e2eRunScript).toContain(
+      'run_vitest "${serial_suites[@]}" --poolOptions.forks.maxForks=1',
+    );
+    // qwen-serve-liveness-grace is host-only and excluded from the container
+    // lane by containerSandboxExcludes (integration-tests/vitest.config.ts),
+    // so the isolated re-run lists it only outside the docker leg — re-listing
+    // it there would be silently dropped by vitest's discovery-time exclude.
+    expect(e2eRunScript).toContain(
+      'if [ "$sandbox" != \'sandbox:docker\' ]; then',
     );
     expect(e2eRunScript).not.toContain('--poolOptions.forks.singleFork');
     // The arrangement is load-bearing: the batch must run first and the
@@ -1176,7 +1189,7 @@ describe('e2e workflow', () => {
     // the pattern tolerates formatting-only rewrites (continuations, comment
     // lines, trailing spaces) so a benign edit cannot turn CI red.
     expect(e2eRunScript).toMatch(
-      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest sdk-typescript cli\/qwen-serve-routes\.test\.ts cli\/qwen-serve-liveness-grace\.test\.ts --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
+      /run_vitest "\$\{bulk_args\[@\]\}"[ \t]*&&[ \t]*\\?\n?(?:[ \t]*#[^\n]*\n)*[ \t]*run_vitest "\$\{serial_suites\[@\]\}" --poolOptions\.forks\.maxForks=1[ \t]*\n\}/,
     );
     // Text pins never touch the tree: renaming the file or directory these
     // filters name silently returns the suites to the three-fork batch.
