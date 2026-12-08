@@ -127,6 +127,8 @@ const NON_TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
   'ENOTDIR',
   'ELOOP',
   'EISDIR',
+  'EACCES',
+  'EPERM',
 ]);
 
 export async function readSessionTitleSidecarAsync(
