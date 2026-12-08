@@ -10,7 +10,9 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -121,11 +123,18 @@ public final class WorkspaceUserShellService {
                             "protocolVersion", 1, "sessionId", sessionId,
                             "executionId", executionId, "cwdRelative", cwd, "command", command))))
                     .build();
-            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
-            if (response.statusCode() != 200 || response.body().length > MAX_WORKER_BODY_BYTES) {
+            HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() != 200) {
                 throw unavailable("The Session worker did not return a shell result.");
             }
-            JsonNode result = json.readTree(response.body());
+            byte[] body;
+            try (InputStream bodyStream = response.body()) {
+                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES);
+            }
+            if (body == null) {
+                throw unavailable("The Session worker did not return a shell result.");
+            }
+            JsonNode result = json.readTree(body);
             if (result == null || !result.path("protocolVersion").isIntegralNumber()
                     || result.path("protocolVersion").asInt() != 1
                     || !executionId.equals(result.path("executionId").asText())
@@ -144,6 +153,21 @@ public final class WorkspaceUserShellService {
         } catch (IOException transport) {
             throw unavailable("Shell execution status is unknown; check the Session before retrying.");
         }
+    }
+
+    static byte[] readBounded(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            total += read;
+            if (total > limit) {
+                return null;
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     private static boolean sameBinding(RuntimeBindingRecord left, RuntimeBindingRecord right) {
