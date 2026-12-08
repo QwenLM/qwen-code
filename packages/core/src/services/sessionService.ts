@@ -3510,23 +3510,29 @@ export class SessionService {
     if (entries.length > MAX_FILES_TO_PROCESS) {
       if (bound?.name !== undefined) {
         // Composite-cursor boundary groups span pre-cursor entries that consume
-        // Rust's cap budget; delegate >10,000-file composite pages to JS so
-        // page size and localeCompare ordering match identically.
-        return undefined;
+        // Rust's cap budget. Once the scan reached an mtime strictly below the
+        // cursor, that group is whole, so the JS re-sort and filter below serve
+        // this page identically and no second directory walk is needed. If the
+        // cut landed inside the group, only JS can order it authoritatively.
+        if (!entries.some((entry) => entry.mtimeMs < bound.mtime)) {
+          return undefined;
+        }
+        truncatedBeyondCap = true;
+      } else {
+        entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        if (
+          entries[MAX_FILES_TO_PROCESS - 1]!.mtimeMs ===
+          entries[MAX_FILES_TO_PROCESS]!.mtimeMs
+        ) {
+          // The cap cut falls inside an equal-mtime tie group where Rust's byte
+          // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
+          // and cause cursor pagination to skip entries. Delegate this page to
+          // the authoritative JS path.
+          return undefined;
+        }
+        entries = entries.slice(0, MAX_FILES_TO_PROCESS);
+        truncatedBeyondCap = true;
       }
-      entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      if (
-        entries[MAX_FILES_TO_PROCESS - 1]!.mtimeMs ===
-        entries[MAX_FILES_TO_PROCESS]!.mtimeMs
-      ) {
-        // The cap cut falls inside an equal-mtime tie group where Rust's byte
-        // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
-        // and cause cursor pagination to skip entries. Delegate this page to
-        // the authoritative JS path.
-        return undefined;
-      }
-      entries = entries.slice(0, MAX_FILES_TO_PROCESS);
-      truncatedBeyondCap = true;
     } else if (rustResult.truncated) {
       // Defensive fail-closed if the helper truncated without returning the
       // boundary peek entry.

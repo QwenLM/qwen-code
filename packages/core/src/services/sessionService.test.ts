@@ -28,6 +28,7 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
+import * as sessionScanner from './session-scanner.js';
 import { getProjectHash } from '../utils/paths.js';
 import { readRuntimeStatus } from '../utils/runtimeStatus.js';
 import {
@@ -795,6 +796,52 @@ describe('SessionService', () => {
       // A sync walk here blocks the daemon event loop for the whole directory.
       expect(readdirPromiseSpy).toHaveBeenCalledTimes(1);
       expect(statPromiseSpy).toHaveBeenCalledTimes(129);
+    });
+
+    describe('capped composite-cursor scans', () => {
+      const cursorMtime = 5_000;
+      const cappedEntries = (lowestMtime: number) =>
+        Array.from({ length: 10_001 }, (_, i) => ({
+          name: `${i.toString(16).padStart(32, '0')}.jsonl`,
+          mtimeMs: i === 10_000 ? lowestMtime : cursorMtime,
+          status: 'fallback' as const,
+        }));
+
+      it('reuses the scan once it reached below the cursor', async () => {
+        const names = cappedEntries(cursorMtime - 1).map((e) => e.name);
+        readdirSyncSpy.mockReturnValue(names as never);
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries: cappedEntries(cursorMtime - 1),
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${names[0]}`,
+        });
+
+        // The boundary group is whole, so no second directory walk happens.
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+      });
+
+      it('delegates to JS when the cap cut lands inside the cursor group', async () => {
+        const names = cappedEntries(cursorMtime).map((e) => e.name);
+        readdirSyncSpy.mockReturnValue(names as never);
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries: cappedEntries(cursorMtime),
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${names[0]}`,
+        });
+
+        // Nothing below the cursor was reached, so JS must order the group.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
     });
 
     it('keeps every entry across batches and stats each batch concurrently', async () => {
