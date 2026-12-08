@@ -318,8 +318,7 @@ describe('systemInfo', () => {
       process.env = { ...originalEnv, PATH: emptyDir, npm_execpath: pnpmCli };
       delete process.env['Path'];
 
-      // R1-1: Fail only bare `npm` with ENOENT and return a sentinel for
-      // `process.execPath`, so deleting the `/npm-cli\.js$/i` filter fails this test.
+      // Only bare `npm` fails; deleting the `/npm-cli\.js$/i` filter must fail this test.
       mockedExecFile.mockImplementation(((
         file: string,
         args: readonly string[],

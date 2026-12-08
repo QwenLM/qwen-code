@@ -126,6 +126,13 @@ function probeVersion(
   timeoutMs: number = VERSION_PROBE_TIMEOUT_MS,
 ): Promise<ProbeResult> {
   return new Promise<ProbeResult>((resolve) => {
+    const fail = (err: unknown, how: string) => {
+      const errorCode = getErrnoCode(err);
+      debugLogger.debug(
+        `Version probe ${how} for ${binary} ${args.join(' ')}: ${errorCode ?? (err instanceof Error ? err.message : String(err))}`,
+      );
+      resolve({ version: 'unknown', errorCode });
+    };
     try {
       execFile(
         binary,
@@ -133,11 +140,7 @@ function probeVersion(
         { timeout: timeoutMs, encoding: 'utf-8' },
         (err, stdout) => {
           if (err) {
-            const errorCode = getErrnoCode(err);
-            debugLogger.debug(
-              `Version probe failed for ${binary} ${args.join(' ')}: ${errorCode ?? err.message}`,
-            );
-            resolve({ version: 'unknown', errorCode });
+            fail(err, 'failed');
             return;
           }
           const trimmed = typeof stdout === 'string' ? stdout.trim() : '';
@@ -145,11 +148,7 @@ function probeVersion(
         },
       );
     } catch (err) {
-      const errorCode = getErrnoCode(err);
-      debugLogger.debug(
-        `Version probe threw synchronously for ${binary} ${args.join(' ')}: ${errorCode ?? (err instanceof Error ? err.message : String(err))}`,
-      );
-      resolve({ version: 'unknown', errorCode });
+      fail(err, 'threw synchronously');
     }
   });
 }
@@ -222,9 +221,7 @@ function resolveWindowsNpmCliPath(): string | null {
   return null;
 }
 
-export interface NpmVersionProbeResult {
-  version: string;
-  errorCode?: string;
+export interface NpmVersionProbeResult extends ProbeResult {
   resolutionFailed?: boolean;
 }
 
