@@ -76,8 +76,8 @@ import type { ShellCommandResult } from './bridgeTypes.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';
 import { channelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import type { EventBus } from './eventBus.js';
 import {
-  EventBus,
   DEFAULT_RING_SIZE,
   normalizeMaxRingBytes,
   EVENT_SCHEMA_VERSION,
@@ -90,9 +90,9 @@ import {
   normalizeJournalGrowthPoolBytes,
   normalizeMaxJournalBytes,
   normalizeMaxJournalEvents,
-  TurnBoundaryCompactionEngine,
   type JournalGrowthSessionLimit,
 } from './compactionEngine.js';
+import { buildSessionEventBus } from './session-event-bus.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -3236,6 +3236,7 @@ export function createSessionControlPlane(
    * grace window has already elapsed the session is closed immediately.
    */
   function rearmPromptSettledClose(entry: SessionEntry): void {
+    if (shuttingDown || isClosingOrAuthorizingClose(entry)) return;
     if (entry.promptSettledAt === null) return;
     if (entry.promptSettledCloseTimer !== undefined) return;
     const elapsed = Date.now() - entry.promptSettledAt;
@@ -7407,78 +7408,30 @@ export function createSessionControlPlane(
   };
 
   const createSessionEventBus = (sessionId: string): EventBus =>
-    new EventBus(
+    buildSessionEventBus({
+      sessionId,
       eventRingSize,
-      undefined,
-      new TurnBoundaryCompactionEngine({
-        maxReplayBytes: compactedReplayMaxBytes,
-        maxJournalEvents,
-        maxJournalBytes,
-        onReplayWindowEviction: (eviction) => {
-          teeServeDebugLine(
-            `replay window evicted ${JSON.stringify(eviction)}`,
-          );
-        },
-        // Adaptive growth: the engine asks before evicting past its caps.
-        // The policy accounts growth across this bridge's live sessions
-        // from every session's CURRENT journal cap (stateless — no ledger
-        // to reconcile when a session is reaped), so granted headroom dies
-        // with its session.
-        ...(journalGrowthPolicy
-          ? {
-              onJournalGrowth: (current: {
-                maxEvents: number;
-                maxBytes: number;
-              }) => {
-                // The daemon-wired aggregator already covers every
-                // sharing bridge's live sessions (this bridge's included);
-                // standalone bridges fall back to their own enumeration.
-                const allSessionLimits = journalGrowthSessionLimits
-                  ? [...journalGrowthSessionLimits()]
-                  : journalSessionLimits();
-                // A requester whose bus lives outside both maps (defensive
-                // — today it is either registered or mid-restore) must
-                // still be charged at its current cap.
-                if (
-                  !byId.has(sessionId) &&
-                  !pendingRestoreEvents.has(sessionId)
-                ) {
-                  allSessionLimits.push({
-                    limitBytes: current.maxBytes,
-                    baselineBytes: maxJournalBytes,
-                  });
-                }
-                const grant = journalGrowthPolicy.grant({
-                  currentMaxEvents: current.maxEvents,
-                  currentMaxBytes: current.maxBytes,
-                  allSessionLimits,
-                });
-                if (grant) {
-                  teeServeDebugLine(
-                    `live journal growth session=${JSON.stringify(sessionId)}: ` +
-                      `${current.maxBytes} -> ${grant.maxBytes} bytes, ` +
-                      `${current.maxEvents} -> ${grant.maxEvents} entries`,
-                  );
-                }
-                return grant;
-              },
-            }
-          : {}),
-      }),
-      {
-        maxRingBytes: eventRingMaxBytes,
-        // Fired once, on the FIRST ingest/seed failure (the bus keeps the
-        // degraded flag set silently afterwards). The bus doesn't know its
-        // session, so the sessionId context is injected here.
-        onCompactionError: (err) => {
-          writeStderrLine(
-            `qwen serve: compaction degraded for session=${JSON.stringify(sessionId)}; replay snapshot may lag behind live events: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        },
+      eventRingMaxBytes,
+      compactedReplayMaxBytes,
+      maxJournalEvents,
+      maxJournalBytes,
+      journalGrowthPolicy,
+      collectSessionLimits: () =>
+        journalGrowthSessionLimits
+          ? [...journalGrowthSessionLimits()]
+          : journalSessionLimits(),
+      isSessionAccounted: () =>
+        byId.has(sessionId) || pendingRestoreEvents.has(sessionId),
+      teeServeDebugLine,
+      onLastSubscriberRemoved: (bus) => {
+        if (shuttingDown) return;
+        const entry = byId.get(sessionId);
+        if (!entry || entry.events !== bus) return;
+        if (isClosingOrAuthorizingClose(entry)) return;
+        void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
+        rearmPromptSettledClose(entry);
       },
-    );
+    });
 
   // §2.3 publish helpers — centralise cache + generation + bus publish so
   // every `model_switched` / `approval_mode_changed` site stays atomic.
@@ -18156,6 +18109,9 @@ export function createSessionControlPlane(
         if (entry.attachCount > 0) entry.attachCount--;
       }
       unregisterClient(entry, clientId);
+      if (clientId !== undefined && !entry.clientIds.has(clientId)) {
+        entry.events.closeClientSubscribers(clientId);
+      }
       // Last registered client left. Whether that means close, kill, or
       // nothing at all lives in one place now: a pending prompt (active OR
       // queued — `pendingPromptCount` covers the FIFO hand-off gap), an

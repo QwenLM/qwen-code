@@ -508,6 +508,7 @@ export function registerSseEventsRoutes(
           : runtime.bridge.subscribeEvents(sessionId, {
               signal: abort.signal,
               lastEventId,
+              ...(clientId !== undefined ? { clientId } : {}),
               ...(eventEpoch !== undefined ? { epoch: eventEpoch } : {}),
               ...(maxQueued !== undefined ? { maxQueued } : {}),
               ...(snapshot ? { snapshot: true } : {}),
