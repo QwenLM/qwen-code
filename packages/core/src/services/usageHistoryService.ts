@@ -1518,10 +1518,11 @@ async function rebuildFromSessionJsonl(
   // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
   // flattened stat across all candidate entries) so neither thousands of
   // project dirs nor a single project dir with thousands of transcripts blocks
-  // the event loop or serializes stats. Each candidate is materialized once
-  // into a pre-allocated slot and populated in place by `statWorker`, then
-  // selection walks them sequentially, keeping exact synchronous directory +
-  // readdir order without copying fields or recomputing paths.
+  // the event loop or serializes stats. Each candidate is materialized once,
+  // appended in readdir order into its per-directory array, and populated in
+  // place by `statWorker`; only the directory array is pre-allocated. Selection
+  // then walks dirs and files sequentially, keeping exact synchronous directory
+  // + readdir order without copying fields or recomputing paths.
   type DiscoveredFile = {
     fileSessionId: string;
     filePath: string;

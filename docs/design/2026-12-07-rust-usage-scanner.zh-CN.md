@@ -87,7 +87,7 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 - **两阶段有界异步 Phase-1 发现（`rebuildFromSessionJsonl`）**：
   - 顶层 `projectsDir` 存在性检查（`fs.promises.access`）与目录列出（`fs.promises.readdir`）每次调用各异步执行一次，不计入上限；随后的各项目 `chats/` 枚举（`fs.promises.readdir`）与展平的候选文件 `fs.promises.stat` 通过两个有界异步工作池执行，并共享模块级 `async-mutex` `Semaphore` 并发信号量（`DISCOVERY_CONCURRENCY = 16`）。该 16 并发上限覆盖这两个池，因此无论面对数千个项目目录、单个目录内数千份转录，还是多 runtime root 并发看板加载（`loadUsageDashboardSources`），既不阻塞事件循环，池内发现 I/O 也不随 root 数放大。每个候选在池内恰好 stat 一次：`candidates` 携带必填 `fs.Stats`，后续阶段不会在上限之外重新 stat。
-  - 单目录 `readdir` 异常被隔离在该目录槽位内（记录 `cannot read chatsDir` 调试日志），不会中止其余目录；随后的筛选按预分配的目录/文件槽位顺序遍历，保证候选序、`pathsBySessionId` 与 `TranscriptScope` 与同步扫描完全一致。
+  - 单目录 `readdir` 异常被隔离在该目录槽位内（记录 `cannot read chatsDir` 调试日志），不会中止其余目录。候选按 readdir 顺序追加进各目录自己的数组（仅目录数组是预分配的），由 stat 池原地填充；随后的筛选按目录与文件顺序串行遍历，保证候选序、`pathsBySessionId` 与 `TranscriptScope` 与同步扫描完全一致。
 - **`summarize-usage` 双重边界守卫**：
   - 调用 Rust 前，`rebuildFromSessionJsonl` 划分未命中内存缓存的 `replayCandidates`：仅将文件名 `sessionId` 出现在硬时间/归属表（`beforeMsBySession`、`futureOwnedRequestIdsBySession`、`futureWindowsBySession`、`beforeMsByCallerSession`）的文件直接送交 `summarizeTranscriptFile`；仅带 `afterMs` / `excludedRequestIds` 的 `runScoped` 会话（含 `usedSupplementalExemption` 候选）全部进入 Rust 批扫；`afterMsByExpectedPath` 按 `Storage(project).getProjectDir()/chats/<sid>.jsonl` 精确索引预期路径，避免主仓启动后 `/cd` 进入 worktree 的会话将 worktree 的 `afterMs` 误套用到主仓转录文件。
   - Rust 返回 `"ok"` 及权威 `header.sessionId` / `header.cwd` 后，TypeScript 重新计算 `projectKey = "${sessionId}\0${cwd}"`，先校验 `usedSupplementalExemption` 的 `expectedSupplementalKey` 拒绝条件，再二次核对所有硬边界表以及 `expectedAfterMs === sentAfterMs`；任何不匹配均对该单文件透明回退 `summarizeTranscriptFile` 重算。
