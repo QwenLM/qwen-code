@@ -12,7 +12,7 @@
 // accounting by construction and are covered by the unit platform gate.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
   makeBridge,
   makeChannel,
@@ -40,7 +40,7 @@ interface LivenessCapture {
 }
 
 const stderrListeners = new Set<(line: string) => void>();
-let stderrSpy: ReturnType<typeof vi.spyOn> | undefined;
+let stderrSpy: MockInstance<typeof process.stderr.write> | undefined;
 
 function capture(pid: number): LivenessCapture {
   const events: Array<[string, Record<string, unknown>]> = [];
