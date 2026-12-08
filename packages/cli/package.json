@@ -64,6 +64,7 @@
     "@qwen-code/channel-weixin": "file:../channels/weixin",
     "@qwen-code/qwen-code-core": "file:../core",
     "@qwen-code/sdk": "file:../sdk-typescript",
+    "@qwen-code/serve": "file:../serve",
     "@qwen-code/web-templates": "file:../web-templates",
     "ansi-escapes": "^7.3.0",
     "ansi-regex": "^6.2.2",

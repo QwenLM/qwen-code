@@ -2,9 +2,10 @@
 
 [English](2026-12-08-serve-package.md) | [简体中文](2026-12-08-serve-package.zh-CN.md)
 
-状态：进行中，由 #19476 跟踪。已实现：边界检查
-（`scripts/check-serve-boundary.mjs`）。评审中：把参数解析器从
-`packages/cli/src/config/config.ts` 拆出（#19477）。其余为提议。
+状态：进行中，由 #19476 跟踪。已完成：边界检查
+（`scripts/check-serve-boundary.mjs`），以及把参数解析器从
+`packages/cli/src/config/config.ts` 拆出（#19477）。进行中：块 L，从建包开始。
+其余为提议。
 
 ## 问题
 
@@ -68,6 +69,26 @@ CLI 包模块：源码和测试文件中的静态 import、仅类型 import、�
 Serve A/B 对改动了 `packages/cli/src/config` 或 `packages/serve` 的 PR 也会运行：daemon
 用 `config/` 下的模块构建会话，搬动它们不能改变 daemon 的响应。
 
+### 包
+
+`packages/serve`（`@qwen-code/serve`）是 private 包，和 `acp-bridge` 一样打进 CLI 的
+bundle。它没有根入口：`exports` 把 `dist/` 下的每个路径都映射出来，所以模块按路径引用，
+例如 `@qwen-code/serve/support/runtime/workspace-remember-errors.js`，和
+`packages/cli` 引用 core 的方式一样。serve 需要的 CLI 模块搬到
+`packages/serve/src/support` 下的同一路径：`packages/cli/src/<path>` 变成
+`packages/serve/src/support/<path>`。
+
+CLI 在所有从源码读 core 的地方，也从源码读这个包：`packages/cli/tsconfig.json` 的路径
+映射（esbuild 打包时也读它）、`packages/cli/vitest.config.ts` 的别名，以及
+`scripts/dev.js` 生成的 loader（`npm run dev:daemon` 也经过它）。CLI 的测试和 dev 运行
+都不需要先构建这个包。包自己的 `tsconfig.json` 照抄 `packages/cli/tsconfig.json` 里
+`acp-bridge` 的条目，所以同一个 bridge 模块从两个包解析到同一个文件，bundle 里只有一份；
+这些条目要改时，两个文件一起改。配置层的包（块 T）也可以这样接入。
+
+`acp-integration` 继续通过旧路径上的 re-export 引用搬走的模块。它来自 #8084 的 lint
+规则拒绝任何带 `serve` 路径段的 specifier，`@qwen-code/serve/...` 也在内，所以要从那里
+直接引用这个包，得先给 `support/` 开一个例外。
+
 ### 工作顺序
 
 一个模块只有在它引用的 CLI 模块都搬走以后才能离开 CLI，否则新包会反过来 import CLI。
@@ -92,6 +113,7 @@ Serve A/B 对改动了 `packages/cli/src/config` 或 `packages/serve` 的 PR 也
   改它的 mock。
 - 函数体原样搬；途中发现的问题先单独提 PR 修。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。
+- 搬模块的 PR 同时改掉覆盖它的 CI 路径，例如 workflow 的触发路径，不让任何检查悄悄停跑。
 
 ## 决策与理由
 
@@ -145,7 +167,7 @@ Serve A/B 对改动了 `packages/cli/src/config` 或 `packages/serve` 的 PR 也
 ## 待定问题
 
 - 搬迁日期：白名单接近清空时在 #19476 里定，提前七天公告。
-- 块 L、T、U、H、M 的负责人。
+- 块 U、H、M 的负责人。
 - 当 `packages/cli` 之外的宿主运行 daemon 时，由哪个进程承载 Managed 引擎的 ACP 子进程。
   现在是正在运行 daemon 的那个 CLI，带 `--acp-execution-engine managed` 启动；本工作
   保持这一点。

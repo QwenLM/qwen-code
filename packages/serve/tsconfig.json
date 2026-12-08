@@ -1,0 +1,22 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "dist",
+    "rootDir": "src",
+    // The acp-bridge entries of packages/cli/tsconfig.json, copied as they
+    // are: a bridge module resolves to the same file from either package, so
+    // the bundle holds one copy of it.
+    "paths": {
+      "@qwen-code/acp-bridge": ["../acp-bridge/src/index.ts"],
+      "@qwen-code/acp-bridge/transcriptReplay": [
+        "../acp-bridge/src/transcript-replay.ts"
+      ],
+      "@qwen-code/acp-bridge/daemonMemoryBudget": [
+        "../acp-bridge/src/daemon-memory-budget.ts"
+      ],
+      "@qwen-code/acp-bridge/*": ["../acp-bridge/src/*"]
+    }
+  },
+  "include": ["src/**/*.ts"],
+  "references": [{ "path": "../acp-bridge" }]
+}

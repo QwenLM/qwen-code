@@ -2,10 +2,10 @@
 
 [English](2026-12-08-serve-package.md) | [简体中文](2026-12-08-serve-package.zh-CN.md)
 
-Status: in progress, tracked in #19476. Implemented: the boundary check
-(`scripts/check-serve-boundary.mjs`). In review: the split of the argument
-parser out of `packages/cli/src/config/config.ts` (#19477). The rest is
-proposed.
+Status: in progress, tracked in #19476. Done: the boundary check
+(`scripts/check-serve-boundary.mjs`) and the split of the argument parser out of
+`packages/cli/src/config/config.ts` (#19477). In progress: block L, starting
+with the package itself. The rest is proposed.
 
 ## Problem
 
@@ -83,6 +83,31 @@ Serve A/B also runs for pull requests that touch `packages/cli/src/config` or
 `packages/serve`: the daemon builds its sessions with modules under `config/`,
 and moving them must leave its responses unchanged.
 
+### The package
+
+`packages/serve` (`@qwen-code/serve`) is private and bundled into the CLI, as
+`acp-bridge` is. It has no root entry: its `exports` map every path under
+`dist/`, so a module is imported by its path, such as
+`@qwen-code/serve/support/runtime/workspace-remember-errors.js`, the way
+`packages/cli` imports core. A CLI module that serve needs moves to the same
+path under `packages/serve/src/support`: `packages/cli/src/<path>` becomes
+`packages/serve/src/support/<path>`.
+
+The CLI reads the package from source wherever it reads core from source: the
+path mappings of `packages/cli/tsconfig.json`, which esbuild also reads when it
+bundles; the aliases of `packages/cli/vitest.config.ts`; and the loader that
+`scripts/dev.js` writes, which `npm run dev:daemon` also goes through. Neither
+the CLI tests nor a dev run need a build of the package. Its own `tsconfig.json`
+copies the `acp-bridge` entries of `packages/cli/tsconfig.json`, so a bridge
+module resolves to the same file from either package and the bundle holds one
+copy of it; when those entries change, both files change together. A package
+for the settings layer (block T) can be set up the same way.
+
+`acp-integration` keeps importing moved modules through the re-exports at their
+old paths. Its lint rule from #8084 rejects every specifier with a `serve`
+segment, `@qwen-code/serve/...` included, so importing the package from there
+first needs an exception for `support/`.
+
 ### Order of the work
 
 A module can leave the CLI only after every CLI module it imports has left,
@@ -113,6 +138,8 @@ cut along that line:
   of its own first.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
+- The pull request that moves a module also moves the CI paths that covered it,
+  such as the trigger paths of a workflow, so that no check goes quiet.
 
 ## Decisions and rationale
 
@@ -182,7 +209,7 @@ When the last block is done:
 
 - The date of the move, set in #19476 seven days ahead once the allowlist is
   close to empty.
-- Owners of blocks L, T, U, H and M.
+- Owners of blocks U, H and M.
 - Which process hosts the Managed engine's ACP child when a host other than
   `packages/cli` runs the daemon. Today it is the CLI running the daemon,
   started with `--acp-execution-engine managed`; this work keeps that.
