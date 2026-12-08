@@ -40,6 +40,10 @@ import {
   resolveDaemonTelemetryRoute,
   setDaemonTelemetryWorkspace,
 } from './telemetry.js';
+import {
+  createInFlightTrackingMiddleware,
+  DaemonInFlightTracker,
+} from './in-flight-tracker.js';
 // Deliberately imported from the context module (not telemetry.ts's
 // re-export): the middleware must write and this getter must read the SAME
 // symbol — if either side ever declares its own, the readback tests below
@@ -1552,5 +1556,57 @@ describe('daemonInboundTraceIdCaptureMiddleware', () => {
     const missSecond = resolveDaemonTelemetryRoute(req);
     expect(missSecond).toBeUndefined();
     expect(pathReads).toBe(readsAfterMiss + 1);
+  });
+
+  it('shares a single route match pass across in-flight tracking and telemetry middlewares', () => {
+    const tracker = new DaemonInFlightTracker();
+    const inFlightMw = createInFlightTrackingMiddleware(
+      tracker,
+      (r) => resolveDaemonTelemetryRoute(r)?.route,
+    );
+    const recorded: Array<{ route?: string; status: number }> = [];
+    const telemetryMw = daemonTelemetryMiddleware(
+      () => '/workspace/one',
+      (_ms, status, route) => {
+        recorded.push({ route, status });
+      },
+    );
+
+    let pathReads = 0;
+    const req = {
+      method: 'GET',
+      get path() {
+        pathReads += 1;
+        return '/workspaces/%2Ftmp%2Frepo/sessions';
+      },
+      headers: {},
+      get: () => undefined,
+    } as unknown as Request;
+    const res = mockRes(200);
+
+    let readsBeforeTelemetry = 0;
+    let midFlightSnapshot: ReturnType<
+      DaemonInFlightTracker['snapshot']
+    > | null = null;
+    inFlightMw(req, res, () => {
+      readsBeforeTelemetry = pathReads;
+      telemetryMw(req, res, () => {
+        midFlightSnapshot = tracker.snapshot();
+        res.emit('finish');
+      });
+    });
+
+    // The telemetry middleware's resolveDaemonTelemetryRoute call only read
+    // req.path once (for the cache key check) rather than re-running the
+    // matcher's legacy + workspace branches (which read req.path multiple times).
+    expect(pathReads).toBe(readsBeforeTelemetry + 1);
+    expect(midFlightSnapshot).toEqual({
+      inFlightRequests: 1,
+      inFlightRoutes: 'GET /workspace/:id/sessions',
+    });
+    expect(recorded).toEqual([
+      { route: 'GET /workspace/:id/sessions', status: 200 },
+    ]);
+    expect(tracker.snapshot()).toEqual({ inFlightRequests: 0 });
   });
 });

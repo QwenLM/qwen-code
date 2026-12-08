@@ -289,6 +289,7 @@ import {
   parseVirtualSubagentSessionId,
   type VirtualSubagentSessions,
 } from '../virtual-subagent-sessions.js';
+import { isWithinRoot } from '../../config/path-comparison.js';
 import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,
@@ -296,7 +297,6 @@ import {
   MAX_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
   canonicalizeIfPresentAsync,
-  isWithinPathRoot,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   realpathAsync,
@@ -1502,9 +1502,9 @@ export function registerSessionRoutes(
     if (
       'cwd' in body &&
       deps.liveConversationRootPath &&
-      isWithinPathRoot(
-        path.resolve(deps.liveConversationRootPath),
+      isWithinRoot(
         path.resolve(cwd),
+        path.resolve(deps.liveConversationRootPath),
       )
     ) {
       return rejectReservedConversationRoot();
@@ -1540,7 +1540,7 @@ export function registerSessionRoutes(
     ];
     if (
       'cwd' in body &&
-      liveRoots.some((root) => isWithinPathRoot(root, reservedCheckKey))
+      liveRoots.some((root) => isWithinRoot(reservedCheckKey, root))
     ) {
       return rejectReservedConversationRoot();
     }

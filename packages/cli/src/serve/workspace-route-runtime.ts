@@ -230,15 +230,7 @@ export async function resolveWorkspaceEntryBySelectorAsync(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
-  const normalizedSelector = normalizePortableAbsolutePath(selector);
   const entries = registry.listEntries();
-  const lexicalMatch = entries.find(
-    (candidate) =>
-      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-      normalizedSelector,
-  );
-  if (lexicalMatch) return lexicalMatch;
-
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = await canonicalizeWorkspaceAsync(selector);
@@ -266,10 +258,15 @@ export async function resolveWorkspaceEntryBySelectorAsync(
       const matchIndex = canonicals.indexOf(canonicalSelector);
       if (matchIndex !== -1) return entries[matchIndex];
     } catch {
-      // Fall through when the selector path cannot be canonicalized.
+      // Fall through to lexical matching for unavailable paths.
     }
   }
-  return undefined;
+  const normalizedSelector = normalizePortableAbsolutePath(selector);
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export async function resolveWorkspaceEntryFromParamAsync(
@@ -998,16 +995,6 @@ export function realpathAsync(target: string): Promise<string> {
       else resolve(resolved);
     });
   });
-}
-
-export function isWithinPathRoot(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate);
-  return (
-    relative === '' ||
-    (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
-  );
 }
 
 export async function canonicalizeIfPresentAsync(

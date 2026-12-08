@@ -17,6 +17,16 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import { canonicalizeWorkspaceAsync } from './acp-session-bridge.js';
+
+vi.mock('./acp-session-bridge.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./acp-session-bridge.js')>();
+  return {
+    ...actual,
+    canonicalizeWorkspaceAsync: vi.fn(actual.canonicalizeWorkspaceAsync),
+  };
+});
 import {
   resolveContainedCwd,
   resolveContainedCwdOrFail,
@@ -1321,7 +1331,22 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
       } as unknown as WorkspaceRuntime;
 
       // 1. Canonical match via normalizedCanonicalMatch (even when exact cwd
-      //    lookup misses due to trailing separator in stored cwd).
+      //    lookup misses due to trailing separator in stored cwd): must invoke
+      //    canonicalizeWorkspaceAsync ONLY once (for the selector), never for
+      //    the 20 registered candidates.
+      const extraEntries = Array.from({ length: 18 }, (_, i) => ({
+        workspaceId: `ws-extra-${i}`,
+        workspaceCwd: path.join(root, `extra-${i}`),
+        state: 'active' as const,
+        current: {
+          runtime: {
+            workspaceId: `ws-extra-${i}`,
+            workspaceCwd: path.join(root, `extra-${i}`),
+            primary: false,
+            trusted: true,
+          } as unknown as WorkspaceRuntime,
+        },
+      }));
       const registry = {
         getEntryByWorkspaceId: () => undefined,
         getEntryByWorkspaceCwd: () => undefined,
@@ -1332,6 +1357,7 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
             state: 'active',
             current: { runtime: rtLoop },
           },
+          ...extraEntries,
           {
             workspaceId: 'ws-2',
             workspaceCwd: `${ws2}${path.sep}`,
@@ -1341,12 +1367,16 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
         ],
       } as unknown as WorkspaceRegistry;
 
+      const canonicalizeSpy = vi.mocked(canonicalizeWorkspaceAsync);
+      canonicalizeSpy.mockClear();
       const resolvedNormalized = await resolveWorkspaceRuntimeFromParamAsync(
         registry,
         { params: { workspace: linkToWs2 } } as unknown as Request,
         makeResponse(),
       );
       expect(resolvedNormalized).toBe(rt2);
+      expect(canonicalizeSpy).toHaveBeenCalledTimes(1);
+      expect(canonicalizeSpy).toHaveBeenCalledWith(linkToWs2);
 
       // 2. Fallback parallel canonicalization when a registered entry itself
       //    stores a symlink: an ELOOP sibling entry must not abort the match.
@@ -1377,6 +1407,18 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
         makeResponse(),
       );
       expect(resolvedFallback).toBe(rt1);
+
+      // 3. When canonicalizing the selector itself fails (e.g. ELOOP), fall
+      //    through to lexical normalized matching just like the sync resolver.
+      const resolvedLexicalAfterError =
+        await resolveWorkspaceRuntimeFromParamAsync(
+          registry,
+          {
+            params: { workspace: `${loopA}${path.sep}` },
+          } as unknown as Request,
+          makeResponse(),
+        );
+      expect(resolvedLexicalAfterError).toBe(rtLoop);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
