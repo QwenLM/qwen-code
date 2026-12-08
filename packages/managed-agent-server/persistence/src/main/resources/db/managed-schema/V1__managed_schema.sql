@@ -1679,7 +1679,7 @@ CREATE TABLE ma_acp_control_request (
     request_key CHAR(36) NOT NULL COMMENT 'Unique identifier of this control-stream ACP request.',
     rpc_id_json VARCHAR(160) NOT NULL COMMENT 'Serialized JSON-RPC id of the control request.',
     stream_scope VARCHAR(16) NOT NULL DEFAULT 'CONTROL' COMMENT 'Target SSE return stream: CONTROL or SESSION.',
-    method VARCHAR(32) NOT NULL COMMENT 'ACP request method routed through this table.',
+    method VARCHAR(64) NOT NULL COMMENT 'ACP request method routed through this table.',
     session_id VARCHAR(64) COMMENT 'Target or created Managed Session identifier.',
     workspace_id VARCHAR(128) COMMENT 'Validated Managed Workspace identifier when applicable.',
     cwd_relative VARCHAR(512) COMMENT 'Validated workspace-relative working directory when applicable.',
@@ -1694,7 +1694,7 @@ CREATE TABLE ma_acp_control_request (
     CONSTRAINT uk_ma_acp_control_request_business_key UNIQUE (connection_hash, request_key),
     CONSTRAINT uk_ma_acp_control_request_session_event UNIQUE (connection_hash, stream_scope, session_id, emitted_event_id),
     CONSTRAINT ck_ma_acp_control_request_scope CHECK ((CASE stream_scope WHEN 'CONTROL' THEN 7 WHEN 'SESSION' THEN 7 ELSE -1 END = CHAR_LENGTH(stream_scope))),
-    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'authenticate' THEN 12 WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 WHEN 'session/resume' THEN 14 WHEN 'session/list' THEN 12 WHEN 'session/close' THEN 13 WHEN 'session/permission' THEN 18 WHEN 'session/cancel' THEN 14 WHEN 'session/set_config_option' THEN 25 WHEN 'session/set_mode' THEN 16 WHEN 'session/set_model' THEN 17 ELSE -1 END = CHAR_LENGTH(method))),
+    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'authenticate' THEN 12 WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 WHEN 'session/resume' THEN 14 WHEN 'session/list' THEN 12 WHEN 'session/close' THEN 13 WHEN 'session/permission' THEN 18 WHEN 'session/cancel' THEN 14 WHEN 'session/set_config_option' THEN 25 WHEN 'session/set_mode' THEN 16 WHEN 'session/set_model' THEN 17 WHEN '_qwen/health' THEN 12 WHEN '_qwen/session/artifacts' THEN 23 WHEN '_qwen/session/context' THEN 21 WHEN '_qwen/session/context_usage' THEN 27 WHEN '_qwen/session/detach' THEN 20 WHEN '_qwen/session/heartbeat' THEN 23 WHEN '_qwen/session/tasks' THEN 19 WHEN '_qwen/session/tasks/cancel' THEN 26 WHEN '_qwen/session/update_metadata' THEN 29 WHEN '_qwen/sessions/archive' THEN 22 WHEN '_qwen/sessions/delete' THEN 21 WHEN '_qwen/sessions/unarchive' THEN 24 ELSE -1 END = CHAR_LENGTH(method))),
     CONSTRAINT ck_ma_acp_control_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'COMPLETED' THEN 9 WHEN 'FAILED' THEN 6 ELSE -1 END = CHAR_LENGTH(state))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_acp_control_request_id PRIMARY KEY (id)
