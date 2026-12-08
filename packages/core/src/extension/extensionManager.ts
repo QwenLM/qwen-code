@@ -2182,7 +2182,7 @@ export class ExtensionManager {
       names?: ReadonlySet<string>;
     } = {},
   ): Promise<Extension[]> {
-    const [primary, versioned] = await Promise.all([
+    const [primary, versioned] = await Promise.allSettled([
       this.loadExtensionsFromExtensionsDir(
         this.configDir,
         workspaceDir,
@@ -2194,7 +2194,10 @@ export class ExtensionManager {
         options,
       ),
     ]);
-    return [...primary, ...versioned];
+    // Drain both scans before a failure can release the store read lock.
+    if (primary.status === 'rejected') throw primary.reason;
+    if (versioned.status === 'rejected') throw versioned.reason;
+    return [...primary.value, ...versioned.value];
   }
 
   private async loadExtensionsFromVersionsDir(
