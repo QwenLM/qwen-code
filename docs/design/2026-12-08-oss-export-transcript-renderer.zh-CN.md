@@ -68,28 +68,33 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 每个资产的 URL 直接由其 `sha384` SRI 摘要推导：
 
 ```text
-<baseUrl>/sha384-<hex32>/export-transcript-document.js
-<baseUrl>/sha384-<hex32>/export-transcript-document.css
+https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.js
+https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.css
 ```
 
 说明：
 
-- `<baseUrl>` 默认值为：
-  ```text
-  https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer
-  ```
-- `<hex32>` 为 `sha384-<base64>` 解码后原始字节的十六进制前 32 位小写字符（128 bit）：
+- 主机固定为 `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com`（单一公有桶；自定义 CDN 域名见 Out of Scope 的延期项）。
+- `<hex32>` 为 `sha384` 摘要的十六进制前 32 位小写字符（128 bit）。对象键、URL 与 integrity 统一由 `describeRendererAsset` 一处推导：
   ```js
-  function integrityToHashSegment(integrity) {
-    const base64 = integrity.slice('sha384-'.length);
-    return `sha384-${Buffer.from(base64, 'base64').toString('hex').slice(0, 32)}`;
+  function describeRendererAsset(file, contentType, contents, bytes) {
+    const digest = createHash('sha384').update(contents).digest();
+    const objectKey = `export-renderer/sha384-${digest.toString('hex').slice(0, 32)}/${file}`;
+    return {
+      file,
+      contentType,
+      objectKey,
+      url: `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/${objectKey}`,
+      integrity: `sha384-${digest.toString('base64')}`,
+      bytes,
+    };
   }
   ```
 
 ### 2. 构建期生成（`packages/web-templates/src/export-html/build.mjs`）
 
 - 在拼接 URL **之前**先确定 `documentRendererIntegrity` 和 `documentRendererCssIntegrity`（本地构建直接计算；委托构建则由 `QWEN_EXPORT_RENDERER_INTEGRITY` 和 `QWEN_EXPORT_RENDERER_CSS_INTEGRITY` 传入）。
-- 使用 `integrityToHashSegment(...)` 与 `rendererBaseUrl` 生成 `documentRendererUrl` 和 `documentRendererCssUrl`。
+- 使用 `describeRendererAsset(...)` 返回的 `url` 字段生成 `documentRendererUrl` 和 `documentRendererCssUrl`。
 - 同步在产物目录输出一份轻量清单 `packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json`，记录每个资产的文件名、OSS 对象键（`export-renderer/sha384-<hex32>/export-transcript-document.{js,css}`）、完整公网 URL 与 `sha384` 摘要。`release.yml` 和 `release-vscode-companion.yml` 均直接读取该清单，避免在 shell 中重复维护 URL 拼接逻辑。
 
 ### 3. 阿里云 OSS 桶配置与上传语义

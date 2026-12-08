@@ -68,28 +68,33 @@ Inlining the renderer back into exported HTML files is not viable: at ~4.1 MB co
 Each asset URL is derived directly from its `sha384` SRI integrity string:
 
 ```text
-<baseUrl>/sha384-<hex32>/export-transcript-document.js
-<baseUrl>/sha384-<hex32>/export-transcript-document.css
+https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.js
+https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.css
 ```
 
 Where:
 
-- `<baseUrl>` is:
-  ```text
-  https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer
-  ```
-- `<hex32>` is the first 32 lowercase hexadecimal characters (128 bits) of the raw `sha384` digest decoded from `sha384-<base64>`:
+- The host is fixed at `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com` (the single public bucket; see Out of Scope for the deferred custom CDN domain).
+- `<hex32>` is the first 32 lowercase hexadecimal characters (128 bits) of the `sha384` digest. The object key, URL and integrity are all derived in one place by `describeRendererAsset`:
   ```js
-  function integrityToHashSegment(integrity) {
-    const base64 = integrity.slice('sha384-'.length);
-    return `sha384-${Buffer.from(base64, 'base64').toString('hex').slice(0, 32)}`;
+  function describeRendererAsset(file, contentType, contents, bytes) {
+    const digest = createHash('sha384').update(contents).digest();
+    const objectKey = `export-renderer/sha384-${digest.toString('hex').slice(0, 32)}/${file}`;
+    return {
+      file,
+      contentType,
+      objectKey,
+      url: `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/${objectKey}`,
+      integrity: `sha384-${digest.toString('base64')}`,
+      bytes,
+    };
   }
   ```
 
 ### 2. Build-Time Generation (`packages/web-templates/src/export-html/build.mjs`)
 
 - Compute `documentRendererIntegrity` and `documentRendererCssIntegrity` **before** constructing the URLs (already true for local builds; delegated builds supply them via `QWEN_EXPORT_RENDERER_INTEGRITY` and `QWEN_EXPORT_RENDERER_CSS_INTEGRITY`).
-- Construct `documentRendererUrl` and `documentRendererCssUrl` using `integrityToHashSegment(...)` + `rendererBaseUrl`.
+- Construct `documentRendererUrl` and `documentRendererCssUrl` from the `url` field of `describeRendererAsset(...)`.
 - Also write a small build manifest `packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json` containing the exact asset filenames, relative OSS object keys (`export-renderer/sha384-<hex32>/export-transcript-document.{js,css}`), full URLs, and `sha384` digests. Both `release.yml` and `release-vscode-companion.yml` read from this manifest (or recompute via the same helper) so there is a single source of truth and no duplicated URL-derivation shell logic.
 
 ### 3. Aliyun OSS Bucket Configuration & Upload Semantics

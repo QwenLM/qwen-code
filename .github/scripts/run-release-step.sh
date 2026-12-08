@@ -688,7 +688,7 @@ BODY
       -c "${ossutil_config}"
 
     # The pinned action exports all three aliases job-wide. Only this step
-    # needs them; later npm publication must not inherit Aliyun credentials.
+    # needs them; later package publication must not inherit Aliyun credentials.
     sts_env=(
       ALIBABA_CLOUD_ACCESS_KEY_ID ALIBABA_CLOUD_ACCESS_KEY_SECRET ALIBABA_CLOUD_SECURITY_TOKEN
       ALICLOUD_ACCESS_KEY ALICLOUD_SECRET_KEY ALICLOUD_SECURITY_TOKEN
