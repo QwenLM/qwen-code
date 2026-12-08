@@ -700,6 +700,175 @@ describe('systemInfo', () => {
         resolutionFailed: true,
       });
     });
+
+    const npmCliIn = (dir: string) =>
+      path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+
+    it('should classify real execFile timeout and non-zero exit shapes without running the Windows fallback (R3-1)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const nodeDir = makeTempDir();
+      createFile(path.join(nodeDir, 'npm.cmd'));
+      createFile(npmCliIn(nodeDir));
+      process.env = { ...originalEnv, PATH: nodeDir };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      // Node's real timeout error: `code: null, killed: true, signal: 'SIGTERM'`.
+      setExecFileError(
+        Object.assign(new Error('Command failed: npm --version'), {
+          code: null,
+          killed: true,
+          signal: 'SIGTERM',
+        }),
+      );
+      expect(await probeNpmVersion()).toEqual({
+        version: 'unknown',
+        errorCode: 'ETIMEDOUT',
+      });
+      expect(mockedExecFile).toHaveBeenCalledTimes(1);
+
+      // A non-zero exit carries a numeric `code`.
+      mockedExecFile.mockClear();
+      setExecFileError(
+        Object.assign(new Error('Command failed: npm --version'), {
+          code: 1,
+          killed: false,
+        }),
+      );
+      expect(await probeNpmVersion()).toEqual({
+        version: 'unknown',
+        errorCode: 'EEXIT',
+      });
+      expect(mockedExecFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('should resolve npm-cli.js from PATH entries padded with whitespace on Windows (R3-3)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const shimOnlyDir = makeTempDir();
+      const nodeDir = makeTempDir();
+      createFile(path.join(shimOnlyDir, 'npm.cmd'));
+      createFile(path.join(nodeDir, 'npm.cmd'));
+      const npmCli = npmCliIn(nodeDir);
+      createFile(npmCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(makeTempDir(), 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: `${shimOnlyDir}; ${nodeDir} ` };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          callback(err, '', '');
+        } else if (file === process.execPath && args[0] === npmCli) {
+          callback(null, '12.2.3\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      expect(await getNpmVersion()).toBe('12.2.3');
+    });
+
+    it('should prefer the PATH npm-cli.js over the process.execPath sibling on Windows (R3-4)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const pathDir = makeTempDir();
+      const execDir = makeTempDir();
+      createFile(path.join(pathDir, 'npm.cmd'));
+      const pathCli = npmCliIn(pathDir);
+      const execCli = npmCliIn(execDir);
+      createFile(pathCli);
+      createFile(execCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(execDir, 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: pathDir };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          const err = new Error('spawn npm ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          callback(err, '', '');
+        } else if (file === process.execPath && args[0] === pathCli) {
+          callback(null, '11.0.0\n', '');
+        } else if (file === process.execPath && args[0] === execCli) {
+          callback(null, '10.0.0\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      expect(await getNpmVersion()).toBe('11.0.0');
+    });
+
+    it('should use a synchronous EINVAL throw to trigger the Windows fallback and report it when the fallback is unavailable (R3-5)', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const nodeDir = makeTempDir();
+      createFile(path.join(nodeDir, 'npm.cmd'));
+      const npmCli = npmCliIn(nodeDir);
+      createFile(npmCli);
+      Object.defineProperty(process, 'execPath', {
+        value: path.join(nodeDir, 'node.exe'),
+        configurable: true,
+      });
+      process.env = { ...originalEnv, PATH: nodeDir };
+      delete process.env['Path'];
+      delete process.env['npm_execpath'];
+
+      mockedExecFile.mockImplementation(((
+        file: string,
+        args: readonly string[],
+        _options: object,
+        callback: ExecFileCb,
+      ) => {
+        if (file === 'npm') {
+          const err = new Error('spawn EINVAL') as NodeJS.ErrnoException;
+          err.code = 'EINVAL';
+          throw err;
+        }
+        if (file === process.execPath && args[0] === npmCli) {
+          callback(null, '11.3.0\n', '');
+        } else {
+          callback(new Error('unexpected call'), '', '');
+        }
+        return {};
+      }) as unknown as typeof child_process.execFile);
+
+      expect(await getNpmVersion()).toBe('11.3.0');
+      expect(mockedExecFile).toHaveBeenCalledTimes(2);
+
+      // Failure-only variant: no npm-cli.js anywhere, so the EINVAL surfaces.
+      mockedExecFile.mockClear();
+      fs.rmSync(npmCli);
+      mockedExecFile.mockImplementation((() => {
+        const err = new Error('spawn EINVAL') as NodeJS.ErrnoException;
+        err.code = 'EINVAL';
+        throw err;
+      }) as unknown as typeof child_process.execFile);
+      expect(await probeNpmVersion()).toEqual({
+        version: 'unknown',
+        errorCode: 'EINVAL',
+        resolutionFailed: true,
+      });
+    });
   });
 
   describe('getSandboxEnv', () => {

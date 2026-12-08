@@ -84,31 +84,42 @@ export interface ExtendedSystemInfo extends SystemInfo {
 // broken install) — `execSync` would have blocked indefinitely.
 const VERSION_PROBE_TIMEOUT_MS = 5_000;
 
-/**
- * Run a tiny `<binary> --version` probe with a hard timeout, return stdout
- * trimmed, or `'unknown'` on any failure (including timeout). Helper kept
- * inline (rather than `const probeVersion = promisify(execFile)`) so a
- * `vi.mock('node:child_process', { execFile: vi.fn() })` test can override
- * each call individually — the promisified value would otherwise capture
- * the original `execFile` reference at module load.
- */
+/** Outcome of a version probe; `errorCode` is set when the failure carried one. */
 interface ProbeResult {
   version: string;
   errorCode?: string;
 }
 
+/**
+ * Classifies an `execFile` failure. String `err.code` values (`ENOENT`,
+ * `EINVAL`, ...) pass through. A timeout surfaces as `code: null` with
+ * `killed: true`, mapped to `ETIMEDOUT`; a non-zero exit carries a numeric
+ * `code`, mapped to `EEXIT`.
+ */
 function getErrnoCode(err: unknown): string | undefined {
-  if (
-    typeof err === 'object' &&
-    err !== null &&
-    'code' in err &&
-    typeof (err as NodeJS.ErrnoException).code === 'string'
-  ) {
-    return (err as NodeJS.ErrnoException).code;
+  if (typeof err !== 'object' || err === null) {
+    return undefined;
   }
-  return undefined;
+  const { code, killed } = err as { code?: unknown; killed?: unknown };
+  if (typeof code === 'string') {
+    return code;
+  }
+  if (killed === true) {
+    return 'ETIMEDOUT';
+  }
+  return typeof code === 'number' ? 'EEXIT' : undefined;
 }
 
+/**
+ * Run a tiny `<binary> <args>` probe (default `--version`) with a hard
+ * timeout. Resolves `{ version }` with stdout trimmed, or
+ * `{ version: 'unknown', errorCode }` on any failure (including timeout and
+ * synchronous throws), with `errorCode` present when the failure carried one.
+ * Helper kept inline (rather than `const probeVersion = promisify(execFile)`)
+ * so a `vi.mock('node:child_process', { execFile: vi.fn() })` test can
+ * override each call individually — the promisified value would otherwise
+ * capture the original `execFile` reference at module load.
+ */
 function probeVersion(
   binary: string,
   args: readonly string[] = ['--version'],

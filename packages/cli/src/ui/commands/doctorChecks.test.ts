@@ -147,6 +147,17 @@ describe('runDoctorChecks', () => {
     expect(einvalRes.status).toBe('warn');
     expect(einvalRes.message).toBe('probe failed');
     expect(einvalRes.detail).toContain('EINVAL');
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'EEXIT',
+    });
+    const eexitRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(eexitRes.status).toBe('warn');
+    expect(eexitRes.message).toBe('probe failed');
+    expect(eexitRes.detail).toContain('EEXIT');
   });
 
   it('should fail auth check when auth is not configured', async () => {
