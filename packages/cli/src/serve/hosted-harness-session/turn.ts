@@ -89,6 +89,12 @@ import {
 } from '../hosted-tool-approval.js';
 import { oweHostedTurnCleanup } from '../hosted-turn-cleanup.js';
 import {
+  finishHostedTurnTiming,
+  HOSTED_TURN_RECEIVED_HEADER,
+  markHostedTurn,
+  runHostedTurnTiming,
+} from '../hosted-turn-timing.js';
+import {
   consumedHostedModelRounds,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
@@ -791,6 +797,7 @@ export async function executeHostedTurn(
           if (initialQueued?.length)
             inputRecord.uuid = `${initialQueued[0].id}:${initialQueued[0].revision}`;
           await session.managed.sink.write(inputRecord);
+          markHostedTurn('inputCommitted');
           parentUuid = inputRecord.uuid;
         }
         const messageRecord = (
@@ -1792,6 +1799,7 @@ export function registerHostedPromptRoute({
           suspensionStats.mcpReadyMs += Date.now() - mcpReadyStart;
         }
         await session.hooks?.ensureReady(abort.signal);
+        markHostedTurn('ready');
         abort.signal.throwIfAborted();
         const authority = session.managed.authority;
         const contentRef = await session.managed.resources.publish(
@@ -1828,6 +1836,7 @@ export function registerHostedPromptRoute({
           },
         );
         admitted = true;
+        markHostedTurn('admitted');
         const lastEventId = authority.committedSequence;
         rememberHostedAdmission(session, promptId, { digest, lastEventId });
         res.status(202).json({ promptId, lastEventId, eventEpoch: epoch });
@@ -1933,6 +1942,7 @@ export function registerHostedPromptRoute({
               : 'hosted_prompt_admission_failed',
           );
       } finally {
+        finishHostedTurnTiming('ended');
         if (timer) clearTimeout(timer);
         if (session.deadlineTimer === timer) session.deadlineTimer = undefined;
         // Backstop for the admission-time retirement: it must finish inside
@@ -1971,5 +1981,12 @@ export function registerHostedPromptRoute({
       }
     })();
   };
-  app.post('/session/:id/prompt', (req, res) => admitPrompt(req, res));
+  app.post('/session/:id/prompt', (req, res) =>
+    runHostedTurnTiming(
+      req.params['id'],
+      object(req.body)?.['promptId'],
+      req.get(HOSTED_TURN_RECEIVED_HEADER),
+      () => admitPrompt(req, res),
+    ),
+  );
 }

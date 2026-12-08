@@ -200,6 +200,7 @@
         "../packages/channels/generic-webhook/src/index.ts"
       ],
       "@qwen-code/network-policy": ["../packages/network-policy/src/index.ts"],
+      "@qwen-code/serve/*": ["../packages/serve/src/*"],
       "@qwen-code/channel-qqbot": ["../packages/channels/qqbot/src/index.ts"],
       "@qwen-code/channel-github": ["../packages/channels/github/src/index.ts"],
       "@qwen-code/channel-gitlab": ["../packages/channels/gitlab/src/index.ts"],

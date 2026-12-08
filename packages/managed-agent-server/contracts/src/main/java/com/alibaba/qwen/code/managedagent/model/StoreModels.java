@@ -124,6 +124,10 @@ public final class StoreModels {
         }
     }
 
+    /** A Turn and whether its dispatch lease was live by database time when it was read. */
+    public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
+    }
+
     public record EventRecord(String tenantId, String sessionId,
             long sequence, String eventId, String turnId, String type,
             Map<String, Object> data, boolean terminal, String sourceKey,
