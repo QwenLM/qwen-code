@@ -811,12 +811,39 @@ describe('SessionService', () => {
       expect(jsonl.readLines).not.toHaveBeenCalled();
     });
 
-    it('stats all matching directory entries asynchronously without sync fs calls', async () => {
+    it('stats all matching directory entries asynchronously with bounded concurrency and no sync fs calls', async () => {
       manyFiles();
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const pending: Array<() => void> = [];
+      statPromiseSpy.mockImplementation(
+        () =>
+          new Promise<fs.Stats>((resolve) => {
+            inFlight += 1;
+            if (inFlight > peakInFlight) peakInFlight = inFlight;
+            pending.push(() => {
+              inFlight -= 1;
+              resolve({
+                mtimeMs: Date.now(),
+                isFile: () => true,
+              } as fs.Stats);
+            });
+          }),
+      );
 
-      await sessionService.listSessions({ size: 0 });
+      const listPromise = sessionService.listSessions({ size: 0 });
+      await vi.waitFor(() => expect(pending.length).toBe(16));
+      expect(peakInFlight).toBe(16);
+      while (pending.length > 0) {
+        const batch = pending.splice(0);
+        for (const release of batch) release();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      await listPromise;
 
       expect(statPromiseSpy).toHaveBeenCalledTimes(129);
+      expect(peakInFlight).toBe(16);
       expect(readdirSyncSpy).not.toHaveBeenCalled();
       expect(statSyncSpy).not.toHaveBeenCalled();
     });

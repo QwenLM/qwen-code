@@ -122,9 +122,16 @@ export function readSessionTitleSidecar(
   return parseSessionTitleSidecar(raw);
 }
 
+const NON_TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'ELOOP',
+  'EISDIR',
+]);
+
 export async function readSessionTitleSidecarAsync(
   filePath: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; rethrowTransientError?: boolean } = {},
 ): Promise<SessionTitleSidecar | undefined> {
   options.signal?.throwIfAborted();
   let handle: FileHandle | undefined;
@@ -137,8 +144,15 @@ export async function readSessionTitleSidecarAsync(
     }
     raw = await handle.readFile({ encoding: 'utf8' });
     options.signal?.throwIfAborted();
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted();
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (
+      options.rethrowTransientError &&
+      (code === undefined || !NON_TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
+    ) {
+      throw error;
+    }
     return undefined;
   } finally {
     await handle?.close().catch(() => undefined);

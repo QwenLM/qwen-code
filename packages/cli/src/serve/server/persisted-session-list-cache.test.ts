@@ -3285,6 +3285,12 @@ describe('PersistedSessionListCache', () => {
 
     it('tracks sidecar/prompt-time watch events without rescanning and avoids full-dir lstat sweeps', async () => {
       const tempDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-inc-sidecar-'));
+      for (let i = 0; i < 5; i += 1) {
+        fs.writeFileSync(
+          path.join(tempDir, `00000000-0000-4000-8000-00000000000${i}.jsonl`),
+          '{}\n',
+        );
+      }
       let onEvent: ((filename: string | null) => void) | undefined;
       const onSidecarDirty = vi.fn();
       const cache = new PersistedSessionListCache(100, 50_000, {
@@ -3968,6 +3974,100 @@ describe('PersistedSessionListCache', () => {
       } finally {
         cache.clear();
         fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it('does not evict a sibling-installed value when dirMissingAtScan recheck resolves late', async () => {
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-dir-missing-race-'),
+      );
+      const missingDir = path.join(tempRoot, 'chats');
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        enableDirectoryFingerprint: true,
+        watchDirectory: () => ({ close: vi.fn() }),
+      });
+
+      let pauseFirstRecheck!: () => void;
+      const firstRecheckPaused = new Promise<void>((resolve) => {
+        pauseFirstRecheck = resolve;
+      });
+      let releaseFirstRecheck!: () => void;
+      const firstRecheckGate = new Promise<void>((resolve) => {
+        releaseFirstRecheck = resolve;
+      });
+
+      const origStat = fsPromises.stat;
+      let statSpy: { mockRestore(): void } | undefined;
+
+      try {
+        // 1. Initial scan while chats/ does not exist caches dirMissingAtScan=true.
+        const emptySnap = snapshot(0);
+        const realSnap = snapshot(2);
+        const loader = vi
+          .fn<() => Promise<PersistedSessionListSnapshot>>()
+          .mockResolvedValueOnce(emptySnap)
+          .mockResolvedValueOnce(realSnap)
+          .mockResolvedValueOnce(snapshot(99));
+
+        const initial = await cache.lookup(SCOPE, loader, {
+          watchDir: missingDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async (_files, current) => current,
+        });
+        expect((await initial.promise).sessions).toHaveLength(0);
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        // 2. Directory appears on disk.
+        fs.mkdirSync(missingDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(missingDir, '00000000-0000-4000-8000-000000000001.jsonl'),
+          '{}\n',
+        );
+
+        // 3. Intercept the first post-creation stat(missingDir) from waiter A so
+        // waiter B runs to completion and installs `realSnap` while waiter A is
+        // still awaiting `isExistingDirectoryAsync`.
+        let intercepted = false;
+        statSpy = vi
+          .spyOn(fsPromises, 'stat')
+          .mockImplementation(async (targetPath, ...rest) => {
+            const result = await origStat(targetPath, ...rest);
+            if (!intercepted && String(targetPath) === missingDir) {
+              intercepted = true;
+              pauseFirstRecheck();
+              await firstRecheckGate;
+            }
+            return result;
+          });
+
+        const waiterA = cache.lookup(SCOPE, loader, {
+          watchDir: missingDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async (_files, current) => current,
+        });
+        await firstRecheckPaused;
+
+        // Waiter B sees missingDir exists, evicts emptySnap, scans, and installs realSnap.
+        const waiterB = await cache.lookup(SCOPE, loader, {
+          watchDir: missingDir,
+          trustHealthyWatcher: true,
+          refreshFiles: async (_files, current) => current,
+        });
+        expect((await waiterB.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+
+        // Release waiter A: it must see `slot.value !== value`, loop to hit
+        // `realSnap`, and NOT evict `realSnap` or trigger a third scan.
+        releaseFirstRecheck();
+        const resolvedA = await waiterA;
+        expect((await resolvedA.promise).sessions).toHaveLength(2);
+        expect(loader).toHaveBeenCalledTimes(2);
+      } finally {
+        releaseFirstRecheck();
+        statSpy?.mockRestore();
+        cache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
       }
     });
   });

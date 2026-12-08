@@ -32,6 +32,7 @@ import {
 import {
   clearSessionListEtagCache,
   matchesIfNoneMatch,
+  resolveUsePersistedForSessionList,
 } from './session-list-etag.js';
 
 describe('matchesIfNoneMatch', () => {
@@ -268,23 +269,41 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     expect(afterPin.body.sessions[0]?.sessionId).toBe(sessionB);
 
     // 5. Row sidecar update (.artifacts.json) invalidates fast 304 -> 200 without rescanning transcripts.
+    const isDarwin = process.platform === 'darwin';
     const artifactSidecar = sessionArtifactSummarySidecarPath(
       chatsDir,
       sessionB,
     );
     expect(writeSessionArtifactSummarySidecar(artifactSidecar, 4)).toBe(true);
-    await new Promise((r) => setTimeout(r, 80));
-    const afterSidecar = await get(
-      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
-    )
-      .set('If-None-Match', etagAfterPin)
-      .expect(200);
-    expect(afterSidecar.headers['etag']).not.toBe(etagAfterPin);
-    expect(afterSidecar.body.sessions[0]?.artifactCount).toBe(4);
-    expect(listSpy).not.toHaveBeenCalled();
+    let etagAfterSidecar = '';
+    if (isDarwin) {
+      await vi.waitFor(
+        async () => {
+          const afterSidecar = await get(
+            `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+          )
+            .set('If-None-Match', etagAfterPin)
+            .expect(200);
+          expect(afterSidecar.headers['etag']).not.toBe(etagAfterPin);
+          expect(afterSidecar.body.sessions[0]?.artifactCount).toBe(4);
+          etagAfterSidecar = afterSidecar.headers['etag'] as string;
+        },
+        { timeout: 4_500 },
+      );
+    } else {
+      await new Promise((r) => setTimeout(r, 80));
+      const afterSidecar = await get(
+        `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+      )
+        .set('If-None-Match', etagAfterPin)
+        .expect(200);
+      expect(afterSidecar.headers['etag']).not.toBe(etagAfterPin);
+      expect(afterSidecar.body.sessions[0]?.artifactCount).toBe(4);
+      expect(listSpy).not.toHaveBeenCalled();
+      etagAfterSidecar = afterSidecar.headers['etag'] as string;
+    }
 
-    // 6. Transcript append on disk invalidates fast 304 -> 200 via incremental refresh (still 0 full rescans).
-    const etagAfterSidecar = afterSidecar.headers['etag'] as string;
+    // 6. Transcript append on disk invalidates fast 304 -> 200 via incremental refresh (still 0 full rescans on watched platforms).
     await fs.appendFile(
       path.join(chatsDir, `${sessionB}.jsonl`),
       `${JSON.stringify({
@@ -299,23 +318,43 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
         cwd: workspaceCwd,
       })}\n`,
     );
-    await new Promise((r) => setTimeout(r, 80));
-    const afterAppend = await get(
-      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
-    )
-      .set('If-None-Match', etagAfterSidecar)
-      .expect(200);
-    expect(afterAppend.body.sessions[0]?.displayName).toBe(
-      'Updated Incremental Title',
-    );
-    expect(listSpy).not.toHaveBeenCalled();
+    let etagAfterAppend = '';
+    if (isDarwin) {
+      await vi.waitFor(
+        async () => {
+          const afterAppend = await get(
+            `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+          )
+            .set('If-None-Match', etagAfterSidecar)
+            .expect(200);
+          expect(afterAppend.body.sessions[0]?.displayName).toBe(
+            'Updated Incremental Title',
+          );
+          etagAfterAppend = afterAppend.headers['etag'] as string;
+        },
+        { timeout: 4_500 },
+      );
+    } else {
+      await new Promise((r) => setTimeout(r, 80));
+      const afterAppend = await get(
+        `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+      )
+        .set('If-None-Match', etagAfterSidecar)
+        .expect(200);
+      expect(afterAppend.body.sessions[0]?.displayName).toBe(
+        'Updated Incremental Title',
+      );
+      expect(listSpy).not.toHaveBeenCalled();
+      etagAfterAppend = afterAppend.headers['etag'] as string;
+    }
 
     // 7. After an incremental refresh whose prompt-time sidecar atomically
-    // updated chats/ mtime, the first conditional request reconciles the dir
-    // mtime with zero full scans (304); once settled past the coarse clock
-    // window, subsequent conditional requests hit the zero-scan, zero-prompt
-    // fast 304 short-circuit.
-    const etagAfterAppend = afterAppend.headers['etag'] as string;
+    // updated chats/ mtime, wait past the 50ms coarse clock window so the
+    // first conditional request reconciles the dir mtime with zero full scans
+    // (304); once settled, subsequent conditional requests hit the zero-scan,
+    // zero-prompt fast 304 short-circuit.
+    await new Promise((r) => setTimeout(r, 80));
+    listSpy.mockClear();
     const reconcile304 = await get(
       `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
     )
@@ -384,13 +423,28 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     const dirStatAfter = await fs.stat(chatsDir);
     expect(dirStatAfter.mtimeMs).toBe(dirStatBefore.mtimeMs);
 
-    await new Promise((r) => setTimeout(r, 80));
-    const afterLedgerAppend = await get(url)
-      .set('If-None-Match', etag)
-      .expect(200);
-    expect(afterLedgerAppend.headers['etag']).not.toBe(etag);
-    expect(afterLedgerAppend.body.sessions[0]?.needsContinuation).toBe(true);
-    expect(listSpy).not.toHaveBeenCalled();
+    if (process.platform === 'darwin') {
+      await vi.waitFor(
+        async () => {
+          const afterLedgerAppend = await get(url)
+            .set('If-None-Match', etag)
+            .expect(200);
+          expect(afterLedgerAppend.headers['etag']).not.toBe(etag);
+          expect(afterLedgerAppend.body.sessions[0]?.needsContinuation).toBe(
+            true,
+          );
+        },
+        { timeout: 4_500 },
+      );
+    } else {
+      await new Promise((r) => setTimeout(r, 80));
+      const afterLedgerAppend = await get(url)
+        .set('If-None-Match', etag)
+        .expect(200);
+      expect(afterLedgerAppend.headers['etag']).not.toBe(etag);
+      expect(afterLedgerAppend.body.sessions[0]?.needsContinuation).toBe(true);
+      expect(listSpy).not.toHaveBeenCalled();
+    }
   });
 
   it('does not bypass workspace trust checks when a conditional If-None-Match header matches a cached ETag', async () => {
@@ -526,5 +580,319 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     const afterRemove = await get(url).set('If-None-Match', etag).expect(200);
     expect(afterRemove.headers['etag']).not.toBe(etag);
     expect(afterRemove.body.sessions[0]?.worktree).toBeUndefined();
+  });
+
+  it('refuses to bind a cold-start response ETag to a newer snapshot installed before recording completes (R2-2)', async () => {
+    await writeTranscript(
+      sessionA,
+      'initial prompt text',
+      '2026-06-01T00:01:00.000Z',
+    );
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionA}.title.json`),
+      JSON.stringify({
+        version: 1,
+        displayName: 'Initial Title',
+        source: 'manual',
+        updatedAt: '2026-06-01T00:01:00.000Z',
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+
+    let reachedPromptEnrich!: () => void;
+    const promptEnrichStarted = new Promise<void>((resolve) => {
+      reachedPromptEnrich = resolve;
+    });
+    let releaseRequestA!: () => void;
+    const requestAGate = new Promise<void>((resolve) => {
+      releaseRequestA = resolve;
+    });
+
+    const origGetLastUserPromptAt =
+      SessionService.prototype.getLastUserPromptAt;
+    let promptCalls = 0;
+    const promptSpy = vi
+      .spyOn(SessionService.prototype, 'getLastUserPromptAt')
+      .mockImplementation(async function (this: SessionService, ...args) {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          reachedPromptEnrich();
+          await requestAGate;
+        }
+        return origGetLastUserPromptAt.apply(this, args);
+      });
+
+    try {
+      // Request A starts on a completely cold cache (versionsBefore would be
+      // undefined), installs snapshot S1 ("Initial Title"), and pauses during
+      // prompt-time enrichment before recordSessionListResponseEtag runs.
+      const requestAPromise = Promise.resolve().then(() =>
+        get(url).expect(200),
+      );
+      await promptEnrichStarted;
+
+      // While Request A is paused, atomically update the title sidecar so
+      // chats/ mtime advances on every platform and Request B refreshes the
+      // cache to a newer snapshot S2 ("Concurrently Updated Title").
+      await new Promise((r) => setTimeout(r, 80));
+      const tmpTitle = path.join(chatsDir, `${sessionA}.title.json.tmp`);
+      await fs.writeFile(
+        tmpTitle,
+        JSON.stringify({
+          version: 1,
+          displayName: 'Concurrently Updated Title',
+          source: 'manual',
+          updatedAt: '2026-06-01T00:05:00.000Z',
+        }),
+      );
+      await fs.rename(tmpTitle, path.join(chatsDir, `${sessionA}.title.json`));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const requestB = await get(url).expect(200);
+      expect(requestB.body.sessions[0]?.displayName).toBe(
+        'Concurrently Updated Title',
+      );
+      const etagB = requestB.headers['etag'] as string;
+
+      // Let chats/ settle past the 50ms coarse clock window and reconcile any
+      // lazy .prompt-time.json write from Request B so fast 304 is genuinely
+      // armed for S2 before Request A resumes (otherwise a stale dir mtime
+      // would mask an accidental etagA overwrite on followUp).
+      await new Promise((r) => setTimeout(r, 80));
+      await get(url).set('If-None-Match', etagB).expect(304);
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Resume Request A: it finishes serializing the older snapshot S1 and
+      // attempts to record etagA. It must NOT overwrite fastEtagEntries with
+      // etagA bound to S2's newer contentVersion.
+      releaseRequestA();
+      const requestA = await requestAPromise;
+      expect(requestA.body.sessions[0]?.displayName).toBe('Initial Title');
+      const etagA = requestA.headers['etag'] as string;
+      expect(etagA).not.toBe(etagB);
+
+      // Sending If-None-Match: etagA must return 200 with the newer title,
+      // never a stale 304; and S2's memoized etagB remains intact.
+      const followUp = await get(url).set('If-None-Match', etagA).expect(200);
+      expect(followUp.body.sessions[0]?.displayName).toBe(
+        'Concurrently Updated Title',
+      );
+      expect(followUp.headers['etag']).toBe(etagB);
+    } finally {
+      releaseRequestA();
+      promptSpy.mockRestore();
+    }
+  });
+
+  it('isolates fast-path ETag entries across size, sortBy, view, and archiveState query options', async () => {
+    await writeTranscript(sessionA, 'alpha', '2026-06-01T00:01:00.000Z');
+    await writeTranscript(sessionB, 'beta', '2026-06-01T00:02:00.000Z');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const base = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions`;
+
+    const defaultPage = await get(`${base}?size=20`).expect(200);
+    const defaultEtag = defaultPage.headers['etag'] as string;
+
+    // Settle fast ETag entry for `?size=20`.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(`${base}?size=20`).set('If-None-Match', defaultEtag).expect(304);
+
+    // Distinct query parameters must never hit the `?size=20` fast 304 entry.
+    const size1 = await get(`${base}?size=1`)
+      .set('If-None-Match', defaultEtag)
+      .expect(200);
+    expect(size1.body.sessions).toHaveLength(1);
+    expect(size1.headers['etag']).not.toBe(defaultEtag);
+
+    const archived = await get(`${base}?archiveState=archived&size=20`)
+      .set('If-None-Match', defaultEtag)
+      .expect(200);
+    expect(archived.body.sessions).toHaveLength(0);
+    expect(archived.headers['etag']).not.toBe(defaultEtag);
+
+    const organized = await get(`${base}?view=organized&size=20`)
+      .set('If-None-Match', defaultEtag)
+      .expect(200);
+    expect(organized.body.sessions).toHaveLength(2);
+
+    const sorted = await get(
+      `${base}?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', defaultEtag)
+      .expect(200);
+    expect(sorted.body.sessions).toHaveLength(2);
+  });
+
+  it('expires memoized fast 304 entries after UNWATCHED_ETAG_MAX_AGE_MS when no healthy watcher is active', async () => {
+    await writeTranscript(sessionA, 'unwatched ttl test');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const initial = await get(url).expect(200);
+    const etag = initial.headers['etag'] as string;
+
+    // Reconcile initial lazy prompt-time write so fastEtagEntries is populated.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const versions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active',
+    });
+    expect(versions).toBeDefined();
+
+    // Simulate an unwatched slot (e.g. darwin or watcher fallback) via
+    // peekFreshVersion while keeping Date.now controllable.
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const peekSpy = vi
+      .spyOn(PersistedSessionListCache.prototype, 'peekFreshVersion')
+      .mockResolvedValue({
+        contentVersion: versions!.contentVersion,
+        sidecarVersion: versions!.sidecarVersion,
+        hasHealthyWatcher: false,
+        recordedAt: versions!.recordedAt,
+      });
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 500);
+
+    try {
+      // Within 2,000 ms unwatched window -> pre-scan fast 304 skips lookup.
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // Once >= 2,000 ms has elapsed -> unwatched fast 304 expires and falls
+      // back to PersistedSessionListCache.lookup.
+      nowSpy.mockReturnValue(baseNow + 2_500);
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag).expect(304);
+      expect(lookupSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+      peekSpy.mockRestore();
+      lookupSpy.mockRestore();
+    }
+  });
+});
+
+describe('resolveUsePersistedForSessionList', () => {
+  let tmpRoot: string;
+  let workspaceCwd: string;
+  let runtimeBaseDir: string;
+
+  beforeEach(async () => {
+    clearPersistedSessionListCacheForTest();
+    tmpRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'resolve-use-persisted-'),
+    );
+    workspaceCwd = path.join(tmpRoot, 'workspace');
+    runtimeBaseDir = path.join(tmpRoot, 'runtime');
+    await fs.mkdir(workspaceCwd, { recursive: true });
+  });
+
+  afterEach(async () => {
+    clearPersistedSessionListCacheForTest();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('routes primary, readOnlySecondary, persisted filters, cursors, and live-only guards correctly', async () => {
+    const signal = new AbortController().signal;
+
+    // Primary always uses persisted when not liveOnly.
+    expect(
+      await resolveUsePersistedForSessionList({
+        readOnlySecondary: false,
+        liveOnly: false,
+        isPrimary: true,
+        workspaceCwd,
+        runtimeBaseDir,
+        worktreeRoot: undefined,
+        options: {},
+        signal,
+      }),
+    ).toBe(true);
+
+    // Secondary with no persisted sessions on disk stays on live path.
+    expect(
+      await resolveUsePersistedForSessionList({
+        readOnlySecondary: false,
+        liveOnly: false,
+        isPrimary: false,
+        workspaceCwd,
+        runtimeBaseDir,
+        worktreeRoot: undefined,
+        options: {},
+        signal,
+      }),
+    ).toBe(false);
+
+    // Secondary with a persisted cursor uses persisted path.
+    expect(
+      await resolveUsePersistedForSessionList({
+        readOnlySecondary: false,
+        liveOnly: false,
+        isPrimary: false,
+        workspaceCwd,
+        runtimeBaseDir,
+        worktreeRoot: undefined,
+        options: { cursor: '1700000000000|session.jsonl' },
+        signal,
+      }),
+    ).toBe(true);
+
+    // Secondary with a persisted transcript on disk detects active persisted sessions.
+    const chatsDir = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chatsDir, { recursive: true });
+    const sid = '550e8400-e29b-41d4-a716-446655440777';
+    await fs.writeFile(
+      path.join(chatsDir, `${sid}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-06-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    clearPersistedSessionListCacheForTest();
+    expect(
+      await resolveUsePersistedForSessionList({
+        readOnlySecondary: false,
+        liveOnly: false,
+        isPrimary: false,
+        workspaceCwd,
+        runtimeBaseDir,
+        worktreeRoot: undefined,
+        options: {},
+        signal,
+      }),
+    ).toBe(true);
+
+    // liveOnly rejects persisted-only options fail-closed.
+    await expect(
+      resolveUsePersistedForSessionList({
+        readOnlySecondary: false,
+        liveOnly: true,
+        isPrimary: true,
+        workspaceCwd,
+        runtimeBaseDir,
+        worktreeRoot: undefined,
+        options: { view: 'organized' },
+        signal,
+      }),
+    ).rejects.toThrow('session list live path received persisted-only options');
   });
 });

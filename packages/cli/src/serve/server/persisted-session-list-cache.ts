@@ -598,10 +598,8 @@ interface InFlightLoad extends SessionListLoad<PersistedSessionListSnapshot> {
   lastVerifiedAt: number;
   freshnessCheck?: InFlightFreshnessCheck;
   supportsIncrementalRefresh?: boolean;
-  trustHealthyWatcher?: boolean;
   lightweightWatcherMode?: boolean;
   dirtyFiles?: Set<string>;
-  dirtyPromptTimeSessions?: Set<string>;
 }
 
 interface QueuedFollowUp extends SessionListLoad<PersistedSessionListSnapshot> {
@@ -692,6 +690,10 @@ export class PersistedSessionListCache {
   private readonly onSidecarDirty:
     | ((snapshot: PersistedSessionListSnapshot, sessionId: string) => void)
     | undefined;
+  private readonly snapshotVersions = new WeakMap<
+    PersistedSessionListSnapshot,
+    number
+  >();
   private retainedSummaries = 0;
   private versionCounter = 0;
 
@@ -720,6 +722,12 @@ export class PersistedSessionListCache {
   private nextVersion(): number {
     this.versionCounter += 1;
     return this.versionCounter;
+  }
+
+  getSnapshotContentVersion(
+    snapshot: PersistedSessionListSnapshot,
+  ): number | undefined {
+    return this.snapshotVersions.get(snapshot);
   }
 
   getCurrentVersions(
@@ -938,9 +946,10 @@ export class PersistedSessionListCache {
             continue;
           }
           if (existsNow) {
-            if (slot.value === value) {
-              this.removeValue(slot);
+            if (slot.value !== value) {
+              continue;
             }
+            this.removeValue(slot);
           } else if (slot.value === value && slot.generation === generation) {
             const postAgeMs = Math.max(0, Date.now() - value.completedAt);
             if (postAgeMs < value.ttlMs) {
@@ -1250,10 +1259,8 @@ export class PersistedSessionListCache {
         ? {
             supportsIncrementalRefresh: true,
             dirtyFiles: new Set<string>(),
-            dirtyPromptTimeSessions: new Set<string>(),
           }
         : {}),
-      ...(trustHealthyWatcher ? { trustHealthyWatcher: true } : {}),
     };
     this.clearWatcherIdleTimer(slot.watcher);
     let preState: CatalogDirState | undefined;
@@ -1448,20 +1455,6 @@ export class PersistedSessionListCache {
                 !controller.signal.aborted &&
                 snapshot.sessions.length <= this.maxRetainedSummaries
               ) {
-                if (
-                  load.dirtyPromptTimeSessions !== undefined &&
-                  snapshot.promptTimesBySessionId !== undefined
-                ) {
-                  for (const id of load.dirtyPromptTimeSessions) {
-                    const found = findPromptTimeEntryCaseInsensitive(
-                      snapshot.promptTimesBySessionId,
-                      id,
-                    );
-                    if (found) {
-                      snapshot.promptTimesBySessionId.delete(found.key);
-                    }
-                  }
-                }
                 let dirFingerprint: CatalogDirFingerprint | undefined;
                 let dirIdentity: CatalogDirIdentity | undefined;
                 let lightweightDirStat: LightweightDirStat | undefined;
@@ -2387,6 +2380,7 @@ export class PersistedSessionListCache {
           const nextVer = this.nextVersion();
           slot.contentVersion = nextVer;
           slot.sidecarVersion = nextVer;
+          this.snapshotVersions.set(updated, nextVer);
         }
         committed = true;
         if (retryFilenames !== undefined && retryFilenames.size > 0) {
@@ -2579,9 +2573,6 @@ export class PersistedSessionListCache {
                       found.key,
                     );
                   }
-                  slot.inFlight?.dirtyPromptTimeSessions?.add(
-                    sidecar.sessionId,
-                  );
                 }
               } else if (sidecar.kind === 'worktree_sidecar') {
                 // Bump sidecarVersion to invalidate fast 304 without deleting
@@ -2629,9 +2620,6 @@ export class PersistedSessionListCache {
             if (slot.inFlight?.supportsIncrementalRefresh) {
               slot.inFlight.dirtyFiles ??= new Set<string>();
               slot.inFlight.dirtyFiles.add(filename);
-              if (changedId) {
-                slot.inFlight.dirtyPromptTimeSessions?.add(changedId);
-              }
               if (
                 slot.inFlight.dirtyFiles.size <= MAX_INCREMENTAL_DIRTY_FILES
               ) {
@@ -2969,6 +2957,7 @@ export class PersistedSessionListCache {
     const nextVer = this.nextVersion();
     slot.contentVersion = nextVer;
     slot.sidecarVersion = nextVer;
+    this.snapshotVersions.set(snapshot, nextVer);
     if (carryDirtyFiles !== undefined && carryDirtyFiles.size > 0) {
       slot.dirtyFiles = new Set<string>(carryDirtyFiles);
     } else {

@@ -2584,15 +2584,53 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       await fs.appendFile(path.join(chats, 'scratch-debug.jsonl'), '{}\n');
       await new Promise((r) => setTimeout(r, 60));
 
-      const second = await listWorkspaceSessionsForResponse(
+      const immediate = await listWorkspaceSessionsForResponse(
         bridge,
         workspaceCwd,
         { view: 'organized', size: 20 },
         { runtimeBaseDir },
       );
-      expect(second.sessions.map((s) => s.sessionId)).toEqual([visibleId]);
-      expect(second.sessions[0]?.artifactCount).toBe(3);
+      expect(immediate.sessions.map((s) => s.sessionId)).toEqual([visibleId]);
       expect(listSpy).toHaveBeenCalledTimes(1);
+
+      if (process.platform === 'darwin') {
+        // darwin deliberately disables fs.watch, so row sidecars refresh once
+        // PERSISTED_SIDECAR_TTL_MS (2s) expires.
+        await vi.waitFor(
+          async () => {
+            const refreshed = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized', size: 20 },
+              { runtimeBaseDir },
+            );
+            expect(refreshed.sessions.map((s) => s.sessionId)).toEqual([
+              visibleId,
+            ]);
+            expect(refreshed.sessions[0]?.artifactCount).toBe(3);
+          },
+          { timeout: 4_500 },
+        );
+      } else {
+        // Non-darwin platforms have a live watcher, so onSidecarDirty must
+        // invalidate the sidecar well inside the 2s TTL with zero rescans.
+        await vi.waitFor(
+          async () => {
+            const refreshed = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized', size: 20 },
+              { runtimeBaseDir },
+            );
+            expect(refreshed.sessions.map((s) => s.sessionId)).toEqual([
+              visibleId,
+            ]);
+            expect(refreshed.sessions[0]?.artifactCount).toBe(3);
+          },
+          { timeout: 1_000 },
+        );
+        expect(listSpy).toHaveBeenCalledTimes(1);
+      }
     } finally {
       listSpy.mockRestore();
     }
@@ -2926,14 +2964,17 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(initial.sessions[0]?.artifactCount).toBe(2);
       expect(listSpy).toHaveBeenCalledTimes(1);
 
-      // Update the sidecar well inside the 2s PERSISTED_SIDECAR_TTL_MS window
-      // and assert immediate invalidation with zero full rescans.
+      // On watched platforms (Linux/Windows), update the sidecar well inside
+      // the 2s PERSISTED_SIDECAR_TTL_MS window and assert immediate
+      // invalidation with zero full rescans. On darwin (no fs.watch), allow
+      // the 2s TTL window to settle.
       expect(
         writeSessionArtifactSummarySidecar(
           sessionArtifactSummarySidecarPath(chats, recordId),
           6,
         ),
       ).toBe(true);
+      const isDarwin = process.platform === 'darwin';
       await vi.waitFor(
         async () => {
           const refreshed = await listWorkspaceSessionsForResponse(
@@ -2944,7 +2985,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           );
           expect(refreshed.sessions[0]?.artifactCount).toBe(6);
         },
-        { timeout: 1_000 },
+        { timeout: isDarwin ? 4_500 : 1_000 },
       );
       // Also trigger a lowercase transcript append (mismatched with uppercase recordId)
       // so the O(1) lowercase index path is exercised alongside sidecar invalidation.
@@ -2975,9 +3016,11 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           );
           expect(afterAppend.sessions[0]?.artifactCount).toBe(6);
         },
-        { timeout: 3_000 },
+        { timeout: isDarwin ? 4_500 : 3_000 },
       );
-      expect(listSpy).toHaveBeenCalledTimes(1);
+      if (!isDarwin) {
+        expect(listSpy).toHaveBeenCalledTimes(1);
+      }
     } finally {
       listSpy.mockRestore();
     }

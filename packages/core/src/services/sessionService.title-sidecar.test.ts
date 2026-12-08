@@ -9,11 +9,12 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import {
@@ -23,6 +24,7 @@ import {
 import { SessionService } from './sessionService.js';
 import {
   readSessionTitleSidecar,
+  readSessionTitleSidecarAsync,
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
@@ -320,5 +322,71 @@ describe('SessionService - title sidecar fallback', () => {
     expect(listed.items[0]!.prompt).toBe('端到端 prompt');
     const item = await service.getSessionListItem(SESSION_ID);
     expect(item!.prompt).toBe('端到端 prompt');
+  });
+
+  it('readSessionTitleSidecarAsync reads valid sidecars, refuses symlinks, returns undefined on ENOENT, and rethrows transient EMFILE when strict', async () => {
+    expect(await readSessionTitleSidecarAsync(sidecarPath)).toBeUndefined();
+    expect(
+      await readSessionTitleSidecarAsync(sidecarPath, {
+        rethrowTransientError: true,
+      }),
+    ).toBeUndefined();
+
+    expect(writeSessionTitleSidecar(sidecarPath, 'Async Title', 'manual')).toBe(
+      true,
+    );
+    expect(await readSessionTitleSidecarAsync(sidecarPath)).toMatchObject({
+      displayName: 'Async Title',
+      source: 'manual',
+    });
+
+    // Symlink sidecar must be refused (O_NOFOLLOW).
+    const outside = path.join(root, 'outside-title.json');
+    writeFileSync(
+      outside,
+      JSON.stringify({
+        version: 1,
+        displayName: 'Linked Title',
+        source: 'manual',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    );
+    const linkPath = path.join(path.dirname(sidecarPath), 'linked.title.json');
+    symlinkSync(outside, linkPath);
+    expect(await readSessionTitleSidecarAsync(linkPath)).toBeUndefined();
+    expect(
+      await readSessionTitleSidecarAsync(linkPath, {
+        rethrowTransientError: true,
+      }),
+    ).toBeUndefined();
+
+    // Transient EMFILE: rethrows when strict so readCatalogSessionItem returns
+    // undefined instead of overwriting a valid cached title with an empty row.
+    writeHeadlessTranscript([record('system', { subtype: 'ui_telemetry' })]);
+    const fsPromises = (await import('node:fs')).promises;
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const emfile = Object.assign(new Error('too many open files'), {
+      code: 'EMFILE',
+    });
+    const openSpy = vi
+      .spyOn(fsPromises, 'open')
+      .mockImplementation(async (targetPath, ...rest) => {
+        if (String(targetPath).endsWith('.title.json')) {
+          throw emfile;
+        }
+        return realOpen(targetPath, ...rest);
+      });
+    try {
+      await expect(
+        readSessionTitleSidecarAsync(sidecarPath, {
+          rethrowTransientError: true,
+        }),
+      ).rejects.toBe(emfile);
+      expect(
+        await service.readCatalogSessionItem(SESSION_ID, 'active'),
+      ).toBeUndefined();
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

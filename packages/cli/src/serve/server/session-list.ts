@@ -221,6 +221,10 @@ export interface ListWorkspaceSessionsReadOptions {
   isSessionRetirementFenced?: (sessionId: string) => boolean;
   /** Internal observer for ETag memoization without re-querying the bridge. */
   onLiveSessionsObserved?: (sessions: readonly BridgeSessionSummary[]) => void;
+  /** Internal observer capturing the exact persisted snapshot versions rendered. */
+  onCatalogVersionsObserved?: (
+    versions: { contentVersion: number; sidecarVersion: number } | undefined,
+  ) => void;
 }
 
 interface ResolvedListWorkspaceSessionsReadOptions {
@@ -232,6 +236,9 @@ interface ResolvedListWorkspaceSessionsReadOptions {
   worktreeRoot?: string;
   signal?: AbortSignal;
   onLiveSessionsObserved?: (sessions: readonly BridgeSessionSummary[]) => void;
+  onCatalogVersionsObserved?: (
+    versions: { contentVersion: number; sidecarVersion: number } | undefined,
+  ) => void;
 }
 
 export interface InvalidateWorkspaceSessionListCacheOptions {
@@ -1818,6 +1825,9 @@ async function listAllPersistedSummaries(
   runtimeBaseDir: string,
   queryKind: 'organized' | 'metadata' | 'default',
   signal?: AbortSignal,
+  onCatalogVersionsObserved?: (
+    versions: { contentVersion: number; sidecarVersion: number } | undefined,
+  ) => void,
 ): Promise<CachedCatalogSnapshot> {
   const scope: PersistedSessionListScope = {
     runtimeBaseDir,
@@ -1863,6 +1873,25 @@ async function listAllPersistedSummaries(
 
   const snapshot = await lookup.promise;
   signal?.throwIfAborted();
+  if (onCatalogVersionsObserved !== undefined) {
+    const snapshotContentVersion = snapshot.truncated
+      ? undefined
+      : persistedSessionListCache.getSnapshotContentVersion(snapshot);
+    const currentVersions =
+      snapshotContentVersion !== undefined
+        ? persistedSessionListCache.getCurrentVersions(scope)
+        : undefined;
+    onCatalogVersionsObserved(
+      snapshotContentVersion !== undefined &&
+        currentVersions !== undefined &&
+        currentVersions.contentVersion === snapshotContentVersion
+        ? {
+            contentVersion: snapshotContentVersion,
+            sidecarVersion: currentVersions.sidecarVersion,
+          }
+        : undefined,
+    );
+  }
   addDaemonRequestAttribute(
     'qwen-code.daemon.session_list.persisted_sessions',
     snapshot.sessions.length,
@@ -2101,6 +2130,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     readOptions.runtimeBaseDir,
     'organized',
     readOptions.signal,
+    readOptions.onCatalogVersionsObserved,
   );
   readOptions.signal?.throwIfAborted();
   const persistedById = new Map<string, Readonly<BridgeSessionSummary>>();
@@ -2336,6 +2366,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     readOptions.runtimeBaseDir,
     'metadata',
     readOptions.signal,
+    readOptions.onCatalogVersionsObserved,
   );
   readOptions.signal?.throwIfAborted();
   const canonicalizeStandaloneIds =
@@ -2591,6 +2622,11 @@ export async function listWorkspaceSessionsForResponse(
         ...(readOptions.onLiveSessionsObserved !== undefined
           ? { onLiveSessionsObserved: readOptions.onLiveSessionsObserved }
           : {}),
+        ...(readOptions.onCatalogVersionsObserved !== undefined
+          ? {
+              onCatalogVersionsObserved: readOptions.onCatalogVersionsObserved,
+            }
+          : {}),
         runtimeBaseDir,
       }),
   );
@@ -2782,6 +2818,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     readOptions.runtimeBaseDir,
     'default',
     readOptions.signal,
+    readOptions.onCatalogVersionsObserved,
   );
   readOptions.signal?.throwIfAborted();
 

@@ -70,9 +70,6 @@ export interface SessionListEtagCapture {
   resolvedRuntimeBaseDir: string;
   archiveState: SessionArchiveState;
   orgStampBefore: string | undefined;
-  versionsBefore:
-    | { contentVersion: number; sidecarVersion: number }
-    | undefined;
 }
 
 const fastEtagEntries = new Map<string, FastEtagRecord>();
@@ -350,24 +347,11 @@ export async function captureSessionListEtagBefore(
         ctx.signal,
       )
     : 'none';
-  const currentVersions = ctx.usePersisted
-    ? getPersistedSessionListCacheVersions({
-        runtimeBaseDir: resolvedRuntimeBaseDir,
-        workspaceCwd: ctx.workspaceCwd,
-        archiveState,
-      })
-    : undefined;
   return {
     cacheKey,
     resolvedRuntimeBaseDir,
     archiveState,
     orgStampBefore,
-    versionsBefore: currentVersions
-      ? {
-          contentVersion: currentVersions.contentVersion,
-          sidecarVersion: currentVersions.sidecarVersion,
-        }
-      : undefined,
   };
 }
 
@@ -377,8 +361,12 @@ export async function recordSessionListResponseEtag(
   result: ListWorkspaceSessionsResult,
   etag: string,
   observedLiveSessions: readonly BridgeSessionSummary[] | undefined,
+  observedCatalogVersions:
+    | { contentVersion: number; sidecarVersion: number }
+    | undefined,
 ): Promise<void> {
   if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
+  if (observedCatalogVersions === undefined) return;
 
   const pageSessionIds = result.sessions.map((s) => s.sessionId);
   const liveFingerprintWithFence = hashLiveSessions(
@@ -391,24 +379,6 @@ export async function recordSessionListResponseEtag(
   );
   if (liveFingerprintWithFence === undefined) return;
 
-  const versions = getPersistedSessionListCacheVersions({
-    runtimeBaseDir: capture.resolvedRuntimeBaseDir,
-    workspaceCwd: ctx.workspaceCwd,
-    archiveState: capture.archiveState,
-  });
-  if (!versions) return;
-  if (capture.versionsBefore !== undefined) {
-    if (
-      versions.contentVersion !== capture.versionsBefore.contentVersion ||
-      versions.sidecarVersion !== capture.versionsBefore.sidecarVersion
-    ) {
-      return;
-    }
-  } else if (versions.sidecarVersion > versions.contentVersion) {
-    // A sidecar watch event arrived after the cold scan installed the snapshot;
-    // avoid binding this response body to the newer sidecarVersion.
-    return;
-  }
   const orgStamp = await readOrgStamp(
     ctx.workspaceCwd,
     capture.resolvedRuntimeBaseDir,
@@ -430,6 +400,21 @@ export async function recordSessionListResponseEtag(
         sessionId: session.sessionId,
       });
     }
+  }
+
+  // Check versions synchronously right before writing fastEtagEntries so no
+  // await sits between version validation and cache insertion.
+  const versions = getPersistedSessionListCacheVersions({
+    runtimeBaseDir: capture.resolvedRuntimeBaseDir,
+    workspaceCwd: ctx.workspaceCwd,
+    archiveState: capture.archiveState,
+  });
+  if (
+    !versions ||
+    versions.contentVersion !== observedCatalogVersions.contentVersion ||
+    versions.sidecarVersion !== observedCatalogVersions.sidecarVersion
+  ) {
+    return;
   }
 
   if (
@@ -521,10 +506,18 @@ export async function sendSessionListWithEtag(
   const capture = await captureSessionListEtagBefore(ctx);
   ctx.signal?.throwIfAborted();
   let observedLiveSessions: readonly BridgeSessionSummary[] | undefined;
+  let observedCatalogVersions:
+    | { contentVersion: number; sidecarVersion: number }
+    | undefined;
   const onLiveSessionsObserved = (
     sessions: readonly BridgeSessionSummary[],
   ) => {
     observedLiveSessions = sessions;
+  };
+  const onCatalogVersionsObserved = (
+    versions: { contentVersion: number; sidecarVersion: number } | undefined,
+  ) => {
+    observedCatalogVersions = versions;
   };
   const result = ctx.usePersisted
     ? await runPersisted(() =>
@@ -539,6 +532,7 @@ export async function sendSessionListWithEtag(
             worktreeRoot: ctx.worktreeRoot,
             signal: ctx.signal,
             onLiveSessionsObserved,
+            onCatalogVersionsObserved,
           },
         ),
       )
@@ -569,6 +563,7 @@ export async function sendSessionListWithEtag(
     result,
     etag,
     observedLiveSessions,
+    observedCatalogVersions,
   );
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;

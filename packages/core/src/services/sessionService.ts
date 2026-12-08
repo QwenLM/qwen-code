@@ -139,6 +139,21 @@ import {
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import {
+  SESSION_FILE_PATTERN,
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor,
+} from './session-cursor-utils.js';
+export {
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor,
+};
+import {
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
@@ -419,50 +434,6 @@ export class SessionIdCaseConflictError extends Error {
   }
 }
 
-const SESSION_CURSOR_SEPARATOR = '|';
-
-/** Encodes the total-order position of the last item on a page. */
-export function formatSessionCursor(mtime: number, name: string): string {
-  return `${mtime}${SESSION_CURSOR_SEPARATOR}${name}`;
-}
-
-/**
- * Decodes a pagination cursor into a position in the listSessions order.
- *
- * A bare number is the legacy mtime-only cursor; `"<mtime>|<name>"` also pins
- * the position inside a group of files that share an mtime, which a timestamp
- * alone cannot do.
- */
-export function parseSessionCursor(cursor: number | string): {
-  mtime: number;
-  name?: string;
-} {
-  if (typeof cursor === 'number') return { mtime: cursor };
-  const separator = cursor.indexOf(SESSION_CURSOR_SEPARATOR);
-  if (separator === -1) return { mtime: Number(cursor) };
-  return {
-    mtime: Number(cursor.slice(0, separator)),
-    name: cursor.slice(separator + 1),
-  };
-}
-
-export function compareSessionStorageOrder(
-  a: { mtime: number; name: string },
-  b: { mtime: number; name: string },
-): number {
-  return b.mtime - a.mtime || a.name.localeCompare(b.name);
-}
-
-export function isAfterSessionCursor(
-  entry: { mtime: number; name: string },
-  bound: { mtime: number; name?: string },
-): boolean {
-  if (bound.name === undefined) return entry.mtime < bound.mtime;
-  return entry.mtime !== bound.mtime
-    ? entry.mtime < bound.mtime
-    : entry.name.localeCompare(bound.name) > 0;
-}
-
 /**
  * Pagination options for listing sessions.
  */
@@ -654,16 +625,7 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
  * Session files are named as `${sessionId}.jsonl` where sessionId is a UUID-like identifier
  * (32-36 hex characters, optionally with hyphens).
  */
-const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
-const SESSION_CATALOG_FILENAME_PATTERN =
-  /^([0-9a-fA-F-]{32,36})\.(?:jsonl|title\.json)$/;
 const PR_SIDECAR_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.pr\.json$/;
-
-export function extractSessionCatalogIdFromFilename(
-  filename: string,
-): string | undefined {
-  return SESSION_CATALOG_FILENAME_PATTERN.exec(filename)?.[1];
-}
 const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
@@ -3411,6 +3373,7 @@ export class SessionService {
     signal: AbortSignal | undefined,
     catalog?: CatalogTranscriptMetadata,
     tailSource?: CatalogTranscriptMetadata['source'],
+    strictTitleSidecar = false,
   ): Promise<SessionListItem | null> {
     if (records.length === 0) return null;
     const firstRecord = records[0];
@@ -3454,21 +3417,19 @@ export class SessionService {
       prompt && titleInfo.title
         ? undefined
         : forCatalog
-          ? await readSessionTitleSidecarAsync(
-              sidecarPath,
-              signal ? { signal } : undefined,
-            )
+          ? await readSessionTitleSidecarAsync(sidecarPath, {
+              ...(signal ? { signal } : {}),
+              ...(strictTitleSidecar ? { rethrowTransientError: true } : {}),
+            })
           : readSessionTitleSidecar(sidecarPath);
     const fallbackPrompt =
       prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-    const fallbackTitle =
-      titleInfo.title ||
-      (sidecar && sidecar.source !== 'prompt'
-        ? sidecar.displayName
-        : undefined);
-    const fallbackTitleSource =
-      titleInfo.source ??
-      (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+    const titleFromSidecar =
+      sidecar && sidecar.source !== 'prompt'
+        ? { displayName: sidecar.displayName, source: sidecar.source }
+        : undefined;
+    const fallbackTitle = titleInfo.title || titleFromSidecar?.displayName;
+    const fallbackTitleSource = titleInfo.source ?? titleFromSidecar?.source;
     const goalObjective = forCatalog
       ? undefined
       : this.resolveGoalObjective(
@@ -3513,11 +3474,11 @@ export class SessionService {
     signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return null;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
-    let mtime: number;
     const isMissingErr = (err: unknown) => {
       const code = (err as NodeJS.ErrnoException).code;
       return code === 'ENOENT' || code === 'ENOTDIR';
     };
+    let mtime: number;
     try {
       const stats = await fs.promises.lstat(filePath);
       signal?.throwIfAborted();
@@ -3557,19 +3518,25 @@ export class SessionService {
       0,
       MAX_PROMPT_SCAN_LINES,
     );
-    return this.buildSessionListItemFromRecords(
-      filePath,
-      mtime,
-      records,
-      true,
-      archiveState,
-      true,
-      tailBuffer,
-      excludeSourceTypes,
-      signal,
-      catalog ?? undefined,
-      fallback?.tailSource,
-    );
+    try {
+      return await this.buildSessionListItemFromRecords(
+        filePath,
+        mtime,
+        records,
+        true,
+        archiveState,
+        true,
+        tailBuffer,
+        excludeSourceTypes,
+        signal,
+        catalog ?? undefined,
+        fallback?.tailSource,
+        true,
+      );
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
   }
 
   private async listSessionsWithRustCatalog(options: {
