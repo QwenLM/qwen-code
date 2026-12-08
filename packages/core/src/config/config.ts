@@ -1130,6 +1130,12 @@ export interface ConfigParameters {
   sandbox?: SandboxConfig;
   targetDir: string;
   /**
+   * Optional workspace root that anchors session storage (transcripts,
+   * sidecars, runtime status, session service) when `targetDir` starts in an
+   * isolated checkout such as a daemon worktree. Defaults to `targetDir`.
+   */
+  storageTargetDir?: string;
+  /**
    * Internal host-only bootstrap mode for a managed workspace whose exact
    * directory is bound after session registration. It is not a user setting.
    */
@@ -3910,7 +3916,12 @@ export class Config {
     this.jsonSchema = params.jsonSchema;
     this.inputFile = params.inputFile;
     this.defaultFileEncoding = params.defaultFileEncoding;
-    this.storage = new Storage(this.targetDir, this.sessionRuntimeBaseDir);
+    this.storage = new Storage(
+      params.storageTargetDir
+        ? path.resolve(params.storageTargetDir)
+        : this.targetDir,
+      this.sessionRuntimeBaseDir,
+    );
     // Publish the project dir a subprocess needs to find this session's harness
     // records. It is derived from the session's *launch* cwd, so a subprocess
     // that has `cd`-ed elsewhere — which the /review skill explicitly does, into

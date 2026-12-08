@@ -405,6 +405,14 @@ export interface BridgeSpawnRequest {
     baseCommit?: string;
     baseBranch?: string;
   };
+  /**
+   * Optional initial working directory when a fresh session starts directly in
+   * a directory other than `workspaceCwd` (e.g. a daemon-created worktree).
+   */
+  initialCwd?: {
+    path: string;
+    allowedRoots?: string[];
+  };
   /** Branch metadata, set by the daemon route before spawn. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
@@ -718,6 +726,7 @@ export const ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS = 1024;
  *  oversized close refusals retain the Session without replacing its cache. */
 export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
 export const WORKTREE_MCP_DEFER_META_KEY = 'qwen.session.deferMcpDiscovery';
+export const SESSION_INITIAL_CWD_META_KEY = 'qwen.session.initialCwd';
 
 /**
  * Work categories a child reports holds for. The category travels on every

@@ -123,6 +123,7 @@ import {
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
   WORKTREE_MCP_DEFER_META_KEY,
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
@@ -5016,6 +5017,65 @@ describe('createAcpSessionBridge', () => {
     expect(handle.agent.newSessionCalls[0]?._meta).toMatchObject({
       [WORKTREE_MCP_DEFER_META_KEY]: true,
     });
+    await bridge.shutdown();
+  });
+
+  it('passes initialCwd during session/new and records effectiveCwd when agent acknowledges it', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/one-step`;
+    const handle = makeChannel({
+      newSessionImpl: async () => ({
+        sessionId: 'sess-one-step',
+        _meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: wtPath,
+        },
+      }),
+    });
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+    });
+
+    const spawned = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      worktree: { slug: 'one-step', path: wtPath, branch: 'worktree-one-step' },
+      initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+    });
+
+    expect(handle.agent.newSessionCalls[0]?._meta).toMatchObject({
+      [WORKTREE_MCP_DEFER_META_KEY]: true,
+      [SESSION_INITIAL_CWD_META_KEY]: {
+        path: wtPath,
+        allowedRoots: [wtRoot],
+      },
+    });
+    expect(spawned.workspaceCwd).toBe(WS_A);
+    expect(spawned.currentCwd).toBe(wtPath);
+    expect(bridge.getSessionCurrentCwd(spawned.sessionId)).toBe(wtPath);
+    await bridge.shutdown();
+  });
+
+  it('leaves currentCwd unset when an older agent ignores initialCwd metadata', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/legacy-fallback`;
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+    });
+
+    const spawned = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      worktree: {
+        slug: 'legacy-fallback',
+        path: wtPath,
+        branch: 'worktree-legacy-fallback',
+      },
+      initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+    });
+
+    expect(spawned.currentCwd).toBeUndefined();
+    expect(bridge.getSessionCurrentCwd(spawned.sessionId)).toBe(WS_A);
     await bridge.shutdown();
   });
 

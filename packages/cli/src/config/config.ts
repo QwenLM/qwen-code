@@ -1727,6 +1727,13 @@ export async function loadCliConfig(
     shellExecutionSandbox?: ConfigParameters['shellExecutionSandbox'];
     /** Host-managed session whose exact private cwd is bound after bootstrap. */
     provisionalWorkspace?: true;
+    /**
+     * Validated initial working directory when a session starts directly inside
+     * a different directory than its admission workspace `cwd` (for example a
+     * daemon-created git worktree). Session storage and workspace ownership
+     * stay anchored to `cwd`.
+     */
+    initialWorkingDir?: string;
     /** Daemon-owned remote-runtime session with no ambient executable inputs. */
     agentHostReadOnly?: true;
     /**
@@ -1780,6 +1787,13 @@ export async function loadCliConfig(
   const agentHostReadOnly = hostPolicy?.agentHostReadOnly === true;
   const sshWorkspace = agentHostReadOnly ? undefined : readSshWorkspace(cwd);
   const provisionalWorkspace = hostPolicy?.provisionalWorkspace === true;
+  const workingDir =
+    !provisionalWorkspace &&
+    !agentHostReadOnly &&
+    !sshWorkspace &&
+    hostPolicy?.initialWorkingDir
+      ? hostPolicy.initialWorkingDir
+      : cwd;
   const debugMode = isDebugMode(argv);
   if (debugMode && process.env['QWEN_DEBUG_LOG_FILE'] === undefined) {
     process.env['QWEN_DEBUG_LOG_FILE'] = '1';
@@ -1898,7 +1912,7 @@ export async function loadCliConfig(
     bareMode || safeMode
       ? BUILT_IN_OUTPUT_STYLES
       : await loadOutputStyleCatalog({
-          projectRoot: trustedFolder ? cwd : undefined,
+          projectRoot: trustedFolder ? workingDir : undefined,
         });
 
   // Set the context filename in the server's memoryTool module BEFORE loading memory
@@ -1935,7 +1949,7 @@ export async function loadCliConfig(
   const fileService = provisionalWorkspace
     ? undefined
     : new FileDiscoveryService(
-        cwd,
+        workingDir,
         settings.context?.fileFiltering?.customIgnoreFiles,
       );
 
@@ -2683,7 +2697,8 @@ export async function loadCliConfig(
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
     sandbox: sandboxConfig,
-    targetDir: cwd,
+    targetDir: workingDir,
+    ...(workingDir !== cwd ? { storageTargetDir: cwd } : {}),
     provisionalWorkspace,
     workflowAncestorTrustProvider:
       bareMode ||
@@ -2869,7 +2884,7 @@ export async function loadCliConfig(
       process.env['https_proxy'] ||
       process.env['HTTP_PROXY'] ||
       process.env['http_proxy'],
-    cwd,
+    cwd: workingDir,
     fileDiscoveryService: fileService,
     bugCommand: settings.advanced?.bugCommand,
     model: resolvedModel,

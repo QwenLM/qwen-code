@@ -16883,6 +16883,318 @@ describe('createServeApp', () => {
       }
     });
 
+    it('initializes worktree sessions in one step when spawnOrAttach applies initialCwd', async () => {
+      const createdPath = `${WS_BOUND}/.qwen/worktrees/one-step-link`;
+      const canonicalPath = `${WS_BOUND}/.qwen/worktrees/one-step`;
+      const changeSessionCwd = vi.fn();
+      const bridge = fakeBridge({
+        changeSessionCwdImpl: async (sessionId, req) => {
+          changeSessionCwd(sessionId, req);
+          return {
+            sessionId,
+            previousCwd: WS_BOUND,
+            newCwd: canonicalPath,
+            warnings: [],
+          };
+        },
+      });
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      const spawnSpy = vi
+        .spyOn(bridge, 'spawnOrAttach')
+        .mockImplementation(async (req) => ({
+          ...(await origSpawn(req)),
+          currentCwd: canonicalPath,
+        }));
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: {
+              path: createdPath,
+              branch: 'worktree-one-step',
+            },
+          }),
+        removeUserWorktree: () => Promise.resolve(),
+      });
+      mockWt.realpath = (candidate) =>
+        candidate === createdPath ? canonicalPath : candidate;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'one-step' } });
+
+        expect(res.status).toBe(200);
+        expect(res.body.worktree.path).toBe(canonicalPath);
+        expect(res.body.currentCwd).toBe(canonicalPath);
+        expect(changeSessionCwd).not.toHaveBeenCalled();
+        expect(spawnSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            initialCwd: {
+              path: createdPath,
+              allowedRoots: [`${WS_BOUND}/.qwen/worktrees`],
+            },
+          }),
+        );
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('overlaps bridge.preheat() with git worktree creation only when the channel is cold', async () => {
+      const canonicalPath = `${WS_BOUND}/.qwen/worktrees/cold-wt`;
+      const order: string[] = [];
+      let channelLive = false;
+      const bridge = fakeBridge();
+      vi.spyOn(bridge, 'isChannelLive').mockImplementation(() => channelLive);
+      const preheatSpy = vi
+        .spyOn(bridge, 'preheat')
+        .mockImplementation(async () => {
+          order.push('preheat');
+        });
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => ({
+        ...(await origSpawn(req)),
+        currentCwd: canonicalPath,
+      }));
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: async () => {
+          order.push('createUserWorktree');
+          return {
+            success: true,
+            worktree: { path: canonicalPath, branch: 'worktree-cold-wt' },
+          };
+        },
+        removeUserWorktree: () => Promise.resolve(),
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const coldRes = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'cold-wt' } });
+        expect(coldRes.status).toBe(200);
+        expect(preheatSpy).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['preheat', 'createUserWorktree']);
+
+        channelLive = true;
+        order.length = 0;
+        const warmRes = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'warm-wt' } });
+        expect(warmRes.status).toBe(200);
+        expect(preheatSpy).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['createUserWorktree']);
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('maps initialCwd rejection during spawnOrAttach to 500 worktree_relocate_failed and cleans up the worktree', async () => {
+      const removed: string[] = [];
+      const bridge = fakeBridge();
+      vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
+        Object.assign(new Error('Path outside allowed roots'), {
+          code: -32004,
+          data: { errorKind: 'containment_violation' },
+        }),
+      );
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: {
+              path: `${WS_BOUND}/.qwen/worktrees/my-task`,
+              branch: 'worktree-my-task',
+            },
+          }),
+        removeUserWorktree: (slug: string) => {
+          removed.push(slug);
+          return Promise.resolve();
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'my-task' } });
+
+        expect(res.status).toBe(500);
+        expect(res.body.code).toBe('worktree_relocate_failed');
+        expect(removed).toEqual(['my-task']);
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('fails closed when spawnOrAttach returns an unexpected currentCwd', async () => {
+      const removed: string[] = [];
+      const changeSessionCwd = vi.fn();
+      const bridge = fakeBridge({
+        changeSessionCwdImpl: async (sessionId) => {
+          changeSessionCwd();
+          return {
+            sessionId,
+            previousCwd: WS_BOUND,
+            newCwd: `${WS_BOUND}/.qwen/worktrees/my-task`,
+            warnings: [],
+          };
+        },
+      });
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => ({
+        ...(await origSpawn(req)),
+        currentCwd: `${WS_BOUND}/.qwen/worktrees/wrong-dir`,
+      }));
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: {
+              path: `${WS_BOUND}/.qwen/worktrees/my-task`,
+              branch: 'worktree-my-task',
+            },
+          }),
+        removeUserWorktree: (slug: string) => {
+          removed.push(slug);
+          return Promise.resolve();
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'my-task' } });
+
+        expect(res.status).toBe(500);
+        expect(res.body.code).toBe('worktree_relocate_failed');
+        expect(changeSessionCwd).not.toHaveBeenCalled();
+        expect(removed).toEqual(['my-task']);
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it.each([
+      { removedSession: true, expectedRemoved: ['my-task'] },
+      { removedSession: false, expectedRemoved: [] },
+    ])(
+      'keeps worktree intact on post-spawn generation close when entered during spawn and session cleanup returns $removedSession',
+      async ({ removedSession, expectedRemoved }) => {
+        const removed: string[] = [];
+        const canonicalPath = `${WS_BOUND}/.qwen/worktrees/my-task`;
+        const generationGuard = createWorkspaceGenerationGuard();
+        const bridge = fakeBridge({
+          killImpl: async () => removedSession,
+          summaryImpl: (sessionId) => ({
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          }),
+        });
+        const origSpawn = bridge.spawnOrAttach.bind(bridge);
+        vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => {
+          const spawned = await origSpawn(req);
+          generationGuard.close();
+          return { ...spawned, currentCwd: canonicalPath };
+        });
+        const runtime = makeWorkspaceRuntimeForTest({
+          workspaceId: 'wt-gen-primary',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard,
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { workspaceRegistry: createWorkspaceRegistry([runtime]) },
+        );
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: {
+                path: canonicalPath,
+                branch: 'worktree-my-task',
+              },
+            }),
+          removeUserWorktree: (slug: string) => {
+            removed.push(slug);
+            return Promise.resolve();
+          },
+        });
+        mockWt.realpath = (p) => p;
+
+        try {
+          const res = await request(app)
+            .post('/session')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ worktree: { slug: 'my-task' } });
+
+          expect(res.status).toBe(503);
+          expect(bridge.killCalls).toEqual([
+            {
+              sessionId: 'fake-0',
+              opts: { requireZeroAttaches: true },
+            },
+          ]);
+          expect(removed).toEqual(expectedRemoved);
+        } finally {
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+        }
+      },
+    );
+
     it.each([
       { removedSession: true, expectedRemoved: ['my-task'] },
       { removedSession: false, expectedRemoved: [] },

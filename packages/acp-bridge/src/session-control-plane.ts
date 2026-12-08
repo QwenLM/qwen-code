@@ -5757,14 +5757,8 @@ export function createSessionControlPlane(
     parentSessionId?: string,
     sourceType?: string,
     sourceId?: string,
-    worktree?: {
-      slug: string;
-      path: string;
-      branch: string;
-      baseCommit?: string;
-      baseBranch?: string;
-    },
-    branch?: { name: string; baseBranch: string; baseCommit?: string },
+    worktree?: BridgeSpawnRequest['worktree'],
+    branch?: BridgeSpawnRequest['branch'],
     baseCommit?: string,
     requestedSessionId?: string,
     daemonOwnedStandaloneCreation = false,
@@ -5773,6 +5767,7 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
+    initialCwd?: BridgeSpawnRequest['initialCwd'],
   ): Promise<BridgeSession> {
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
@@ -5838,6 +5833,7 @@ export function createSessionControlPlane(
     const abandonedToken = Symbol(requestedSessionId ?? 'newSession');
     let newSessionResp: {
       sessionId: string;
+      _meta?: Record<string, unknown> | null;
       models?: { currentModelId?: unknown } | null;
       modes?: { currentModeId?: unknown } | null;
     };
@@ -5894,6 +5890,7 @@ export function createSessionControlPlane(
             const newSessionRequest = harness.withWorktreeInitialization(
               request,
               !!worktree,
+              initialCwd,
             );
             onNewSessionDispatch?.();
             const rawNewSession = raceChannelUnavailable(
@@ -6079,6 +6076,10 @@ export function createSessionControlPlane(
         boundWorkspace,
         undefined,
         {
+          effectiveCwd: harness.extractAppliedInitialCwd(
+            newSessionResp,
+            initialCwd,
+          ),
           parentSessionId,
           sourceType,
           sourceId,
@@ -6268,6 +6269,9 @@ export function createSessionControlPlane(
       return {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
+        ...(entry.effectiveCwd !== entry.workspaceCwd
+          ? { currentCwd: entry.effectiveCwd }
+          : {}),
         attached: false,
         clientId,
         createdAt: entry.createdAt,
@@ -7771,17 +7775,12 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      effectiveCwd?: string;
       parentSessionId?: string;
       sourceType?: string;
       sourceId?: string;
-      worktree?: {
-        slug: string;
-        path: string;
-        branch: string;
-        baseCommit?: string;
-        baseBranch?: string;
-      };
-      branch?: { name: string; baseBranch: string; baseCommit?: string };
+      worktree?: BridgeSpawnRequest['worktree'];
+      branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
     } = {},
   ): SessionEntry => {
@@ -7790,7 +7789,7 @@ export function createSessionControlPlane(
     const entry: SessionEntry = {
       sessionId,
       workspaceCwd,
-      effectiveCwd: workspaceCwd,
+      effectiveCwd: options.effectiveCwd ?? workspaceCwd,
       createdAt: new Date().toISOString(),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
@@ -11805,6 +11804,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
+        req.initialCwd,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel

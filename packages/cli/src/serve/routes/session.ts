@@ -79,6 +79,10 @@ import {
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
+  getWorktreeInitialCwdRejectionKind,
+  resolveWorktreeCreateAllowedRoots,
+} from './worktree-initial-cwd.js';
+import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -3500,6 +3504,7 @@ export function registerSessionRoutes(
     let worktreeBaseBranch: string | undefined;
     let worktreeBaseCommit: string | undefined;
     let worktreeRootParsed: ParsedWorktreeRoot | undefined;
+    let worktreeAllowedRoots: string[] | undefined;
     let worktreeCarriedEntries: WorktreeSession['carriedEntries'];
     let worktreeDurablyAttached = false;
     let spawnCompleted = false;
@@ -3811,6 +3816,9 @@ export function registerSessionRoutes(
             load.eventLoopLagP99Ms,
           );
         }
+        if (runtime.bridge.isChannelLive?.() === false) {
+          void runtime.bridge.preheat?.().catch(() => {});
+        }
         const wtResult = await wtService.createUserWorktree(slug, baseBranch, {
           carryDirtyState: true,
           detached: true,
@@ -3845,6 +3853,11 @@ export function registerSessionRoutes(
           baseCommit: worktreeBaseCommit,
           baseBranch: worktreeBaseBranch,
         };
+        worktreeAllowedRoots = await resolveWorktreeCreateAllowedRoots(
+          workspaceCwd,
+          worktreeRootParsed.segments,
+          () => wtService.getRepoTopLevel(),
+        );
         worktreeCarriedEntries = wtResult.carriedEntries;
         // Worktree sessions must be independent — never coalesce onto an
         // existing single-scope session that lives in the main checkout.
@@ -3877,7 +3890,15 @@ export function registerSessionRoutes(
           ? { sourceType: source.sourceType }
           : {}),
         ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        ...(worktreeMeta ? { worktree: worktreeMeta } : {}),
+        ...(worktreeMeta
+          ? {
+              worktree: worktreeMeta,
+              initialCwd: {
+                path: worktreeMeta.path,
+                allowedRoots: worktreeAllowedRoots,
+              },
+            }
+          : {}),
         ...(branchMeta ? { branch: branchMeta } : {}),
         ...(plainBaseCommit ? { baseCommit: plainBaseCommit } : {}),
         ...(requestedSessionId !== undefined
@@ -3885,6 +3906,12 @@ export function registerSessionRoutes(
           : {}),
       });
       spawnCompleted = true;
+      const enteredWorktreeDuringSpawn = Boolean(
+        worktreeMeta &&
+          session.currentCwd !== undefined &&
+          session.currentCwd !== workspaceCwd &&
+          session.currentCwd !== session.workspaceCwd,
+      );
       // Defensive: the bridge/agent must honor a caller-supplied id. If it was
       // dropped anywhere in the chain (older agent binary, coalesced attach),
       // never return a surprise id — fail the request instead.
@@ -3898,8 +3925,9 @@ export function registerSessionRoutes(
             actual: session.sessionId,
           });
         }
+        let removedSession = false;
         if (!session.attached) {
-          await runWithWorkspaceRuntimeStorage(runtime, () =>
+          removedSession = await runWithWorkspaceRuntimeStorage(runtime, () =>
             deleteDaemonSessionIfOrphan({
               sessionId: session.sessionId,
               service: createWorkspaceRuntimeSessionService(runtime),
@@ -3916,7 +3944,7 @@ export function registerSessionRoutes(
         // that try's catch — so replicate the catch's resource cleanup here.
         // Otherwise the branch/worktree created for this request is orphaned
         // and inFlightBranchWorkspaces permanently blocks the workspace.
-        if (worktreeMeta) {
+        if (worktreeMeta && (!enteredWorktreeDuringSpawn || removedSession)) {
           await new GitWorktreeService(workspaceCwd, {
             worktreeRoot: worktreeRootParsed?.normalized,
           })
@@ -3943,9 +3971,10 @@ export function registerSessionRoutes(
       try {
         assertRuntimeGenerationOpen?.();
       } catch (error) {
+        let removedSession = false;
         if (!session.attached) {
           try {
-            await runWithWorkspaceRuntimeStorage(runtime, () =>
+            removedSession = await runWithWorkspaceRuntimeStorage(runtime, () =>
               deleteDaemonSessionIfOrphan({
                 sessionId: session.sessionId,
                 service: createWorkspaceRuntimeSessionService(runtime),
@@ -3961,14 +3990,10 @@ export function registerSessionRoutes(
             .detachClient(session.sessionId, session.clientId)
             .catch(() => {});
         }
-        // Relocation is only attempted after this check, so no session has
-        // entered the worktree and nothing can own the checkout regardless of
-        // how session cleanup turned out. This deliberately differs from the
-        // relocation and persistence failure handlers below, which may still
-        // have a live session inside the checkout and so remove it only after
-        // a definitive session delete; leaving the checkout here would orphan
-        // the directory, its git registration, and its branch permanently.
-        if (worktreeMeta) {
+        // When the session already initialized inside the worktree, remove the
+        // checkout only after a definitive session delete; otherwise no session
+        // has entered it yet so removal prevents an orphaned worktree.
+        if (worktreeMeta && (!enteredWorktreeDuringSpawn || removedSession)) {
           const rollbackSlug = worktreeMeta.slug;
           await new GitWorktreeService(workspaceCwd, {
             worktreeRoot: worktreeRootParsed?.normalized,
@@ -4114,55 +4139,34 @@ export function registerSessionRoutes(
         return;
       }
 
-      // Relocate the freshly spawned session into its worktree. The
-      // cd chains onto the session's promptQueue, so it completes
-      // before any subsequent prompt is processed.
+      // Verify the session landed in its worktree. Modern ACP children honor
+      // `initialCwd` during `session/new`; older children and test stubs fall
+      // back to post-spawn `changeSessionCwd`.
       if (worktreeMeta) {
         try {
-          const parsedRoot =
-            worktreeRootParsed ?? readRuntimeWorktreeRootForRoute(runtime);
-          const canonicalizeAllowedRoot = (candidate: string): string => {
-            try {
-              return fs.realpathSync(candidate);
-            } catch {
-              return path.resolve(candidate);
-            }
-          };
-          const createAllowedRoots = [
-            canonicalizeAllowedRoot(
-              path.join(workspaceCwd, ...parsedRoot.segments),
-            ),
-          ];
-          let createRepoTop: string | null = null;
-          try {
-            createRepoTop = await new GitWorktreeService(workspaceCwd, {
-              worktreeRoot: parsedRoot.normalized,
-            }).getRepoTopLevel();
-          } catch {
-            // Not a git repo or getRepoTopLevel unavailable.
-          }
-          if (createRepoTop && createRepoTop !== workspaceCwd) {
-            createAllowedRoots.push(
-              canonicalizeAllowedRoot(
-                path.join(createRepoTop, ...parsedRoot.segments),
-              ),
-            );
-          }
           const expectedWorktreePath = fs.realpathSync(worktreeMeta.path);
-          const changed = await runtime.bridge.changeSessionCwd(
-            session.sessionId,
-            {
-              path: worktreeMeta.path,
-              allowedRoots: createAllowedRoots,
-            },
-          );
-          if (changed.newCwd !== expectedWorktreePath) {
+          let landedCwd = session.currentCwd;
+          if (
+            landedCwd === undefined ||
+            landedCwd === workspaceCwd ||
+            landedCwd === session.workspaceCwd
+          ) {
+            const changed = await runtime.bridge.changeSessionCwd(
+              session.sessionId,
+              {
+                path: worktreeMeta.path,
+                allowedRoots: worktreeAllowedRoots,
+              },
+            );
+            landedCwd = changed.newCwd;
+          }
+          if (landedCwd !== expectedWorktreePath) {
             throw new Error('Worktree relocation returned an unexpected path');
           }
           worktreeMeta = { ...worktreeMeta, path: expectedWorktreePath };
           runtime.bridge.setSessionWorktree(session.sessionId, worktreeMeta);
           session.worktree = worktreeMeta;
-          session.currentCwd = changed.newCwd;
+          session.currentCwd = landedCwd;
         } catch (cdErr) {
           if (daemonLog) {
             daemonLog.warn('worktree cd failed, rolling back', {
@@ -4351,6 +4355,21 @@ export function registerSessionRoutes(
                   }),
             },
           );
+        }
+      }
+      if (worktreeMeta && !spawnCompleted) {
+        const errorKind = getWorktreeInitialCwdRejectionKind(err);
+        if (errorKind) {
+          daemonLog?.warn('worktree initial cwd rejected during spawn', {
+            slug: worktreeMeta.slug,
+            errorKind,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          res.status(500).json({
+            error: 'Failed to relocate session into worktree',
+            code: 'worktree_relocate_failed',
+          });
+          return;
         }
       }
       // Only the plain creation path can promise that the initialize
@@ -5143,14 +5162,26 @@ export function registerSessionRoutes(
                       undefined,
                     baseBranch: effectiveOldSidecar.originalBranch || undefined,
                   },
+                  initialCwd: {
+                    path: realTarget,
+                    allowedRoots: candidateRoots,
+                  },
                 });
                 spawnedNew = { sessionId: spawned.sessionId };
-                // 2. Relocate into the checkout.
-                const changed = await runtime.bridge.changeSessionCwd(
-                  spawned.sessionId,
-                  { path: realTarget, allowedRoots: candidateRoots },
-                );
-                if (changed.newCwd !== realTarget) {
+                // 2. Verify or relocate into the checkout.
+                let landedCwd = spawned.currentCwd;
+                if (
+                  landedCwd === undefined ||
+                  landedCwd === workspaceCwd ||
+                  landedCwd === spawned.workspaceCwd
+                ) {
+                  const changed = await runtime.bridge.changeSessionCwd(
+                    spawned.sessionId,
+                    { path: realTarget, allowedRoots: candidateRoots },
+                  );
+                  landedCwd = changed.newCwd;
+                }
+                if (landedCwd !== realTarget) {
                   throw new Error('Worktree relocation was rejected');
                 }
                 // 3. The old sidecar names its replacement first: that

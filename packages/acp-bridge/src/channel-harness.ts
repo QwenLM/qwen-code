@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import type { NewSessionRequest } from '@agentclientprotocol/sdk';
 import {
   ShellExecutionService,
@@ -11,7 +12,9 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { createHarnessConnection } from './channel-connection.js';
 import {
+  SESSION_INITIAL_CWD_META_KEY,
   WORKTREE_MCP_DEFER_META_KEY,
+  type BridgeSpawnRequest,
   type ChangeSessionCwdRequest,
   type AcpSessionBridge,
 } from './bridgeTypes.js';
@@ -435,16 +438,41 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     withWorktreeInitialization(
       request: NewSessionRequest,
       worktree: boolean,
+      initialCwd?: BridgeSpawnRequest['initialCwd'],
     ): NewSessionRequest {
-      return worktree
-        ? {
-            ...request,
-            _meta: {
-              ...(isRecord(request._meta) ? request._meta : {}),
-              [WORKTREE_MCP_DEFER_META_KEY]: true,
-            },
-          }
-        : request;
+      if (!worktree && !initialCwd) return request;
+      return {
+        ...request,
+        _meta: {
+          ...(isRecord(request._meta) ? request._meta : {}),
+          ...(worktree ? { [WORKTREE_MCP_DEFER_META_KEY]: true } : {}),
+          ...(initialCwd
+            ? {
+                [SESSION_INITIAL_CWD_META_KEY]: {
+                  path: initialCwd.path,
+                  ...(initialCwd.allowedRoots
+                    ? { allowedRoots: initialCwd.allowedRoots }
+                    : {}),
+                },
+              }
+            : {}),
+        },
+      };
+    },
+    extractAppliedInitialCwd(
+      response: { _meta?: Record<string, unknown> | null } | undefined,
+      requested?: BridgeSpawnRequest['initialCwd'],
+    ): string | undefined {
+      if (!requested) return undefined;
+      const applied = isRecord(response?._meta)
+        ? response._meta[SESSION_INITIAL_CWD_META_KEY]
+        : undefined;
+      return typeof applied === 'string' &&
+        applied.length > 0 &&
+        !applied.includes('\0') &&
+        path.isAbsolute(applied)
+        ? applied
+        : undefined;
     },
     changeSessionCwd(
       channel: HarnessChannel,

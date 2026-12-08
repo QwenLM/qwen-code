@@ -10964,6 +10964,23 @@ describe('Server Config (config.ts)', () => {
     expect(config.getProjectMemoryOwner()).toEqual(owner);
   });
 
+  it('anchors storage to storageTargetDir when starting directly in a worktree cwd', () => {
+    const config = makeConfig({
+      targetDir: NEW_DIR,
+      cwd: NEW_DIR,
+      storageTargetDir: '/test/dir',
+    });
+
+    expect(config.getTargetDir()).toBe(NEW_DIR);
+    expect(config.getCwd()).toBe(NEW_DIR);
+    expect(config.getWorkingDir()).toBe(NEW_DIR);
+    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(NEW_DIR);
+    expect(config.storage.getProjectRoot()).toBe(path.resolve('/test/dir'));
+    expect(config.getSessionService().getProjectRoot()).toBe(
+      path.resolve('/test/dir'),
+    );
+  });
+
   it('relocateWorkingDirectory should update the session working roots', async () => {
     const config = makeConfig();
     const refreshFileWatchingForWorkingDirectory = vi

@@ -7,7 +7,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import type { AcpChannel } from './channel.js';
-import type { BridgeSession } from './bridgeTypes.js';
+import {
+  SESSION_INITIAL_CWD_META_KEY,
+  WORKTREE_MCP_DEFER_META_KEY,
+  type BridgeSession,
+} from './bridgeTypes.js';
 import { createChannelHarness } from './channel-harness.js';
 import * as channelLifecycle from './channel-lifecycle.js';
 import { createSessionControlPlane } from './session-control-plane.js';
@@ -275,6 +279,70 @@ describe('channel harness ownership', () => {
       expect(killSync).toHaveBeenCalledOnce();
       expect(order).toEqual([first.sessionId, second.sessionId, 'kill']);
       await shutdown;
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('attaches initialCwd metadata alongside MCP defer and parses canonical receipts', async () => {
+    const handle = makeChannel();
+    let harness!: ReturnType<typeof createChannelHarness>;
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelFactory: async () => handle.channel,
+      },
+      (options) => {
+        harness = createChannelHarness(options);
+        return harness;
+      },
+    );
+
+    try {
+      const baseRequest = { cwd: WS_A, mcpServers: [] };
+      const wtPath = `${WS_A}/.qwen/worktrees/task-1`;
+      const wtRoot = `${WS_A}/.qwen/worktrees`;
+
+      expect(harness.withWorktreeInitialization(baseRequest, false)).toBe(
+        baseRequest,
+      );
+      expect(
+        harness.withWorktreeInitialization(baseRequest, true, {
+          path: wtPath,
+          allowedRoots: [wtRoot],
+        })._meta,
+      ).toEqual({
+        [WORKTREE_MCP_DEFER_META_KEY]: true,
+        [SESSION_INITIAL_CWD_META_KEY]: {
+          path: wtPath,
+          allowedRoots: [wtRoot],
+        },
+      });
+
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: wtPath } },
+          { path: wtPath, allowedRoots: [wtRoot] },
+        ),
+      ).toBe(wtPath);
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: wtPath } },
+          undefined,
+        ),
+      ).toBeUndefined();
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: 'relative/path' } },
+          { path: wtPath },
+        ),
+      ).toBeUndefined();
+      expect(
+        harness.extractAppliedInitialCwd(
+          { _meta: { [SESSION_INITIAL_CWD_META_KEY]: `${wtPath}\0bad` } },
+          { path: wtPath },
+        ),
+      ).toBeUndefined();
     } finally {
       await bridge.shutdown();
     }

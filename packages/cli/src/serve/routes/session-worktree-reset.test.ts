@@ -2272,4 +2272,31 @@ describe('POST /session/:id/load worktree classifications', () => {
     expect(fixture.fake.spawnOrAttach).not.toHaveBeenCalled();
     expect(fixture.fake.clearSessionResetPending).not.toHaveBeenCalled();
   });
+
+  it('skips post-spawn changeSessionCwd when spawnOrAttach applies initialCwd during worktree-reset', async () => {
+    const fixture = makeFixture();
+    const oldId = randomUUID();
+    fixture.writeTranscript(oldId);
+    await fixture.writeSidecar(oldId);
+    await fixture.createMarker(oldId);
+    fixture.fake.spawnOrAttach.mockImplementationOnce(async () => ({
+      sessionId: randomUUID(),
+      attached: false,
+      currentCwd: fixture.worktreeDir,
+    }));
+
+    const response = await request(fixture.app)
+      .post(`/session/${oldId}/worktree-reset`)
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialCwd: expect.objectContaining({
+          path: fixture.worktreeDir,
+        }),
+      }),
+    );
+    expect(fixture.fake.changeSessionCwd).not.toHaveBeenCalled();
+  });
 });
