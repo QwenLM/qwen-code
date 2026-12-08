@@ -5,11 +5,11 @@
  */
 
 import type { CommandModule } from 'yargs';
-import {
-  isExtensionCommittedWithWarningsError,
-  type ExtensionManager,
-  type ExtensionInstallMetadata,
+import type {
+  ExtensionManager,
+  ExtensionInstallMetadata,
 } from '@qwen-code/qwen-code-core';
+import { isExtensionCommittedWithWarningsError } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import {

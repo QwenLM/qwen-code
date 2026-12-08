@@ -400,4 +400,111 @@ class ManagedAcpStoreTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_acp_connection", Long.class)).isEqualTo(1L);
         assertThat(store.requireConnection(tenant, liveId)).isNotNull();
     }
+
+    @Test
+    void sessionScopedRequestsIsolateFromControlAssignMonotonicEventIdsPruneAndCloseBinding() {
+        String id = store.createConnection(tenant, false);
+        var control = store.openControlStream(tenant, id, null);
+        String hash = control.connection().hash();
+        store.bindSession(hash, "s1", 0L, null, 0L);
+        var stream = store.openSessionStream(tenant, id, "s1", null, 0L);
+
+        // A pending SESSION request does not block a concurrent CONTROL request and vice versa.
+        var sessionReq = store.reserveSessionPending(hash, "10", "session/set_mode", "s1");
+        var controlReq = store.reserveControlPending(hash, "11", "session/list", null, null, null);
+        assertThat(store.listControlRequestsFrom(hash, 1L)).hasSize(1);
+        assertThat(store.listControlRequestsFrom(hash, 1L).getFirst().method()).isEqualTo("session/list");
+        assertThat(store.listSessionRequests(hash, "s1", 0L)).hasSize(1);
+        assertThat(store.listSessionRequests(hash, "s1", 0L).getFirst().streamScope())
+                .isEqualTo(ManagedAcpStore.SCOPE_SESSION);
+
+        // Second concurrent PENDING SESSION request on the same session is rejected with acp_busy.
+        assertThatThrownBy(() -> store.reserveSessionPending(hash, "12", "session/set_model", "s1"))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_busy");
+
+        // Completing and assigning emitted_event_id is CAS- and generation-fenced and filters Last-Event-ID replay.
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 67L)).isFalse();
+        assertThat(store.completeControlRequest(sessionReq.id(), "s1", "{}")).isTrue();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation() + 1L, sessionReq.id(), 67L))
+                .isFalse();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 67L)).isTrue();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), sessionReq.id(), 68L)).isFalse();
+        // A second settled SESSION request cannot be assigned an already-used emitted_event_id.
+        var dupReq = store.reserveSessionPending(hash, "13", "session/cancel", "s1");
+        assertThat(store.completeControlRequest(dupReq.id(), "s1", "{}")).isTrue();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), dupReq.id(), 67L)).isFalse();
+        assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), dupReq.id(), 68L)).isTrue();
+        assertThat(store.listSessionRequests(hash, "s1", 66L)).hasSize(2);
+        assertThat(store.listSessionRequests(hash, "s1", 68L)).isEmpty();
+        assertThat(store.completeControlRequest(controlReq.id(), null, "{\"sessions\":[]}")).isTrue();
+        store.recordControlEmittedId(hash, control.generation(),
+                controlReq.id() * ManagedAcpStore.CONTROL_STRIDE + ManagedAcpStore.CONTROL_REPLY_SLOT);
+
+        // Delivered SESSION requests prune cleanly past MAX_CONTROL_REQUESTS.
+        for (int index = 100; index < 100 + ManagedAcpStore.MAX_CONTROL_REQUESTS + 4; index++) {
+            var res = store.reserveSessionPending(hash, String.valueOf(index), "session/cancel", "s1");
+            assertThat(store.completeControlRequest(res.id(), "s1", "{}")).isTrue();
+            assertThat(store.assignSessionRequestEventId(hash, "s1", stream.generation(), res.id(), index)).isTrue();
+        }
+        Long remaining = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_acp_control_request WHERE connection_hash = ?", Long.class, hash);
+        assertThat(remaining).isLessThan((long) ManagedAcpStore.MAX_CONTROL_REQUESTS);
+
+        // closeSessionBinding terminates the session stream and reclaims pending/undelivered SESSION rows.
+        var stranded = store.reserveSessionPending(hash, "999", "session/set_mode", "s1");
+        assertThat(store.isSessionWriterActive(hash, "s1", stream.generation())).isTrue();
+        store.closeSessionBinding(hash, "s1");
+        assertThat(store.completeControlRequest(stranded.id(), "s1", "{}")).isFalse();
+        assertThat(store.listSessionRequests(hash, "s1", 0L)).isEmpty();
+        assertThat(store.isSessionWriterActive(hash, "s1", stream.generation())).isFalse();
+        assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", null, 0L))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_stream_closed");
+    }
+
+    @Test
+    void preAttachBuffersControlAndSessionWorkWhileClosedBindingReturns410AndListsTrackingBindings() {
+        String id = store.createConnection(tenant, false);
+        String hash = ManagedAcpStore.hash(id);
+
+        // Pre-attach control request buffers in SQL while control_stream_gen == 0 and drains on open.
+        var ctrl = store.reserveControlPending(hash, "2", "session/new", null, "ws", ".");
+        assertThat(store.completeControlRequest(ctrl.id(), "s1", "{\"sessionId\":\"s1\"}")).isTrue();
+        var control = store.openControlStream(tenant, id, null);
+        assertThat(control.generation()).isEqualTo(1L);
+        assertThat(store.listControlRequestsFrom(hash, 1L)).hasSize(1);
+
+        // Pre-attach session binding (stream_gen == 0) permits requireOpenBinding and reservePrompt.
+        assertThat(store.bindSession(hash, "s1", 0L, null, 0L)).isTrue();
+        assertThat(store.bindSession(hash, "s2", 0L, null, 0L)).isTrue();
+        assertThat(store.requireOpenBinding(hash, "s1").streamGen()).isZero();
+        String key = store.reservePrompt(hash, "s1", "3");
+        assertThat(store.markPromptTracking(hash, "s1", key, "turn-pre"))
+                .isEqualTo(ManagedAcpStore.TrackingResult.TRACKING);
+        assertThat(store.listTrackingBindings(hash))
+                .extracting(ManagedAcpStore.SessionBinding::sessionId)
+                .containsExactly("s1");
+
+        // Closing the binding rejects further requireOpenBinding and reservePrompt with 410 acp_stream_closed.
+        store.markPromptDone(hash, "s1", key);
+        store.closeSessionBinding(hash, "s1");
+        assertThat(store.listTrackingBindings(hash)).isEmpty();
+        assertThatThrownBy(() -> store.requireOpenBinding(hash, "s1"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException refused = (ManagedAgentException) error;
+                    assertThat(refused.getStatus()).isEqualTo(410);
+                    assertThat(refused.getCode()).isEqualTo("acp_stream_closed");
+                });
+        assertThatThrownBy(() -> store.reservePrompt(hash, "s1", "4"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException refused = (ManagedAgentException) error;
+                    assertThat(refused.getStatus()).isEqualTo(410);
+                    assertThat(refused.getCode()).isEqualTo("acp_stream_closed");
+                });
+    }
 }

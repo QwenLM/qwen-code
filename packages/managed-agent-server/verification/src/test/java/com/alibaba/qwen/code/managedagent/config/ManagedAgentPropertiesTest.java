@@ -418,6 +418,42 @@ public class ManagedAgentPropertiesTest {
 
     @Test
     @ExtendWith(OutputCaptureExtension.class)
+    public void retiredRetentionEnabledKeyWarnsWithoutFailingStartup(
+            CapturedOutput output) {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output)
+                            .doesNotContain("qwen.managed-agent.runtime-broker.retention.enabled")
+                            .doesNotContain("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED");
+                });
+        int beforeProperty = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeProperty))
+                            .contains("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
+                });
+        int beforeEnv = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeEnv))
+                            .contains("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
+                });
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
     public void
             aMillisecondScaleOverrideWarnsAtStartup(CapturedOutput output) {
         // A bare 1800000 meant as 30 minutes in milliseconds binds PT500H

@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -785,6 +792,26 @@ describe('POST /sessions/recovery', () => {
     expect(response.body.workspaces[0].items).toEqual([]);
   });
 
+  it('drops a transcript whose record id names a different valid session id', async () => {
+    const fixture = makeFixture();
+    const owned = randomUUID();
+    const fileId = randomUUID();
+    const otherId = randomUUID();
+    fixture.seed(owned, [inFlight('p1', Date.now())]);
+    fixture.seed(fileId, [inFlight('p1', Date.now())], undefined, otherId);
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([owned]);
+  });
+
   it('omits sessions moved to the archive', async () => {
     const fixture = makeFixture();
     const archived = randomUUID();
@@ -797,6 +824,209 @@ describe('POST /sessions/recovery', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.workspaces[0].items).toEqual([]);
+  });
+
+  it('omits an orphaned active ledger after its transcript was archived', async () => {
+    const fixture = makeFixture();
+    const owned = randomUUID();
+    const archived = randomUUID();
+    fixture.seed(owned, [inFlight('p1', Date.now())]);
+    fixture.seed(archived, [inFlight('p1', Date.now())]);
+    await fixture.sessionService.archiveSessions([archived]);
+    appendPromptLedgerRecord(
+      fixture.sessionService.getPromptLedgerPath(archived),
+      inFlight('p2', Date.now()),
+    );
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([owned]);
+  });
+
+  it('omits cross-project ledgers sharing the same chats directory', async () => {
+    const metadataRead = vi.spyOn(
+      SessionService.prototype,
+      'readCreationMetadataIfReadable',
+    );
+    const fixture = makeFixture();
+    const owned = randomUUID();
+    const foreign = randomUUID();
+    const otherWorkspaceCwd = path.join(
+      path.dirname(fixture.runtime.workspaceCwd),
+      'other-workspace',
+    );
+    fixture.seed(
+      owned,
+      [inFlight('p1', Date.now() - 10)],
+      fixture.runtime.workspaceCwd,
+      owned,
+      'channel',
+    );
+    fixture.seed(
+      foreign,
+      [inFlight('p1', Date.now())],
+      otherWorkspaceCwd,
+      foreign,
+      'channel',
+    );
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([owned]);
+    expect(
+      metadataRead.mock.calls.map(([sessionId]) => sessionId).sort(),
+    ).toEqual([owned, foreign].sort());
+  });
+
+  it('omits a candidate whose active transcript is a symlink', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = makeFixture();
+    const owned = randomUUID();
+    const linked = randomUUID();
+    fixture.seed(
+      owned,
+      [inFlight('p1', Date.now() - 10)],
+      undefined,
+      undefined,
+      'channel',
+    );
+    const chatsDir = path.dirname(
+      fixture.sessionService.getPromptLedgerPath(linked),
+    );
+    const externalTarget = path.join(
+      path.dirname(chatsDir),
+      'external-target.jsonl',
+    );
+    writeFileSync(
+      externalTarget,
+      `${JSON.stringify({
+        uuid: 'source-1',
+        parentUuid: null,
+        sessionId: linked,
+        timestamp: new Date().toISOString(),
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'channel' },
+        cwd: fixture.runtime.workspaceCwd,
+        version: '1.0.0',
+      })}\n`,
+      'utf8',
+    );
+    symlinkSync(externalTarget, path.join(chatsDir, `${linked}.jsonl`));
+    appendPromptLedgerRecord(
+      fixture.sessionService.getPromptLedgerPath(linked),
+      inFlight('p1', Date.now()),
+    );
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([owned]);
+  });
+
+  it('filters recent ledgers before reading transcripts and never reads out-of-window histories', async () => {
+    const fixture = makeFixture();
+    const now = Date.now();
+    const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
+    const recentInterrupted = randomUUID();
+    const recentSettled = randomUUID();
+    const oldLedgerIds = Array.from({ length: 3 }, () => randomUUID());
+    const ledgerlessIds = Array.from({ length: 5 }, () => randomUUID());
+
+    fixture.seed(
+      recentInterrupted,
+      [inFlight('p1', now)],
+      undefined,
+      undefined,
+      'channel',
+    );
+    fixture.seed(
+      recentSettled,
+      [inFlight('p1', now - 1000), terminal('p1', now - 500, 'completed')],
+      undefined,
+      undefined,
+      'channel',
+    );
+    for (const oldId of oldLedgerIds) {
+      fixture.seed(
+        oldId,
+        [inFlight('p1', sevenDaysAgo.getTime())],
+        undefined,
+        undefined,
+        'channel',
+      );
+      const oldLedgerPath = fixture.sessionService.getPromptLedgerPath(oldId);
+      utimesSync(oldLedgerPath, sevenDaysAgo, sevenDaysAgo);
+    }
+    const chatsDir =
+      fixture.sessionService.getChatsDirForArchiveState('active');
+    for (const historyId of ledgerlessIds) {
+      writeFileSync(
+        path.join(chatsDir, `${historyId}.jsonl`),
+        `${JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: historyId,
+          timestamp: sevenDaysAgo.toISOString(),
+          type: 'user',
+          cwd: fixture.runtime.workspaceCwd,
+          version: '1.0.0',
+          message: { role: 'user', parts: [{ text: 'historical' }] },
+        })}\n`,
+        'utf8',
+      );
+    }
+
+    const listAllSpy = vi.spyOn(
+      SessionService.prototype,
+      'listAllProjectSessionIds',
+    );
+    const metadataReadSpy = vi.spyOn(
+      SessionService.prototype,
+      'readCreationMetadataIfReadable',
+    );
+    const createReadStreamSpy = vi.spyOn(fs, 'createReadStream');
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery')
+      .send({ workspaces: [fixture.runtime.workspaceId] });
+
+    expect(response.status).toBe(200);
+    expect(
+      response.body.workspaces[0].items.map(
+        (item: { sessionId: string }) => item.sessionId,
+      ),
+    ).toEqual([recentInterrupted]);
+    expect(listAllSpy).not.toHaveBeenCalled();
+    expect(metadataReadSpy.mock.calls.map(([sessionId]) => sessionId)).toEqual([
+      recentInterrupted,
+    ]);
+    const openedTranscripts = createReadStreamSpy.mock.calls
+      .map(([filePath]) => String(filePath))
+      .filter((filePath) => filePath.endsWith('.jsonl'));
+    expect(openedTranscripts).toEqual([
+      path.join(chatsDir, `${recentInterrupted}.jsonl`),
+    ]);
   });
 
   it('accepts an absolute workspace path', async () => {
@@ -940,7 +1170,7 @@ describe('POST /sessions/recovery', () => {
     const fixture = makeFixture();
     vi.spyOn(
       SessionService.prototype,
-      'listAllProjectSessionIds',
+      'listPromptLedgerSessionIds',
     ).mockRejectedValueOnce(new Error('storage read failed'));
 
     const response = await request(fixture.app)
