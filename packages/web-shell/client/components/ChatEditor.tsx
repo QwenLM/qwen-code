@@ -2235,9 +2235,14 @@ export const ChatEditor = memo(
     // Assigned below once insertVoiceText exists; useComposerCore awaits it
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
+    const lastStopActivationAtRef = useRef<number | null>(null);
     const core = useComposerCore({
       continuationDraft: props.continuationDraft,
       onSubmit,
+      onSubmit: (...args) => {
+        lastStopActivationAtRef.current = null;
+        return onSubmit(...args);
+      },
       // Only install the finalizer while a capture is active (voiceActive
       // stays true through transcribing), so plain typed sends keep the
       // synchronous submit path.
@@ -2878,7 +2883,6 @@ export const ChatEditor = memo(
     // duplicate-activation guard is a short window after the last activating
     // click on the same composer button.
     const lastActivationAtRef = useRef<number | null>(null);
-    const lastStopActivationAtRef = useRef<number | null>(null);
     const withinClickWindow = (lastActivationAt: number | null) =>
       lastActivationAt !== null &&
       performance.now() - lastActivationAt < COMPOSER_CLICK_WINDOW_MS;
