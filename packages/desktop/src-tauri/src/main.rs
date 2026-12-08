@@ -568,6 +568,11 @@ fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<(), 
         Some(dir) => state.settings.set_conversations_dir(dir.clone())?,
         None => state.settings.clear_conversations_dir()?,
     }
+    // The running daemon is about to be superseded, so its root is now stale.
+    // Clear it so the panel reports the transition (the pending choice for
+    // select, "Daemon default" for reset) instead of the old path until the
+    // new runtime reaches runtime-ready.
+    *lock(&state.last_conversations_dir) = None;
     let last_workspace = lock(&state.last_workspace).clone();
     let (workspace, create_if_missing) = match last_workspace {
         Some(workspace) => workspace,
