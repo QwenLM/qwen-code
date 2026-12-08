@@ -796,15 +796,19 @@ function selectLatestRollupEntry(
       if (id > maxDatedJobId) maxDatedJobId = id;
     }
 
-    // An undated same-repo Actions entry (most commonly a Go zero-time `QUEUED`
-    // rerun) supersedes `bestDated` only when its job ID exceeds the maximum
-    // job ID of *all* dated attempts of this identity, keeping 3+ attempt
-    // reductions independent of rollup order. Without Actions job-ID evidence,
+    // An undated *pending* same-repo Actions entry (most commonly a Go
+    // zero-time `QUEUED` rerun) supersedes `bestDated` only when its job ID
+    // exceeds the maximum job ID of *all* dated attempts of this identity,
+    // keeping 3+ attempt reductions independent of rollup order. An undated
+    // entry that already concluded never supersedes a dated verdict here: it
+    // carries no execution time to rank against the dated attempts, so it is
+    // left to the same-repo skip below. Without Actions job-ID evidence,
     // undated pending entries (including genuine queued non-Actions retries
     // until they emit a real `startedAt`) never override a dated verdict.
     let bestNewerJob: IndexedRollupEntry | undefined;
     for (const item of undated) {
       if (
+        item.pending &&
         item.jobRef !== undefined &&
         item.jobRef.repoPrefix === datedRepoPrefix &&
         item.jobRef.jobId > maxDatedJobId &&
@@ -819,10 +823,13 @@ function selectLatestRollupEntry(
     if (bestNewerJob !== undefined) return bestNewerJob.entry;
   }
 
-  // Synthetic undated concluded entries (e.g. an undated StatusContext or a
-  // fixture omitting timestamps) without a same-repo Actions job ID only
-  // supersede `bestDated` when they appear after it in rollup order, never
-  // masking a later dated attempt.
+  // Undated concluded entries (e.g. an undated StatusContext or a fixture
+  // omitting timestamps) without a same-repo Actions job ID only supersede
+  // `bestDated` when they appear after it in rollup order, never masking a
+  // later dated attempt. A concluded entry that does carry a same-repo Actions
+  // job URL is skipped outright: real completed runs always report timestamps,
+  // so this shape is synthetic and must not out-rank a dated failure by job ID
+  // or by rollup position.
   let bestUndatedConcluded: IndexedRollupEntry | undefined;
   for (const item of undated) {
     if (item.pending) continue;
@@ -927,9 +934,13 @@ function aggregateLatestChecks(
  * `CANCELLED`, `STALE`) ones; dated attempts are ordered totally by
  * `startedAt ?? completedAt` (with pending-over-completed, `completedAt`,
  * same-repo Actions job ID, and rollup index breaking ties); and an undated
- * pending entry supersedes a dated verdict only when its same-repo Actions job
+ * *pending* entry supersedes a dated verdict only when its same-repo Actions job
  * ID exceeds the maximum job ID of all dated attempts of that check (so genuine
  * queued non-Actions retries stay invisible until they emit a real `startedAt`).
+ * An undated entry that already concluded never out-ranks a dated attempt by job
+ * ID: with a same-repo Actions job URL it is skipped outright, and without one it
+ * can only win by appearing later in the rollup — the documented index-fallback
+ * boundary for unkeyed undated entries.
  */
 export function aggregateChecks(
   rollup: readonly GitHubCheckRollupEntry[] | undefined,

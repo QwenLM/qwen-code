@@ -912,6 +912,47 @@ describe('aggregateChecks', () => {
       expect(aggregateChecks(perm)).toBe('pending');
     }
 
+    // 1b) An undated entry that already CONCLUDED never out-ranks a dated
+    //     failure, even with a higher same-repo Actions job ID: only undated
+    //     *pending* reruns may supersede. Both orders must stay failing.
+    const undatedConcludedNewerJob = run('SUCCESS', {
+      status: 'COMPLETED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/30/job/900',
+    });
+    expect(aggregateChecks([triFail, undatedConcludedNewerJob])).toBe(
+      'failing',
+    );
+    expect(aggregateChecks([undatedConcludedNewerJob, triFail])).toBe(
+      'failing',
+    );
+    // Control: the same job ID as a *pending* rerun does supersede.
+    expect(
+      aggregateChecks([
+        triFail,
+        run('', {
+          status: 'QUEUED',
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/30/job/900',
+        }),
+      ]),
+    ).toBe('pending');
+
+    // 1c) A zero-time CONCLUDED same-repo Actions entry with a job ID *below*
+    //     the dated maximum must not win by rollup position either: the
+    //     same-repo skip keeps all 6 permutations failing.
+    const undatedConcludedOlderJob = run('SUCCESS', {
+      status: 'COMPLETED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/5/job/700',
+    });
+    for (const perm of permute3(triFail, triPass, undatedConcludedOlderJob)) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+
     // 2) Mixed startedAt + zero-time completedAt across 3 entries resolves
     //    transitively by `startedAt ?? completedAt` in all 6 permutations.
     const w2Fail = run('FAILURE', {
