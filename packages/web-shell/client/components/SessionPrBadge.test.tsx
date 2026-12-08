@@ -948,4 +948,60 @@ describe('SessionPrBadge', () => {
     const described = describePrAttention(both, (key) => key);
     expect(described.items.map((item) => item.kind)).toEqual(['ci']);
   });
+
+  it('renders pending CI independently alongside conflict and changes_requested', () => {
+    const { container, root } = mountRoot();
+    const combined: DaemonSessionPrInfo = {
+      ...pr(17419, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'd'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'pending',
+        reviewDecision: 'changes_requested',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[combined]} sessionId="session-ci-pending-mix" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="conflict"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="ci_pending"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="changes_requested"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
+
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    act(() => {
+      anchor.focus();
+    });
+    const tooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    );
+    expect(
+      tooltip?.querySelector('[data-pr-signal="conflict"]')?.textContent,
+    ).toContain('Merge conflict');
+    expect(
+      tooltip?.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+    ).toContain('CI running');
+    expect(
+      tooltip?.querySelector('[data-pr-signal="changes_requested"]')
+        ?.textContent,
+    ).toContain('Changes requested');
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
+  });
 });

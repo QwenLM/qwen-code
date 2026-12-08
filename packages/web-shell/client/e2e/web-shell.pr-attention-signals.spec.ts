@@ -182,16 +182,54 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
     },
   ];
   await page.reload();
+  await expect(badge).toHaveAttribute('aria-label', /CI running/);
+  await expect(badge).toHaveAttribute('aria-label', /Approved/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+  expect(
+    await badge
+      .locator('[data-pr-signal="ci_pending"] svg')
+      .evaluate((el) => getComputedStyle(el).animationName),
+  ).toBe('none');
   await badge.hover();
   await expect(badgeTooltip).toBeVisible();
-  await expect(badgeTooltip).toContainText('CI running');
-  await expect(badgeTooltip).toContainText('Approved');
+  await expect(
+    badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
+  ).toBeVisible();
+  await expect(
+    badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
+  ).toContainText('CI running');
+  await expect(
+    badgeTooltip.locator('[data-pr-signal="approved"]'),
+  ).toBeVisible();
+  await expect(
+    badgeTooltip.locator('[data-pr-signal="approved"]'),
+  ).toContainText('Approved');
+
+  // Session details popover expands the same non-aria-hidden CI running row inline.
+  await page.getByText('PR attention fixture', { exact: true }).first().hover();
+  await expect(detailsDialog).toBeVisible();
+  await expect(
+    detailsList.locator('[data-pr-signal="ci_pending"]'),
+  ).toBeVisible();
+  await expect(
+    detailsList.locator('[data-pr-signal="ci_pending"]'),
+  ).toContainText('CI running');
+
+  // Clicking the badge does not clear pending CI (absolute PR state).
+  await page.evaluate(() => {
+    window.open = () => null;
+  });
+  await badge.evaluate((el) => {
+    el.addEventListener('click', (event) => event.preventDefault());
+  });
+  await badge.click();
+  await expect(badge.locator('[data-pr-signal="ci_pending"]')).toBeVisible();
+  await expect(badge).toHaveAttribute('aria-label', /CI running/);
 
   // Once CI finishes passing, ci_pending clears while approved stays visible.
   scenario.sessions[0]!.prs = [
@@ -215,6 +253,8 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
     },
   ];
   await page.reload();
+  await expect(badge).toHaveAttribute('aria-label', /Approved/);
+  await expect(badge).not.toHaveAttribute('aria-label', /CI running/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
