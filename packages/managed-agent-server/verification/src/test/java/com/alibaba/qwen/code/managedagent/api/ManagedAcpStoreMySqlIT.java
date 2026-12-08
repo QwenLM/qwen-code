@@ -14,7 +14,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
@@ -65,12 +68,32 @@ class ManagedAcpStoreMySqlIT {
         assertThat(controlReserves).filteredOn(item -> item instanceof ManagedAgentException error
                 && error.getStatus() == 409).hasSize(THREADS - 1);
 
-        // Concurrent initial GET /acp (without Last-Event-ID) admits exactly one writer; others get 409.
+        // Concurrent GET /acp without Last-Event-ID assigns strictly distinct monotonic generations,
+        // returns 409 only on CAS exhaustion, and leaves only the highest generation active.
         List<Object> streamOpens = race(index -> new ManagedAcpStore(jdbc, mapper)
                 .openSessionStream(TENANT, connectionId, "s1", null, 0L));
-        assertThat(streamOpens).filteredOn(ManagedAcpStore.SessionAttachment.class::isInstance).hasSize(1);
-        assertThat(streamOpens).filteredOn(item -> item instanceof ManagedAgentException error
-                && error.getStatus() == 409).hasSize(THREADS - 1);
+        List<ManagedAcpStore.SessionAttachment> attachments = streamOpens.stream()
+                .filter(ManagedAcpStore.SessionAttachment.class::isInstance)
+                .map(ManagedAcpStore.SessionAttachment.class::cast)
+                .toList();
+        List<ManagedAgentException> streamConflicts = streamOpens.stream()
+                .filter(ManagedAgentException.class::isInstance)
+                .map(ManagedAgentException.class::cast)
+                .toList();
+        assertThat(attachments).isNotEmpty();
+        assertThat(attachments.size() + streamConflicts.size()).isEqualTo(THREADS);
+        assertThat(streamConflicts).allSatisfy(error -> assertThat(error.getStatus()).isEqualTo(409));
+        Set<Long> generations = new HashSet<>();
+        for (ManagedAcpStore.SessionAttachment attachment : attachments) {
+            assertThat(generations.add(attachment.generation())).isTrue();
+        }
+        ManagedAcpStore.SessionAttachment activeStream = attachments.stream()
+                .max(Comparator.comparingLong(ManagedAcpStore.SessionAttachment::generation))
+                .orElseThrow();
+        for (ManagedAcpStore.SessionAttachment attachment : attachments) {
+            assertThat(seed.isSessionWriterActive(hash, "s1", attachment.generation()))
+                    .isEqualTo(attachment.generation() == activeStream.generation());
+        }
 
         // Concurrent POST session/prompt admits exactly one prompt slot; others get 409.
         List<Object> prompts = race(index -> new ManagedAcpStore(jdbc, mapper)
@@ -88,18 +111,20 @@ class ManagedAcpStoreMySqlIT {
         assertThat(approvals).filteredOn(Boolean.TRUE::equals).hasSize(1);
         assertThat(approvals).filteredOn(Boolean.FALSE::equals).hasSize(THREADS - 1);
 
+        // Concurrent session/permission reservations bypass the pending session/load CONTROL gate without deadlock.
+        List<Object> permissionReserves = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .reserveControlPending(hash, Integer.toString(300 + index), "session/permission", "s1", null, null));
+        assertThat(permissionReserves).filteredOn(ManagedAcpStore.ControlReservation.class::isInstance)
+                .hasSize(THREADS);
+
         // Concurrent SESSION-scoped event-id assignment for distinct requests admits at most one row per event id.
-        ManagedAcpStore.SessionAttachment sessionStream = streamOpens.stream()
-                .filter(ManagedAcpStore.SessionAttachment.class::isInstance)
-                .map(ManagedAcpStore.SessionAttachment.class::cast)
-                .findFirst().orElseThrow();
         var req1 = seed.reserveSessionPending(hash, "201", "session/cancel", "s1");
         assertThat(seed.completeControlRequest(req1.id(), "s1", "{}")).isTrue();
         var req2 = seed.reserveSessionPending(hash, "202", "session/cancel", "s1");
         assertThat(seed.completeControlRequest(req2.id(), "s1", "{}")).isTrue();
-        assertThat(seed.assignSessionRequestEventId(hash, "s1", sessionStream.generation(), req1.id(), 67L)).isTrue();
-        assertThat(seed.assignSessionRequestEventId(hash, "s1", sessionStream.generation(), req2.id(), 67L)).isFalse();
-        assertThat(seed.assignSessionRequestEventId(hash, "s1", sessionStream.generation(), req2.id(), 68L)).isTrue();
+        assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req1.id(), 67L)).isTrue();
+        assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req2.id(), 67L)).isFalse();
+        assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req2.id(), 68L)).isTrue();
     }
 
     @Test

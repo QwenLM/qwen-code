@@ -51,29 +51,43 @@ class ManagedAcpStoreTest {
     }
 
     @Test
-    void rejectsDuplicateOpenWithoutLastEventIdButSupersedesWithLastEventId() {
+    void supersedesActiveStreamWithOrWithoutLastEventIdAndFencesPriorWriter() {
         String id = store.createConnection(tenant, false);
-        var control = store.openControlStream(tenant, id, null);
-        String hash = control.connection().hash();
+        var control1 = store.openControlStream(tenant, id, null);
+        String hash = control1.connection().hash();
+        assertThat(control1.generation()).isEqualTo(1L);
+        store.recordControlEmittedId(hash, control1.generation(), 1_999_999L);
+
+        // Second control open without Last-Event-ID supersedes gen 1 -> gen 2, fences gen 1, and reads fresh cursor.
+        var control2 = store.openControlStream(tenant, id, null);
+        assertThat(control2.generation()).isEqualTo(2L);
+        assertThat(control2.connection().controlLastEmittedId()).isEqualTo(1_999_999L);
+        assertThat(store.isControlWriterActive(hash, 1L)).isFalse();
+        assertThat(store.isControlWriterActive(hash, 2L)).isTrue();
+        store.releaseControlLease(hash, 1L);
+        assertThat(store.isControlWriterActive(hash, 2L)).isTrue();
+
         store.bindSession(hash, "s1", 0L, null, 0L);
 
         var first = store.openSessionStream(tenant, id, "s1", null, 0L);
         assertThat(first.generation()).isEqualTo(1L);
         store.recordSessionEmittedId(hash, "s1", first.generation(), 201L);
 
-        // Second open without Last-Event-ID while lease is active returns 409.
-        assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", null, 2L))
-                .isInstanceOf(ManagedAgentException.class)
-                .extracting("status")
-                .isEqualTo(409);
-
-        // Reconnect with valid Last-Event-ID supersedes gen 1 -> gen 2; releasing gen 1 does not release gen 2.
-        var second = store.openSessionStream(tenant, id, "s1", 201L, 2L);
-        assertThat(second.generation()).isEqualTo(2L);
+        // Second session open without Last-Event-ID supersedes gen 1 -> gen 2 and fences gen 1.
+        var takenOver = store.openSessionStream(tenant, id, "s1", null, 2L);
+        assertThat(takenOver.generation()).isEqualTo(2L);
         assertThat(store.isSessionWriterActive(hash, "s1", 1L)).isFalse();
         assertThat(store.isSessionWriterActive(hash, "s1", 2L)).isTrue();
         store.releaseSessionLease(hash, "s1", 1L);
         assertThat(store.isSessionWriterActive(hash, "s1", 2L)).isTrue();
+
+        // Reconnect with valid Last-Event-ID supersedes gen 2 -> gen 3; releasing gen 2 does not release gen 3.
+        var second = store.openSessionStream(tenant, id, "s1", 201L, 2L);
+        assertThat(second.generation()).isEqualTo(3L);
+        assertThat(store.isSessionWriterActive(hash, "s1", 2L)).isFalse();
+        assertThat(store.isSessionWriterActive(hash, "s1", 3L)).isTrue();
+        store.releaseSessionLease(hash, "s1", 2L);
+        assertThat(store.isSessionWriterActive(hash, "s1", 3L)).isTrue();
 
         // Out-of-range Last-Event-ID returns 410.
         assertThatThrownBy(() -> store.openSessionStream(tenant, id, "s1", 999L, 2L))
@@ -506,5 +520,38 @@ class ManagedAcpStoreTest {
                     assertThat(refused.getStatus()).isEqualTo(410);
                     assertThat(refused.getCode()).isEqualTo("acp_stream_closed");
                 });
+    }
+
+    @Test
+    void sessionPermissionExemptFromSinglePendingControlGateButEnforcesRpcIdAndCap() {
+        String id = store.createConnection(tenant, false);
+        String hash = ManagedAcpStore.hash(id);
+
+        // Pending session/load blocks another regular CONTROL request with 409 acp_busy.
+        var pendingLoad = store.reserveControlPending(hash, "10", "session/load", "s2", "ws", ".");
+        assertThatThrownBy(() -> store.reserveControlPending(hash, "11", "session/new", null, "ws", "."))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_busy");
+
+        // Synchronous session/permission bypasses the single-pending CONTROL gate, even concurrently.
+        var perm1 = store.reserveControlPending(hash, "12", "session/permission", "s1", null, null);
+        var perm2 = store.reserveControlPending(hash, "13", "session/permission", "s1", null, null);
+        assertThat(perm1.id()).isGreaterThan(pendingLoad.id());
+        assertThat(perm2.id()).isGreaterThan(perm1.id());
+
+        // Duplicate RPC ID on session/permission is still rejected with 409 acp_request_pending.
+        assertThatThrownBy(() -> store.reserveControlPending(hash, "12", "session/permission", "s1", null, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code")
+                .isEqualTo("acp_request_pending");
+
+        // Once session/load finishes, an in-flight session/permission does not block a regular CONTROL request.
+        assertThat(store.completeControlRequest(pendingLoad.id(), "s2", "{}")).isTrue();
+        var nextNew = store.reserveControlPending(hash, "14", "session/new", null, "ws", ".");
+        assertThat(nextNew.id()).isGreaterThan(perm2.id());
+        assertThat(store.completeControlRequest(perm1.id(), "s1", "{}")).isTrue();
+        assertThat(store.completeControlRequest(perm2.id(), "s1", "{}")).isTrue();
+        assertThat(store.completeControlRequest(nextNew.id(), "s3", "{}")).isTrue();
     }
 }

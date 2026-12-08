@@ -80,3 +80,14 @@ P0 阶段已补齐 Managed Agent Server `/acp` 的核心标准方法、多模态
   - `/acp` WebSocket 端到端链路（`initialize`、`session/new`、`session/prompt`、权限交互、`session/permission`、`session/set_mode`、`session/close`、未初始化拒绝与断连清理）。
 - 执行 `ManagedSchemaTest`、`ManagedSchemaTimeContractTest`、`ManagedAcpStoreTest`、`ManagedAgentAcpIntegrationTest`、`ManagedAgentAcpMultiNodeTest`、`ManagedAgentApiContractTest`、`SurfaceRegistryGateTest`、`TerminalWebSocketConfigTest`、`checkstyle:check` 与 `spotbugs:check`。
 - 真实 MySQL（`ManagedAcpStoreMySqlIT`）、Hosted Harness（`HostedAcpIT`）与全量 `mvn verify` 留待 CI 门禁执行。
+
+## 5. SDK 线上互操作与 P1 评审跟进加固
+
+基于 TypeScript Daemon SDK（`AcpHttpTransport` 与 `AcpWsTransport`）直连 Managed Agent `/acp` 的实测验证，并结合 `#19396` 延后的评审跟进项，进一步补齐六项契约细节：
+
+1. **`session/new`、`session/load`、`session/resume` 允许省略 `mcpServers`**：省略或传入 `null` 时等价于 `[]`（与 Daemon `/acp` 和 `DaemonClient` 一致），非数组或非空 `mcpServers` 仍返回 `400 acp_invalid_params`。
+2. **`session/list` 支持 `workspaceCwd` 过滤别名**：同时兼容标准 `params.cwd` 与 SDK `GET /workspace/:cwd/sessions` 发送的 `params.workspaceCwd`；两者同时存在且不一致时返回 `400 acp_invalid_params`。
+3. **无 `Last-Event-ID` 的单读者 SSE 接管**：在未携带 `Last-Event-ID` 打开 `GET /acp`（控制流或会话流）时，通过 CAS 原子递增 `control_stream_gen` / `stream_gen` 围栏旧写者，并从持久化的 `controlLastEmittedId` / `lastEmittedId` 游标继续投递，不再因前序流 30 秒租约尚未到期而误报 `409 acp_stream_open`；与 Daemon 的 `attachConnectionStream` / `attachSessionStream` 对齐，打通 `AcpHttpTransport` 后台 `sessionReplyPump` 释放后立即发起下一次会话 RPC 或 `subscribeEvents` 接管链路。
+4. **同步 `session/permission` 豁免 `CONTROL` 单挂起门禁**：`session/permission` 投票跳过 `CONTROL` 单并发 `PENDING` 拦截（仍保留重复 RPC ID 校验与 `MAX_CONTROL_REQUESTS` 上限），避免未消费的 `session/load` 等无关 `PENDING` 控制请求阻塞权限审批导致 `409 acp_busy`。
+5. **WebSocket 权限/提问应答帧触发断连会话泵重挂**：`ManagedAcpController.dispatchMessage` 为会话流方法、`session/permission` 以及直接 JSON-RPC 权限/提问应答帧返回解析后的目标 `sessionId`，使 `ManagedAcpWebSocketHandler` 在会话泵瞬时退出后，收到权限/提问应答帧时也能自动重挂会话泵并继续投递后续事件与终态回复。
+6. **`AcpWsTransport` 规范化处理 `session/request_permission`**：将 `permissionRequestToEvent` 抽取至 `AcpEventDenormalizer` 供 `AcpHttpTransport` 与 `AcpWsTransport` 共享，并在 `AcpWsTransport` 中为 JSON-RPC 响应分支补齐 `typeof msg['method'] !== 'string'` 保护，确保 Daemon（数字 ID）与 Managed Agent（字符串 ID）下发的 `session/request_permission` 均正确发出标准 `permission_request` 事件。
