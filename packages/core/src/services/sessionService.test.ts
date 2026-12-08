@@ -812,7 +812,7 @@ describe('SessionService', () => {
       expect(jsonl.readLines).not.toHaveBeenCalled();
     });
 
-    describe('capped composite-cursor scans', () => {
+    describe('capped Rust catalog scans', () => {
       const cursorMtime = 5_000;
       const okEntry = (name: string, mtimeMs: number) => ({
         name,
@@ -850,17 +850,23 @@ describe('SessionService', () => {
         expect(result.nextCursor).toBeDefined();
       });
 
-      it('trims a split tail tie group yet reuses the scan when complete groups fill the page', async () => {
+      it('trims a split tail tie group yet reuses the scan in localeCompare order when complete groups fill the page', async () => {
+        const tieMtime = cursorMtime - 1;
+        const uppercaseTie = Array.from({ length: 5 }, (_, i) =>
+          okEntry(`B${i.toString(16).padStart(31, '0')}.jsonl`, tieMtime),
+        );
+        const lowercaseTie = Array.from({ length: 5 }, (_, i) =>
+          okEntry(`a${i.toString(16).padStart(31, '0')}.jsonl`, tieMtime),
+        );
+        // Supply uppercase before lowercase (Rust's ASCII order) so the test
+        // fails if localeCompare tie-breaking is dropped or reversed.
         const entries = [
-          ...Array.from({ length: 50 }, (_, i) =>
+          okEntry('00000000000000000000000000000000.jsonl', cursorMtime),
+          ...uppercaseTie,
+          ...lowercaseTie,
+          ...Array.from({ length: 9_990 }, (_, i) =>
             okEntry(
-              `${i.toString(16).padStart(32, '0')}.jsonl`,
-              cursorMtime - i,
-            ),
-          ),
-          ...Array.from({ length: 9_951 }, (_, i) =>
-            okEntry(
-              `b${i.toString(16).padStart(31, '0')}.jsonl`,
+              `c${i.toString(16).padStart(31, '0')}.jsonl`,
               cursorMtime - 1_000,
             ),
           ),
@@ -880,7 +886,10 @@ describe('SessionService', () => {
         });
 
         expect(statPromiseSpy).not.toHaveBeenCalled();
-        expect(result.items).toHaveLength(5);
+        expect(result.items.map((item) => item.sessionId)).toEqual(
+          lowercaseTie.map((entry) => entry.sessionId),
+        );
+        expect(result.nextCursor).toBe(`${tieMtime}|${lowercaseTie[4]!.name}`);
         expect(result.hasMore).toBe(true);
       });
 
@@ -952,6 +961,74 @@ describe('SessionService', () => {
         // Only 5 post-cursor entries survived under the cap for a 20-item page,
         // so the read must delegate to JS instead of returning a short page.
         expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('delegates to JS for a numeric cursor when post-cursor entries under the cap cannot fill the page', async () => {
+        const entries = [
+          ...Array.from({ length: 9_995 }, (_, i) =>
+            okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+          ),
+          ...Array.from({ length: 6 }, (_, i) =>
+            okEntry(
+              `3${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1 - i,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 20,
+          forCatalog: true,
+          cursor: cursorMtime,
+        });
+
+        // Numeric cursors also delegate instead of returning a 5-item short
+        // page when entries at/above the cursor consumed the cap budget.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('returns a budget-exhausted short page with hasMore=true without delegating to JS', async () => {
+        const postCursor = Array.from({ length: 10_000 }, (_, i) => ({
+          ...okEntry(
+            `${i.toString(16).padStart(32, '0')}.jsonl`,
+            cursorMtime - 1 - i,
+          ),
+          sourceType: 'agent' as const,
+        }));
+        const entries = [
+          ...postCursor,
+          okEntry('f'.repeat(32) + '.jsonl', cursorMtime - 20_000),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${'0'.repeat(32)}.jsonl`,
+          excludeSourceTypes: ['agent'],
+        });
+
+        // All 10,000 post-cursor slots of the per-call budget were processed,
+        // matching JS's cap stop — return hasMore=true without a second walk.
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items).toHaveLength(0);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toBe(
+          `${cursorMtime - 10_000}|${postCursor[9_999]!.name}`,
+        );
       });
 
       it('delegates to JS when the cap cut lands inside the cursor group', async () => {
