@@ -42,11 +42,20 @@ export function parseSessionCursor(cursor: number | string): {
   };
 }
 
+function compareStorageOrderFields(
+  mtimeA: number,
+  nameA: string,
+  mtimeB: number,
+  nameB: string,
+): number {
+  return mtimeB - mtimeA || nameA.localeCompare(nameB);
+}
+
 export function compareSessionStorageOrder(
   a: { mtime: number; name: string },
   b: { mtime: number; name: string },
 ): number {
-  return b.mtime - a.mtime || a.name.localeCompare(b.name);
+  return compareStorageOrderFields(a.mtime, a.name, b.mtime, b.name);
 }
 
 export function isAfterSessionCursor(
@@ -63,8 +72,14 @@ export function isAfterSessionCursor(
  * Applies the scan-cap tie-group safety rules, canonical storage ordering, and
  * cursor filtering to entries returned by `scanCatalogWithRust`.
  *
- * Returns `undefined` when the helper's ASCII-order cap cut cannot be proven
- * safe against JS `localeCompare` ordering so the caller delegates to JS.
+ * Returns `undefined` so the caller delegates to the authoritative JS path when
+ * any of these holds:
+ * - the helper truncated without returning the boundary peek entry;
+ * - a non-composite cap cut falls inside an equal-mtime tie group where Rust's
+ *   ASCII order can diverge from JS `localeCompare`;
+ * - truncation leaves zero surviving post-cursor entries (the caller's
+ *   post-loop guard handles partial fills that cannot reach the requested page
+ *   size before exhausting `maxFiles`).
  */
 export function prepareRustCatalogEntries<
   T extends { mtimeMs: number; name: string },
@@ -80,8 +95,17 @@ export function prepareRustCatalogEntries<
   let entries = rawEntries;
   let truncatedBeyondCap = truncated;
 
+  if (entries.length <= maxFiles && truncated) {
+    // Defensive fail-closed if the helper truncated without returning the
+    // boundary peek entry.
+    return undefined;
+  }
+
+  entries.sort((a, b) =>
+    compareStorageOrderFields(a.mtimeMs, a.name, b.mtimeMs, b.name),
+  );
+
   if (entries.length > maxFiles) {
-    entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
     const tailMtime = entries[maxFiles]!.mtimeMs;
     if (bound?.name !== undefined) {
       // Composite-cursor boundary groups span pre-cursor entries that consume
@@ -106,13 +130,8 @@ export function prepareRustCatalogEntries<
       entries = entries.slice(0, maxFiles);
       truncatedBeyondCap = true;
     }
-  } else if (truncated) {
-    // Defensive fail-closed if the helper truncated without returning the
-    // boundary peek entry.
-    return undefined;
   }
 
-  entries.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
   if (bound !== undefined) {
     entries = entries.filter((entry) =>
       isAfterSessionCursor({ mtime: entry.mtimeMs, name: entry.name }, bound),
