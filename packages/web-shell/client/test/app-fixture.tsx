@@ -466,6 +466,7 @@ type MockComposerHandle = {
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   insertText: (text: string) => void;
+  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
   getText: () => string;
   setText: (text: string) => void;
   restoreImages: (
@@ -910,6 +911,7 @@ const {
       available: true,
       watches: [],
     }),
+    listAutofixPrWatchesBatch: vi.fn().mockResolvedValue(new Map()),
     updateScheduledTask: vi.fn(),
     deleteScheduledTask: vi.fn(),
     runScheduledTask: vi.fn(),
@@ -976,6 +978,7 @@ const {
       clear: vi.fn(),
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
+      followupSuggestions: [] as string[],
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
@@ -1125,12 +1128,9 @@ const {
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
       > | null,
-      latestChannelsManagerProps: null as {
-        clientId?: string;
-        sessionWorkspaceCwd?: string;
-        initialWorkspaceCwd?: string;
-        navigationRequest?: number;
-      } | null,
+      latestChannelsManagerProps: null as React.ComponentProps<
+        typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
+      > | null,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -1293,6 +1293,12 @@ const {
         onError?: (error: unknown, fallback: string) => void;
       } | null,
       autofixCtx: null as {
+        getWatchListForWorkspace?: (workspaceCwd?: string) =>
+          | {
+              available: boolean;
+              watches: Array<{ pr: number; session?: string | null }>;
+            }
+          | undefined;
         startInNewSession?: (request: {
           prompt: string;
           workspaceCwd?: string;
@@ -1438,6 +1444,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
         clear: mockFollowup.clear,
         onAcceptFollowup: mockFollowup.onAcceptFollowup,
         onDismissFollowup: mockFollowup.onDismissFollowup,
+        followupSuggestions: mockFollowup.followupSuggestions,
       };
     },
     useSessionNotices: () => ({
@@ -1758,6 +1765,15 @@ vi.mock('../components/ChatEditor', async () => {
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
             insertText: editorInsertText,
+            selectFollowupChip: (text, commitAccepted) => {
+              const accepted = latestPropsRef.current.onSubmit(
+                text,
+                undefined,
+                undefined,
+                commitAccepted,
+              );
+              if (accepted) commitAccepted();
+            },
             getText: () => testState.prompt,
             setText: (text) => {
               testState.prompt = text;
@@ -1961,6 +1977,7 @@ vi.mock('../components/TranscriptViewport', async () => {
               props.failedPromptMessageId,
             )
           : null,
+        props.tailContent ?? null,
       );
     }),
   };
@@ -2224,6 +2241,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
@@ -2394,6 +2412,15 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
             onClick: () => void props.onNewWorktreeSession?.('/other'),
           },
           'new worktree session in other',
+        ),
+        React.createElement(
+          'button',
+          {
+            'data-testid': 'open-scheduled-tasks',
+            type: 'button',
+            onClick: () => props.onOpenScheduledTasks?.(),
+          },
+          'open scheduled tasks',
         ),
         React.createElement(
           'button',
@@ -2898,12 +2925,9 @@ vi.doMock('../components/plugins/PluginManagerPage', async (importOriginal) => {
 vi.doMock('../components/channels/ChannelsManagerPage', async () => {
   const React = await import('react');
   return {
-    ChannelsManagerPage: (props: {
-      clientId?: string;
-      sessionWorkspaceCwd?: string;
-      initialWorkspaceCwd?: string;
-      navigationRequest?: number;
-    }) => {
+    ChannelsManagerPage: (
+      props: NonNullable<typeof testState.latestChannelsManagerProps>,
+    ) => {
       testState.latestChannelsManagerProps = props;
       return React.createElement('div', {
         'data-testid': 'channels-manager-page',
@@ -4305,6 +4329,7 @@ beforeEach(() => {
     requiresRestart: false,
   });
   mockFollowup.clear.mockClear();
+  mockFollowup.followupSuggestions = [];
   mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();
@@ -4424,6 +4449,9 @@ beforeEach(() => {
   mockWorkspaceActions.listAutofixPrWatches
     .mockReset()
     .mockResolvedValue({ available: true, watches: [] });
+  mockWorkspaceActions.listAutofixPrWatchesBatch
+    .mockReset()
+    .mockResolvedValue(new Map());
   mockWorkspaceActions.loadPreflight.mockResolvedValue(null);
   mockWorkspaceActions.loadEnv.mockResolvedValue(null);
   mockCollectSystemInfo.mockImplementation(() => ({

@@ -167,6 +167,7 @@ import {
   type TrackedExecutingToolCall,
   type TrackedWaitingToolCall,
 } from './useReactToolScheduler.js';
+import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { useSessionStats } from '../contexts/SessionContext.js';
@@ -8075,24 +8076,21 @@ export const useLlmStream = (
               toolCallWithSnapshotFileName,
             );
 
-            await fs.writeFile(
+            await atomicWriteJSON(
               toolCallWithSnapshotFilePath,
-              JSON.stringify(
-                {
-                  history,
-                  clientHistory,
-                  ...(promptIds?.some(Boolean) ? { promptIds } : {}),
-                  toolCall: {
-                    callId: toolCall.request.callId,
-                    name: toolCall.request.name,
-                    args: toolCall.request.args,
-                  },
-                  promptId,
-                  filePath,
+              {
+                history,
+                clientHistory,
+                ...(promptIds?.some(Boolean) ? { promptIds } : {}),
+                toolCall: {
+                  callId: toolCall.request.callId,
+                  name: toolCall.request.name,
+                  args: toolCall.request.args,
                 },
-                null,
-                2,
-              ),
+                promptId,
+                filePath,
+              },
+              { flush: false },
             );
           } catch (error) {
             onDebugMessage(

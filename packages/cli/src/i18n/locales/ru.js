@@ -2634,7 +2634,12 @@ export default {
     'URL страниц YouTube нельзя отправить как нативный видеоввод. Скачайте видео в рабочую область и передайте локальный путь к файлу в /learn.',
   'The local video could not be attached for /learn.':
     'Не удалось прикрепить локальное видео для /learn.',
-  'Code Mode Only (Experimental)': 'Только режим кода (экспериментально)',
+  'Tool Mode': 'Режим вызова инструментов',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе. В безопасном и минимальном режимах инструменты вызываются напрямую.',
+  Direct: 'Прямой вызов',
+  'Code Mode': 'Режим кода',
+  'Persistent REPL': 'REPL с сохранением состояния',
   'Mods (Experimental)': 'Mods (экспериментально)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Включает экспериментальные Mods из включённых расширений в доверенном локальном терминале, сессиях без интерфейса и ACP. Требуется перезапуск.',

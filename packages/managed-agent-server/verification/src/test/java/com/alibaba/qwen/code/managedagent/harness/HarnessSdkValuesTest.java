@@ -17,8 +17,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 
@@ -247,6 +250,19 @@ class HarnessSdkValuesTest {
         when(delegate.unclaimedDemandAgeMillis("tenant", "session")).thenReturn(15_000L);
         assertThat(new SdkHarnessBoundary(delegate).unclaimedDemandAgeMillis("tenant", "session"))
                 .isEqualTo(15_000L);
+    }
+
+    @Test
+    void boundaryForwardsPackagePreparationDeadline() {
+        var delegate = mock(HarnessConnector.class);
+        var deadline = Instant.now().plusSeconds(5);
+        var metadata = Map.<String, Object>of("tenantId", "tenant");
+        var source = new ByteArrayInputStream(new byte[1]);
+        var expected = new HarnessConnector.PreparedPackage(
+                Map.of("packageDigest", "a".repeat(64)), InputStream.nullInputStream());
+        when(delegate.preparePackage(metadata, source, deadline)).thenReturn(expected);
+        assertThat(new SdkHarnessBoundary(delegate).preparePackage(metadata, source, deadline)).isSameAs(expected);
+        verify(delegate).preparePackage(metadata, source, deadline);
     }
 
     private static <T extends Throwable> T sdk(Class<T> type, Class<?>[] parameters, Object... arguments) throws Exception {

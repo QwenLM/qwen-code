@@ -1283,6 +1283,39 @@ describe('SessionService', () => {
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('treats active and archived transcript read errors as missing unless strict reads are requested', async () => {
+      stubStat();
+      const actualJsonl = await vi.importActual<
+        typeof import('../utils/jsonl-utils.js')
+      >('../utils/jsonl-utils.js');
+      vi.mocked(jsonl.read).mockImplementation(actualJsonl.read);
+      const error = Object.assign(errno('read failed', 'EIO'), {
+        syscall: 'read',
+      });
+      vi.spyOn(fs, 'createReadStream').mockImplementation(
+        () =>
+          new Readable({
+            read() {
+              this.destroy(error);
+            },
+          }) as fs.ReadStream,
+      );
+
+      await expect(
+        sessionService.loadSession(sessionIdB),
+      ).resolves.toBeUndefined();
+      await expect(loadArchivedB()).resolves.toBeUndefined();
+      await expect(
+        sessionService.loadSession(sessionIdB, { throwOnNonEnoentError: true }),
+      ).rejects.toBe(error);
+      await expect(
+        sessionService.loadArchivedSession(sessionIdB, {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          throwOnNonEnoentError: true,
+        }),
+      ).rejects.toBe(error);
+    });
+
     it('accepts an archived session exactly at the requested size limit', async () => {
       stubStat({ size: SESSION_TRANSCRIPT_MAX_INDEX_BYTES });
       vi.mocked(jsonl.read).mockResolvedValue([recordB1, recordB2]);

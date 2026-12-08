@@ -26,6 +26,39 @@ import { DefaultHookOutput } from '../hooks/types.js';
 vi.mock('../telemetry/loggers.js');
 
 describe('notes compaction commit boundary', () => {
+  it.each([false, true])(
+    'marks owned Code Mode state when notes commit with deferral set to %s',
+    async (deferChatCompressionRecord) => {
+      const { chat, config, recorder } = fixture();
+      const markCompacted = vi.fn();
+      Object.assign(config, { getCodeModeSession: () => ({ markCompacted }) });
+      chat.enableCodeModeSessionOwnership();
+      const pendingUserMessage = {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'reset',
+              name: 'new_context',
+              response: { status: 'pending' },
+            },
+          },
+        ],
+      };
+
+      const result = await chat.tryCompress('prompt', true, undefined, {
+        notesRevision: 'note',
+        pendingUserMessage,
+        deferChatCompressionRecord,
+      });
+
+      expect(result.strategy).toBe('notes');
+      expect(result.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+      expect(recorder.recordChatCompressionStrict).toHaveBeenCalledOnce();
+      expect(markCompacted).toHaveBeenCalledOnce();
+    },
+  );
+
   afterEach(() => vi.restoreAllMocks());
 
   function fixture(strategy: 'notes' | 'summary' = 'notes') {

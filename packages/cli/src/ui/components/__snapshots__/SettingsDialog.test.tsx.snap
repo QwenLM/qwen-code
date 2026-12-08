@@ -10,7 +10,7 @@ exports[`SettingsDialog > Snapshot Tests > should render default state correctly
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -35,7 +35,7 @@ exports[`SettingsDialog > Snapshot Tests > should render focused on scope select
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -60,7 +60,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with accessibility sett
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -85,7 +85,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with all boolean settin
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -110,7 +110,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -135,7 +135,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with different scope se
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -160,7 +160,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with file filtering set
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -185,7 +185,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with mixed boolean and 
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -210,7 +210,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with tools and security
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │
@@ -235,7 +235,7 @@ exports[`SettingsDialog > Snapshot Tests > should render with various boolean se
 │ ╰──────────────────────────────────────────────────────────────────────────────────────────────╯ │
 │                                                                                                  │
 │ ●︎ Tool Approval Mode                                                                        Auto │
-│   Code Mode Only (Experimental)                                                            false │
+│   Tool Mode                                                                               Direct │
 │   Chat Compression Strategy                                                              Summary │
 │   Language: UI                                                         Auto (detect from system) │
 │   Language: Model                                                       Auto (follow user input) │

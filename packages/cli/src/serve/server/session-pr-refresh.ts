@@ -16,7 +16,7 @@ import { existsSync } from 'node:fs';
 import {
   fetchGitHubPullRequestIssues,
   fetchGitHubPullRequests,
-  readSessionPrs,
+  readSessionPrsDetailed,
   updateSessionPrStates,
   type SessionPrActivity,
   type SessionPrIssue,
@@ -40,17 +40,19 @@ import {
 } from './session-archive.js';
 import { invalidateWorkspaceSessionListCache } from './session-list.js';
 import { pullRequestKey, samePullRequest } from './session-pr-url.js';
+import { fetchAttributionRepoKeys } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { DaemonLogger } from '../daemon-logger.js';
 import {
-  claimPrWatchOwnershipSync,
+  claimPrWatchOwnership,
   isPrWatchTransitionSuppressed,
-  listPrWatchStateFilesSync,
+  listPrWatchStateFiles,
   PR_WATCH_SUPPRESS_ALL,
   prWatchFileKey,
   prWatchFilePath,
   prWatchStateFileStem,
-  readPrWatchStateSync,
-  releaseOwnedPrWatchSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  writePrWatchState,
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
   type PrWatchIdentity,
@@ -67,6 +69,7 @@ import {
 } from './pr-watch-observation.js';
 import {
   scanWorkspaceBindings,
+  warnDroppedSessionPrSnapshots,
   type SessionPrBindingSummary,
 } from '../routes/session-pr-bindings.js';
 import {
@@ -121,6 +124,8 @@ export interface SessionPrRefreshOptions {
   sweepStart?: number;
   /** Injectable clock for the aggregate view budget (tests substitute). */
   now?: () => number;
+  /** Daemon log sink for deduped warnings when malformed derived snapshots are dropped. */
+  daemonLog?: DaemonLogger;
   /**
    * The PR watch's storage seam. Present only when the watch is enabled, so
    * the listing records each listed PR's state in its watch file and returns
@@ -266,7 +271,7 @@ async function recordListedPrStates(
   }
   if (rows.length === 0) return keys;
   const log = prWatch.log ?? (() => {});
-  if (claimPrWatchOwnershipSync(prWatch.watchDir, log).kind === 'blocked') {
+  if ((await claimPrWatchOwnership(prWatch.watchDir, log)).kind === 'blocked') {
     return keys;
   }
   // This advances the same baseline the observation's slow-view guard reads.
@@ -287,7 +292,7 @@ async function recordListedPrStates(
       await prWatch.locks.runExclusive(
         prWatchFilePath(prWatch.watchDir, identity),
         async () => {
-          const existing = readPrWatchStateSync(prWatch.watchDir, identity);
+          const existing = await readPrWatchState(prWatch.watchDir, identity);
           if (existing.kind === 'error') {
             log(
               `PR watch: read error for ${existing.filePath}; listing write skipped: ${String(existing.error)}`,
@@ -340,7 +345,7 @@ async function recordListedPrStates(
               `PR watch: pending overflow for ${identity.repo}#${identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
             );
           }
-          writePrWatchStateSync(prWatch.watchDir, identity, {
+          await writePrWatchState(prWatch.watchDir, identity, {
             ...base,
             state,
             observedAt,
@@ -425,7 +430,7 @@ async function watchProjectionForBinding(
   return prWatch.locks.runExclusive(
     prWatchFilePath(prWatch.watchDir, identity),
     async () => {
-      const read = readPrWatchStateSync(prWatch.watchDir, identity);
+      const read = await readPrWatchState(prWatch.watchDir, identity);
       if (read.kind !== 'state') return undefined;
       const snapshotTime = read.state.detailObservedAt ?? read.state.observedAt;
       if (Number.isFinite(sidecarAt) && snapshotTime !== undefined) {
@@ -480,6 +485,16 @@ export async function refreshWorkspaceSessionPrStates(
       number: number;
       url: string;
       merged: boolean;
+      /**
+       * The entry's persisted `issuesDropped` marker: `issues` is absent
+       * because a malformed snapshot was dropped, not because it was never
+       * fetched. Survives sibling writes, and vetoes terminal `issues: []`
+       * convergence when the lookup could not answer authoritatively
+       * (`cli_unavailable` / `not_a_repo` / `repo_unresolved` / `failed`) or
+       * the binding points at a foreign repository. Never on Aone: it has no
+       * closing-issues lookup, so its converge branch retires the entry anyway.
+       */
+      issuesDropped?: boolean;
       /** The sidecar's own snapshot time, so a watch projection never regresses it. */
       activity?: { observedAt: string };
     }>;
@@ -507,13 +522,21 @@ export async function refreshWorkspaceSessionPrStates(
         sessionId,
         archiveState,
       );
-      let prs: Awaited<ReturnType<typeof readSessionPrs>>;
+      let sidecar: Awaited<ReturnType<typeof readSessionPrsDetailed>>;
       try {
-        prs = await readSessionPrs(prPath);
+        sidecar = await readSessionPrsDetailed(prPath);
       } catch {
         continue;
       }
-      if (!prs) continue;
+      if (sidecar.status !== 'ok') continue;
+      warnDroppedSessionPrSnapshots(
+        options.daemonLog,
+        sessionId,
+        sidecar.droppedSnapshots,
+        `${archiveState}:${sessionId}`,
+        archiveState,
+      );
+      const prs = sidecar.prs;
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
@@ -524,10 +547,13 @@ export async function refreshWorkspaceSessionPrStates(
       // still needs one lookup when it predates the issue snapshot.
       const issueEntries = prs
         .filter((p) => p.state !== 'merged' || p.issues === undefined)
-        .map(({ number, url, state, activity }) => ({
+        .map(({ number, url, state, activity, issuesDropped }) => ({
           number,
           url,
           merged: state === 'merged',
+          // Read from the entry, not from this read's drop list: the marker is
+          // persisted, so it survives a sibling entry's whole-list write.
+          ...(issuesDropped ? { issuesDropped: true } : {}),
           ...(activity?.observedAt
             ? { activity: { observedAt: activity.observedAt } }
             : {}),
@@ -566,6 +592,12 @@ export async function refreshWorkspaceSessionPrStates(
   // git root), or the platform has no closing references at all (Aone).
   // A transient failure never converges — the PR may well have references.
   let convergeMerged = false;
+  // Set only when the GitHub closing-issues lookup actually answered
+  // (`kind === 'ok'`), distinguishing an authoritative NOT_FOUND (converge
+  // even a dropped snapshot so a deleted PR does not re-query forever) from
+  // unavailable-lookup convergence (`cli_unavailable` / `not_a_repo` /
+  // `repo_unresolved` / Aone).
+  let lookupAnswered = false;
   // The repository the list query resolved, as a `host/owner/repo` key. A
   // binding outside it (another repository's same-numbered PR) can never
   // resolve here, so it stays out of the lookup — the GitHub twin of the
@@ -574,6 +606,24 @@ export async function refreshWorkspaceSessionPrStates(
   let repoKey: string | undefined;
   const isForeign = (url: string): boolean =>
     repoKey !== undefined && pullRequestKey(url)?.repo !== repoKey;
+  // The repository the closing-issues lookup answered about. gh resolves ONE
+  // repo per checkout and uses it for `repo view`, `pr list` and the GraphQL
+  // query alike, preferring `upstream` when present: a fork+upstream checkout
+  // resolves the parent and reports no `parent` key at all. Only an origin-only
+  // fork resolves a repo that is itself a fork, and there the queries cover
+  // that fork too. So `resolved` IS the lookup's repo in every layout, while
+  // preferring `parent` would attest a repo no query covered. Measured with
+  // real gh across all four remote layouts. Resolved lazily: only a marked
+  // merged binding needs it.
+  let lookupRepoKey: string | undefined;
+  // Repo identity alone cannot authorize a terminal stamp: the number must
+  // also have been part of the query that answered. An entry filtered out as
+  // foreign was never asked about, whatever its repo matches.
+  let queriedIssueNumbers: ReadonlySet<number> = new Set<number>();
+  const isAttestedSameRepo = (url: string, number: number): boolean =>
+    lookupRepoKey !== undefined &&
+    queriedIssueNumbers.has(number) &&
+    pullRequestKey(url)?.repo === lookupRepoKey;
   const aoneRepo = await resolveAoneWorkspaceRepo(
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
@@ -711,6 +761,21 @@ export async function refreshWorkspaceSessionPrStates(
       );
       if (issuesResult.kind === 'ok') {
         convergeMerged = true;
+        lookupAnswered = true;
+        // Only a marked merged binding needs the attestation, so the extra
+        // resolution stays off the common path.
+        if (
+          pendingNumbers.some((target) =>
+            target.issueEntries.some((e) => e.merged && e.issuesDropped),
+          )
+        ) {
+          const keys = await fetchAttributionRepoKeys(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+          );
+          lookupRepoKey = keys.resolved;
+          queriedIssueNumbers = new Set(issueNumbers);
+        }
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
           // Both queries resolve the same repository, so a number present
           // in both names one PR; the state (if any) stays from the list
@@ -785,10 +850,24 @@ export async function refreshWorkspaceSessionPrStates(
           ...(resolvedState !== undefined ? { state: resolvedState } : {}),
           ...(resolvedActivity ? { activity: resolvedActivity } : {}),
         });
-      } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
+      } else if (
+        entry.merged &&
+        (convergeMerged || isForeign(entry.url)) &&
+        !(
+          entry.issuesDropped &&
+          // Aone has no closing-issues lookup at all; its converge branch
+          // exists to retire merged bindings, so the marker must not veto it.
+          aoneRepo === undefined &&
+          (!lookupAnswered || !isAttestedSameRepo(entry.url, entry.number))
+        )
+      ) {
         // No lookup will ever snapshot this merged binding; an empty
-        // snapshot (renders as none) retires it from the sweep. Open ones
-        // stay pending for their state anyway.
+        // snapshot (renders as none) retires it from the sweep. An entry
+        // carrying the persisted dropped-issues marker skips that terminal
+        // stamp whenever the lookup did not answer authoritatively or the URL
+        // is foreign — but still converges when `kind === 'ok'` confirms the
+        // repo has no such PR, avoiding endless 5-minute GraphQL lookups.
+        // Open ones stay pending for their state anyway.
         states.set(entry.number, { url: entry.url, issues: [] });
       } else if (!entry.merged && !aoneRepo) {
         // Foreign-repo or beyond-limit GitHub PR (including when this
@@ -900,6 +979,7 @@ export async function refreshWorkspaceSessionPrStates(
  */
 export function startSessionPrRefreshTimer(deps: {
   workspaceRegistry: WorkspaceRegistry;
+  daemonLog?: DaemonLogger;
   env?: Readonly<Record<string, string | undefined>>;
   /**
    * Resolved per tick (not at start) because the daemon parks the
@@ -940,6 +1020,11 @@ export function startSessionPrRefreshTimer(deps: {
    * remains independently gated by `drainEnabled` / `getPrDrainDeps`.
    */
   observationEnabled?: boolean;
+  /**
+   * Optional lightweight lifecycle hook for attributing background ticks in
+   * daemon event-loop stall diagnostics.
+   */
+  trackBackgroundTask?: (name: string) => () => void;
 }):
   | {
       dispose(): void;
@@ -1006,6 +1091,7 @@ export function startSessionPrRefreshTimer(deps: {
   const tick = async (): Promise<void> => {
     if (running) return;
     running = true;
+    const endTask = deps.trackBackgroundTask?.('pr-refresh-tick');
     try {
       // Anchor the watch deadline at the tick start (master §1).
       const tickStart = (deps.now ?? Date.now)();
@@ -1037,7 +1123,7 @@ export function startSessionPrRefreshTimer(deps: {
             activeWatchDir !== undefined &&
             activeWatchDir !== watchDeps.watchDir
           ) {
-            releaseOwnedPrWatchSync(activeWatchDir);
+            await releaseOwnedPrWatch(activeWatchDir);
             activeWatchDir = undefined;
           }
           // The pending set belongs to ONE directory. Recompute whenever the
@@ -1054,7 +1140,7 @@ export function startSessionPrRefreshTimer(deps: {
             // created after the switch baseline fresh and need no suppression.
             try {
               pendingSwitchFiles = new Set(
-                listPrWatchStateFilesSync(watchDeps.watchDir).map((name) =>
+                (await listPrWatchStateFiles(watchDeps.watchDir)).map((name) =>
                   name.slice(0, -'.json'.length),
                 ),
               );
@@ -1165,6 +1251,7 @@ export function startSessionPrRefreshTimer(deps: {
               sweepStart,
               aoneBackend: deps.aoneBackend,
               now: deps.now,
+              daemonLog: deps.daemonLog,
               ...(watchSeam ? { prWatch: watchSeam } : {}),
             },
           );
@@ -1199,6 +1286,7 @@ export function startSessionPrRefreshTimer(deps: {
         if (!liveCwds.has(cwd)) aoneSweepOffsets.delete(cwd);
       }
     } finally {
+      endTask?.();
       running = false;
       for (const resolve of tickWaiters) resolve();
       tickWaiters.clear();
@@ -1225,13 +1313,17 @@ export function startSessionPrRefreshTimer(deps: {
      */
     async stopWatch(): Promise<void> {
       stopped = true;
-      if (activeWatchDir === undefined) {
+      if (
+        activeWatchDir === undefined &&
+        !running &&
+        !(prDrainState.isBusy?.() ?? false)
+      ) {
         dispose();
         return;
       }
       await stopPrWatch({
         state: prDrainState,
-        watchDir: activeWatchDir,
+        watchDir: () => activeWatchDir,
         stopTimer: dispose,
         waitForTick: tickIdle,
         log: (message) => process.stderr.write(`[serve] ${message}\n`),
@@ -1271,7 +1363,9 @@ export function startSessionPrRefreshTimer(deps: {
       // stopWatch takes its "nothing to stop" return, never waits for the
       // restores dispatched below, and leaves a record a successor reads as
       // held by a live pid — its whole watch stays inert until this process
-      // dies. No await separates the latch check from the assignment.
+      // dies. `runPrWatchDrainTick` increments `activeTicks` synchronously
+      // before awaiting the claim, so `stopWatch`'s `isBusy` guard covers the
+      // window until `onClaimed` assigns `activeWatchDir`.
       if (stopped) return;
       // This session was just restored, so a Gone mark an earlier archive or
       // worktree loss left for it is stale. Without clearing it the drain keeps
@@ -1289,12 +1383,23 @@ export function startSessionPrRefreshTimer(deps: {
       const watched = deps.workspaceRegistry
         .listAll()
         .filter((candidate) => candidate.trusted || candidate.primary);
-      await runPrWatchDrainTick(watched, drainDeps, prDrainState, true, () => {
-        // Record ownership only when this process actually claimed the dir
-        // (mirrors observation's onClaimed guard, still before the first await
-        // so stopWatch waits on in-flight restores).
-        activeWatchDir = drainDeps.watchDir;
-      });
+      const endTask = deps.trackBackgroundTask?.('pr-watch-drain');
+      try {
+        await runPrWatchDrainTick(
+          watched,
+          drainDeps,
+          prDrainState,
+          true,
+          () => {
+            // Record ownership once the async claim succeeds (mirrors
+            // observation's onClaimed guard; `stopWatch` relies on `isBusy`
+            // while the claim is in flight and reads `activeWatchDir` after).
+            activeWatchDir = drainDeps.watchDir;
+          },
+        );
+      } finally {
+        endTask?.();
+      }
     },
   };
 }

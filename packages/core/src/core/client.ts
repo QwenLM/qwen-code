@@ -64,6 +64,7 @@ import {
   goalPauseReasonForFailure,
   goalRequiresExactPermit,
   PAUSED_GOAL_SYSTEM_REMINDER,
+  sameGoalPermit,
   type GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import {
@@ -121,10 +122,7 @@ import {
 // Services
 import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
-import type {
-  NotificationRecordPayload,
-  UserPromptRecordPayload,
-} from '../services/chatRecordingService.js';
+import type { UserPromptRecordPayload } from '../services/chatRecordingService.js';
 import { SESSION_CONTEXT_TOOL_NAMES } from '../services/session-notes-state.js';
 
 // Tools
@@ -337,32 +335,6 @@ export const MAX_STOP_HOOK_CHAIN_PROMPT_IDS = 32;
 /** Upper bound on background-interaction prompt ids retained for ledger exclusion. */
 export const MAX_BACKGROUND_INTERACTION_PROMPT_IDS = 32;
 
-export type UserTurnRecord =
-  | {
-      kind: 'user';
-      message: PartListUnion;
-      payload?: UserPromptRecordPayload;
-      promptId?: string;
-      daemonPromptId?: string;
-      goalPermit?: GoalTurnPermit;
-    }
-  | {
-      kind: 'goal';
-      message: PartListUnion;
-      goalPermit: GoalTurnPermit;
-    }
-  | {
-      kind: 'cron';
-      message: PartListUnion;
-      displayText?: string;
-    }
-  | {
-      kind: 'notification';
-      message: PartListUnion;
-      displayText?: string;
-      backgroundTask?: NotificationRecordPayload['backgroundTask'];
-    };
-
 /**
  * What the host already recorded and set up for this turn: either it wrote the
  * record through {@link recordUserTurn} at its existing timing, or the message
@@ -381,49 +353,7 @@ export interface UserTurnInput {
   fileHistory?: { promptId: string };
 }
 
-/** Writes the host's record at its existing timing. */
-export function recordUserTurn(
-  config: Config,
-  record: UserTurnRecord,
-): string | undefined {
-  const recorder = config.getChatRecordingService();
-  switch (record.kind) {
-    case 'user':
-      return recorder?.recordUserMessage(
-        record.message,
-        record.goalPermit,
-        record.payload,
-        record.promptId,
-        record.daemonPromptId,
-      );
-    case 'goal':
-      recorder?.recordGoalRuntimeMessage(record.message, record.goalPermit);
-      break;
-    case 'cron':
-      recorder?.recordCronPrompt(record.message, record.displayText);
-      break;
-    case 'notification':
-      if (record.backgroundTask !== undefined) {
-        recorder?.recordNotification(
-          record.message,
-          record.displayText,
-          record.backgroundTask,
-        );
-      } else {
-        recorder?.recordNotification(record.message, record.displayText);
-      }
-      break;
-    default: {
-      // A new kind without a case has to fail HERE, at compile time. This runs
-      // outside the caller's `try` (Session.ts), so a runtime throw escapes the
-      // turn handler instead of being turned into a turn error.
-      const _exhaustive: never = record;
-      void _exhaustive;
-    }
-  }
-  return undefined;
-}
-
+export { recordUserTurn, type UserTurnRecord } from './user-turn-recording.js';
 interface StopHookChain {
   count: number;
   reasons: string[];
@@ -591,18 +521,6 @@ function wrapIdeContext(contextText: string): string {
   return `<system-reminder>\n${safeContextText}\n</system-reminder>`;
 }
 
-function sameGoalPermit(
-  left: GoalTurnPermit | undefined,
-  right: GoalTurnPermit | undefined,
-): boolean {
-  if (!left || !right) return false;
-  return (
-    left.goalId === right.goalId &&
-    left.revision === right.revision &&
-    left.turnId === right.turnId
-  );
-}
-
 type GoalStateStreamEvent = Extract<
   ServerLlmStreamEvent,
   { type: LlmEventType.GoalState }
@@ -684,6 +602,7 @@ type MainSessionPromptConfig = Pick<
     Pick<
       Config,
       | 'isTrustedFolder'
+      | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
       | 'getShellExecutionSandbox'
@@ -936,14 +855,19 @@ export class LlmClient {
     const previousSessionId = this.initializedSessionId;
     this.lastPromptId = sessionId;
 
+    const resumedSessionData = this.config.getResumedSessionData();
+    const restoreRuntime = this.config.getSessionRestoreRuntime?.();
+    const repl = this.config.getCodeModeSession?.();
+    if (repl) {
+      // A same-ID resume replaces the evaluator even when the chat is already initialized.
+      repl.resumeNoticePending ??= !!(restoreRuntime || resumedSessionData);
+    }
     if (this.isInitialized() && this.initializedSessionId === sessionId) {
       return;
     }
     this.interactionStartTypes.clear();
 
     // Check if we're resuming from a previous session
-    const resumedSessionData = this.config.getResumedSessionData();
-    const restoreRuntime = this.config.getSessionRestoreRuntime?.();
     if (restoreRuntime) {
       this.armTelemetrySwapUndo(sessionId);
       uiTelemetryService.resetSession(sessionId);
@@ -3299,6 +3223,7 @@ export class LlmClient {
         this.getMainSessionSystemInstruction(model),
       );
       chat.enableManualPlanExitNotices();
+      chat.enableCodeModeSessionOwnership();
       chat.enablePermissionContext();
       chat.setCompressionObserver(
         this.compressionObserver,
@@ -6934,6 +6859,7 @@ export class LlmClient {
       return info;
     }
 
+    this.config.getCodeModeSession?.()?.markCompacted();
     if (microcompactMeta) {
       await this.disarmFileReadCacheAfterEviction(
         microcompactMeta,

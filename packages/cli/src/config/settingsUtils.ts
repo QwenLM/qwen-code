@@ -165,7 +165,7 @@ export function getAllSettingKeys(): string[] {
 const SETTINGS_DIALOG_ORDER: readonly string[] = [
   // Workflow Control - most impactful setting
   'tools.approvalMode',
-  'tools.codeModeOnly',
+  'tools.mode',
   'model.chatCompression.strategy',
 
   // Localization - users often set this first

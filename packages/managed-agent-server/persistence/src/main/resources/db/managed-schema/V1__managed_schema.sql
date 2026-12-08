@@ -896,6 +896,8 @@ CREATE TABLE ma_extension_package (
     manifest_json LONGTEXT NOT NULL COMMENT 'Validated extension package manifest.',
     source_json LONGTEXT NULL COMMENT 'External source identity, exact business revision and verified source digest, null for direct uploads.',
     standalone_skill_json LONGTEXT NULL COMMENT 'Compiled standalone Skill metadata for the initial Session catalog.',
+    publisher_actor_id VARCHAR(36) NULL COMMENT 'Raw actor identity that published this package revision.',
+    permission_declarations_json LONGTEXT NULL COMMENT 'Compiled extension permission declarations (such as skill allowedTools) for policy evaluation.',
     is_catalog_listed TINYINT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Whether an explicit publication lists this revision in the Workspace catalog.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Total published package size in bytes.',
     state VARCHAR(16) NOT NULL COMMENT 'Package publication state: PREPARING or PUBLISHED.',
@@ -1005,7 +1007,7 @@ CREATE TABLE ma_runtime_binding (
         COMMENT 'Generated flag indicating durable provisioning seed evidence.',
     credential_key_id VARBINARY(2048) COMMENT 'Encryption key identifier for the provisioning seed.',
     resource_handle_version INT UNSIGNED COMMENT 'Version of the provisioner resource-handle format.',
-    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
+    is_recovery_candidate TINYINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN resource_handle_version = 2 OR (provisioner_kind = 'local-process' AND resource_handle_version = 3) THEN CASE binding_state WHEN 'PROVISIONING' THEN 1 WHEN 'READY' THEN 1 WHEN 'DRAINING' THEN 1 WHEN 'RECOVERY_BLOCKED' THEN 1 WHEN 'LOST' THEN 1 ELSE 0 END ELSE 0 END)
         COMMENT 'Generated eligibility for ordered Runtime recovery discovery.',
     resource_handle_json LONGTEXT COMMENT 'Durable provisioner resource handle for lookup, stop, and recovery.',
     loss_evidence_json LONGTEXT COMMENT 'Evidence that the original Runtime was lost.',
@@ -1581,7 +1583,9 @@ CREATE TABLE ma_harness_request (
     headers_json MEDIUMTEXT NOT NULL COMMENT 'Allowlisted request headers as a JSON object, never credentials.',
     body MEDIUMBLOB COMMENT 'Request body with credentials removed, or NULL when the exchange has none.',
     state VARCHAR(16) NOT NULL COMMENT 'Request lifecycle state: PENDING, DELIVERED, ANSWERED, or EXPIRED.',
-    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered.',
+    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which the request is neither delivered nor answered; delivering a Session request restarts it as delivered_at plus timeout_millis.',
+    timeout_millis BIGINT UNSIGNED COMMENT 'Caller timeout of a Session request in milliseconds, by which delivery, and the renewal of a caller under a dispatch lease, restart the deadline; NULL for Session-free work, whose deadline stays where it was queued.',
+    is_turn_start TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the request starts a Turn (POST /session/{id}/prompt), which a poll that reports its free Turn slots receives only into a free slot.',
     delivered_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a holder poll received the request, or NULL when none did.',
     reply_status INT UNSIGNED COMMENT 'HTTP status of the holder reply.',
     reply_headers_json MEDIUMTEXT COMMENT 'Headers of the holder reply as a JSON object.',
@@ -1591,12 +1595,14 @@ CREATE TABLE ma_harness_request (
     CONSTRAINT uk_ma_harness_request_business_key UNIQUE (tenant_id, request_id),
     CONSTRAINT ck_ma_harness_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'DELIVERED' THEN 9 WHEN 'ANSWERED' THEN 8 WHEN 'EXPIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(state))),
     CONSTRAINT ck_ma_harness_request_address CHECK ((session_id IS NOT NULL AND holder_boot_id IS NOT NULL) OR (session_id IS NULL AND placement_epoch = 0 AND (holder_boot_id IS NOT NULL OR delivered_at IS NULL))),
+    CONSTRAINT ck_ma_harness_request_turn_start CHECK (is_turn_start >= 0 AND is_turn_start <= 1),
     CONSTRAINT ck_ma_harness_request_progress CHECK ((state = 'PENDING' AND delivered_at IS NULL AND reply_status IS NULL) OR (state = 'DELIVERED' AND delivered_at IS NOT NULL AND reply_status IS NULL) OR (state = 'ANSWERED' AND delivered_at IS NOT NULL AND reply_status >= 100 AND reply_status <= 599) OR (state = 'EXPIRED' AND reply_status IS NULL)),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Exchanges relayed through the Harness work poll, to the holder of a pull-held Session or to any capable poller for Session-free work; never journaled.';
 
 CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state);
+CREATE INDEX idx_ma_harness_request_turn_delivery ON ma_harness_request (holder_boot_id, state, is_turn_start);
 CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
 CREATE INDEX idx_ma_harness_request_deadline ON ma_harness_request (deadline);
 
@@ -1672,25 +1678,30 @@ CREATE TABLE ma_acp_control_request (
     connection_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the owning ACP connection identifier.',
     request_key CHAR(36) NOT NULL COMMENT 'Unique identifier of this control-stream ACP request.',
     rpc_id_json VARCHAR(160) NOT NULL COMMENT 'Serialized JSON-RPC id of the control request.',
-    method VARCHAR(32) NOT NULL COMMENT 'ACP control method: session/new or session/load.',
+    stream_scope VARCHAR(16) NOT NULL DEFAULT 'CONTROL' COMMENT 'Target SSE return stream: CONTROL or SESSION.',
+    method VARCHAR(32) NOT NULL COMMENT 'ACP request method routed through this table.',
     session_id VARCHAR(64) COMMENT 'Target or created Managed Session identifier.',
-    workspace_id VARCHAR(128) NOT NULL COMMENT 'Validated Managed Workspace identifier.',
-    cwd_relative VARCHAR(512) NOT NULL COMMENT 'Validated workspace-relative working directory.',
+    workspace_id VARCHAR(128) COMMENT 'Validated Managed Workspace identifier when applicable.',
+    cwd_relative VARCHAR(512) COMMENT 'Validated workspace-relative working directory when applicable.',
     state VARCHAR(16) NOT NULL COMMENT 'Control request state: PENDING, COMPLETED, or FAILED.',
     result_json MEDIUMTEXT COMMENT 'Serialized JSON-RPC result payload once completed, or NULL while pending.',
     error_code VARCHAR(128) COMMENT 'Safe error code when the control request failed.',
     error_status INT UNSIGNED COMMENT 'HTTP-equivalent status when the control request failed.',
     error_message VARCHAR(512) COMMENT 'Safe error message when the control request failed.',
+    emitted_event_id BIGINT UNSIGNED COMMENT 'Assigned Session SSE frame id for SESSION-scoped replies, or NULL before delivery.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_acp_control_request_business_key UNIQUE (connection_hash, request_key),
-    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 ELSE -1 END = CHAR_LENGTH(method))),
+    CONSTRAINT uk_ma_acp_control_request_session_event UNIQUE (connection_hash, stream_scope, session_id, emitted_event_id),
+    CONSTRAINT ck_ma_acp_control_request_scope CHECK ((CASE stream_scope WHEN 'CONTROL' THEN 7 WHEN 'SESSION' THEN 7 ELSE -1 END = CHAR_LENGTH(stream_scope))),
+    CONSTRAINT ck_ma_acp_control_request_method CHECK ((CASE method WHEN 'authenticate' THEN 12 WHEN 'session/new' THEN 11 WHEN 'session/load' THEN 12 WHEN 'session/resume' THEN 14 WHEN 'session/list' THEN 12 WHEN 'session/close' THEN 13 WHEN 'session/permission' THEN 18 WHEN 'session/cancel' THEN 14 WHEN 'session/set_config_option' THEN 25 WHEN 'session/set_mode' THEN 16 WHEN 'session/set_model' THEN 17 ELSE -1 END = CHAR_LENGTH(method))),
     CONSTRAINT ck_ma_acp_control_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'COMPLETED' THEN 9 WHEN 'FAILED' THEN 6 ELSE -1 END = CHAR_LENGTH(state))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_acp_control_request_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Low-frequency ACP control-stream requests (session/new, session/load) for stateless cross-node delivery.';
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='ACP control and session RPC requests for stateless cross-node delivery.';
 
 CREATE INDEX idx_ma_acp_control_request_conn ON ma_acp_control_request (connection_hash, id);
+CREATE INDEX idx_ma_acp_control_request_session ON ma_acp_control_request (connection_hash, stream_scope, session_id, id);
 
 CREATE TABLE ma_hosted_cleanup_retry (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity scoping this cleanup retry lease.',
