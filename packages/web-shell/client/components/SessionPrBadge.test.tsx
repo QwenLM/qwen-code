@@ -927,7 +927,7 @@ describe('SessionPrBadge', () => {
     }
   });
 
-  it('prefers failing CI over pending CI when a synthetic attention state sets both', () => {
+  it('defensively prefers failing over pending CI on a synthetic PrAttentionState (unreachable from derivePrAttention today)', () => {
     const both = {
       hasConflict: false,
       hasFailingCi: true,

@@ -82,7 +82,7 @@ Storage read/write failures (including `QuotaExceededError` where `getItem` stil
 
 ### 5. Render compact attention signals
 
-`SessionPrBadge` receives the session ID and renders the existing PR number/lifecycle icon plus shared `<PrAttentionSignals>` indicators for actionable states only:
+`SessionPrBadge` receives the session ID and renders the existing PR number/lifecycle icon plus shared `<PrAttentionSignals>` indicators for actionable and in-flight states only:
 
 - conflict: visible danger warning-triangle icon (`TriangleAlert`) and accessible label;
 - CI failure: visible danger cross icon (`CircleX`), exact failure count (`failingChecksTotal` when truncated), and failing-check names (+ omitted count) in the legend details;

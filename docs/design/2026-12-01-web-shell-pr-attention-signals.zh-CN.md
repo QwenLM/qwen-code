@@ -82,7 +82,7 @@ Web Shell 按 `sessionId` 与规范化绑定 URL（自动剥离 `/files`、`.dif
 
 ### 5. 渲染紧凑关注信号
 
-`SessionPrBadge` 接收 session ID，在现有 PR 编号和生命周期图标旁通过共享的 `<PrAttentionSignals>` 只显示需要处理的信号：
+`SessionPrBadge` 接收 session ID，在现有 PR 编号和生命周期图标旁通过共享的 `<PrAttentionSignals>` 只显示需要处理或进行中的信号：
 
 - 冲突：可见的危险警示三角图标（`TriangleAlert`）与无障碍标签；
 - CI 失败：可见危险叉号图标（`CircleX`）、准确失败总数（超过 5 项使用 `failingChecksTotal`），并在图例详情中列出前 5 项失败检查及省略条数；

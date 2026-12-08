@@ -160,7 +160,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
     badge.locator('[data-pr-signal="changes_requested"]'),
   ).toBeVisible();
 
-  // Acknowledgement persists across page reload; approved + pending CI shows both icons and legend rows.
+  // Acknowledgement persists across page reload; approved state shows green check.
   scenario.sessions[0]!.prs = [
     {
       number: 17417,
@@ -171,7 +171,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
         commentsObservedAt: nowIso,
         headSha: 'b'.repeat(40),
         mergeable: 'mergeable',
-        checks: 'pending',
+        checks: 'passing',
         reviewDecision: 'approved',
         latestComment: {
           id: 'PRRC_1',
@@ -182,19 +182,121 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
     },
   ];
   await page.reload();
+  await expect(badge).toHaveAttribute('aria-label', /Approved/);
+  await expect(badge).not.toHaveAttribute('aria-label', /CI running/);
+  await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+});
+
+test('shows static pending CI indicator, keeps it across click, and clears on passing @smoke', async ({
+  page,
+}, testInfo) => {
+  const nowIso = new Date().toISOString();
+  const pendingOnlyUrl = 'https://github.com/QwenLM/qwen-code/pull/17418';
+  const sessions = [
+    {
+      sessionId: 'pr-pending-approved',
+      displayName: 'Pending CI approved fixture',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:05:00Z',
+      prs: [
+        {
+          number: 17417,
+          url: prUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'b'.repeat(40),
+            mergeable: 'mergeable' as const,
+            checks: 'pending' as const,
+            reviewDecision: 'approved' as const,
+          },
+        },
+      ],
+    },
+    {
+      sessionId: 'pr-pending-only',
+      displayName: 'Pending CI only fixture',
+      workspaceCwd,
+      clientCount: 0,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:04:00Z',
+      prs: [
+        {
+          number: 17418,
+          url: pendingOnlyUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'c'.repeat(40),
+            mergeable: 'mergeable' as const,
+            checks: 'pending' as const,
+            reviewDecision: 'review_required' as const,
+          },
+        },
+      ],
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'pr-pending-approved',
+    displayName: 'Pending CI approved fixture',
+    sessions,
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  await page.goto('/');
+  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  const pendingOnlyBadge = page
+    .locator('a[href="' + pendingOnlyUrl + '"]')
+    .first();
+  await expect(badge).toBeVisible();
+  await expect(pendingOnlyBadge).toBeVisible();
+
+  // Pending-only PR lights up the static muted icon even without other badge signals.
+  await expect(pendingOnlyBadge).toHaveAttribute('aria-label', /CI running/);
+  await expect(
+    pendingOnlyBadge.locator('[data-pr-signal="ci_pending"]'),
+  ).toBeVisible();
+  await expect(
+    pendingOnlyBadge.locator('[data-pr-signal="approved"]'),
+  ).toHaveCount(0);
+
+  // Approved + pending PR displays both icons and accessible labels, with zero CSS animation.
   await expect(badge).toHaveAttribute('aria-label', /CI running/);
   await expect(badge).toHaveAttribute('aria-label', /Approved/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
-  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
-  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
   expect(
     await badge
       .locator('[data-pr-signal="ci_pending"] svg')
       .evaluate((el) => getComputedStyle(el).animationName),
   ).toBe('none');
+
+  const badgeTooltip = page
+    .locator('[data-web-shell-pr-badge-tooltip]')
+    .first();
   await badge.hover();
   await expect(badgeTooltip).toBeVisible();
   await expect(
@@ -211,8 +313,17 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   ).toContainText('Approved');
 
   // Session details popover expands the same non-aria-hidden CI running row inline.
-  await page.getByText('PR attention fixture', { exact: true }).first().hover();
+  await page
+    .getByText('Pending CI approved fixture', { exact: true })
+    .first()
+    .hover();
+  const detailsDialog = page
+    .locator('[data-web-shell-session-details-content]')
+    .first();
   await expect(detailsDialog).toBeVisible();
+  const detailsList = detailsDialog.locator(
+    '[data-web-shell-pr-attention-details]',
+  );
   await expect(
     detailsList.locator('[data-pr-signal="ci_pending"]'),
   ).toBeVisible();
@@ -244,11 +355,6 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
         mergeable: 'mergeable',
         checks: 'passing',
         reviewDecision: 'approved',
-        latestComment: {
-          id: 'PRRC_1',
-          createdAt: fiveMinAgoIso,
-          author: 'octocat',
-        },
       },
     },
   ];
@@ -257,10 +363,6 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge).not.toHaveAttribute('aria-label', /CI running/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
-  await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
-  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
-  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
-  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
 });
 
 test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport @smoke', async ({
