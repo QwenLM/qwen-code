@@ -7454,6 +7454,7 @@ export class HostedWorkspaceToolTurn {
       // settled as never started.
       const recordsSettled = new Set<string>();
       const closedNotStarted = new Set<string>();
+      const probeProven = new Set<string>();
       const settleNeverStarted = async (
         executionCallId: string,
         request: (typeof requests)[number] | undefined,
@@ -7563,6 +7564,7 @@ export class HostedWorkspaceToolTurn {
         // The original process ledger proved the background Shell never
         // started. Publication absence alone proves nothing.
         await settleNeverStarted(executionCallId, request, true);
+        probeProven.add(executionCallId);
       }
       if (
         limitRefusal &&
@@ -7628,7 +7630,8 @@ export class HostedWorkspaceToolTurn {
           (id) =>
             cancellationBarriers.has(id) &&
             (shellBindings.has(id)
-              ? closedNotStarted.has(id) && recordsSettled.has(id)
+              ? recordsSettled.has(id) &&
+                (closedNotStarted.has(id) || probeProven.has(id))
               : undispatched.has(id)),
         )
       ) {
@@ -7640,7 +7643,7 @@ export class HostedWorkspaceToolTurn {
           !signal.aborted &&
           reservedIds.every((id) => unstartedExecution.has(id))
         ) {
-          const detail = startRefusal.message;
+          const detail = startRefusal.reason ?? startRefusal.message;
           writeStderrLineSafe(
             `qwen serve: Tool execution batch ${messageId} was proven not started after start failure: ${detail}`,
           );
