@@ -8519,6 +8519,7 @@ function createActionsHarness(
     };
     pendingSessionLoadRef?: { current: PendingSessionLoad | undefined };
     settleRestoredActivePrompt?: ReturnType<typeof vi.fn>;
+    abortEventStream?: ReturnType<typeof vi.fn>;
     restartEventStream?: ReturnType<typeof vi.fn>;
     session?: ReturnType<typeof createMockSession>;
     getSessionAdapter?: () => WebShellSessionAdapter | undefined;
@@ -8613,6 +8614,7 @@ function createActionsHarness(
     getEventDetailMode: opts.getEventDetailMode ?? (() => 'full'),
     hasSessionActivePrompt: opts.hasSessionActivePrompt ?? (() => false),
     resetCurrentSessionActivePrompt: vi.fn(),
+    abortEventStream: opts.abortEventStream ?? vi.fn(),
     restartEventStream: opts.restartEventStream ?? vi.fn(),
     isEventStreamLive:
       opts.isEventStreamLive ?? (() => connection.status === 'connected'),
@@ -10982,5 +10984,69 @@ describe('sendPrompt idempotent admission auto-retry', () => {
       outcome: 'cancelled',
       voterClientId: 'client-cancel-pv',
     });
+  });
+
+  it('aborts the active event stream and backoff on clearSession before detaching', async () => {
+    const order: string[] = [];
+    const session = createMockSession('session-clear-1');
+    session.detach.mockImplementation(async () => {
+      order.push('detach');
+    });
+    const abortEventStream = vi.fn((sessionId?: string) => {
+      order.push(`abort:${sessionId ?? 'all'}`);
+    });
+    const { actions, sessionRef } = createActionsHarness({
+      session,
+      abortEventStream,
+    });
+
+    await actions.clearSession();
+
+    expect(sessionRef.current).toBeUndefined();
+    expect(abortEventStream).toHaveBeenCalledWith();
+    expect(order).toEqual(['abort:all', 'detach']);
+  });
+
+  it('aborts the outgoing session stream on switch, but preserves it on same-session reload', () => {
+    const order: string[] = [];
+    const sessionA = createMockSession('session-switch-a');
+    sessionA.detach.mockImplementation(async () => {
+      order.push('detach');
+    });
+    const abortEventStream = vi.fn((sessionId?: string) => {
+      order.push(`abort:${sessionId ?? 'all'}`);
+    });
+    const switchHarness = createActionsHarness({
+      session: sessionA,
+      abortEventStream,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-switch-a',
+        workspaceCwd: '/workspace',
+      },
+    });
+
+    void switchHarness.actions.loadSession('session-switch-b').catch(() => {});
+
+    expect(switchHarness.sessionRef.current).toBeUndefined();
+    expect(abortEventStream).toHaveBeenCalledWith('session-switch-a');
+    expect(order).toEqual(['abort:session-switch-a', 'detach']);
+
+    const reloadAbort = vi.fn();
+    const reloadSession = createMockSession('session-reload-a');
+    const reloadHarness = createActionsHarness({
+      session: reloadSession,
+      abortEventStream: reloadAbort,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-reload-a',
+        workspaceCwd: '/workspace',
+      },
+    });
+
+    void reloadHarness.actions.loadSession('session-reload-a').catch(() => {});
+
+    expect(reloadHarness.sessionRef.current).toBe(reloadSession);
+    expect(reloadAbort).not.toHaveBeenCalled();
   });
 });

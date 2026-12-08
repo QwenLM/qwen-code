@@ -329,6 +329,7 @@ export interface CreateDaemonSessionActionsArgs {
   getEventDetailMode: () => 'full' | 'summary';
   hasSessionActivePrompt: () => boolean;
   resetCurrentSessionActivePrompt: () => void;
+  abortEventStream: (sessionId?: string) => void;
   restartEventStream: (sessionId: string) => void;
   isEventStreamLive: (sessionId: string) => boolean;
   getCapabilities: () => DaemonCapabilities | undefined;
@@ -546,6 +547,7 @@ export function createDaemonSessionActions({
   getEventDetailMode,
   hasSessionActivePrompt,
   resetCurrentSessionActivePrompt,
+  abortEventStream,
   restartEventStream,
   isEventStreamLive,
   getCapabilities,
@@ -1231,6 +1233,10 @@ export function createDaemonSessionActions({
       currentSessionContext?.kind === targetSessionContext?.kind &&
       (targetSessionContext?.kind === 'standalone' ||
         targetSessionContext?.kind === 'live');
+    if (!reloadingCurrentSession) {
+      sessionRef.current = undefined;
+      if (currentSession) abortEventStream(currentSession.sessionId);
+    }
     if (currentSession) {
       const detachCurrentSession = () =>
         currentSession.detach().catch((error: unknown) => {
@@ -1252,7 +1258,6 @@ export function createDaemonSessionActions({
         void detachCurrentSession();
       }
     }
-    if (!reloadingCurrentSession) sessionRef.current = undefined;
     if (!reloadingCurrentSession) {
       setConnection((current) => {
         const base =
@@ -3432,6 +3437,7 @@ export function createDaemonSessionActions({
           getConnection().sessionContext?.kind === 'standalone';
         clearActiveSessionState();
         sessionRef.current = undefined;
+        abortEventStream();
         setConnection((current) =>
           getConnectionAfterSessionClear(
             current,
