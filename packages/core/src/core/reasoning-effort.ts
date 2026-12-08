@@ -154,6 +154,29 @@ export function isPositiveReasoningBudget(value: unknown): boolean {
 }
 
 /**
+ * The one ladder a thinking-mandatory route clamps against. A resolved
+ * capability wins; otherwise the built-in GPT table applies before the full
+ * ladder, so a route without a declaration still clamps onto the tiers its
+ * model accepts. Shared by the pipeline and the CLI display projection.
+ */
+export function mandatoryReasoningLadder(
+  model: string | undefined,
+  capabilities:
+    | {
+        readonly toggleOnly?: boolean;
+        readonly efforts?: readonly ReasoningEffort[];
+      }
+    | undefined,
+): readonly ReasoningEffort[] {
+  if (capabilities) {
+    return capabilities.toggleOnly ? [] : (capabilities.efforts ?? []);
+  }
+  return (
+    getGptReasoningCapabilities(model ?? '')?.efforts ?? REASONING_EFFORT_TIERS
+  );
+}
+
+/**
  * Clean a nested `reasoning` payload for a thinking-mandatory route: disable
  * signals and unusable values go, and a positive budget wins over a tier
  * because OpenRouter rejects the pair. Shared by the request pipeline and the

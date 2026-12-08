@@ -3403,6 +3403,9 @@ describe('ContentGenerationPipeline', () => {
     it.each([
       { reasoning: { enabled: false } },
       { reasoning_effort: 'none' },
+      { thinking: { type: 'disabled' } },
+      { enable_thinking: false },
+      { chat_template_kwargs: { enable_thinking: false } },
     ] as const)(
       'warns once per wire model when replacing mandatory disable %j with the default tier',
       async (samplingParams) => {
@@ -3496,6 +3499,74 @@ describe('ContentGenerationPipeline', () => {
       expect(mockPipelineWarn).toHaveBeenCalledWith(
         "reasoning disable shape removed for capability-probe: request uses the model's mandatory reasoning default",
       );
+    });
+
+    it('clamps a surviving nested tier onto the built-in GPT ladder when no capability resolves', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        'gpt-5-pro',
+      );
+      expectFields(wire, { reasoning: { effort: 'high' } });
+    });
+
+    it('clamps an out-of-ladder nested tier while restoring after a flat disable', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning_effort: 'none',
+            reasoning: { effort: 'medium' },
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'high' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('strips a nested disable on a non-OpenRouter mandatory route without a flat override', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: 'https://gateway.example.com/v1',
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'max',
+      });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconciles a nested disable on a mandatory custom gateway, not only OpenRouter', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        { profile: 'openai-reasoning', defaultEffort: 'high' },
+        {
+          baseUrl: 'https://gateway.example.com/v1',
+          thinkingMandatory: true,
+          samplingParams: { reasoning: { enabled: false } },
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'high' },
+        reasoning_effort: undefined,
+      });
     });
 
     it('stays silent on a mandatory route that carries no disable shape', async () => {

@@ -45,8 +45,8 @@ import {
   getGptReasoningCapabilities,
   isPositiveReasoningBudget,
   isReasoningEffortPlaceholder,
+  mandatoryReasoningLadder,
   normalizeMandatoryReasoning,
-  reasoningEffortsForCapability,
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
 } from '../reasoning-effort.js';
@@ -282,7 +282,10 @@ function restoreReasoningDefaults(
       if (field === 'reasoning') {
         const nextCurrent = normalizeMandatoryReasoning(
           current,
-          reasoningEffortsForCapability(capabilities),
+          mandatoryReasoningLadder(
+            String(request['model'] ?? ''),
+            capabilities,
+          ),
         );
         if (hasNestedMaxTokens) {
           // OpenRouter rejects or ignores mixed `effort` + `max_tokens`;
@@ -1916,10 +1919,7 @@ export class ContentGenerationPipeline {
         }
         strippedDisable = true;
       }
-      if (
-        request.config?.thinkingConfig?.includeThoughts !== false &&
-        isOpenRouter
-      ) {
+      if (request.config?.thinkingConfig?.includeThoughts !== false) {
         const reasoning = asObject(typed['reasoning']);
         const hasDisabledReasoning =
           typed['reasoning'] === false ||
@@ -1928,7 +1928,10 @@ export class ContentGenerationPipeline {
         if (hasDisabledReasoning) {
           const remaining = normalizeMandatoryReasoning(
             reasoning ?? {},
-            reasoningEffortsForCapability(reasoningCapabilities),
+            mandatoryReasoningLadder(
+              String(typed['model'] ?? ''),
+              reasoningCapabilities,
+            ),
           );
           if (Object.keys(remaining).length > 0) {
             typed['reasoning'] = remaining;

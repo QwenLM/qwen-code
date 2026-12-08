@@ -1944,4 +1944,53 @@ describe('external reasoning controls', () => {
       );
     },
   );
+
+  it('clamps a surviving nested tier onto the built-in GPT ladder the wire uses', () => {
+    const generation = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://openrouter.ai/api/v1',
+      model: 'gpt-5-pro',
+      samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+    } as unknown as ContentGeneratorConfig;
+    expect(
+      getGptReasoningOverrideState(
+        generation,
+        resolveReasoningCapabilities(generation, undefined),
+      ),
+    ).toEqual({
+      enabled: true,
+      effort: 'high',
+      useDefaultEffort: false,
+      blocksTierChange: true,
+    });
+  });
+
+  it('reconciles a mandatory custom gateway instead of reporting thinking off', () => {
+    const configured = {
+      profile: 'openai-reasoning' as const,
+      defaultEffort: 'high' as const,
+    };
+    const generation = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://gateway.example.com/v1',
+      model: 'kimi-k3',
+      thinkingMandatory: true,
+      samplingParams: { reasoning: { enabled: false } },
+      extra_body: { reasoning_effort: 'none' },
+    } as unknown as ContentGeneratorConfig;
+    const resolved = resolveReasoningCapabilities(generation, configured);
+    expect(
+      getGptReasoningOverrideState(generation, resolved, configured),
+    ).toBeUndefined();
+    const config = {
+      getModel: () => generation.model,
+      getContentGeneratorConfig: () => generation,
+      getResolvedModelConfig: () => ({
+        capabilities: { reasoning: configured },
+      }),
+    } as unknown as Config;
+    expect(getReasoningForDisplay(config, generation)).toEqual({
+      effort: 'high',
+    });
+  });
 });

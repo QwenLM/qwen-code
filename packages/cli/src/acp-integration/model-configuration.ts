@@ -6,6 +6,7 @@
 
 import {
   isPositiveReasoningBudget,
+  mandatoryReasoningLadder,
   normalizeMandatoryReasoning,
   normalizeReasoningEffort,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
@@ -283,11 +284,13 @@ export function getGptReasoningOverrideState(
     nested === false ||
     nestedObject?.enabled === false ||
     nestedObject?.effort === REASONING_EFFORT_NONE;
-  if (thinkingMandatory && isOpenRouterHost && isNestedDisable) {
-    // Same reconciliation the pipeline applies to the wire: a real flat tier
-    // wins, then the cleaned nested payload (budget beats tier).
+  if (thinkingMandatory && isNestedDisable) {
+    // Same reconciliation the pipeline applies to the wire, on every host:
+    // a real flat tier wins, then the cleaned nested payload (budget beats
+    // tier), both clamped against the one ladder the pipeline clamps against.
+    const ladder = mandatoryReasoningLadder(model, reasoning);
     if (!removedFlatNone && !isReasoningEffortPlaceholder(flat)) {
-      const flatEffort = efforts.find((tier) => tier === flat);
+      const flatEffort = ladder.find((tier) => tier === flat);
       return {
         enabled: flat !== REASONING_EFFORT_NONE,
         ...(flatEffort ? { effort: flatEffort } : {}),
@@ -295,8 +298,8 @@ export function getGptReasoningOverrideState(
         blocksTierChange: true,
       };
     }
-    const cleaned = normalizeMandatoryReasoning(nestedObject ?? {}, efforts);
-    const cleanedEffort = efforts.find((tier) => tier === cleaned['effort']);
+    const cleaned = normalizeMandatoryReasoning(nestedObject ?? {}, ladder);
+    const cleanedEffort = ladder.find((tier) => tier === cleaned['effort']);
     if (cleanedEffort) {
       return {
         enabled: true,
