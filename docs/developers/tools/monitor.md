@@ -123,8 +123,10 @@ commands without backgrounding instead.
   stopped before the final result. Run commands in the foreground with
   `run_shell_command` when the agent needs their output before it can finish.
   This restriction does not apply to persistent `--input-format stream-json`
-  sessions. The default-disable also does not cover `--bare` one-shot runs or
-  ACP sessions, where Monitor stays available.
+  sessions. The default-disable also does not apply to `--bare` one-shot runs
+  or ACP sessions. In `--bare` one-shot runs Monitor is already outside the
+  bare core-tools allowlist, so it stays unavailable there regardless; ACP
+  sessions keep the previous behaviour.
 - **Startup failures:** Rejected admission or a startup failure reported by the
   initial monitor call returns a tool error with the full failure message and
   any recovery guidance. In code mode, `await tools.monitor(...)` rejects so callers

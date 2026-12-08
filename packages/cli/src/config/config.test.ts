@@ -5623,7 +5623,7 @@ describe('Approval mode tool exclusion logic', () => {
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
-  it('should keep Monitor available for --bare --yolo one-shot runs', async () => {
+  it('should not disable or deny Monitor for --bare --yolo one-shot runs', async () => {
     process.argv = ['node', 'script.js', '--bare', '--yolo', '-p', 'test'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
