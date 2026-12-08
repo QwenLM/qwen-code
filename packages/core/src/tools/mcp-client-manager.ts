@@ -3016,14 +3016,17 @@ export class McpClientManager {
   ): Promise<AddRuntimeMcpServerResult> {
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
-    const isFirstPartyAdd =
+    const isFirstPartyBindingCandidate =
       options?.firstParty === true &&
       isWildcardExemptFirstPartyMcpServer(name) &&
       isSdkMcpServerConfig(config);
+    const isFirstPartyWildcardExemptAdd =
+      isFirstPartyBindingCandidate && !this.cliConfig.isSafeMode?.();
 
     if (
-      this.cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
-      !isFirstPartyAdd
+      (this.cliConfig.hasFirstPartyRuntimeMcpBinding?.(name) ??
+        this.cliConfig.isFirstPartyRuntimeMcpServer?.(name)) &&
+      !isFirstPartyBindingCandidate
     ) {
       throw new InvalidMcpConfigError(
         name,
@@ -3032,7 +3035,7 @@ export class McpClientManager {
     }
 
     if (
-      isFirstPartyAdd
+      isFirstPartyWildcardExemptAdd
         ? isMcpServerExcluded(name, this.cliConfig.getExcludedMcpServers?.())
         : this.cliConfig.isMcpServerDisabled(name) ||
           (isWildcardExemptFirstPartyMcpServer(name) &&
@@ -3196,11 +3199,9 @@ export class McpClientManager {
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
     // acquire + discover may read config for trust/filters).
-    if (isFirstPartyAdd) {
-      this.cliConfig.addRuntimeMcpServer(name, config, { firstParty: true });
-    } else {
-      this.cliConfig.addRuntimeMcpServer(name, config);
-    }
+    this.cliConfig.addRuntimeMcpServer(name, config, {
+      firstParty: isFirstPartyBindingCandidate,
+    });
 
     // Acquire the transport
     let toolCount = 0;
@@ -3309,7 +3310,8 @@ export class McpClientManager {
     options?: { firstParty?: boolean },
   ): Promise<RemoveRuntimeMcpServerResult> {
     if (
-      this.cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
+      (this.cliConfig.hasFirstPartyRuntimeMcpBinding?.(name) ??
+        this.cliConfig.isFirstPartyRuntimeMcpServer?.(name)) &&
       options?.firstParty !== true
     ) {
       return { name, skipped: true, reason: 'not_present' };

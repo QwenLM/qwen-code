@@ -9710,13 +9710,18 @@ export class Config {
     return this.mcpToolIdleTimeoutMs;
   }
 
-  isFirstPartyRuntimeMcpServer(serverName: string): boolean {
+  hasFirstPartyRuntimeMcpBinding(serverName: string): boolean {
     const runtimeServer = this.runtimeMcpServers.get(serverName);
     return (
-      !this.isSafeMode() &&
       isWildcardExemptFirstPartyMcpServer(serverName) &&
       this.firstPartyRuntimeMcpServers.has(serverName) &&
       Boolean(runtimeServer && isSdkMcpServerConfig(runtimeServer))
+    );
+  }
+
+  isFirstPartyRuntimeMcpServer(serverName: string): boolean {
+    return (
+      !this.isSafeMode() && this.hasFirstPartyRuntimeMcpBinding(serverName)
     );
   }
 

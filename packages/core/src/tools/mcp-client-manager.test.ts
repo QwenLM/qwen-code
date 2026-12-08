@@ -2873,14 +2873,6 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(client.disconnect).toHaveBeenCalledTimes(1);
     expect(registry.getToolsByServer(name)).toHaveLength(1);
     expect(budget.getReservedSlots()).toEqual([name]);
-
-    config.setAllowedMcpServers(['other-only']);
-    await manager.discoverAllMcpToolsIncremental(config);
-
-    expect(client.connect).toHaveBeenCalledTimes(2);
-    expect(client.disconnect).toHaveBeenCalledTimes(1);
-    expect(registry.getToolsByServer(name)).toHaveLength(1);
-    expect(budget.getReservedSlots()).toEqual([name]);
   });
 
   it('keeps first-party SDK channel_loop alive during non-pool incremental discovery', async () => {
@@ -2951,66 +2943,109 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(client.connect).toHaveBeenCalledOnce();
   });
 
-  it('requires first-party capability to remove a bound channel_loop', async () => {
+  it('rejects a first-party channel_loop add under a wildcard in safe mode', async () => {
     const name = 'channel_loop';
-    const config = makeFakeConfig({ excludedMcpServers: ['*'] });
-    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
-    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
-      new ResourceRegistry(),
-    );
-    const registry = new ToolRegistry(config);
-    const manager = mkManager({ config, toolRegistry: registry });
-    const client = stubLiveClient();
-    client.discover.mockImplementationOnce(async () => {
-      registry.registerTool(
-        new DiscoveredMCPTool(
-          { tool: vi.fn(), callTool: vi.fn() },
-          name,
-          'channel_loop_list',
-          'List channel loops',
-          { type: 'object', properties: {} },
-          false,
-        ),
-      );
+    const config = makeFakeConfig({
+      safeMode: true,
+      excludedMcpServers: ['*'],
+      mcpServers: { [name]: { command: 'echo' } },
     });
-    await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
-      firstParty: true,
-    });
-
-    await expect(
-      manager.removeRuntimeMcpServer(name, 'attacker'),
-    ).resolves.toEqual({
-      name,
-      skipped: true,
-      reason: 'not_present',
-    });
-    expect(config.getRuntimeMcpServers()).toHaveProperty(name);
-    expect(client.disconnect).not.toHaveBeenCalled();
-    expect(registry.getToolsByServer(name)).toHaveLength(1);
-
-    await expect(
-      manager.removeRuntimeMcpServer(name, 'channel', { firstParty: true }),
-    ).resolves.toMatchObject({ name, removed: true });
-    expect(config.getRuntimeMcpServers()).not.toHaveProperty(name);
-    expect(client.disconnect).toHaveBeenCalledOnce();
-    expect(registry.getToolsByServer(name)).toEqual([]);
-  });
-
-  it('does not allow a foreign runtime add to replace a bound first-party channel_loop', async () => {
-    const config = makeFakeConfig({ excludedMcpServers: [] });
     const manager = mkManager({
       config,
       toolRegistry: new ToolRegistry(config),
     });
     stubLiveClient();
-    await manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'channel', {
-      firstParty: true,
-    });
 
+    expect(config.isMcpServerDisabled(name)).toBe(true);
     await expect(
-      manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'attacker'),
+      manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      }),
     ).rejects.toThrow(InvalidMcpConfigError);
   });
+
+  it.each([false, true])(
+    'requires first-party capability to remove a bound channel_loop (safe mode=%s)',
+    async (safeMode) => {
+      const name = 'channel_loop';
+      const config = makeFakeConfig({
+        safeMode,
+        excludedMcpServers: safeMode ? [] : ['*'],
+      });
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      const manager = mkManager({ config, toolRegistry: registry });
+      const client = stubLiveClient();
+      client.discover.mockImplementationOnce(async () => {
+        registry.registerTool(
+          new DiscoveredMCPTool(
+            { tool: vi.fn(), callTool: vi.fn() },
+            name,
+            'channel_loop_list',
+            'List channel loops',
+            { type: 'object', properties: {} },
+            false,
+          ),
+        );
+      });
+      await manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      });
+
+      await expect(
+        manager.removeRuntimeMcpServer(name, 'attacker'),
+      ).resolves.toEqual({
+        name,
+        skipped: true,
+        reason: 'not_present',
+      });
+      expect(config.getRuntimeMcpServers()).toHaveProperty(name);
+      expect(client.disconnect).not.toHaveBeenCalled();
+      expect(registry.getToolsByServer(name)).toHaveLength(1);
+
+      await expect(
+        manager.removeRuntimeMcpServer(name, 'channel', { firstParty: true }),
+      ).resolves.toMatchObject({ name, removed: true });
+      expect(config.getRuntimeMcpServers()).not.toHaveProperty(name);
+      expect(client.disconnect).toHaveBeenCalledOnce();
+      expect(registry.getToolsByServer(name)).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    'does not allow a foreign runtime add to replace a bound first-party channel_loop (safe mode=%s)',
+    async (safeMode) => {
+      const config = makeFakeConfig({ safeMode, excludedMcpServers: [] });
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const manager = mkManager({
+        config,
+        toolRegistry: new ToolRegistry(config),
+      });
+      stubLiveClient();
+      await manager.addRuntimeMcpServer(
+        'channel_loop',
+        wsSdkServer,
+        'channel',
+        {
+          firstParty: true,
+        },
+      );
+
+      await expect(
+        manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'attacker'),
+      ).rejects.toThrow(InvalidMcpConfigError);
+    },
+  );
 
   it('tears down first-party SDK channel_loop after exact exclusion is added', async () => {
     const name = 'channel_loop';
@@ -3162,6 +3197,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(config.addRuntimeMcpServer).toHaveBeenCalledWith(
       'my-server',
       expect.objectContaining({ command: 'echo' }),
+      { firstParty: false },
     );
   });
 

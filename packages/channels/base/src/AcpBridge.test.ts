@@ -145,6 +145,7 @@ type TestableAcpBridge = AcpBridge & {
   channelLoopMcpServer: unknown;
   channelLoopToolHandlers: ChannelLoopToolHandler[];
   channelLoopMcpBoundSessions: Set<string>;
+  channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
   channelLoopMcpBindings: Map<string, Promise<boolean>>;
   handleExtMethod(
     method: string,
@@ -412,6 +413,62 @@ describe('AcpBridge', () => {
       stderr.mockRestore();
     }
   });
+
+  it.each(['child exit', 'stop'])(
+    'warns again for a reused session ID after %s',
+    async (shutdown) => {
+      vi.useFakeTimers();
+      const bridge = new AcpBridge({
+        cliEntryPath: '/tmp/qwen',
+        cwd: '/tmp',
+      }) as unknown as TestableAcpBridge;
+      bridge.channelLoopMcpServer = {};
+      const extMethod = vi
+        .fn()
+        .mockRejectedValue(new Error('runtime add failed'));
+      const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const warningLines = () =>
+        stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .filter((line) => line.startsWith('[AcpBridge] Warning:'));
+      const start = async () => {
+        const starting = bridge.start();
+        await vi.advanceTimersByTimeAsync(1000);
+        await starting;
+        Object.assign(child.connections.at(-1)!, { extMethod, newSession });
+      };
+
+      try {
+        await start();
+        await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
+        expect(warningLines()).toEqual([
+          expect.stringMatching(/s-1.*runtime add failed/),
+        ]);
+        expect(bridge.channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(
+          true,
+        );
+
+        if (shutdown === 'child exit') {
+          child.instances.at(-1)!.emit('exit', 1, null);
+        } else {
+          bridge.stop();
+        }
+        expect(bridge.channelLoopMcpWarnedReasonBySession.size).toBe(0);
+
+        await start();
+        await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
+        expect(warningLines()).toEqual([
+          expect.stringMatching(/s-1.*runtime add failed/),
+          expect.stringMatching(/s-1.*runtime add failed/),
+        ]);
+      } finally {
+        bridge.stop();
+        stderr.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each([
     { scenario: 'another session', secondSession: 's-2' },

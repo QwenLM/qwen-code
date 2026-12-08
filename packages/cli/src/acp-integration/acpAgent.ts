@@ -192,7 +192,10 @@ import {
   SessionSourceService,
   SessionSourceError,
 } from '@qwen-code/qwen-code-core';
-import { isMcpServerExcluded } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  isMcpServerExcluded,
+  isWildcardExemptFirstPartyMcpServer,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   GeneratedUiStateError,
@@ -12806,7 +12809,10 @@ class QwenAgent implements Agent {
           if (
             server.scope === 'project' ||
             server.scope === 'workspace' ||
-            workspaceSettings.mcpServers?.[serverName]
+            workspaceSettings.mcpServers?.[serverName] ||
+            (isWildcardExemptFirstPartyMcpServer(serverName) &&
+              (Boolean(config.getRuntimeMcpServers?.()?.[serverName]) ||
+                !userSettings.mcpServers?.[serverName]))
           ) {
             targetScope = SettingScope.Workspace;
           } else if (userSettings.mcpServers?.[serverName]) {

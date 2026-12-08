@@ -496,6 +496,55 @@ describe('DaemonChannelBridge', () => {
     }
   });
 
+  it('warns again for a reused session ID after discarding the session', async () => {
+    const firstEvents = new EventQueue();
+    const secondEvents = new EventQueue();
+    const bridge = new DaemonChannelBridge({
+      cwd: '/repo',
+      sessionFactory: vi
+        .fn()
+        .mockResolvedValueOnce(createFakeSession(firstEvents, 's-1'))
+        .mockResolvedValueOnce(createFakeSession(secondEvents, 's-1')),
+      channelLoopMcpHost: {
+        register: vi.fn().mockRejectedValue(new Error('runtime add failed')),
+        unregister: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+    const { channelLoopMcpWarnedReasonBySession } = bridge as unknown as {
+      channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
+    };
+    bridge.registerChannelLoopToolHandler({
+      create: vi.fn(),
+      list: vi.fn(),
+      cancel: vi.fn(),
+    });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      await bridge.start();
+      await expect(bridge.newSession('/repo')).resolves.toBe('s-1');
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/s-1.*runtime add failed/),
+      );
+      expect(channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(true);
+
+      await bridge.discardSession('s-1');
+      expect(bridge.listSessions()).toEqual([]);
+      expect(channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(false);
+
+      await expect(bridge.newSession('/repo')).resolves.toBe('s-1');
+      expect(stderr).toHaveBeenCalledTimes(2);
+      expect(stderr).toHaveBeenLastCalledWith(
+        expect.stringMatching(/s-1.*runtime add failed/),
+      );
+    } finally {
+      stderr.mockRestore();
+      firstEvents.close();
+      secondEvents.close();
+      bridge.stop();
+    }
+  });
+
   it('does not warn or retain dedup state when unregister fails after stop', async () => {
     const events = new EventQueue();
     const error = new Error('unregister failed');

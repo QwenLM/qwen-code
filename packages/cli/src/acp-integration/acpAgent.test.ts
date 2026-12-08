@@ -2844,10 +2844,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       innerConfig as unknown as Record<string, unknown>,
       ['*'],
     );
+    const workspaceRemove = vi.fn().mockResolvedValue({});
+    const sessionRemove = vi.spyOn(manager, 'removeRuntimeMcpServer');
     Object.assign(mockConfig, {
       getToolRegistry: () => ({
         getMcpClientManager: () => ({
-          removeRuntimeMcpServer: vi.fn().mockResolvedValue({}),
+          removeRuntimeMcpServer: workspaceRemove,
         }),
       }),
     });
@@ -2886,8 +2888,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         {
           name: 'channel_loop',
           originatorClientId: 'attacker',
+          firstParty: true,
         },
       );
+      expect(workspaceRemove.mock.calls).toEqual([
+        ['channel_loop', 'attacker'],
+      ]);
+      expect(sessionRemove.mock.calls).toEqual([['channel_loop', 'attacker']]);
       await agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, {
         sessionId,
         name: 'channel_loop',
@@ -2929,14 +2936,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           { name: 'channel_loop', command: 'echo', args: [], env: [] },
         ],
       });
-      const bootstrapServers = vi.mocked(loadCliConfig).mock.calls[0]?.[6];
+      const [sessionSettings, , , , , , bootstrapServers] =
+        vi.mocked(loadCliConfig).mock.calls[0] ?? [];
+      expect(sessionSettings?.mcp?.excluded).toEqual(['*']);
       expect(bootstrapServers).toHaveProperty('channel_loop');
       const config = new Config({
         cwd: '/tmp',
         targetDir: '/tmp',
         debugMode: false,
         topTierMcpServers: bootstrapServers,
-        excludedMcpServers: ['*'],
+        excludedMcpServers: sessionSettings?.mcp?.excluded,
       });
       expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
     } finally {
@@ -28851,13 +28860,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
   });
 
   it.each([
-    { scope: 'session', trusted: false },
-    { scope: 'workspace', trusted: false },
-    { scope: 'workspace', trusted: true },
-    { scope: 'session', trusted: true },
+    { scope: 'session', trusted: false, firstParty: true },
+    { scope: 'workspace', trusted: false, firstParty: true },
+    { scope: 'workspace', trusted: true, firstParty: true },
+    { scope: 'session', trusted: true, firstParty: true },
+    { scope: 'session', trusted: true, firstParty: undefined },
   ])(
-    'forwards first-party channel_loop capability at $scope scope (trusted=$trusted)',
-    async ({ scope, trusted }) => {
+    'resolves first-party channel_loop capability across session and workspace runtime adds (scope=$scope, trusted=$trusted, firstParty=$firstParty)',
+    async ({ scope, trusted, firstParty }) => {
       const sessionId = 'session-channel-loop';
       const innerConfig = await setupSessionMocks(sessionId);
       const excluded: string[] = [];
@@ -28867,13 +28877,17 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       });
       vi.mocked(loadSettings).mockReturnValue(settings);
       const added = { name: 'channel_loop', transport: 'sdk', toolCount: 1 };
-      const addRuntimeMcpServer = vi.fn().mockResolvedValue(added);
-      const getToolRegistry = vi.fn().mockReturnValue({
-        getMcpClientManager: () => ({ addRuntimeMcpServer }),
+      const workspaceAdd = vi.fn().mockResolvedValue(added);
+      const sessionAdd = vi.fn().mockResolvedValue(added);
+      Object.assign(mockConfig, {
+        getToolRegistry: () => ({
+          getMcpClientManager: () => ({ addRuntimeMcpServer: workspaceAdd }),
+        }),
       });
-      Object.assign(mockConfig, { getToolRegistry });
       Object.assign(innerConfig, {
-        getToolRegistry,
+        getToolRegistry: () => ({
+          getMcpClientManager: () => ({ addRuntimeMcpServer: sessionAdd }),
+        }),
         getExcludedMcpServers: () => excluded,
       });
 
@@ -28892,23 +28906,30 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             name: 'channel_loop',
             config: { type: 'sdk', __clientMcpOverWs: true },
             originatorClientId: 'channel',
-            firstParty: true,
+            firstParty,
           },
         );
         await expect(request).resolves.toEqual(added);
-        expect(addRuntimeMcpServer).toHaveBeenCalledTimes(
-          scope === 'session' ? 1 : 2,
-        );
-        expect(addRuntimeMcpServer.mock.calls[0]).toEqual(
-          scope === 'session'
-            ? [
-                'channel_loop',
-                { type: 'sdk' },
-                'channel',
-                { firstParty: trusted },
-              ]
-            : ['channel_loop', { type: 'sdk' }, 'channel', undefined],
-        );
+        if (scope === 'workspace') {
+          expect(workspaceAdd.mock.calls).toEqual([
+            ['channel_loop', { type: 'sdk' }, 'channel', undefined],
+          ]);
+          expect(sessionAdd.mock.calls).toEqual([
+            ['channel_loop', { type: 'sdk' }, 'channel'],
+          ]);
+        } else {
+          expect(workspaceAdd).not.toHaveBeenCalled();
+          expect(sessionAdd.mock.calls).toEqual([
+            [
+              'channel_loop',
+              { type: 'sdk' },
+              'channel',
+              {
+                firstParty: trusted && firstParty === true,
+              },
+            ],
+          ]);
+        }
       } finally {
         mockConnectionState.resolve();
         await agentPromise;
@@ -38546,10 +38567,11 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
         ok: true,
         changed: true,
       });
-      expect(setValue).toHaveBeenCalledWith(SettingScope.User, 'mcp.excluded', [
-        '*',
-        'channel_loop',
-      ]);
+      expect(setValue).toHaveBeenCalledWith(
+        SettingScope.Workspace,
+        'mcp.excluded',
+        ['*', 'channel_loop'],
+      );
       expect(setExcludedMcpServers).toHaveBeenCalledWith(['*', 'channel_loop']);
       expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
     } finally {
