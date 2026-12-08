@@ -340,6 +340,7 @@ describe('createChannelWorkerGroup', () => {
         __clientMcpOverWs: true,
       },
       'worker-old',
+      { firstParty: true },
     );
     const reverseSender = clientMcpSenderRegistry.lookup(
       CHANNEL_LOOP_MCP_SERVER_NAME,

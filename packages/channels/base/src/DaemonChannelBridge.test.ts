@@ -406,6 +406,74 @@ describe('DaemonChannelBridge', () => {
     }
   });
 
+  it('deduplicates reconcile warnings per session and reason, then resets after recovery', async () => {
+    const eventsA = new EventQueue();
+    const eventsB = new EventQueue();
+    const sessionA = createFakeSession(eventsA, 'session-a');
+    const sessionB = createFakeSession(eventsB, 'session-b');
+    const reason = { code: -32099, message: 'excluded' };
+    let rejectRegistration = true;
+    const host: DaemonChannelLoopMcpHost = {
+      register: vi.fn(() =>
+        rejectRegistration ? Promise.reject(reason) : Promise.resolve(),
+      ),
+      unregister: vi.fn(),
+    };
+    const bridge = new DaemonChannelBridge({
+      cwd: '/repo',
+      sessionFactory: vi
+        .fn()
+        .mockResolvedValueOnce(sessionA)
+        .mockResolvedValueOnce(sessionB),
+      channelLoopMcpHost: host,
+    });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const handler = () => ({
+      create: vi.fn(),
+      list: vi.fn(),
+      cancel: vi.fn(),
+    });
+
+    try {
+      bridge.registerChannelLoopToolHandler(handler());
+      await bridge.start();
+      await bridge.newSession('/repo');
+      await bridge.newSession('/repo');
+      expect(stderr).toHaveBeenCalledTimes(2);
+
+      bridge.registerChannelLoopToolHandler(handler());
+      await waitFor(() => expect(host.register).toHaveBeenCalledTimes(4));
+      expect(stderr).toHaveBeenCalledTimes(2);
+
+      rejectRegistration = false;
+      bridge.registerChannelLoopToolHandler(handler());
+      await waitFor(() => expect(host.register).toHaveBeenCalledTimes(6));
+
+      const internals = bridge as unknown as {
+        channelLoopDisabledSessions: Set<string>;
+        reconcileChannelLoopMcpForSession(sessionId: string): Promise<void>;
+      };
+      internals.channelLoopDisabledSessions.add('session-a');
+      await internals.reconcileChannelLoopMcpForSession('session-a');
+      expect(host.unregister).toHaveBeenCalledWith('session-a');
+
+      internals.channelLoopDisabledSessions.delete('session-a');
+      rejectRegistration = true;
+      await internals.reconcileChannelLoopMcpForSession('session-a');
+      expect(host.register).toHaveBeenCalledTimes(7);
+
+      const output = stderr.mock.calls.flat().join('');
+      expect(stderr).toHaveBeenCalledTimes(3);
+      expect(output).toContain(JSON.stringify(reason));
+      expect(output).not.toContain('[object Object]');
+    } finally {
+      stderr.mockRestore();
+      eventsA.close();
+      eventsB.close();
+      bridge.stop();
+    }
+  });
+
   it('registers the loop MCP server for the exact daemon session', async () => {
     const events = new EventQueue();
     const session = createFakeSession(events);

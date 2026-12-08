@@ -103,6 +103,7 @@ export function matchesAnyServerPattern(
  * silently disable these built-in servers unless named explicitly.
  */
 const WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS: ReadonlySet<string> = new Set([
+  // Keep in sync with CHANNEL_LOOP_MCP_SERVER_NAME in packages/channels/base/src/ChannelLoopTools.ts.
   'channel_loop',
 ]);
 

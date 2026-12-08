@@ -47,7 +47,6 @@
 
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { ClientMcpMessageSender } from '@qwen-code/acp-bridge/bridgeOptions';
-import { isWildcardExemptFirstPartyMcpServer } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import {
   CLIENT_MCP_OVER_WS_CONFIG_FLAG,
   type ClientMcpOverWsRuntimeConfig,
@@ -473,9 +472,6 @@ export function createClientMcpServerProvider(
       scope,
       onSessionClosed,
     ) {
-      if (isWildcardExemptFirstPartyMcpServer(serverName)) {
-        throw new Error(`server '${serverName}' is reserved for internal use`);
-      }
       if (scope?.sessionId !== undefined) {
         return registerSessionScopedClientMcpServer(
           registry,

@@ -1051,6 +1051,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           sessionId,
           name: CHANNEL_LOOP_MCP_SERVER_NAME,
           originatorClientId: 'channel',
+          firstParty: true,
           config: {
             type: 'sdk',
             [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true,
@@ -1075,7 +1076,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       this.warnChannelLoopMcpBindFailure(
         sessionId,
         claim,
-        `failed: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}`,
+        `failed: ${sanitizeLogText(formatBindError(error), 512)}`,
       );
       return false;
     }
@@ -1114,13 +1115,14 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           sessionId,
           name: CHANNEL_LOOP_MCP_SERVER_NAME,
           originatorClientId: 'channel',
+          firstParty: true,
         }),
         CHANNEL_TOOL_BIND_TIMEOUT_MS,
         `channel loop MCP unbind timed out after ${CHANNEL_TOOL_BIND_TIMEOUT_MS}ms`,
       );
     } catch (error) {
       process.stderr.write(
-        `[AcpBridge] Failed to remove channel loop MCP server from session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
+        `[AcpBridge] Failed to remove channel loop MCP server from session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(formatBindError(error), 512)}\n`,
       );
     }
   }
@@ -1343,6 +1345,14 @@ function describeRpcError(error: unknown): string {
   } catch {
     return String(error);
   }
+}
+
+function formatBindError(error: unknown): string {
+  return error instanceof Error
+    ? error.message
+    : typeof error === 'string'
+      ? error
+      : describeRpcError(error);
 }
 
 function isSkippedMcpRegistration(result: unknown): boolean {

@@ -565,7 +565,7 @@ describe('AcpBridge', () => {
     await vi.waitFor(() => expect(extMethod).toHaveBeenCalledTimes(2));
     expect(extMethod).toHaveBeenLastCalledWith(
       SESSION_MCP_RUNTIME_ADD_METHOD,
-      expect.objectContaining({ sessionId: 's-1' }),
+      expect.objectContaining({ sessionId: 's-1', firstParty: true }),
     );
     expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
   });
@@ -587,7 +587,7 @@ describe('AcpBridge', () => {
 
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_ADD_METHOD,
-      expect.objectContaining({ sessionId: 's-resume' }),
+      expect.objectContaining({ sessionId: 's-resume', firstParty: true }),
     );
     expect(bridge.channelLoopMcpBoundSessions.has('s-resume')).toBe(true);
   });
@@ -608,7 +608,7 @@ describe('AcpBridge', () => {
 
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_REMOVE_METHOD,
-      expect.objectContaining({ sessionId: 's-1' }),
+      expect.objectContaining({ sessionId: 's-1', firstParty: true }),
     );
     expect(extMethod).toHaveBeenCalledWith('qwen/control/session/close', {
       sessionId: 's-1',
@@ -640,6 +640,33 @@ describe('AcpBridge', () => {
       expect(output).not.toContain('budget\n');
       expect(output.trimEnd()).not.toContain('\n');
       expect(output).not.toContain('\u001b');
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it('formats plain JSON-RPC errors into distinct bind warnings', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const extMethod = vi
+      .fn()
+      .mockRejectedValueOnce({ code: -32099, message: 'excluded' })
+      .mockRejectedValueOnce({ code: -32603, message: 'internal' });
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    bridge.connection = { extMethod };
+    bridge.channelLoopMcpServer = {};
+
+    try {
+      await bridge.registerChannelLoopMcpServer('s-1');
+      await bridge.registerChannelLoopMcpServer('s-1');
+
+      const output = stderr.mock.calls.flat().join('');
+      expect(stderr).toHaveBeenCalledTimes(2);
+      expect(output).toContain('excluded');
+      expect(output).toContain('internal');
+      expect(output).not.toContain('[object Object]');
     } finally {
       stderr.mockRestore();
     }

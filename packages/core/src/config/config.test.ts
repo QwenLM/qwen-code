@@ -4984,7 +4984,11 @@ describe('Server Config (config.ts)', () => {
 
     it('reports channel_loop unavailable only when explicitly excluded', () => {
       const config = makeConfig({ excludedMcpServers: ['*'] });
-      config.addRuntimeMcpServer('channel_loop', { type: 'sdk' });
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
 
       expect(
         config.getMcpServerUnavailableReason('channel_loop'),
@@ -4993,6 +4997,28 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServerUnavailableReason('channel_loop')).toBe(
         'excluded',
       );
+    });
+
+    it('only exempts an explicitly bound first-party SDK runtime from wildcards', () => {
+      for (const pattern of ['*', 'channel_*']) {
+        const config = makeConfig({ excludedMcpServers: [pattern] });
+        config.addRuntimeMcpServer(
+          'channel_loop',
+          { type: 'sdk' },
+          { firstParty: true },
+        );
+        expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
+        expect(
+          config.getMcpServerUnavailableReason('channel_loop'),
+        ).toBeUndefined();
+      }
+      const exact = makeConfig({ excludedMcpServers: ['channel_loop'] });
+      exact.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
+      expect(exact.isMcpServerDisabled('channel_loop')).toBe(true);
     });
 
     it('keeps a settings-configured channel_loop and third-party servers excluded by a wildcard', () => {
@@ -5009,6 +5035,81 @@ describe('Server Config (config.ts)', () => {
         'excluded',
       );
       expect(config.isMcpServerDisabled('third-party')).toBe(true);
+    });
+
+    it.each([
+      {
+        name: 'top-tier configuration',
+        overrides: { topTierMcpServers: { channel_loop: { command: 'cmd' } } },
+        addRuntime: undefined,
+      },
+      {
+        name: 'active extension configuration',
+        overrides: {},
+        addRuntime: undefined,
+        activeExtension: true,
+      },
+      {
+        name: 'non-first-party SDK runtime',
+        overrides: {},
+        addRuntime: { config: { type: 'sdk' as const } },
+      },
+      {
+        name: 'non-SDK runtime marked first-party',
+        overrides: {},
+        addRuntime: {
+          config: { command: 'cmd' },
+          options: { firstParty: true },
+        },
+      },
+      {
+        name: 'safe-mode top-tier configuration',
+        overrides: {
+          safeMode: true,
+          topTierMcpServers: { channel_loop: { command: 'cmd' } },
+        },
+        addRuntime: undefined,
+      },
+    ])(
+      'does not exempt $name from wildcard exclusion',
+      ({ overrides, addRuntime, activeExtension }) => {
+        const config = makeConfig({
+          ...overrides,
+          excludedMcpServers: ['*'],
+        });
+        if (activeExtension) {
+          vi.spyOn(config, 'getActiveExtensions').mockReturnValue([
+            extensionFixture('channel-loop'),
+          ]);
+          config.getActiveExtensions()[0]!.config.mcpServers = {
+            channel_loop: { command: 'cmd' },
+          };
+        }
+        if (addRuntime) {
+          config.addRuntimeMcpServer(
+            'channel_loop',
+            addRuntime.config,
+            addRuntime.options,
+          );
+        }
+        expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+      },
+    );
+
+    it('does not apply wildcard exclusion or pending approval to a first-party SDK overlay', () => {
+      const config = makeConfig({
+        excludedMcpServers: ['*'],
+        mcpServers: { channel_loop: { command: 'cmd' } },
+        pendingMcpServers: ['channel_loop'],
+      });
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
+
+      expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
+      expect(config.isMcpServerPendingApproval('channel_loop')).toBe(false);
     });
 
     it('getMcpServerUnavailableReason classifies by glob match', async () => {
@@ -14580,7 +14681,13 @@ describe('Model Switching and Config Updates', () => {
       'rechecks runtime channel_loop transport $server after wildcard exclusion',
       ({ server, disabled }) => {
         const config = liveMcpConfig();
-        config.addRuntimeMcpServer('channel_loop', server);
+        config.addRuntimeMcpServer(
+          'channel_loop',
+          server,
+          'type' in server && server.type === 'sdk'
+            ? { firstParty: true }
+            : undefined,
+        );
         expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
 
         config.setExcludedMcpServers(['*']);

@@ -1854,6 +1854,36 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.message).toContain('Disabled');
   });
 
+  it('persists an exact channel_loop exclusion alongside a wildcard', async () => {
+    const config = stubConfig({
+      getMcpServers: (() => ({
+        channel_loop: {},
+      })) as unknown as Config['getMcpServers'],
+      getExcludedMcpServers: (() => [
+        '*',
+      ]) as unknown as Config['getExcludedMcpServers'],
+      getToolRegistry: (() => ({
+        disableMcpServer: vi.fn(async () => {}),
+      })) as unknown as Config['getToolRegistry'],
+    } as Partial<Config>);
+    const { settings, written } = createFakeSettings({
+      user: { mcp: { excluded: ['*'] } } as Settings,
+    });
+
+    await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ name: 'channel_loop' }),
+      'toggle-disable',
+    );
+
+    expect(written).toContainEqual({
+      scope: SettingScope.User,
+      key: 'mcp.excluded',
+      value: ['*', 'channel_loop'],
+    });
+  });
+
   it('project-scoped servers disable into the workspace scope', async () => {
     const disableMcpServer = vi.fn(async () => {});
     const config = stubConfig({

@@ -446,6 +446,8 @@ The `mcp` object in your `settings.json` defines global rules for all MCP server
 
 Both lists support glob patterns: `*` matches any sequence of characters and `?` matches a single character (for example, `"*puppeteer*"` matches every server whose name contains `puppeteer`). Entries without glob characters are matched exactly. When a server matches both lists, `mcp.excluded` takes precedence.
 
+The built-in first-party `channel_loop` runtime server is exempt from glob wildcards; add the exact `"channel_loop"` entry to disable it.
+
 Example:
 
 ```json

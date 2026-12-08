@@ -17940,20 +17940,35 @@ export function createSessionControlPlane(
       name,
       config,
       originatorClientId,
+      options,
     ) {
       return requestSessionStatus<RuntimeMcpServerAddResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
-        { name, config, originatorClientId },
+        {
+          name,
+          config,
+          originatorClientId,
+          ...(options?.firstParty === true ? { firstParty: true } : {}),
+        },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
     },
 
-    async removeSessionRuntimeMcpServer(sessionId, name, originatorClientId) {
+    async removeSessionRuntimeMcpServer(
+      sessionId,
+      name,
+      originatorClientId,
+      options,
+    ) {
       return requestSessionStatus<RuntimeMcpServerRemoveResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-        { name, originatorClientId },
+        {
+          name,
+          originatorClientId,
+          ...(options?.firstParty === true ? { firstParty: true } : {}),
+        },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
     },

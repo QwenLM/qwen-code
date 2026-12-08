@@ -1973,82 +1973,63 @@ describe('workspace-qualified core REST', () => {
     }
   });
 
-  it.each(['settings', '.mcp.json', 'extension', 'none'] as const)(
-    'enables channel_loop under a wildcard only without an external config (%s)',
-    async (source) => {
-      const h = await makeHarness({ token: 'secret' });
-      const previousQwenHome = process.env['QWEN_HOME'];
-      const qwenHome = path.join(h.scratch, 'qwen-home');
-      process.env['QWEN_HOME'] = qwenHome;
-      try {
-        const servers = { channel_loop: { command: 'echo' } };
-        const settingsDir = path.join(h.secondaryCwd, '.qwen');
-        await fsp.mkdir(settingsDir, { recursive: true });
-        await fsp.writeFile(
-          path.join(settingsDir, 'settings.json'),
-          JSON.stringify({
-            mcp: { excluded: ['*', 'channel_loop'] },
-            ...(source === 'settings' ? { mcpServers: servers } : {}),
-          }),
-        );
-        if (source === '.mcp.json') {
-          await fsp.writeFile(
-            path.join(h.secondaryCwd, '.mcp.json'),
-            JSON.stringify({ mcpServers: servers }),
-          );
-        }
-        if (source === 'extension') {
-          const extensionDir = path.join(qwenHome, 'extensions', 'loop-addon');
-          await fsp.mkdir(extensionDir, { recursive: true });
-          await fsp.writeFile(
-            path.join(extensionDir, 'qwen-extension.json'),
-            JSON.stringify({
-              name: 'loop-addon',
-              version: '1.0.0',
-              mcpServers: servers,
-            }),
-          );
-        }
+  it('enables channel_loop by removing its exact workspace exclusion only', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    const previousQwenHome = process.env['QWEN_HOME'];
+    const qwenHome = path.join(h.scratch, 'qwen-home');
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      const settingsDir = path.join(h.secondaryCwd, '.qwen');
+      await fsp.mkdir(settingsDir, { recursive: true });
+      await fsp.writeFile(
+        path.join(settingsDir, 'settings.json'),
+        JSON.stringify({ mcp: { excluded: ['*', 'channel_loop'] } }),
+      );
 
-        const response = await request(h.app)
-          .post(
-            `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/channel_loop/enable`,
-          )
-          .set('Authorization', 'Bearer secret')
-          .set('Host', host())
-          .send({ scope: 'workspace' });
+      const response = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/channel_loop/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
 
-        if (source === 'none') {
-          expect(response.status).toBe(200);
-          expect(response.body).toMatchObject({ changed: true });
-          expect(h.persistSetting).toHaveBeenCalledWith(
-            h.secondaryCwd,
-            SettingScope.Workspace,
-            'mcp.excluded',
-            ['*'],
-            expect.any(Function),
-          );
-        } else {
-          expect(response.status).toBe(409);
-          expect(response.body).toMatchObject({
-            code: 'mcp_excluded_by_pattern',
-            patterns: ['*'],
-          });
-          expect(h.persistSetting).not.toHaveBeenCalled();
-        }
-      } finally {
-        (
-          h.app.locals as { stopExtensionGenerationReconciler?: () => void }
-        ).stopExtensionGenerationReconciler?.();
-        if (previousQwenHome === undefined) {
-          delete process.env['QWEN_HOME'];
-        } else {
-          process.env['QWEN_HOME'] = previousQwenHome;
-        }
-        await fsp.rm(h.scratch, { recursive: true, force: true });
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ changed: true });
+      expect(h.persistSetting).toHaveBeenCalledWith(
+        h.secondaryCwd,
+        SettingScope.Workspace,
+        'mcp.excluded',
+        ['*'],
+        expect.any(Function),
+      );
+
+      await fsp.mkdir(qwenHome, { recursive: true });
+      await fsp.writeFile(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ mcp: { excluded: ['channel_loop'] } }),
+      );
+      const blocked = await request(h.app)
+        .post(
+          `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/channel_loop/enable`,
+        )
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'workspace' });
+      expect(blocked.status).toBe(409);
+      expect(blocked.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['channel_loop'],
+      });
+    } finally {
+      if (previousQwenHome === undefined) {
+        delete process.env['QWEN_HOME'];
+      } else {
+        process.env['QWEN_HOME'] = previousQwenHome;
       }
-    },
-  );
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
 
   it('reconciles user MCP configuration across managed workspaces', async () => {
     const h = await makeHarness({ token: 'secret' });

@@ -192,10 +192,7 @@ import {
   SessionSourceService,
   SessionSourceError,
 } from '@qwen-code/qwen-code-core';
-import {
-  isMcpServerExcluded,
-  isWildcardExemptFirstPartyMcpServer,
-} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isMcpServerExcluded } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   GeneratedUiStateError,
@@ -3199,12 +3196,14 @@ function getRuntimeMcpManager(config: Config): McpClientManager {
 async function addRuntimeMcpServer(
   manager: McpClientManager,
   request: RuntimeMcpAddRequest,
+  options?: { firstParty?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
     return (await manager.addRuntimeMcpServer(
       request.name,
       request.config,
       request.runtimeClientId,
+      options,
     )) as unknown as Record<string, unknown>;
   } catch (err) {
     if (err instanceof McpBudgetWouldExceedError) {
@@ -15567,12 +15566,6 @@ class QwenAgent implements Agent {
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd: {
         const request = readRuntimeMcpAddRequest(params);
-        if (isWildcardExemptFirstPartyMcpServer(request.name)) {
-          throw RequestError.invalidParams(
-            undefined,
-            `server '${request.name}' is reserved for internal use`,
-          );
-        }
         const result = await addRuntimeMcpServer(
           getRuntimeMcpManager(this.config),
           request,
@@ -15653,19 +15646,14 @@ class QwenAgent implements Agent {
           );
         }
         const request = readRuntimeMcpAddRequest(params);
-        if (
-          isWildcardExemptFirstPartyMcpServer(request.name) &&
-          this.privateParentState !== 'trusted'
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            `server '${request.name}' requires a trusted private ACP parent`,
-          );
-        }
+        const firstParty =
+          this.privateParentState === 'trusted' &&
+          params['firstParty'] === true;
         const session = this.sessionOrThrow(sessionId);
         return addRuntimeMcpServer(
           getRuntimeMcpManager(session.getConfig()),
           request,
+          { firstParty },
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove: {
@@ -15678,9 +15666,14 @@ class QwenAgent implements Agent {
         }
         const session = this.sessionOrThrow(sessionId);
         const request = readRuntimeMcpRequest(params);
+        const firstParty =
+          this.privateParentState === 'trusted' &&
+          params['firstParty'] === true;
         const result = await getRuntimeMcpManager(
           session.getConfig(),
-        ).removeRuntimeMcpServer(request.name, request.runtimeClientId);
+        ).removeRuntimeMcpServer(request.name, request.runtimeClientId, {
+          firstParty,
+        });
         return result as unknown as Record<string, unknown>;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh: {

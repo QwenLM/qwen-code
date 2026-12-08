@@ -372,6 +372,10 @@ export class DaemonChannelBridge
   private readonly channelLoopDisabledSessions = new Set<string>();
   private readonly registeredChannelLoopMcpSessions = new Set<string>();
   private readonly channelLoopMcpOperations = new Map<string, Promise<void>>();
+  private readonly channelLoopMcpWarnedReasonBySession = new Map<
+    string,
+    Set<string>
+  >();
   private channelLoopMcpServer: ChannelLoopMcpServer | undefined;
   private connected = false;
   private lifecycleGeneration = 0;
@@ -1497,6 +1501,7 @@ export class DaemonChannelBridge
     sessionId: string,
     unregisterChannelLoopMcp = true,
   ): DaemonChannelSessionClient | undefined {
+    this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
     const session = this.sessions.get(sessionId);
     if (!session) return undefined;
     this.resolveTurnBarrier(sessionId);
@@ -1554,6 +1559,7 @@ export class DaemonChannelBridge
         await host.register(sessionId, (message) =>
           server.handleMessage(message, { sessionId }),
         );
+        this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
         this.registeredChannelLoopMcpSessions.add(sessionId);
         if (!this.needsChannelToolServer(sessionId)) {
           await host.unregister(sessionId);
@@ -1562,8 +1568,15 @@ export class DaemonChannelBridge
       })
       .catch((error: unknown) => {
         this.lastError = error;
+        const reason = formatReconcileError(error);
+        const warnedReasons =
+          this.channelLoopMcpWarnedReasonBySession.get(sessionId) ??
+          new Set<string>();
+        if (warnedReasons.has(reason)) return;
+        warnedReasons.add(reason);
+        this.channelLoopMcpWarnedReasonBySession.set(sessionId, warnedReasons);
         process.stderr.write(
-          `[DaemonChannelBridge] Warning: Channel loop MCP server reconciliation for session ${sanitizeLogText(sessionId, 128)} failed: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
+          `[DaemonChannelBridge] Warning: Channel loop MCP server reconciliation for session ${sanitizeLogText(sessionId, 128)} failed: ${sanitizeLogText(reason, 512)}\n`,
         );
       })
       .finally(() => {
@@ -1640,5 +1653,15 @@ export class DaemonChannelBridge
     const error = new Error(message) as Error & { details?: unknown };
     error.details = summarizeProtocolDetails(details);
     this.emit('error', error);
+  }
+}
+
+function formatReconcileError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
   }
 }

@@ -6,6 +6,7 @@
 
 import type { Config, MCPServerConfig } from '../config/config.js';
 import {
+  isMcpServerExcluded,
   isSdkMcpServerConfig,
   isWildcardExemptFirstPartyMcpServer,
   matchesAnyServerPattern,
@@ -52,13 +53,6 @@ import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tool
 
 const debugLogger = createDebugLogger('MCP');
 export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
-
-function isTrustedChannelLoopOriginator(originatorClientId: string): boolean {
-  return (
-    originatorClientId === 'channel' ||
-    originatorClientId.startsWith('channel-worker:')
-  );
-}
 
 /**
  * Configuration for MCP health monitoring
@@ -1651,16 +1645,6 @@ export class McpClientManager {
           this.pooledConnections.delete(name);
         }
       }
-      for (const name of [...this.clients.keys()]) {
-        if (
-          !servers[name] ||
-          cliConfig.isMcpServerDisabled(name) ||
-          cliConfig.isMcpServerPendingApproval?.(name)
-        ) {
-          await this.removeServer(name);
-          poolBudget?.release(name);
-        }
-      }
       const acquirePromises = Object.entries(servers).map(
         async ([name, config]) => {
           if (cliConfig.isMcpServerDisabled(name)) {
@@ -3028,15 +3012,34 @@ export class McpClientManager {
     name: string,
     config: MCPServerConfig,
     originatorClientId: string,
+    options?: { firstParty?: boolean },
   ): Promise<AddRuntimeMcpServerResult> {
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
+    const isFirstPartyAdd =
+      options?.firstParty === true &&
+      isWildcardExemptFirstPartyMcpServer(name) &&
+      isSdkMcpServerConfig(config);
+
     if (
-      this.cliConfig.isMcpServerDisabled(name) ||
-      (isWildcardExemptFirstPartyMcpServer(name) &&
-        (!isSdkMcpServerConfig(config) ||
-          !isTrustedChannelLoopOriginator(originatorClientId)) &&
-        matchesAnyServerPattern(name, this.cliConfig.getExcludedMcpServers?.()))
+      this.cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
+      !isFirstPartyAdd
+    ) {
+      throw new InvalidMcpConfigError(
+        name,
+        `server '${name}' is bound as a first-party runtime server and cannot be replaced`,
+      );
+    }
+
+    if (
+      isFirstPartyAdd
+        ? isMcpServerExcluded(name, this.cliConfig.getExcludedMcpServers?.())
+        : this.cliConfig.isMcpServerDisabled(name) ||
+          (isWildcardExemptFirstPartyMcpServer(name) &&
+            matchesAnyServerPattern(
+              name,
+              this.cliConfig.getExcludedMcpServers?.(),
+            ))
     ) {
       throw new InvalidMcpConfigError(
         name,
@@ -3095,7 +3098,11 @@ export class McpClientManager {
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
       existingConn.updateConfig(config);
-      this.cliConfig.addRuntimeMcpServer(name, config);
+      if (isFirstPartyAdd) {
+        this.cliConfig.addRuntimeMcpServer(name, config, { firstParty: true });
+      } else {
+        this.cliConfig.addRuntimeMcpServer(name, config);
+      }
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.
@@ -3193,7 +3200,11 @@ export class McpClientManager {
     // Write the Config runtime overlay BEFORE spawning so
     // `getMcpServers()` reflects the new entry immediately (the pool
     // acquire + discover may read config for trust/filters).
-    this.cliConfig.addRuntimeMcpServer(name, config);
+    if (isFirstPartyAdd) {
+      this.cliConfig.addRuntimeMcpServer(name, config, { firstParty: true });
+    } else {
+      this.cliConfig.addRuntimeMcpServer(name, config);
+    }
 
     // Acquire the transport
     let toolCount = 0;
@@ -3299,7 +3310,14 @@ export class McpClientManager {
   async removeRuntimeMcpServer(
     name: string,
     originatorClientId: string,
+    options?: { firstParty?: boolean },
   ): Promise<RemoveRuntimeMcpServerResult> {
+    if (
+      this.cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
+      options?.firstParty !== true
+    ) {
+      return { name, skipped: true, reason: 'not_present' };
+    }
     // Check whether this name is a runtime entry
     // Config.removeRuntimeMcpServer returns true only if the entry was
     // in the runtime map.

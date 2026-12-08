@@ -33753,11 +33753,13 @@ describe('createAcpSessionBridge', () => {
         'channel-loop',
         { type: 'sdk' },
         'daemon-channel',
+        { firstParty: true },
       );
       await bridge.removeSessionRuntimeMcpServer(
         target.sessionId,
         'channel-loop',
         'daemon-channel',
+        { firstParty: true },
       );
 
       expect(calls.slice(-2)).toEqual([
@@ -33768,6 +33770,7 @@ describe('createAcpSessionBridge', () => {
             name: 'channel-loop',
             config: { type: 'sdk' },
             originatorClientId: 'daemon-channel',
+            firstParty: true,
           },
         },
         {
@@ -33776,6 +33779,7 @@ describe('createAcpSessionBridge', () => {
             sessionId: target.sessionId,
             name: 'channel-loop',
             originatorClientId: 'daemon-channel',
+            firstParty: true,
           },
         },
       ]);

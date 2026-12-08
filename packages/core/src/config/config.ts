@@ -3091,6 +3091,7 @@ export class Config {
     | Record<string, MCPServerConfig>
     | undefined;
   private readonly runtimeMcpServers = new Map<string, MCPServerConfig>();
+  private readonly firstPartyRuntimeMcpServers = new Set<string>();
   private readonly lspEnabled: boolean;
   private lspClient?: LspClient;
   private lspInitializationError?: string;
@@ -9709,12 +9710,22 @@ export class Config {
     return this.mcpToolIdleTimeoutMs;
   }
 
-  private hasExternalMcpServerConfig(serverName: string): boolean {
+  isFirstPartyRuntimeMcpServer(serverName: string): boolean {
     const runtimeServer = this.runtimeMcpServers.get(serverName);
+    return (
+      !this.isSafeMode() &&
+      isWildcardExemptFirstPartyMcpServer(serverName) &&
+      this.firstPartyRuntimeMcpServers.has(serverName) &&
+      Boolean(runtimeServer && isSdkMcpServerConfig(runtimeServer))
+    );
+  }
+
+  private hasNonFirstPartyMcpServerConfig(serverName: string): boolean {
+    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
     return Boolean(
-      this.mcpServers?.[serverName] ||
+      this.runtimeMcpServers.has(serverName) ||
+        this.mcpServers?.[serverName] ||
         this.topTierMcpServers?.[serverName] ||
-        (runtimeServer && !isSdkMcpServerConfig(runtimeServer)) ||
         this.getActiveExtensions().some((ext) =>
           Boolean(ext.config.mcpServers?.[serverName]),
         ),
@@ -9723,7 +9734,7 @@ export class Config {
 
   private isMcpServerExcludedByConfig(serverName: string): boolean {
     return isWildcardExemptFirstPartyMcpServer(serverName) &&
-      this.hasExternalMcpServerConfig(serverName)
+      this.hasNonFirstPartyMcpServerConfig(serverName)
       ? matchesAnyServerPattern(serverName, this.excludedMcpServers)
       : isMcpServerExcluded(serverName, this.excludedMcpServers);
   }
@@ -9757,6 +9768,7 @@ export class Config {
    * `.mcp.json` has no side effects. See issue #4615.
    */
   isMcpServerPendingApproval(serverName: string): boolean {
+    if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
     return this.pendingMcpServers?.includes(serverName) ?? false;
   }
 
@@ -10057,11 +10069,24 @@ export class Config {
    * daemon surface. `getMcpServers()` will overlay these entries on top
    * of the settings layer (Task 5).
    */
-  addRuntimeMcpServer(name: string, config: MCPServerConfig): void {
+  addRuntimeMcpServer(
+    name: string,
+    config: MCPServerConfig,
+    options?: { firstParty?: boolean },
+  ): void {
     this.assertGeneratedUiServerNotReplaced({ [name]: config });
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.runtimeMcpServers.set(name, config);
+    if (
+      options?.firstParty === true &&
+      isWildcardExemptFirstPartyMcpServer(name) &&
+      isSdkMcpServerConfig(config)
+    ) {
+      this.firstPartyRuntimeMcpServers.add(name);
+    } else {
+      this.firstPartyRuntimeMcpServers.delete(name);
+    }
   }
 
   /**
@@ -10087,6 +10112,7 @@ export class Config {
    * removed, `false` otherwise.
    */
   removeRuntimeMcpServer(name: string): boolean {
+    this.firstPartyRuntimeMcpServers.delete(name);
     return this.runtimeMcpServers.delete(name);
   }
 
