@@ -523,7 +523,6 @@ export async function restoreSessionCore(options: {
   liveReplayMode: 'full' | 'summary' | undefined;
   compactedReplayMode: 'full' | 'summary' | undefined;
   clientId: string | undefined;
-  fromLoopback?: boolean;
   approvalMode: ApprovalMode | undefined;
   restoreSource: { sourceType?: string; sourceId?: string };
   /** True once the caller no longer wants the result (HTTP: `!res.writable`). */
@@ -546,7 +545,6 @@ export async function restoreSessionCore(options: {
     liveReplayMode,
     compactedReplayMode,
     clientId,
-    fromLoopback,
     approvalMode,
     restoreSource,
     isCancelled,
@@ -796,7 +794,6 @@ export async function restoreSessionCore(options: {
             ? await runtime.bridge.loadSession({
                 sessionId,
                 workspaceCwd,
-                ...(fromLoopback ? { fromLoopback } : {}),
                 ...(suppressWorktreeContextRestore
                   ? { suppressWorktreeContextRestore: true }
                   : {}),
@@ -819,7 +816,6 @@ export async function restoreSessionCore(options: {
             : await runtime.bridge.resumeSession({
                 sessionId,
                 workspaceCwd,
-                ...(fromLoopback ? { fromLoopback } : {}),
                 ...(suppressWorktreeContextRestore
                   ? { suppressWorktreeContextRestore: true }
                   : {}),

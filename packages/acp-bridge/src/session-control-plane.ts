@@ -5,14 +5,9 @@
  */
 
 import {
-  clearInteractiveClient,
   forgetSessionPermissions,
-  initInteractiveClientRef,
-  initSpawnPermissionSessionState,
-  recordSessionAttachLedgerRef,
-  releaseSessionAttachLedgerRef,
   resolveBridgePermissionLimits,
-  type UnattachedPermissionSessionState,
+  syncUnattachedPermissionTimers,
 } from './session-permission-timeout.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -1004,7 +999,7 @@ interface SessionEntry {
   clientIds: Map<string, number>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   personInitiated?: boolean;
-  interactiveClientRefs?: UnattachedPermissionSessionState['interactiveClientRefs'];
+  backgroundPermissionClients?: Set<string>;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
@@ -4916,18 +4911,35 @@ export function createSessionControlPlane(
   const registerClient = (
     entry: SessionEntry,
     requestedClientId?: string,
+    background = false,
   ): string => {
-    if (requestedClientId && entry.clientIds.has(requestedClientId)) {
-      entry.clientIds.set(
-        requestedClientId,
-        (entry.clientIds.get(requestedClientId) ?? 0) + 1,
-      );
-      return requestedClientId;
-    }
-    const clientId = createClientId();
-    entry.clientIds.set(clientId, 1);
+    const trackBackground = background && unattachedPermissionTimeoutMs > 0;
+    const clientId =
+      !trackBackground &&
+      requestedClientId &&
+      entry.clientIds.has(requestedClientId)
+        ? requestedClientId
+        : createClientId();
+    entry.clientIds.set(clientId, (entry.clientIds.get(clientId) ?? 0) + 1);
+    if (trackBackground)
+      (entry.backgroundPermissionClients ??= new Set()).add(clientId);
+    syncUnattachedPermissionTimers(
+      entry,
+      unattachedPermissionTimeoutMs,
+      permissionMediator,
+    );
     return clientId;
   };
+
+  const registerRestoredClient = (
+    entry: SessionEntry,
+    request: BridgeRestoreSessionRequest,
+  ): string =>
+    registerClient(
+      entry,
+      request.clientId,
+      request.interactiveClient === false,
+    );
 
   const cancelUnavailableWorkflowApprovals = (
     entry: SessionEntry,
@@ -4947,12 +4959,7 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
-      clearInteractiveClient(
-        entry,
-        clientId,
-        unattachedPermissionTimeoutMs,
-        permissionMediator,
-      );
+      entry.backgroundPermissionClients?.delete(clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -4970,34 +4977,35 @@ export function createSessionControlPlane(
       entry.clientIds.set(clientId, count - 1);
       cancelUnavailableWorkflowApprovals(entry, clientId);
     }
-  };
-
-  // Record direct and reserved attachCount contributions, excluding owner registrations.
-  const recordAttachRef = (
-    entry: SessionEntry,
-    clientId: string,
-    request: { interactiveClient?: boolean; fromLoopback?: boolean },
-  ): void =>
-    recordSessionAttachLedgerRef(
+    syncUnattachedPermissionTimers(
       entry,
-      clientId,
       unattachedPermissionTimeoutMs,
       permissionMediator,
-      request.interactiveClient !== false,
-      request.fromLoopback,
     );
+  };
+
+  // Record one attach-ref for `clientId` in the entry's ledger. Call
+  // only at sites where the registered clientId corresponds to an
+  // `attachCount` contribution (a direct `++` or a pre-folded coalesce
+  // reservation) — never for owner-style registrations.
+  const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
+    entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
+  };
 
   // Release one attach-ref for `clientId`. Returns true only when a
   // ledger ref was actually released; callers must gate every
   // `attachCount` decrement on that result so duplicate, unknown or
   // owner-clientId detaches cannot steal another attacher's count.
-  const releaseAttachRef = (entry: SessionEntry, clientId: string): boolean =>
-    releaseSessionAttachLedgerRef(
-      entry,
-      clientId,
-      unattachedPermissionTimeoutMs,
-      permissionMediator,
-    );
+  const releaseAttachRef = (entry: SessionEntry, clientId: string): boolean => {
+    const refs = entry.attachRefs.get(clientId);
+    if (refs === undefined || refs <= 0) return false;
+    if (refs === 1) {
+      entry.attachRefs.delete(clientId);
+    } else {
+      entry.attachRefs.set(clientId, refs - 1);
+    }
+    return true;
+  };
 
   const rollbackAttachRegistration = async (
     entry: SessionEntry,
@@ -6084,8 +6092,12 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
-      const clientId = registerClient(entry, requestedClientId);
-      initSpawnPermissionSessionState(entry, clientId, personInitiated);
+      if (personInitiated === true) entry.personInitiated = true;
+      const clientId = registerClient(
+        entry,
+        requestedClientId,
+        entry.parentSessionId !== undefined && personInitiated !== true,
+      );
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -9000,8 +9012,8 @@ export function createSessionControlPlane(
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      const clientId = registerClient(existing, req.clientId);
-      recordAttachRef(existing, clientId, req);
+      const clientId = registerRestoredClient(existing, req);
+      recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9201,10 +9213,10 @@ export function createSessionControlPlane(
       // when the IIFE registered the entry. Spread `restored` so the
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
-      const clientId = registerClient(entry, req.clientId);
+      const clientId = registerRestoredClient(entry, req);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
-      recordAttachRef(entry, clientId, req);
+      recordAttachRef(entry, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9744,8 +9756,8 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        const clientId = registerClient(racedEntry, req.clientId);
-        recordAttachRef(racedEntry, clientId, req);
+        const clientId = registerRestoredClient(racedEntry, req);
+        recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
           try {
@@ -9956,13 +9968,7 @@ export function createSessionControlPlane(
         ci.client.drainEarlyEvents(entry.sessionId, entry);
       }
       assertAttachableSessionEntry(req.sessionId, entry);
-      const clientId = registerClient(entry, req.clientId);
-      initInteractiveClientRef(
-        entry,
-        clientId,
-        req.interactiveClient !== false,
-        req.fromLoopback,
-      );
+      const clientId = registerRestoredClient(entry, req);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -11445,7 +11451,7 @@ export function createSessionControlPlane(
           // microtask," which is what we get here.
           existing.attachCount++;
           const clientId = registerClient(existing, req.clientId);
-          recordAttachRef(existing, clientId, req);
+          recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
           // may currently be running a DIFFERENT model. Honor the request
           // by issuing setSessionModel — same call we'd use on
@@ -11552,7 +11558,7 @@ export function createSessionControlPlane(
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
           const clientId = registerClient(attachedEntry, req.clientId);
-          recordAttachRef(attachedEntry, clientId, req);
+          recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
             // Same swallow as above — we picked up an in-flight
             // spawn, the session is real, model-switch failure

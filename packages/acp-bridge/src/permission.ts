@@ -138,7 +138,11 @@ export type PermissionResolution =
     }
   | {
       readonly kind: 'cancelled';
-      readonly reason: 'timeout' | 'session_closed' | 'agent_cancelled';
+      readonly reason:
+        | 'timeout'
+        | 'unattended_timeout'
+        | 'session_closed'
+        | 'agent_cancelled';
     };
 
 /**
@@ -174,20 +178,6 @@ export interface PermissionMediator {
    * sub-session) directly without running policy voter authorization.
    */
   expireUnattended(requestId: string, timeoutMs: number): boolean;
-
-  /**
-   * Whether the currently attached interactive `clientIds` can settle a
-   * pending permission request under the request's active policy (e.g.
-   * `first-responder` needs any client, `local-only` needs a loopback client,
-   * `designated` needs the originator,
-   * and `consensus` needs enough eligible remaining `votersAtIssue` to reach
-   * quorum).
-   */
-  canSettleWithClients(
-    requestId: string,
-    clientIds: ReadonlySet<string>,
-    hasLoopbackClient?: boolean,
-  ): boolean;
 
   /**
    * Drop any pending state for the session — called when the

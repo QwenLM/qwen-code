@@ -1142,6 +1142,7 @@ export class LiveTaskService {
     await task.runtime.bridge.resumeSession({
       sessionId: task.bridgeSessionId,
       workspaceCwd: task.runtime.workspaceCwd,
+      interactiveClient: false,
       ...metadata,
     });
     if (task.runtime.provenance === 'live-conversation') {

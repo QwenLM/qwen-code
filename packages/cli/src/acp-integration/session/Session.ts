@@ -764,7 +764,11 @@ function getAbortAwareEndTurnStopReason(
 }
 
 function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
-  return reason === 'timeout' || reason === 'session_closed';
+  return (
+    reason === 'timeout' ||
+    reason === 'unattended_timeout' ||
+    reason === 'session_closed'
+  );
 }
 
 type RunToolResult = {
@@ -19727,7 +19731,7 @@ export class Session implements SessionContext {
                 !isUnattendedRestorePermissionCancel(cancelReason);
               permissionTimedOut =
                 outcome === ToolConfirmationOutcome.Cancel &&
-                cancelReason === 'timeout' &&
+                cancelReason === 'unattended_timeout' &&
                 this.restoringAskUserQuestionCallIds?.has(callId) !== true;
 
               try {

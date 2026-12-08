@@ -1024,7 +1024,13 @@ export class StandaloneSessionService {
     rawSessionId: string,
     options: RestoreStandaloneSessionOptions = {},
   ): Promise<RestoredStandaloneSession> {
-    return this.restore('resume', rawSessionId, options, 'any', 'any');
+    return this.restore(
+      'resume',
+      rawSessionId,
+      { ...options, interactiveClient: false },
+      'any',
+      'any',
+    );
   }
 
   restoreLegacyForCompatibility(

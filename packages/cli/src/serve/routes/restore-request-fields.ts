@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core';
 import type { Response } from 'express';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
@@ -46,27 +45,6 @@ export const RESTORE_LOAD_REQUEST_FIELDS: readonly string[] = [
 export const RESTORE_RESUME_REQUEST_FIELDS: readonly string[] = [
   ...RESTORE_SHARED_REQUEST_FIELDS,
 ].sort();
-
-export function parseHistoryPageSize(
-  body: Record<string, unknown>,
-  res: Response,
-): number | undefined | null {
-  const value = body['historyPageSize'];
-  if (value === undefined) return undefined;
-  if (
-    !Number.isSafeInteger(value) ||
-    (value as number) < 1 ||
-    (value as number) > SESSION_TRANSCRIPT_MAX_LIMIT
-  ) {
-    res.status(400).json({
-      error: `\`historyPageSize\` must be between 1 and ${SESSION_TRANSCRIPT_MAX_LIMIT}`,
-      code: 'invalid_transcript_limit',
-      maxLimit: SESSION_TRANSCRIPT_MAX_LIMIT,
-    });
-    return null;
-  }
-  return value as number;
-}
 
 export interface ParsedSessionRestoreFields {
   approvalMode: ApprovalMode | undefined;

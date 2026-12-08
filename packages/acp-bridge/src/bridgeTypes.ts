@@ -379,8 +379,6 @@ export interface BridgeSpawnRequest {
    * with a freshly stamped id.
    */
   clientId?: string;
-  /** Socket origin supplied by the daemon for interactive permission voting. */
-  fromLoopback?: boolean;
   /**
    * Per-request override for `sessionScope`. When set, takes precedence
    * over the bridge-wide default (`BridgeOptions.sessionScope`). When
@@ -584,8 +582,6 @@ export interface BridgeRestoreSessionRequest {
   workspaceCwd: string;
   /** Optional echo of a daemon-issued client id for this session. */
   clientId?: string;
-  /** Socket origin supplied by the daemon for interactive permission voting. */
-  fromLoopback?: boolean;
   /** Internal replay transport for `session/load`; defaults to stream. */
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
@@ -1706,8 +1702,8 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
   'qwen.daemon.managedRuntimeRecovery';
 /**
  * Response `_meta` key on `session/request_permission` cancellations telling
- * the child WHY the bridge resolved a cancel (`timeout` / `agent_cancelled`
- * / `session_closed`). The ACP wire frame itself only carries
+ * the child why the bridge resolved a cancel (`timeout`, `unattended_timeout`,
+ * `agent_cancelled`, or `session_closed`). The ACP wire frame itself only carries
  * `{outcome:'cancelled'}`; the child uses this to avoid persisting a
  * fabricated "canceled by the user" tool result when an unattended restore
  * prompt's permission wait timed out or the session closed.

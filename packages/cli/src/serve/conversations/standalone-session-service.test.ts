@@ -3223,9 +3223,7 @@ describe('StandaloneSessionService', () => {
       });
 
     await expect(
-      harness.service.resumeForInternalTask(sessionId, {
-        interactiveClient: false,
-      }),
+      harness.service.resumeForInternalTask(sessionId),
     ).resolves.toMatchObject({
       sessionId,
       sourceType: 'standalone',

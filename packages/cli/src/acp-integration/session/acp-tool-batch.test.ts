@@ -244,7 +244,7 @@ describe('runAcpToolBatch', () => {
       false,
       2,
     ],
-    ['unattended timeout then interrupt', 'timeout', true, false],
+    ['unattended timeout then interrupt', 'unattended_timeout', true, false],
     ['unattended close then interrupt', 'session_closed', true, false],
     ['unattended close before abort', 'session_closed', false, false],
   ])(
@@ -379,7 +379,7 @@ describe('runAcpToolBatch', () => {
         release.resolve();
       }
       expect((await result).stopAfterPermissionCancel).toBe(
-        cancelReason !== 'timeout',
+        cancelReason !== 'unattended_timeout',
       );
       expect(recordToolResult).toHaveBeenCalledTimes(
         recordsDecline ? questionCount : 0,
@@ -986,12 +986,24 @@ describe('runAcpToolBatch', () => {
     {
       name: 'write_file',
       reason: 'timeout',
+      stop: true,
+      message: 'Tool "write_file" was canceled by the user.',
+    },
+    {
+      name: 'write_file',
+      reason: 'unattended_timeout',
       stop: false,
       message: 'Approval for tool "write_file" timed out.',
     },
     {
       name: 'ask_user_question',
       reason: 'timeout',
+      stop: true,
+      message: 'Tool "ask_user_question" was canceled by the user.',
+    },
+    {
+      name: 'ask_user_question',
+      reason: 'unattended_timeout',
       stop: false,
       message: 'Approval for tool "ask_user_question" timed out.',
     },

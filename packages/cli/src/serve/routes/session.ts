@@ -37,6 +37,7 @@ import {
   SessionStorageEntryError,
   SessionTranscriptChangedError,
   SessionTranscriptIdentityUnavailableError,
+  SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
   SessionTranscriptReader,
@@ -161,7 +162,6 @@ import {
 } from './agent-transcript.js';
 import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
 import {
-  parseHistoryPageSize,
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
 } from './restore-request-fields.js';
@@ -171,7 +171,6 @@ import {
   WorktreeResetUnsupportedError,
 } from '../server/worktree-reset-errors.js';
 import {
-  detectFromLoopback,
   parseClientIdHeader,
   parseOptionalWorkspaceCwd,
   requireSessionId,
@@ -637,6 +636,27 @@ function sendSessionOrganizationError(res: Response, err: unknown): boolean {
     ...(err.field !== undefined ? { field: err.field } : {}),
   });
   return true;
+}
+
+function parseHistoryPageSize(
+  body: Record<string, unknown>,
+  res: Response,
+): number | undefined | null {
+  const value = body['historyPageSize'];
+  if (value === undefined) return undefined;
+  if (
+    !Number.isSafeInteger(value) ||
+    (value as number) < 1 ||
+    (value as number) > SESSION_TRANSCRIPT_MAX_LIMIT
+  ) {
+    res.status(400).json({
+      error: `\`historyPageSize\` must be between 1 and ${SESSION_TRANSCRIPT_MAX_LIMIT}`,
+      code: 'invalid_transcript_limit',
+      maxLimit: SESSION_TRANSCRIPT_MAX_LIMIT,
+    });
+    return null;
+  }
+  return value as number;
 }
 
 function parseReplayMode(
@@ -3734,10 +3754,6 @@ export function registerSessionRoutes(
       const session = await runtime.bridge.spawnOrAttach({
         workspaceCwd,
         modelServiceId,
-        ...(runtime.bridge.permissionPolicy === 'local-only' &&
-        detectFromLoopback(req)
-          ? { fromLoopback: true }
-          : {}),
         ...(startupConfig ? { startupConfig } : {}),
         ...(clientId !== undefined ? { clientId } : {}),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
@@ -4445,9 +4461,6 @@ export function registerSessionRoutes(
           liveReplayMode,
           compactedReplayMode,
           clientId,
-          fromLoopback:
-            runtime.bridge.permissionPolicy === 'local-only' &&
-            detectFromLoopback(req),
           approvalMode,
           restoreSource,
           isCancelled: () => !res.writable,

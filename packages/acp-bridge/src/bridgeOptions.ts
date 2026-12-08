@@ -439,8 +439,8 @@ export interface BridgeOptions {
   /**
    * Opt-in wall-clock ms before a tool permission request inside a
    * model-spawned sub-session (`parentSessionId` set, `personInitiated !== true`)
-   * automatically expires as denied when no interactive client capable of
-   * settling the request is attached. Defaults to `0` (disabled — wait for a
+   * is cancelled if no client is attached when the timer expires. Defaults
+   * to `0` (disabled — wait for a
    * person, matching `permissionResponseTimeoutMs`). Headless SDK /
    * automation hosts can set a positive ms bound (e.g. `5000`).
    */

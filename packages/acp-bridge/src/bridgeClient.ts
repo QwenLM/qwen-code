@@ -781,7 +781,7 @@ export interface BridgeClientSessionEntry {
   attachments: SessionAttachmentStore;
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
-  interactiveClientRefs?: UnattachedPermissionSessionState['interactiveClientRefs'];
+  backgroundPermissionClients?: UnattachedPermissionSessionState['backgroundPermissionClients'];
   personInitiated?: boolean;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
@@ -995,9 +995,7 @@ export class BridgeClient implements Client {
       PermissionMediator,
       'policy' | 'request' | 'cancelForPrompt' | 'cancelWorkflowApproval'
     > &
-      Partial<
-        Pick<PermissionMediator, 'expireUnattended' | 'canSettleWithClients'>
-      >,
+      Partial<Pick<PermissionMediator, 'expireUnattended'>>,
     /**
      * Bd1yh: wall-clock ms before `requestPermission` resolves as cancelled
      * if no client vote arrives. 0 = disabled. Forwarded directly to

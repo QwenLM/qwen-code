@@ -81,12 +81,7 @@ export function collectBoundSessionIds(
  * UI-created tasks, applied retroactively to cron_create tool tasks. */
 export interface KeepaliveBridge {
   recordHeartbeat(sessionId: string): unknown;
-  resumeSession(req: {
-    sessionId: string;
-    workspaceCwd: string;
-    sourceType?: string;
-    sourceId?: string;
-  }): Promise<unknown>;
+  resumeSession(req: KeepaliveSessionResumeRequest): Promise<unknown>;
   spawnOrAttach(req: {
     workspaceCwd: string;
     sessionScope?: 'single' | 'thread';
@@ -111,6 +106,7 @@ export interface KeepaliveBridge {
 export interface KeepaliveSessionResumeRequest {
   sessionId: string;
   workspaceCwd: string;
+  interactiveClient?: false;
   sourceType?: string;
   sourceId?: string;
 }
@@ -120,7 +116,10 @@ export function beginKeepaliveSessionResume(
   request: KeepaliveSessionResumeRequest,
   timeoutMs: number,
 ): { completion: Promise<unknown>; deadline: Promise<unknown> } {
-  const completion = bridge.resumeSession(request);
+  const completion = bridge.resumeSession({
+    ...request,
+    interactiveClient: false,
+  });
   return {
     completion,
     deadline: withTimeout(
@@ -550,14 +549,7 @@ export function startScheduledTaskKeepalive(
 }
 
 /** The slice of the bridge rehydration needs — narrowed for testability. */
-export interface RehydrateBridge {
-  resumeSession(req: {
-    sessionId: string;
-    workspaceCwd: string;
-    sourceType?: string;
-    sourceId?: string;
-  }): Promise<unknown>;
-}
+export type RehydrateBridge = Pick<KeepaliveBridge, 'resumeSession'>;
 
 export interface RehydrateResult {
   loaded: string[];
@@ -622,6 +614,7 @@ export async function rehydrateScheduledTaskSessions(deps: {
     const resume = restoreSession({
       sessionId,
       workspaceCwd: boundWorkspace,
+      interactiveClient: false,
       ...metadata,
     });
     // resumeSession isn't abortable, so a timed-out resume keeps running

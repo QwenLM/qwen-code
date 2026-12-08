@@ -389,7 +389,7 @@ export class SubAgentTracker {
         const permissionTimedOut =
           outcome === ToolConfirmationOutcome.Cancel &&
           output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY] ===
-            'timeout';
+            'unattended_timeout';
         // Respond to subagent with the outcome
         await event.respond(outcome, {
           answers:
