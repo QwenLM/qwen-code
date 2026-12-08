@@ -61,7 +61,9 @@ describe('workspace-settings boundary', () => {
     sub = path.join(root, 'packages', 'api');
     worktree = path.join(root, '.qwen', 'worktrees', 'wt');
     worktreeSub = path.join(worktree, 'packages', 'api');
-    outside = path.join(root, '..', 'ws-boundary-foreign');
+    // Unique per run: a fixed sibling name in the shared temp dir would let
+    // concurrent runs delete a directory they do not own (afterEach rmSync).
+    outside = `${root}-foreign`;
     mkdirSync(sub, { recursive: true });
     mkdirSync(worktreeSub, { recursive: true });
     mkdirSync(outside, { recursive: true });
@@ -158,6 +160,24 @@ describe('workspace-settings boundary', () => {
     // The real escape shapes still leave the workspace.
     expect(isDaemonOwnWorkspace(root, path.join(root, '..'))).toBe(false);
     expect(isDaemonOwnWorkspace(root, `${root}-suffix`)).toBe(false);
+  });
+
+  it('does not treat a missing leaf below an outward symlink as own', () => {
+    // <root>/shared points OUTSIDE the workspace, and the request names a leaf
+    // that does not exist yet. A lexical fallback on ENOENT would stop
+    // following the symlink at the missing component and compare as inside.
+    const foreign = path.join(outside, 'foreign');
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(path.join(foreign, '.env'), 'PROBE_FOREIGN=secret\n');
+    symlinkSync(foreign, path.join(root, 'shared'), 'dir');
+    const missing = path.join(root, 'shared', 'missing');
+    expect(isDaemonOwnWorkspace(root, missing)).toBe(false);
+    loadSessionSettings(root, missing);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(missing, {
+      skipLoadEnvironment: true,
+    });
+    // The existing outward symlink is foreign too.
+    expect(isDaemonOwnWorkspace(root, path.join(root, 'shared'))).toBe(false);
   });
 
   it('canonicalises both coordinates of the cache-adoption gate', () => {

@@ -53,8 +53,24 @@ export function canonicalWorkspacePath(workspacePath: string): string {
   try {
     return realpathSync.native(resolved);
   } catch {
-    // The path does not exist (yet); compare the resolved spelling.
-    return resolved;
+    // The leaf does not exist (yet). Falling back to the lexical spelling
+    // would stop following symlinks at the first missing component, so a
+    // missing leaf below an in-workspace symlink that points OUTSIDE the root
+    // would compare as inside it and publish that foreign directory's `.env`.
+    // Resolve the deepest existing ancestor instead and re-append the rest.
+    let current = resolved;
+    const tail: string[] = [];
+    for (;;) {
+      try {
+        const real = realpathSync.native(current);
+        return tail.length === 0 ? real : path.join(real, ...tail.reverse());
+      } catch {
+        const parent = path.dirname(current);
+        if (parent === current) return resolved;
+        tail.push(path.basename(current));
+        current = parent;
+      }
+    }
   }
 }
 
