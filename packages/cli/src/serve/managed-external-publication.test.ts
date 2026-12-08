@@ -595,6 +595,139 @@ describe.skipIf(process.platform === 'win32')(
         ),
       ).rejects.toThrow('publication is closed');
     });
+
+    it('reclaims drained channels past 64 sequential calls while keeping active capacity capped at 64', async () => {
+      const drainCall = async (index: number, expiresAt: number) => {
+        const executionCallId = `execution-${index}`;
+        const callRequest = {
+          reference: {
+            ...request.reference,
+            callId: `call-${index}`,
+          },
+          capture: {
+            ...request.capture,
+            executionCallId,
+          },
+        };
+        const callCaptureId = `capture-${index}`;
+        const channelId = await publication!.begin(
+          callRequest,
+          expiresAt,
+          callCaptureId,
+        );
+        const { sink, identity } = await publication!.prepare(callRequest);
+        sink.setStarted(1000 + index);
+        await sink.write('stdout', Buffer.from(`ok-${index}`));
+        await sink.finish('stdout', true);
+        await sink.finish('stderr', true);
+        sink.setProcessResult({
+          rawOutput: Buffer.from(`ok-${index}`),
+          output: `ok-${index}`,
+          exitCode: 0,
+          signal: null,
+          error: null,
+          aborted: false,
+          pid: 1000 + index,
+          executionMethod: 'child_process',
+        });
+        const envelope = await sink.finalize('success', []);
+        await publication!.finish(identity, envelope);
+        for (const streamId of ['stdout', 'stderr'] as const) {
+          let sequence = 0;
+          for (;;) {
+            const read = await publication!.read(
+              channelId,
+              streamId,
+              sequence,
+              sequence - 1,
+            );
+            if (read.state !== 'ready') throw new Error('capture not ready');
+            if (read.receipt.eof) {
+              await publication!.read(channelId, streamId, sequence, sequence);
+              break;
+            }
+            sequence++;
+          }
+        }
+        return { channelId, callRequest, callCaptureId };
+      };
+
+      const baseNow = Date.now();
+      const first = await drainCall(0, baseNow + 60_000);
+      for (let i = 1; i < 65; i++) {
+        await drainCall(i, baseNow + 60_000);
+      }
+      // Call 0 was reclaimed to admit call 64, so retrying its executionCallId
+      // fails closed instead of re-opening or executing it a second time.
+      await expect(
+        publication!.begin(
+          first.callRequest,
+          baseNow + 120_000,
+          first.callCaptureId,
+        ),
+      ).rejects.toThrow('publication is closed');
+      await expect(publication!.prepare(first.callRequest)).rejects.toThrow(
+        'publication is closed',
+      );
+      const entries = (await fs.readdir(root)).filter((name) =>
+        name.startsWith('channel-'),
+      );
+      expect(entries.length).toBeLessThanOrEqual(64);
+
+      // Even after the earlier drained channels' horizons elapse, stopDrained
+      // succeeds and includes all 65 drained channel receipts.
+      vi.spyOn(Date, 'now').mockReturnValue(baseNow + 120_000);
+      const ledger = ManagedRuntimeLedger.create({
+        workFile: path.join(root, 'reclaim-ledger.json'),
+        worker: {
+          pid: process.pid,
+          pgid: process.pid,
+          hostPid: process.ppid,
+          incarnation: boot.runtimeIncarnation,
+          startedAt: baseNow,
+        },
+      });
+      const executor = new ManagedToolExecutor(
+        async () => undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { ledger, sshForegroundOnly: true },
+      );
+      closers.push(() => executor.close());
+      const stopped = await publication!.stopDrained(executor);
+      expect(stopped.state).toBe('drained');
+      if (stopped.state !== 'drained') throw new Error('expected drained');
+      expect(stopped.receipts).toHaveLength(65);
+    }, 60_000);
+
+    it('still refuses a 65th channel when 64 active channels remain undrained', async () => {
+      const expiresAt = Date.now() + 60_000;
+      for (let i = 0; i < 64; i++) {
+        await publication!.begin(
+          {
+            reference: { ...request.reference, callId: `live-${i}` },
+            capture: { ...request.capture, executionCallId: `live-${i}` },
+          },
+          expiresAt,
+          `capture-live-${i}`,
+        );
+      }
+      await expect(
+        publication!.begin(
+          {
+            reference: { ...request.reference, callId: 'live-64' },
+            capture: { ...request.capture, executionCallId: 'live-64' },
+          },
+          expiresAt,
+          'capture-live-64',
+        ),
+      ).rejects.toThrow('publication is closed');
+    });
   },
 );
 
