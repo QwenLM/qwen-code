@@ -1564,6 +1564,7 @@ describe('package scripts', () => {
         const allWorkspaces = {
           '@qwen-code/acp-bridge': 'vitest run',
           '@qwen-code/qwen-code': 'vitest run',
+          '@qwen-code/serve': 'vitest run',
           '@qwen-code/qwen-code-core': 'vitest run',
           '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
           '@qwen-code/web-templates': {},
@@ -1653,7 +1654,7 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
         const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
         const standalone =
           'npm run test:standalone:runtimes:ci heap= workers=4/6';
@@ -1768,6 +1769,7 @@ describe('package scripts', () => {
         const nothingElse = run('nothing-else', {
           workspaces: {
             '@qwen-code/qwen-code': 'vitest run',
+            '@qwen-code/serve': 'vitest run',
             '@qwen-code/qwen-code-core': 'vitest run',
             '@qwen-code/web-templates': {},
           },
@@ -1943,6 +1945,7 @@ describe('package scripts', () => {
     const allWorkspaces = {
       '@qwen-code/acp-bridge': 'vitest run',
       '@qwen-code/qwen-code': 'vitest run',
+      '@qwen-code/serve': 'vitest run',
       '@qwen-code/qwen-code-core': 'vitest run',
       '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
       '@qwen-code/web-templates': {},

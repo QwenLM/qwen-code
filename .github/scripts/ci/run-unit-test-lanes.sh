@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Run the Linux CI unit suites in two concurrent lanes.
 #
-# The CLI and core suites keep their workers busy for most of ci.yml's test
-# job. Every other suite is smaller, or spends most of its run on a few files
-# (web-shell on App.test.tsx alone), and the standalone runtime regression
-# starts one runtime process at a time. The main lane runs the CLI and core
-# suites; a side lane runs everything else beside them: the other workspaces'
-# test:ci, the standalone regression and the scripts/tests suite. Together the
-# lanes run what `npm run test:ci` runs.
+# The CLI, serve, and core suites keep their workers busy for most of ci.yml's
+# test job. Every other suite is smaller, or spends most of its run on a few
+# files (web-shell on App.test.tsx alone), and the standalone runtime regression
+# starts one runtime process at a time. The main lane runs the CLI, serve, and
+# core suites; a side lane runs everything else beside them: the other
+# workspaces' test:ci, the standalone regression and the scripts/tests suite.
+# Together the lanes run what `npm run test:ci` runs.
 #
 # The side lane logs to a file that is replayed once the main lane ends: the
 # two logs never interleave, and a vitest FAIL line still starts its own line
@@ -59,8 +59,8 @@ case "$RPC_RETRY" in
     ;;
   *) RPC_RETRY=$((10#${RPC_RETRY})) ;;
 esac
-# The main lane's workspaces, the CLI suite and core.
-main_workspaces=('@qwen-code/qwen-code' '@qwen-code/qwen-code-core')
+# The main lane's workspaces: the CLI, serve, and core suites.
+main_workspaces=('@qwen-code/qwen-code' '@qwen-code/serve' '@qwen-code/qwen-code-core')
 # The heap cap `npm run test:ci:workspaces` gives each workspace suite.
 workspace_node_options='--max-old-space-size=3072'
 

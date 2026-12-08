@@ -27,7 +27,7 @@ const execFileAsync = promisify(execFile);
 
 export const FLAG_THRESHOLD = 2000;
 
-export const PACKAGES = ['core', 'cli', 'web-shell'];
+export const PACKAGES = ['core', 'cli', 'serve', 'web-shell'];
 
 // Test code: test and spec files, test helpers, fixtures, mocks, snapshots.
 const TEST_PATTERNS = [
@@ -43,7 +43,7 @@ const TEST_PATTERNS = [
 const GENERATED = /(\.schema\.(ts|json)|\.generated\.ts)$|(^|\/)generated\//;
 const SOURCE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
-/** The package a path belongs to, or null outside the three packages. */
+/** The package a path belongs to, or null outside the tracked packages. */
 export function packageOf(path) {
   const match = /^packages\/([^/]+)\//.exec(path);
   return match && PACKAGES.includes(match[1]) ? match[1] : null;
@@ -129,7 +129,7 @@ export function renderAnnotation(tallied) {
   if (!isFlagged(tallied)) return null;
   return (
     `::warning title=Test growth::This PR adds ` +
-    `${fmt(net(tallied.total.test))} net test lines in core, cli and ` +
+    `${fmt(net(tallied.total.test))} net test lines in core, cli, serve and ` +
     `web-shell (flag at ${fmt(FLAG_THRESHOLD)}). ` +
     'Consider shared fixtures or parameterized tables; see the job summary.'
   );
