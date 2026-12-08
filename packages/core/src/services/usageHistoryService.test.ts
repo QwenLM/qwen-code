@@ -1344,6 +1344,15 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         const s = String(t);
         return s.startsWith('file:') ? fileURLToPath(s) : path.resolve(s);
       };
+      // Pin the normaliser itself. Every probe count below asserts an empty
+      // list, which is also what a broken attribution filter returns, so
+      // without these the whole block would stay green if a branch were dropped.
+      expect(argPath(coveredPath)).toBe(coveredPath);
+      expect(argPath(new URL(`file://${coveredPath}`))).toBe(coveredPath);
+      expect(argPath(`file://${coveredPath}`)).toBe(coveredPath);
+      expect(argPath(path.relative(process.cwd(), coveredPath))).toBe(
+        coveredPath,
+      );
       const origStat = fs.promises.stat.bind(fs.promises);
       const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
         target: fs.PathLike,
@@ -1366,14 +1375,15 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       // assertion in this test. `open` is included because it is how this
       // service itself reaches a transcript (`openNoFollow` then `handle.stat()`).
       // Installed after the warm loads, which legitimately open both files.
-      // These cover the stat and open families this service uses, not every way
-      // of touching a file: `readFile`, `access` and `createReadStream` are
-      // outside these counts.
+      // These cover the probing APIs this service itself uses on a transcript
+      // (stat, lstat, open, existsSync), not every way of touching a file:
+      // `readFile`, `access` and `createReadStream` are outside these counts.
       const statSyncSpy = vi.spyOn(fs, 'statSync');
       const lstatSpy = vi.spyOn(fs.promises, 'lstat');
       const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
       const openSpy = vi.spyOn(fs.promises, 'open');
       const openSyncSpy = vi.spyOn(fs, 'openSync');
+      const existsSyncSpy = vi.spyOn(fs, 'existsSync');
       debugMock.mockClear();
       try {
         const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
@@ -1397,7 +1407,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
               ),
             ),
           );
-          // One attribution predicate for all six APIs, so the async count and
+          // One attribution predicate for all seven APIs, so the async count and
           // the probe counts can never disagree about which call is this path's.
           const calls = (spy: { mock: { calls: unknown[][] } }) =>
             spy.mock.calls.filter(([t]) => argPath(t) === p);
@@ -1410,12 +1420,14 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
             'fs.lstatSync': calls(lstatSyncSpy),
             'fs.promises.open': calls(openSpy),
             'fs.openSync': calls(openSyncSpy),
+            'fs.existsSync': calls(existsSyncSpy),
           }).toEqual({
             'fs.statSync': [],
             'fs.promises.lstat': [],
             'fs.lstatSync': [],
             'fs.promises.open': [],
             'fs.openSync': [],
+            'fs.existsSync': [],
           });
         }
         // The ordinary transcript could not be stat-ed, so it contributes no
@@ -1436,6 +1448,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         lstatSyncSpy.mockRestore();
         openSpy.mockRestore();
         openSyncSpy.mockRestore();
+        existsSyncSpy.mockRestore();
       }
     },
   );
