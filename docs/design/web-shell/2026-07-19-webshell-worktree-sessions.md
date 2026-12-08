@@ -9,7 +9,7 @@ In Web Shell, a workspace previously could only effectively run one task at a ti
 The CLI already has worktree infrastructure:
 
 - `enter_worktree` / `exit_worktree` tools: an agent can manually create and leave a worktree inside a session, but this operates at the **tool level** — the agent must invoke it itself and track path prefixes rather than running with a session-level working directory.
-- `GitWorktreeService` (`packages/core/src/services/gitWorktreeService.ts`): mature worktree lifecycle management — creation (`createUserWorktree`), slug generation and validation, branch naming (`worktree-<slug>`), session markers, symlinked directories, cleanup (`removeWorktree`), and startup orphan sweeping (`cleanupStaleAgentWorktrees`).
+- `GitWorktreeService` (`packages/core/src/services/gitWorktreeService.ts`): mature worktree lifecycle management — creation (`createUserWorktree`), slug generation and validation, branch naming (`worktree-<slug>`), session markers, symlinked directories, worktree removal (`removeWorktree(worktreePath, signal?)` for directory removal and `removeUserWorktree(slug, { deleteBranch: true })` for worktree + branch removal), and startup orphan sweeping (`cleanupStaleAgentWorktrees`).
 - Agent tool `isolation: "worktree"`: subagents can run in an isolated worktree and return results through a branch.
 
 However, those operate at the **in-session** or **subagent** level. Users want **automatic isolation on session creation** — clicking "New session" creates a session working directly inside its own worktree, keeping the main checkout clean so multiple sessions can truly run in parallel.
@@ -51,28 +51,28 @@ Key constraint: `workspaceCwd` must be a registered workspace in `workspaceRegis
 
 ### Worktree Infrastructure
 
-- `GitWorktreeService.createUserWorktree(slug, baseBranch?, opts?)`: creates the worktree and branch `worktree-<slug>`, returning `{ success, worktree: { path, branch } }`.
+- `GitWorktreeService.createUserWorktree(slug, baseBranch?, opts?)`: creates the worktree (detached with `branch: ''` when `detached: true`, or branch `worktree-<slug>`), returning `{ success, worktree: { path, branch } }`.
 - Default worktree path: `<repoRoot>/.qwen/worktrees/<slug>/` (or custom `worktree.root`).
 - `writeWorktreeSessionMarker(path, sessionId)`: writes the `.qwen-session` ownership marker.
-- `GitWorktreeService.removeWorktree(slug)`: cleans up the worktree and branch.
-- `GitWorktreeService.cleanupStaleAgentWorktrees()`: startup orphan sweep (30-day sweep limited to `agent-{7hex}` slugs; user-named worktrees are not auto-removed).
-- `WorktreeSession` sidecar (`worktreeSessionService.ts`): `{ slug, worktreePath, worktreeBranch, originalCwd, originalBranch, originalHeadCommit }` stored at `<chatsDir>/<sessionId>.worktree.json` for `--resume` / reload recovery.
+- `GitWorktreeService.removeWorktree(worktreePath, signal?)` removes a worktree checkout directory without deleting a branch; `GitWorktreeService.removeUserWorktree(slug, { deleteBranch: true })` removes both the user-named worktree and its branch.
+- `GitWorktreeService.cleanupStaleAgentWorktrees()`: startup orphan sweep limited to `^agent-[0-9a-f]{7}$` slugs older than 30 days (`worktreeCleanup.ts`); user-named worktrees created by `POST /session` (which uses `generateAutoSlug()` and rejects agent-shaped slugs) are reclaimed by the count-bounded retention sweeper (`worktree.maxRetained`, default `DEFAULT_RETENTION_COUNT = 15`, `worktree-retention.ts`).
+- `WorktreeSession` sidecar (`worktreeSessionService.ts`): `{ slug, worktreePath, worktreeBranch, originalCwd, workspaceCwd?, originalBranch, originalHeadCommit, worktreeBase?, carriedEntries? }` stored at `<chatsDir>/<sessionId>.worktree.json` for `--resume` / reload recovery.
 - `Config.relocateWorkingDirectory(newDir)`: runtime working-directory relocation (ACP skips `process.chdir` and `skipArtifactMigration: true` keeps `Storage` on the workspace); retained as a fallback for older ACP children.
 
 ### Git State Binding
 
-- `WorkspaceGitState` (daemon): one entry per workspace, watching branch changes via `watchRepoBranch(workspaceCwd)`.
-- Web Shell's git chip and `/diff` previously bound to `workspaceCwd` rather than the session's active cwd, so after entering a worktree they still showed the main checkout's git status.
+- `WorkspaceGitState` (daemon, `workspace-git-state.ts`): one entry per workspace, watching branch changes via `watchRepoBranch(workspaceCwd)`.
+- Web Shell wires `/diff` through `gitDiffWorkspaceCwd` (the workspace) together with `gitCwd: sessionWorktree?.path` (`App.tsx`) rather than mutating `WorkspaceGitState` itself.
 
 ## Design
 
 ### Core Approach
 
-Add an optional `worktree` parameter to `POST /session`. Before spawning the session, the daemon creates the git worktree (overlapping cold workspace-control channel `preheat()` with `createUserWorktree()` when no workspace-control channel is live), computes the canonical allowed worktree roots, and passes `initialCwd: { path, allowedRoots }` on `BridgeSpawnRequest` while keeping the ACP child's OS spawn directory (`spawnChannel`) fixed at `workspaceCwd`.
+Add an optional `worktree` parameter to `POST /session`. Before spawning the session, the daemon creates a detached git worktree (`detached: true`, overlapping cold workspace-control channel `preheat()` with `createUserWorktree()` when no workspace-control channel is live), computes the canonical allowed worktree roots, and passes `initialCwd: { path, allowedRoots }` on `BridgeSpawnRequest` while keeping the ACP child's OS spawn directory (`spawnChannel`) fixed at `workspaceCwd`.
 
-The bridge forwards `initialCwd` to the ACP child inside `session/new` `_meta["qwen.session.initialCwd"]` (`SESSION_INITIAL_CWD_META_KEY`, alongside `WORKTREE_MCP_DEFER_META_KEY` as a fallback hint for older children). The ACP child validates `initialCwd` before initializing the session using the same security checks as `qwen/control/session/cd` (trusted managed parent check, `stat`/`realpath`, `allowedRoots` containment, folder trust, restrictive sandbox, remote execution environment, and shell sandbox policy). When valid, the child constructs `Config` directly with `targetDir = cwd = canonicalWorktreePath` and `storageTargetDir = workspaceCwd`, skipping the deferred-MCP relocation round trip and echoing `_meta["qwen.session.initialCwd"] = canonicalWorktreePath` in the `session/new` response.
+The bridge forwards `initialCwd` to the ACP child inside `session/new` `_meta["qwen.session.initialCwd"]` (`SESSION_INITIAL_CWD_META_KEY`, alongside `WORKTREE_MCP_DEFER_META_KEY` as a fallback hint for older children). The ACP child validates `initialCwd` before initializing the session using the same core checks as `qwen/control/session/cd`: trusted managed parent check, `stat`/`realpath`, `allowedRoots` containment, folder trust, restrictive sandbox, and remote execution environment (shell-sandboxed sessions are already refused at ACP construction). When valid, the child constructs `Config` directly with `targetDir = cwd = canonicalWorktreePath` and `storageTargetDir = workspaceCwd`, skipping the deferred-MCP relocation round trip and echoing `_meta["qwen.session.initialCwd"] = canonicalWorktreePath` in the `session/new` response.
 
-Anchoring `storageTargetDir` on `workspaceCwd` keeps workspace-scoped durable state on the admission workspace (`Storage`, transcripts, sidecars, `SessionService`, `plansDir` / `getPlansAnchorTargetDir`, `ExtensionManager` `workspaceDir` activation key, `outputStyleCatalog`, workspace settings, folder-trust admission, and MCP approval ownership), while working-tree state (`targetDir`, `cwd`, `WorkspaceContext`, `FileDiscoveryService`, skills, hooks, and background MCP execution cwd) initializes once in the worktree checkout.
+Anchoring `storageTargetDir` on `workspaceCwd` keeps workspace-scoped durable state on the admission workspace (`Storage`, transcripts, sidecars, `SessionService`, `CronScheduler` durable task storage, `plansDir` / `getPlansAnchorTargetDir`, `ExtensionManager` `workspaceDir` activation key, `outputStyleCatalog`, workspace settings, folder-trust admission, and MCP approval ownership), while working-tree state (`targetDir`, `cwd`, `WorkspaceContext`, `FileDiscoveryService`, skills, hooks, and background MCP execution cwd) initializes once in the worktree checkout.
 
 > **Why not the `--worktree` CLI flag?** The CLI `--worktree` startup flag (`worktreeStartup.ts`) is explicitly rejected in ACP mode (`"--worktree cannot be combined with --acp"`) because the ACP host owns per-session working directories and shares one child process across sessions in the workspace. Keeping `spawnChannel` anchored at `workspaceCwd` and passing per-session `initialCwd` via `session/new` `_meta` preserves shared-channel reuse and workspace-level storage anchoring.
 
@@ -158,17 +158,11 @@ DaemonSessionSummary (SSE / REST)
 - `spawnChannel` keeps spawning the ACP child with `cwd: workspaceCwd` (unchanged).
 - `resolveInitialSessionWorkingDir` validates `_meta["qwen.session.initialCwd"]` only when `isTrustedManagedParent()` is true; untrusted parents are silently ignored.
 - When `initialWorkingDir` is accepted, `deferMcpDiscovery` is disabled so MCP discovery starts once asynchronously in the background with the worktree as execution cwd while MCP approval lookup and settings stay anchored on `workspaceCwd`.
-- `Config` anchors `Storage`, `plansDir`, `getPlansAnchorTargetDir()`, `ExtensionManager` (`workspaceDir`), and stale-agent-worktree sweep root to `storageTargetDir ?? targetDir`, and `loadCliConfig` keeps `loadOutputStyleCatalog` on the admission `cwd`.
+- `Config` anchors `Storage`, `CronScheduler` durable task storage, `plansDir`, `getPlansAnchorTargetDir()`, `ExtensionManager` (`workspaceDir`), and stale-agent-worktree sweep root to `storageTargetDir ?? targetDir`, and `loadCliConfig` keeps `loadOutputStyleCatalog` on the admission `cwd`.
 
-#### Worktree Cleanup
+#### Worktree Cleanup & Retention
 
-When a session ends (`session_ended` event or bridge exit callbacks), inspect worktree metadata:
-
-- Uncommitted changes present → preserve the worktree, mark `worktree.cleanupNeeded: true` in the session summary, and prompt the user in Web Shell.
-- Clean checkout → clean up automatically (`removeWorktree`).
-- Users can also explicitly retain a worktree (follow-up UI support).
-
-Cleanup lives in bridge/lifecycle handlers rather than inline in request routes.
+User-named worktrees created by `POST /session` are reclaimed by the daemon's count-bounded retention sweeper (`worktree.maxRetained`, default `DEFAULT_RETENTION_COUNT = 15`, `packages/cli/src/serve/server/worktree-retention.ts`), which snapshots checkouts before removal so sessions remain restorable (`worktreeRemoved` / `canRestore`). Separate startup orphan sweeping (`cleanupStaleAgentWorktrees`, `worktreeCleanup.ts`) applies only to `^agent-[0-9a-f]{7}$` slugs older than 30 days.
 
 ### SDK Side
 
@@ -180,20 +174,21 @@ export interface CreateSessionRequest {
   worktree?: { slug?: string };
 }
 
-// DaemonSessionSummary (session list / SSE events)
-export interface DaemonSessionSummary {
-  // ... existing fields
-  worktree?: {
-    slug: string;
-    path: string;
-    branch: string;
-    /** True when the session ended with uncommitted changes requiring user attention. */
-    cleanupNeeded?: boolean;
-  };
+// DaemonWorktreeInfo (session list / SSE events)
+export interface DaemonWorktreeInfo {
+  slug: string;
+  path: string;
+  branch: string;
+  baseCommit?: string;
+  baseBranch?: string;
+  worktreeRemoved?: boolean;
+  canRestore?: boolean;
 }
 ```
 
 ### Web Shell Side
+
+_(Existing Web Shell surface; not modified by the one-step daemon initialization PR.)_
 
 #### New Session UI
 
@@ -209,33 +204,31 @@ Start with the minimal option, controllable via settings or a workspace-level to
 
 #### Session List
 
-Worktree sessions display a branch badge in the session list:
+Worktree sessions display a worktree badge in the session list (`POST /session` creates detached checkouts with `branch: ''` until explicitly branched via `POST /session/:id/worktree-branch`, so the badge falls back to the slug or short SHA):
 
 ```text
 ┌─────────────────────────────────────────┐
 │ 💬 Fix login bug                        │  ← plain session
 │    main                                 │
 ├─────────────────────────────────────────┤
-│ 💬 Add dark mode  ⑂ worktree-dark-mode  │  ← worktree session
-│    worktree-dark-mode                   │
+│ 💬 Add dark mode  ⑂ add-dark-mode       │  ← detached worktree session (slug / short SHA)
+│    add-dark-mode                        │
 └─────────────────────────────────────────┘
 ```
 
 #### Git Chip
 
-A worktree session's git chip shows the worktree branch name, and git status follows the session's active cwd (the worktree path) rather than `workspaceCwd`.
-
-Implementation: update `workspaceGit()` calls in `App.tsx` to use the session's `worktree.path` (when present) as the cwd parameter.
+A worktree session's git chip falls back to the worktree slug or short SHA while detached (or shows the branch name after explicit branching), and queries git status against the session's `worktree.path` (`gitCwd: sessionWorktree?.path`) while `WorkspaceGitState` (`workspace-git-state.ts`) continues watching `watchRepoBranch(workspaceCwd)`.
 
 > **Existing foundation**: the daemon also exposes `POST /session/:id/cd` and emits `session_cwd_changed` (`bridge.changeSessionCwd`), which Web Shell mappers do not consume. With one-step `initialCwd`, worktree sessions do not need a post-spawn cd event; returning `worktree.path` and `currentCwd` in the session creation response lets Web Shell query git status directly against the worktree path.
 
 #### `/diff`
 
-In a worktree session, `/diff` shows diffs inside the worktree rather than the main checkout by resolving `diffWorkspaceCwd` from the session's active cwd.
+In a worktree session, `/diff` keeps `gitDiffWorkspaceCwd` on the admission workspace and passes `gitCwd: sessionWorktree?.path` (`App.tsx`) so diffs inspect the worktree rather than the main checkout.
 
 ### Refresh Strategy
 
-Git status refresh for worktree sessions matches plain sessions (focus / branch changes / 30s polling), simply targeting the worktree path. `watchRepoBranch` works for worktrees as well because worktrees share the `.git` directory and reflog updates trigger watches.
+Git status refresh for worktree sessions matches plain sessions (focus / branch changes / 30s polling), passing `gitCwd: sessionWorktree?.path` while `workspace-git-state.ts` watches `watchRepoBranch(workspaceCwd)` (which shares `.git` reflog updates).
 
 ## Compatibility
 
@@ -244,7 +237,7 @@ Git status refresh for worktree sessions matches plain sessions (focus / branch 
 - **New daemon + old ACP child**: old child ignores `SESSION_INITIAL_CWD_META_KEY`, honors `WORKTREE_MCP_DEFER_META_KEY`, omits the receipt, and the daemon falls back to post-spawn `changeSessionCwd`.
 - **Non-git workspace**: passing `worktree` returns `400 worktree_not_git_repo`; client surfaces the error to the user.
 - **Worktree creation failure** (disk full, permissions, branch conflict, merge in progress): returns `400`/`409`/`500`, no session is created, and any cold preheat started for the request is retired.
-- **Abnormal session exit** (daemon crash, `kill -9`): worktree remains under `.qwen/worktrees/`; existing `cleanupStaleAgentWorktrees` sweeps orphan `agent-*` worktrees on startup while user-named worktrees remain diagnosable.
+- **Abnormal session exit** (daemon crash, `kill -9`): user-named worktrees remain under `.qwen/worktrees/` until reclaimed by the count-bounded retention sweeper (`worktree.maxRetained`, default `15`); `cleanupStaleAgentWorktrees` sweeps only `^agent-[0-9a-f]{7}$` slugs after 30 days.
 
 ## Key Changes
 
@@ -285,9 +278,9 @@ Git status refresh for worktree sessions matches plain sessions (focus / branch 
 
 - **Risk**: Worktree creation and cold child startup add latency to `POST /session`. **Control**: Initialize directly in the worktree in one step via `SESSION_INITIAL_CWD_META_KEY` (eliminating double initialization and synchronous post-spawn MCP relocation) and overlap cold workspace-control `preheat()` with `createUserWorktree()` (retiring unused preheated channels on pre-spawn failure).
 - **Risk**: Pointing `targetDir` at the worktree during spawn could accidentally shift workspace-anchored state or allow rollback to delete a checkout under a live/abandoned child session. **Control**: Anchor `Storage`, `plansDir`, `ExtensionManager`, `outputStyleCatalog`, settings, trust, and MCP approvals on the admission workspace (`storageTargetDir` / `cwd`), and gate all worktree rollback removals on definitive session/channel teardown (logging a warning when preserved).
-- **Risk**: Leftover worktrees consume disk space. **Control**: Clean worktrees are removed on session exit; abnormal exits rely on `cleanupStaleAgentWorktrees` for `agent-*` slugs and explicit diagnostics/UI for user-named worktrees.
-- **Risk**: Branch collision between the worktree and the main checkout. **Control**: `createUserWorktree` creates a detached checkout or a dedicated `worktree-<slug>` branch rather than checking out an already-checked-out branch.
-- **Risk**: Users cannot tell which worktree holds their changes. **Control**: Session summaries and the session list display worktree branch metadata and path.
+- **Risk**: Leftover worktrees consume disk space. **Control**: User-named worktrees created by `POST /session` are bounded by the retention sweeper (`worktree.maxRetained`, default `DEFAULT_RETENTION_COUNT = 15`, `worktree-retention.ts`, snapshotting before removal so `worktreeRemoved`/`canRestore` remain actionable); `cleanupStaleAgentWorktrees` sweeps `^agent-[0-9a-f]{7}$` slugs after 30 days.
+- **Risk**: Branch collision between the worktree and the main checkout. **Control**: `POST /session` passes `detached: true` (`createUserWorktree` returns `branch: ''`), avoiding branch collisions until a user explicitly creates a branch via `POST /session/:id/worktree-branch`.
+- **Risk**: Users cannot tell which worktree holds their changes. **Control**: Session summaries and the session list display worktree slug/path metadata (and branch name once explicitly branched).
 - **Risk**: Under `sessionScope: 'single'`, a second `POST /session` would attach to an existing main-checkout session and ignore `worktree`. **Control**: Worktree sessions force `sessionScope: 'thread'`.
 
 ## Phased Rollout

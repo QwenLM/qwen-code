@@ -5999,8 +5999,7 @@ export function createSessionControlPlane(
           // stays set until OS reap so `killAllSync` mid-SIGTERM still
           // finds a target (BkUyD invariant).
           emptyFailureTeardownStarted = true;
-          harness.notifyTeardown(
-            onFailedSpawnTeardown,
+          onFailedSpawnTeardown?.(
             harness.killChannelWithLog(ci.harness, 'empty newSession failure'),
           );
         } else {

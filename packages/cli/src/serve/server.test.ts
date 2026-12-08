@@ -17117,17 +17117,7 @@ describe('createServeApp', () => {
 
     it('defers failed-spawn worktree removal until onFailedSpawnTeardown settles and warns when inconclusive', async () => {
       const removed: string[] = [];
-      const warn = vi.fn();
-      const daemonLog = {
-        info: vi.fn(),
-        warn,
-        error: vi.fn(),
-        debug: vi.fn(),
-      } as unknown as Parameters<typeof createServeApp>[2] extends infer D
-        ? D extends { daemonLog?: infer L }
-          ? L
-          : never
-        : never;
+      const daemonLog = fakeDaemonLog();
       let resolveTeardown!: (closed: boolean) => void;
       const bridge = fakeBridge();
       vi.spyOn(bridge, 'spawnOrAttach').mockImplementationOnce(async (req) => {
@@ -17188,7 +17178,7 @@ describe('createServeApp', () => {
         expect(res2.status).toBe(500);
         await new Promise((r) => setTimeout(r, 0));
         expect(removed).toEqual([]);
-        expect(warn).toHaveBeenCalledWith(
+        expect(daemonLog.warn).toHaveBeenCalledWith(
           expect.stringContaining('preserving worktree'),
           expect.objectContaining({
             slug: 'timeout-wt',
@@ -17204,17 +17194,7 @@ describe('createServeApp', () => {
 
     it('logs a warning naming slug/path/branch when preserving a worktree after inconclusive session_id_not_honored cleanup', async () => {
       const removed: string[] = [];
-      const warn = vi.fn();
-      const daemonLog = {
-        info: vi.fn(),
-        warn,
-        error: vi.fn(),
-        debug: vi.fn(),
-      } as unknown as Parameters<typeof createServeApp>[2] extends infer D
-        ? D extends { daemonLog?: infer L }
-          ? L
-          : never
-        : never;
+      const daemonLog = fakeDaemonLog();
       const canonicalPath = `${WS_BOUND}/.qwen/worktrees/mismatch-wt`;
       const bridge = fakeBridge({
         killImpl: async () => false,
@@ -17272,7 +17252,7 @@ describe('createServeApp', () => {
         expect(res.status).toBe(500);
         expect(res.body.code).toBe('session_id_not_honored');
         expect(removed).toEqual([]);
-        expect(warn).toHaveBeenCalledWith(
+        expect(daemonLog.warn).toHaveBeenCalledWith(
           expect.stringContaining('session_id_not_honored'),
           expect.objectContaining({
             sessionId: 'unexpected-other-id',
@@ -17281,6 +17261,107 @@ describe('createServeApp', () => {
             branch: 'worktree-mismatch-wt',
           }),
         );
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('passes both workspace and distinct repo top-level worktree roots in initialCwd.allowedRoots (R2-3)', async () => {
+      const repoTop = '/monorepo-root';
+      const canonicalPath = `${repoTop}/.qwen/worktrees/subdir-wt`;
+      const bridge = fakeBridge();
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      const spawnSpy = vi
+        .spyOn(bridge, 'spawnOrAttach')
+        .mockImplementation(async (req) => ({
+          ...(await origSpawn(req)),
+          currentCwd: canonicalPath,
+        }));
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(repoTop),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: canonicalPath, branch: '' },
+          }),
+        removeUserWorktree: () => Promise.resolve(),
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'subdir-wt' } });
+        expect(res.status).toBe(200);
+        expect(spawnSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            initialCwd: {
+              path: canonicalPath,
+              allowedRoots: [
+                `${WS_BOUND}/.qwen/worktrees`,
+                `${repoTop}/.qwen/worktrees`,
+              ],
+            },
+          }),
+        );
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('returns 403 directory_not_trusted with path and still rolls back the checkout when initialCwd fails folder trust (R2-5)', async () => {
+      const removed: string[] = [];
+      const untrustedPath = `${WS_BOUND}/.qwen/worktrees/untrusted-wt`;
+      const bridge = fakeBridge();
+      vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
+        Object.assign(new Error(`Directory not trusted: ${untrustedPath}`), {
+          code: -32001,
+          data: { errorKind: 'directory_not_trusted', path: untrustedPath },
+        }),
+      );
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: untrustedPath, branch: '' },
+          }),
+        removeUserWorktree: (slug: string) => {
+          removed.push(slug);
+          return Promise.resolve();
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'untrusted-wt' } });
+        expect(res.status).toBe(403);
+        expect(res.body).toEqual({
+          error: `Directory not trusted: ${untrustedPath}`,
+          code: 'directory_not_trusted',
+          path: untrustedPath,
+        });
+        expect(removed).toEqual(['untrusted-wt']);
       } finally {
         mockWt.realpath = undefined;
         mockWt.impl = undefined;

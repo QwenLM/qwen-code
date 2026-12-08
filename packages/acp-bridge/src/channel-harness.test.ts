@@ -383,31 +383,17 @@ describe('channel harness ownership', () => {
       ac.abort();
       resolveInit();
       await preheatPromise;
+      expect(handle.killed).toBe(true);
       expect(bridge.isChannelLive()).toBe(false);
     } finally {
       await bridge.shutdown();
     }
 
-    // With a concurrent keepAliveMs preheat, aborting a speculative preheat
-    // must keep the channel alive.
-    let resolveInit2!: () => void;
-    let markInitStarted2!: () => void;
-    const initStarted2 = new Promise<void>((r) => {
-      markInitStarted2 = r;
-    });
-    const handle2 = makeChannel({
-      initializeImpl: () => {
-        markInitStarted2();
-        return new Promise((resolve) => {
-          resolveInit2 = () =>
-            resolve({
-              protocolVersion: 1,
-              agentCapabilities: {},
-              authMethods: [],
-            });
-        });
-      },
-    });
+    // KeepAlive-only protection: once an explicit `keepAliveMs` preheat has
+    // ALREADY finished (`hasNoChannelWork === true`), aborting a speculative
+    // preheat must still keep the channel alive solely via
+    // `resolvedChannelIdleTimeoutMs > 0`.
+    const handle2 = makeChannel();
     const bridge2 = createSessionControlPlane(
       {
         boundWorkspace: WS_A,
@@ -418,16 +404,52 @@ describe('channel harness ownership', () => {
     );
 
     try {
+      await bridge2.preheat({ keepAliveMs: 60_000 });
       const ac = new AbortController();
-      const speculative = bridge2.preheat({ signal: ac.signal });
-      const pinned = bridge2.preheat({ keepAliveMs: 60_000 });
-      await initStarted2;
       ac.abort();
-      resolveInit2();
-      await Promise.all([speculative, pinned]);
+      await bridge2.preheat({ signal: ac.signal });
+      expect(handle2.killed).toBe(false);
       expect(bridge2.isChannelLive()).toBe(true);
     } finally {
       await bridge2.shutdown();
+    }
+
+    // In-flight spawn protection: when a concurrent `spawnOrAttach` is active
+    // on the channel (`hasNoChannelWork === false`), aborting a speculative
+    // preheat must not kill the channel.
+    let resolveSpawn!: (resp: { sessionId: string }) => void;
+    let markSpawnStarted!: () => void;
+    const spawnStarted = new Promise<void>((r) => {
+      markSpawnStarted = r;
+    });
+    const handle3 = makeChannel({
+      newSessionImpl: () => {
+        markSpawnStarted();
+        return new Promise((resolve) => {
+          resolveSpawn = resolve;
+        });
+      },
+    });
+    const bridge3 = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle3.channel,
+      },
+      createChannelHarness,
+    );
+
+    try {
+      const spawnPromise = bridge3.spawnOrAttach({ workspaceCwd: WS_A });
+      await spawnStarted;
+      const ac = new AbortController();
+      ac.abort();
+      await bridge3.preheat({ signal: ac.signal });
+      expect(handle3.killed).toBe(false);
+      resolveSpawn({ sessionId: 'sess-inflight' });
+      await spawnPromise;
+    } finally {
+      await bridge3.shutdown();
     }
   });
 });

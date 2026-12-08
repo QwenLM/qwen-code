@@ -85,11 +85,46 @@ export function sendWorktreeInitialCwdRejectionResponse(
 ): boolean {
   const errorKind = getWorktreeInitialCwdRejectionKind(err);
   if (!errorKind) return false;
+  const rawMessage =
+    typeof err === 'object' &&
+    err !== null &&
+    typeof (err as { message?: unknown }).message === 'string'
+      ? (err as { message: string }).message
+      : undefined;
+  const message =
+    err instanceof Error ? err.message : (rawMessage ?? String(err));
+  const offendingPath =
+    typeof err === 'object' && err !== null
+      ? (err as { data?: { path?: string } }).data?.path
+      : undefined;
   daemonLog?.warn('worktree initial cwd rejected during spawn', {
     slug: worktreeMeta.slug,
     errorKind,
-    error: err instanceof Error ? err.message : String(err),
+    error: message,
   });
+  if (errorKind === 'restrictive_sandbox') {
+    res.status(403).json({
+      error: message,
+      code: 'restrictive_sandbox',
+    });
+    return true;
+  }
+  if (errorKind === 'directory_not_found') {
+    res.status(400).json({
+      error: message,
+      code: 'directory_not_found',
+      path: offendingPath,
+    });
+    return true;
+  }
+  if (errorKind === 'directory_not_trusted') {
+    res.status(403).json({
+      error: message,
+      code: 'directory_not_trusted',
+      path: offendingPath,
+    });
+    return true;
+  }
   res.status(500).json({
     error: 'Failed to relocate session into worktree',
     code: 'worktree_relocate_failed',
@@ -222,6 +257,81 @@ export async function ensureSessionInWorktree(options: {
     throw new Error(mismatchMessage);
   }
   return landedCwd;
+}
+
+/**
+ * Verifies/relocates a freshly created worktree session after spawn, updating
+ * bridge and response metadata on success or rolling back with 500 on failure.
+ */
+export async function finalizeWorktreeEntryAfterSpawn<
+  TWorktree extends WorktreeLogTarget,
+>(options: {
+  bridge: Pick<AcpSessionBridge, 'changeSessionCwd' | 'setSessionWorktree'>;
+  session: {
+    sessionId: string;
+    currentCwd?: string;
+    workspaceCwd?: string;
+    worktree?: TWorktree;
+  };
+  workspaceCwd: string;
+  worktreeMeta: TWorktree;
+  allowedRoots: string[] | undefined;
+  deleteOrphanSession: () => Promise<boolean>;
+  removeWorktree: () => Promise<unknown>;
+  res: { status: (code: number) => { json: (body: unknown) => void } };
+  daemonLog: DaemonLogger | undefined;
+}): Promise<TWorktree | undefined> {
+  const {
+    bridge,
+    session,
+    workspaceCwd,
+    worktreeMeta,
+    allowedRoots,
+    deleteOrphanSession,
+    removeWorktree,
+    res,
+    daemonLog,
+  } = options;
+  try {
+    const expectedWorktreePath = await realpathAsync(worktreeMeta.path);
+    const landedCwd = await ensureSessionInWorktree({
+      bridge,
+      session,
+      workspaceCwd,
+      targetPath: worktreeMeta.path,
+      expectedCanonicalPath: expectedWorktreePath,
+      allowedRoots,
+      mismatchMessage: 'Worktree relocation returned an unexpected path',
+    });
+    const canonicalMeta: TWorktree = {
+      ...worktreeMeta,
+      path: expectedWorktreePath,
+    };
+    bridge.setSessionWorktree(session.sessionId, canonicalMeta);
+    session.worktree = canonicalMeta;
+    session.currentCwd = landedCwd;
+    return canonicalMeta;
+  } catch (cdErr) {
+    daemonLog?.warn('worktree cd failed, rolling back', {
+      sessionId: session.sessionId,
+      error: cdErr instanceof Error ? cdErr.message : String(cdErr),
+    });
+    const removedSession = await deleteOrphanSession().catch(() => false);
+    if (removedSession) {
+      await removeWorktree().catch(() => {});
+    } else {
+      logPreservedWorktreeWarning(
+        daemonLog,
+        'preserving worktree after relocation failure because session cleanup was inconclusive',
+        { ...worktreeMeta, sessionId: session.sessionId },
+      );
+    }
+    res.status(500).json({
+      error: 'Failed to relocate session into worktree',
+      code: 'worktree_relocate_failed',
+    });
+    return undefined;
+  }
 }
 
 export function logPreservedWorktreeWarning(

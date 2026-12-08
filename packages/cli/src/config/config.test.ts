@@ -8794,6 +8794,10 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
 
     expect(config.getTargetDir()).toBe(worktreeDir);
     expect(config.getCwd()).toBe(worktreeDir);
+    expect(
+      (config.getFileService() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(worktreeDir);
     expect(config.storage.getProjectRoot()).toBe(workspaceDir);
     expect(config.getSessionService().getProjectRoot()).toBe(workspaceDir);
     expect(config.getPlansDir()).toBe(absPlansDir);

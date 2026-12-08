@@ -3532,6 +3532,15 @@ export function registerSessionRoutes(
         deleteBranch: true,
         baseCommit: worktreeBaseCommit,
       });
+    const deleteCreatedSession = (sessionId: string) =>
+      runWithWorkspaceRuntimeStorage(runtime, () =>
+        deleteDaemonSessionIfOrphan({
+          sessionId,
+          service: createWorkspaceRuntimeSessionService(runtime),
+          bridge: runtime.bridge,
+          coordinator: archiveCoordinator,
+        }),
+      );
 
     try {
       // ── Branch creation ────────────────────────────────────────────
@@ -3945,14 +3954,9 @@ export function registerSessionRoutes(
         }
         let removedSession = false;
         if (!session.attached) {
-          removedSession = await runWithWorkspaceRuntimeStorage(runtime, () =>
-            deleteDaemonSessionIfOrphan({
-              sessionId: session.sessionId,
-              service: createWorkspaceRuntimeSessionService(runtime),
-              bridge: runtime.bridge,
-              coordinator: archiveCoordinator,
-            }),
-          ).catch(() => false);
+          removedSession = await deleteCreatedSession(session.sessionId).catch(
+            () => false,
+          );
         } else {
           await runtime.bridge
             .detachClient(session.sessionId, session.clientId)
@@ -3989,14 +3993,7 @@ export function registerSessionRoutes(
         let removedSession = false;
         if (!session.attached) {
           try {
-            removedSession = await runWithWorkspaceRuntimeStorage(runtime, () =>
-              deleteDaemonSessionIfOrphan({
-                sessionId: session.sessionId,
-                service: createWorkspaceRuntimeSessionService(runtime),
-                bridge: runtime.bridge,
-                coordinator: archiveCoordinator,
-              }),
-            );
+            removedSession = await deleteCreatedSession(session.sessionId);
           } catch {
             // Runtime disposal remains responsible for final containment.
           }
@@ -4141,57 +4138,19 @@ export function registerSessionRoutes(
       // `initialCwd` during `session/new`; older children and test stubs fall
       // back to post-spawn `changeSessionCwd`.
       if (worktreeMeta) {
-        try {
-          const expectedWorktreePath = await realpathAsync(worktreeMeta.path);
-          const landedCwd = await wtInit.ensureSessionInWorktree({
-            bridge: runtime.bridge,
-            session,
-            workspaceCwd,
-            targetPath: worktreeMeta.path,
-            expectedCanonicalPath: expectedWorktreePath,
-            allowedRoots: worktreeAllowedRoots,
-            mismatchMessage: 'Worktree relocation returned an unexpected path',
-          });
-          worktreeMeta = { ...worktreeMeta, path: expectedWorktreePath };
-          runtime.bridge.setSessionWorktree(session.sessionId, worktreeMeta);
-          session.worktree = worktreeMeta;
-          session.currentCwd = landedCwd;
-        } catch (cdErr) {
-          if (daemonLog) {
-            daemonLog.warn('worktree cd failed, rolling back', {
-              sessionId: session.sessionId,
-              error: cdErr instanceof Error ? cdErr.message : String(cdErr),
-            });
-          }
-          const removedSession = await runWithWorkspaceRuntimeStorage(
-            runtime,
-            () =>
-              deleteDaemonSessionIfOrphan({
-                sessionId: session.sessionId,
-                service: createWorkspaceRuntimeSessionService(runtime),
-                bridge: runtime.bridge,
-                coordinator: archiveCoordinator,
-              }),
-          ).catch(() => false);
-          // A bridge timeout is caller-facing only: relocation may still
-          // complete after this rejection. Remove the checkout only when the
-          // session was definitively removed.
-          if (removedSession) {
-            await new GitWorktreeService(workspaceCwd, {
-              worktreeRoot: worktreeRootParsed?.normalized,
-            })
-              .removeUserWorktree(worktreeMeta.slug, {
-                deleteBranch: true,
-                baseCommit: worktreeBaseCommit,
-              })
-              .catch(() => {});
-          }
-          res.status(500).json({
-            error: 'Failed to relocate session into worktree',
-            code: 'worktree_relocate_failed',
-          });
-          return;
-        }
+        const canonicalMeta = await wtInit.finalizeWorktreeEntryAfterSpawn({
+          bridge: runtime.bridge,
+          session,
+          workspaceCwd,
+          worktreeMeta,
+          allowedRoots: worktreeAllowedRoots,
+          deleteOrphanSession: () => deleteCreatedSession(session.sessionId),
+          removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
+          res,
+          daemonLog,
+        });
+        if (!canonicalMeta) return;
+        worktreeMeta = canonicalMeta;
 
         try {
           await createWorktreeSessionMarkerExclusive(

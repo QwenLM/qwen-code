@@ -11,9 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   cleanupWorktreeAfterFailedSpawn,
+  finalizeWorktreeEntryAfterSpawn,
   getWorktreeInitialCwdRejectionKind,
   resolveWorktreeCreateAllowedRoots,
   retireUnusedWorktreePreheat,
+  sendWorktreeInitialCwdRejectionResponse,
   startColdWorktreePreheat,
 } from './worktree-initial-cwd.js';
 
@@ -206,5 +208,134 @@ describe('worktree-initial-cwd helpers', () => {
       daemonLog,
     });
     expect(removeWorktree).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps user-actionable initialCwd rejections to 403/400/403 with path matching error-response.ts (R2-5)', () => {
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const captureRes = () => {
+      let statusCode = 0;
+      let payload: unknown;
+      const res = {
+        status: (code: number) => {
+          statusCode = code;
+          return {
+            json: (body: unknown) => {
+              payload = body;
+            },
+          };
+        },
+      };
+      return { res, getResult: () => ({ statusCode, payload }) };
+    };
+
+    const cases = [
+      {
+        // Plain JSON-RPC error object (not `instanceof Error`) as emitted over ACP stdio.
+        err: {
+          code: -32001,
+          message: 'Directory not trusted: /wt/a',
+          data: { errorKind: 'directory_not_trusted', path: '/wt/a' },
+        },
+        expectedStatus: 403,
+        expectedPayload: {
+          error: 'Directory not trusted: /wt/a',
+          code: 'directory_not_trusted',
+          path: '/wt/a',
+        },
+      },
+      {
+        err: Object.assign(new Error('Directory not found: /wt/missing'), {
+          data: { errorKind: 'directory_not_found', path: '/wt/missing' },
+        }),
+        expectedStatus: 400,
+        expectedPayload: {
+          error: 'Directory not found: /wt/missing',
+          code: 'directory_not_found',
+          path: '/wt/missing',
+        },
+      },
+      {
+        err: Object.assign(new Error('Restrictive sandbox mode active'), {
+          data: { errorKind: 'restrictive_sandbox' },
+        }),
+        expectedStatus: 403,
+        expectedPayload: {
+          error: 'Restrictive sandbox mode active',
+          code: 'restrictive_sandbox',
+        },
+      },
+      {
+        err: Object.assign(new Error('Path outside allowed roots'), {
+          data: { errorKind: 'containment_violation', path: '/outside' },
+        }),
+        expectedStatus: 500,
+        expectedPayload: {
+          error: 'Failed to relocate session into worktree',
+          code: 'worktree_relocate_failed',
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const cap = captureRes();
+      expect(
+        sendWorktreeInitialCwdRejectionResponse(
+          cap.res,
+          { slug: 'wt-1' },
+          c.err,
+          daemonLog,
+        ),
+      ).toBe(true);
+      expect(cap.getResult()).toEqual({
+        statusCode: c.expectedStatus,
+        payload: c.expectedPayload,
+      });
+    }
+  });
+
+  it('logs slug/path/branch warning when relocation rollback preserves checkout due to inconclusive session delete (R2-2)', async () => {
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const removeWorktree = vi.fn(async () => {});
+    const wtDir = path.join(tmpRoot, 'wt-reloc-preserve');
+    await fs.mkdir(wtDir, { recursive: true });
+    let statusCode = 0;
+    const res = {
+      status: (code: number) => {
+        statusCode = code;
+        return { json: () => {} };
+      },
+    };
+
+    const result = await finalizeWorktreeEntryAfterSpawn({
+      bridge: {
+        changeSessionCwd: vi.fn(async () => {
+          throw new Error('cd timed out');
+        }),
+        setSessionWorktree: vi.fn(),
+      },
+      session: { sessionId: 'sess-reloc', workspaceCwd: tmpRoot },
+      workspaceCwd: tmpRoot,
+      worktreeMeta: { slug: 'wt-reloc', path: wtDir, branch: '' },
+      allowedRoots: [tmpRoot],
+      deleteOrphanSession: async () => false,
+      removeWorktree,
+      res,
+      daemonLog,
+    });
+
+    expect(result).toBeUndefined();
+    expect(statusCode).toBe(500);
+    expect(removeWorktree).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('preserving worktree after relocation failure'),
+      expect.objectContaining({
+        sessionId: 'sess-reloc',
+        slug: 'wt-reloc',
+        path: wtDir,
+        branch: '',
+      }),
+    );
   });
 });

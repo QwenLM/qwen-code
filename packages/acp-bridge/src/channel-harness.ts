@@ -118,20 +118,24 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   async function killChannelWithLog(
     ci: HarnessChannel,
     context?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     ci.isDying = true;
     options.onChannelTerminationStart?.(ci);
     cancelIdleTimer(ci);
     ci.channelLiveness?.stop();
-    await terminateChannel(
-      ci.channel,
-      initTimeoutMs,
-      context ?? 'channel kill',
-    ).catch((err) => {
+    try {
+      await terminateChannel(
+        ci.channel,
+        initTimeoutMs,
+        context ?? 'channel kill',
+      );
+      return true;
+    } catch (err) {
       writeStderrLine(
         `qwen serve: channel kill failed${context ? ` (${context})` : ''}: ${String(err)}`,
       );
-    });
+      return false;
+    }
   }
 
   async function retireChannelAfterSessionsDrain(
@@ -410,7 +414,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   const channelStartup = createChannelStartup({
     ...options,
     channelLifecycle,
-    killChannelWithLog,
+    killChannelWithLog: async (info, context) => {
+      await killChannelWithLog(info, context);
+    },
     handleChannelExit(info, exitInfo) {
       info.channelLiveness?.stop();
       options.handleChannelTransportUnavailable(info);

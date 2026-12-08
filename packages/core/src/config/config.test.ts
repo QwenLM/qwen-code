@@ -10964,7 +10964,7 @@ describe('Server Config (config.ts)', () => {
     expect(config.getProjectMemoryOwner()).toEqual(owner);
   });
 
-  it('anchors storage, plansDir, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', () => {
+  it('anchors storage, plansDir, savePlan, CronScheduler, stale-worktree sweep, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', async () => {
     const workspaceRoot = path.resolve('/test/dir');
     const worktreeRoot = path.join(workspaceRoot, '.qwen', 'worktrees', 'wt-1');
     const absPlansDir = path.join(workspaceRoot, 'plans');
@@ -10983,10 +10983,34 @@ describe('Server Config (config.ts)', () => {
     expect(config.getSessionService().getProjectRoot()).toBe(workspaceRoot);
     expect(config.getPlansDir()).toBe(absPlansDir);
     expect(config.getPlanFilePath()).toContain(absPlansDir);
+    expect(() => config.savePlan('# Worktree Plan')).not.toThrow();
+    expect(
+      (config.getCronScheduler() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(workspaceRoot);
     expect(
       (config.getExtensionManager() as unknown as { workspaceDir: string })
         .workspaceDir,
     ).toBe(workspaceRoot);
+
+    const debugSpy = vi.spyOn(
+      (
+        config as unknown as {
+          debugLogger: { debug: (...a: unknown[]) => void };
+        }
+      ).debugLogger,
+      'debug',
+    );
+    await config.initialize({ skipMcpDiscovery: true });
+    await vi.waitFor(() => {
+      expect(debugSpy).toHaveBeenCalledWith(
+        `Stale worktree sweep skipped: ${path.join(workspaceRoot, '.qwen', 'worktrees')} does not exist`,
+      );
+    });
+    expect(debugSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining(path.join(worktreeRoot, '.qwen', 'worktrees')),
+    );
+    debugSpy.mockRestore();
 
     const relativePlansConfig = makeConfig({
       targetDir: worktreeRoot,
@@ -10997,6 +11021,7 @@ describe('Server Config (config.ts)', () => {
     expect(relativePlansConfig.getPlansDir()).toBe(
       path.join(workspaceRoot, 'custom-plans'),
     );
+    expect(() => relativePlansConfig.savePlan('# Relative Plan')).not.toThrow();
 
     expect(() =>
       makeConfig({

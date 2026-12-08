@@ -203,6 +203,30 @@ describe('ACP initial-cwd helpers', () => {
         path: path.dirname(worktreesRoot),
       },
     });
+    const siblingPrefixDir = path.join(
+      path.dirname(worktreesRoot),
+      'worktrees-backup',
+      'wt',
+    );
+    await fs.mkdir(siblingPrefixDir, { recursive: true });
+    await expect(
+      resolveInitialSessionWorkingDir({
+        meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: {
+            path: siblingPrefixDir,
+            allowedRoots: [worktreesRoot],
+          },
+        },
+        workspaceCwd: workspaceDir,
+        settings: makeSettings(false),
+        trustedManagedParent: true,
+        provisionalStandalone: false,
+        agentHostReadOnly: false,
+      }),
+    ).rejects.toMatchObject({
+      code: -32004,
+      data: { errorKind: 'containment_violation', path: siblingPrefixDir },
+    });
   });
 
   it('rejects missing directories and regular files with directory_not_found', async () => {
@@ -248,14 +272,16 @@ describe('ACP initial-cwd helpers', () => {
     });
   });
 
-  it('enforces folder trust when enabled on the admission workspace', async () => {
+  it('enforces folder trust on the canonical path when enabled on the admission workspace', async () => {
+    const trustLink = path.join(worktreesRoot, 'trust-link');
+    await fs.symlink(worktreeDir, trustLink);
     hoisted.isPathTrusted.mockReturnValue(false);
 
     await expect(
       resolveInitialSessionWorkingDir({
         meta: {
           [SESSION_INITIAL_CWD_META_KEY]: {
-            path: worktreeDir,
+            path: trustLink,
             allowedRoots: [worktreesRoot],
           },
         },
@@ -269,13 +295,15 @@ describe('ACP initial-cwd helpers', () => {
       code: -32001,
       data: { errorKind: 'directory_not_trusted', path: worktreeDir },
     });
+    expect(hoisted.isPathTrusted).toHaveBeenCalledWith(worktreeDir);
 
+    hoisted.isPathTrusted.mockClear();
     hoisted.isPathTrusted.mockReturnValue(undefined);
     await expect(
       resolveInitialSessionWorkingDir({
         meta: {
           [SESSION_INITIAL_CWD_META_KEY]: {
-            path: worktreeDir,
+            path: trustLink,
             allowedRoots: [worktreesRoot],
           },
         },
@@ -297,7 +325,7 @@ describe('ACP initial-cwd helpers', () => {
       resolveInitialSessionWorkingDir({
         meta: {
           [SESSION_INITIAL_CWD_META_KEY]: {
-            path: worktreeDir,
+            path: trustLink,
             allowedRoots: [worktreesRoot],
           },
         },

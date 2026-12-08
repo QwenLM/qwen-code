@@ -2292,9 +2292,12 @@ describe('POST /session/:id/load worktree classifications', () => {
     expect(response.status).toBe(200);
     expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
       expect.objectContaining({
-        initialCwd: expect.objectContaining({
+        initialCwd: {
           path: fixture.realTarget,
-        }),
+          allowedRoots: [
+            path.join(realpathSync(fixture.workspaceDir), '.qwen', 'worktrees'),
+          ],
+        },
       }),
     );
     expect(fixture.fake.changeSessionCwd).not.toHaveBeenCalled();

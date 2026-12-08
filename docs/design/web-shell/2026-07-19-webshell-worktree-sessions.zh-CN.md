@@ -9,7 +9,7 @@
 CLI 侧已有 worktree 基础设施：
 
 - `enter_worktree` / `exit_worktree` 工具：agent 可以在会话中手动创建和退出 worktree，但这是 **tool 级别** 的——需要 agent 自己调用，且 worktree 内的 cwd 切换靠 model 记住路径前缀，不是真正的会话级 cwd。
-- `GitWorktreeService`（`packages/core/src/services/gitWorktreeService.ts`）：成熟的 worktree 生命周期管理——创建（`createUserWorktree`）、slug 生成与校验、分支命名（`worktree-<slug>`）、session marker、symlink 目录、清理（`removeWorktree`）、启动时孤儿扫描（`cleanupStaleAgentWorktrees`）。
+- `GitWorktreeService`（`packages/core/src/services/gitWorktreeService.ts`）：成熟的 worktree 生命周期管理——创建（`createUserWorktree`）、slug 生成与校验、分支命名（`worktree-<slug>`）、session marker、symlink 目录、目录清理（`removeWorktree(worktreePath, signal?)` 仅删目录，`removeUserWorktree(slug, { deleteBranch: true })` 同时删 worktree 与分支）、启动时孤儿扫描（`cleanupStaleAgentWorktrees`）。
 - agent 工具的 `isolation: "worktree"`：子 agent 可以在隔离 worktree 中运行，结果通过 branch 返回。
 
 但这些都是 **会话内** 或 **子 agent** 级别的。用户想要的是：**创建 session 时自动隔离**——点"新建会话"，session 直接在自己的 worktree 里工作，主目录干净，多个 session 可以真正并行。
@@ -51,28 +51,28 @@ Web Shell UI (createSession)
 
 ### worktree 基础设施
 
-- `GitWorktreeService.createUserWorktree(slug, baseBranch?, opts?)`：创建 worktree + 分支 `worktree-<slug>`，返回 `{ success, worktree: { path, branch } }`。
+- `GitWorktreeService.createUserWorktree(slug, baseBranch?, opts?)`：创建 worktree（`detached: true` 时以 detached HEAD 创建并返回 `branch: ''`，否则建分支 `worktree-<slug>`），返回 `{ success, worktree: { path, branch } }`。
 - 默认 worktree 存放路径：`<repoRoot>/.qwen/worktrees/<slug>/`（或自定义 `worktree.root`）。
 - `writeWorktreeSessionMarker(path, sessionId)`：写入 `.qwen-session` 属主标记。
-- `GitWorktreeService.removeWorktree(slug)`：清理 worktree + 分支。
-- `GitWorktreeService.cleanupStaleAgentWorktrees()`：30 天启动孤儿扫描，仅清理 `agent-{7hex}` slug，用户命名的 worktree 不会被自动清理。
-- `WorktreeSession` sidecar（`worktreeSessionService.ts`）：`{ slug, worktreePath, worktreeBranch, originalCwd, originalBranch, originalHeadCommit }`，存于 `<chatsDir>/<sessionId>.worktree.json`，用于 `--resume` / reload 恢复上下文。
+- `GitWorktreeService.removeWorktree(worktreePath, signal?)` 仅删除 worktree 目录且不删分支；`GitWorktreeService.removeUserWorktree(slug, { deleteBranch: true })` 同时删除用户命名的 worktree 及其分支。
+- `GitWorktreeService.cleanupStaleAgentWorktrees()`：启动孤儿扫描仅匹配超过 30 天的 `^agent-[0-9a-f]{7}$` slug（`worktreeCleanup.ts`）；`POST /session`（使用 `generateAutoSlug()` 且显式拒绝 agent 形状 slug）创建的用户命名 worktree 由按数量有界回收的 retention sweeper 管理（`worktree.maxRetained`，默认 `DEFAULT_RETENTION_COUNT = 15`，`worktree-retention.ts`）。
+- `WorktreeSession` sidecar（`worktreeSessionService.ts`）：`{ slug, worktreePath, worktreeBranch, originalCwd, workspaceCwd?, originalBranch, originalHeadCommit, worktreeBase?, carriedEntries? }`，存于 `<chatsDir>/<sessionId>.worktree.json`，用于 `--resume` / reload 恢复上下文。
 - `Config.relocateWorkingDirectory(newDir)`：运行时切换 cwd 的方法（ACP 模式跳过 `process.chdir` 并通过 `skipArtifactMigration: true` 把 `Storage` 留在主 workspace），保留为旧版 ACP 子进程的回退路径。
 
 ### git 状态绑定
 
-- `WorkspaceGitState`（daemon）：每个 workspace 一个 entry，用 `watchRepoBranch(workspaceCwd)` 监听 branch 变化。
-- Web Shell 的 git chip / `/diff` 此前绑定的是 `workspaceCwd` 而非 session 的实际 cwd，因此进入 worktree 后仍显示主目录状态。
+- `WorkspaceGitState`（daemon，`workspace-git-state.ts`）：每个 workspace 一个 entry，用 `watchRepoBranch(workspaceCwd)` 监听 branch 变化。
+- Web Shell 的 `/diff` 通过 `gitDiffWorkspaceCwd`（主 workspace）配合 `gitCwd: sessionWorktree?.path`（`App.tsx`）接线，而不改变 `WorkspaceGitState` 自身。
 
 ## 方案
 
 ### 核心思路
 
-在 `POST /session` 增加可选的 `worktree` 参数。daemon 在 spawn 会话之前创建 git worktree（若工作区控制通道为冷态，则在调用 `createUserWorktree()` 的同时并发触发 `bridge.preheat()` 重叠冷启动），计算规范化的允许 worktree 根目录列表，并在 `BridgeSpawnRequest` 上传递 `initialCwd: { path, allowedRoots }`，同时保持 ACP 子进程的操作系统启动目录（`spawnChannel`）固定在 `workspaceCwd`。
+在 `POST /session` 增加可选的 `worktree` 参数。daemon 在 spawn 会话之前创建 detached git worktree（`detached: true`；若工作区控制通道为冷态，则在调用 `createUserWorktree()` 的同时并发触发 `bridge.preheat()` 重叠冷启动），计算规范化的允许 worktree 根目录列表，并在 `BridgeSpawnRequest` 上传递 `initialCwd: { path, allowedRoots }`，同时保持 ACP 子进程的操作系统启动目录（`spawnChannel`）固定在 `workspaceCwd`。
 
-bridge 通过 `session/new` 的 `_meta["qwen.session.initialCwd"]`（`SESSION_INITIAL_CWD_META_KEY`，同时附带 `WORKTREE_MCP_DEFER_META_KEY` 作为旧版子进程的降级提示）将 `initialCwd` 传给 ACP 子进程。ACP 子进程在初始化会话之前，使用与 `qwen/control/session/cd` 相同的安全校验（可信托管父进程校验、`stat`/`realpath`、`allowedRoots` 包含校验、folder trust、restrictive sandbox、远程执行环境与 shell sandbox 策略）校验 `initialCwd`。校验通过后，子进程直接以 `targetDir = cwd = canonicalWorktreePath`、`storageTargetDir = workspaceCwd` 构造 `Config`，跳过延迟 MCP 重定位，并在 `session/new` 响应中回传 `_meta["qwen.session.initialCwd"] = canonicalWorktreePath` 回执。
+bridge 通过 `session/new` 的 `_meta["qwen.session.initialCwd"]`（`SESSION_INITIAL_CWD_META_KEY`，同时附带 `WORKTREE_MCP_DEFER_META_KEY` 作为旧版子进程的降级提示）将 `initialCwd` 传给 ACP 子进程。ACP 子进程在初始化会话之前，使用与 `qwen/control/session/cd` 相同的核心校验：可信托管父进程校验、`stat`/`realpath`、`allowedRoots` 包含校验、folder trust、restrictive sandbox 与远程执行环境（shell sandbox 会话在 ACP 构造阶段即被拒绝）。校验通过后，子进程直接以 `targetDir = cwd = canonicalWorktreePath`、`storageTargetDir = workspaceCwd` 构造 `Config`，跳过延迟 MCP 重定位，并在 `session/new` 响应中回传 `_meta["qwen.session.initialCwd"] = canonicalWorktreePath` 回执。
 
-将 `storageTargetDir` 锚定在 `workspaceCwd` 可使全部工作区级持久化与策略状态留在准入工作区（`Storage`、转录文件、sidecar、`SessionService`、`plansDir` / `getPlansAnchorTargetDir`、`ExtensionManager` 的 `workspaceDir` 激活键、`outputStyleCatalog`、工作区设置、目录信任准入与 MCP 审批归属），同时工作树相关状态（`targetDir`、`cwd`、`WorkspaceContext`、`FileDiscoveryService`、技能、钩子与后台 MCP 运行目录）在 worktree checkout 中仅初始化一次。
+将 `storageTargetDir` 锚定在 `workspaceCwd` 可使全部工作区级持久化与策略状态留在准入工作区（`Storage`、转录文件、sidecar、`SessionService`、`CronScheduler` 持久化任务存储、`plansDir` / `getPlansAnchorTargetDir`、`ExtensionManager` 的 `workspaceDir` 激活键、`outputStyleCatalog`、工作区设置、目录信任准入与 MCP 审批归属），同时工作树相关状态（`targetDir`、`cwd`、`WorkspaceContext`、`FileDiscoveryService`、技能、钩子与后台 MCP 运行目录）在 worktree checkout 中仅初始化一次。
 
 > **为什么不用 `--worktree` CLI 参数？** CLI 的 `--worktree` 启动参数（`worktreeStartup.ts`）在 ACP 模式下被显式拒绝（`"--worktree cannot be combined with --acp"`），因为 ACP host 负责管理按会话隔离的 cwd 并在同一工作区的会话间复用单个子进程。保持 `spawnChannel` 锚定在 `workspaceCwd` 并通过 `session/new` `_meta` 传入会话级 `initialCwd`，既保留了共享通道复用，又保留了工作区级存储锚定。
 
@@ -158,17 +158,11 @@ DaemonSessionSummary (SSE / REST)
 - `spawnChannel` 继续固定以 `cwd: workspaceCwd` 启动 ACP 子进程（不做修改）。
 - `resolveInitialSessionWorkingDir` 仅在 `isTrustedManagedParent()` 为真时校验 `_meta["qwen.session.initialCwd"]`；非托管父进程传入的值会被静默忽略。
 - `initialWorkingDir` 生效时关闭 `deferMcpDiscovery`，使 MCP 发现在后台以 worktree 为执行目录异步启动一次，而 MCP 审批查询与工作区设置仍锚定在 `workspaceCwd`。
-- `Config` 将 `Storage`、`plansDir`、`getPlansAnchorTargetDir()`、`ExtensionManager`（`workspaceDir`）及孤儿 worktree 扫描根锚定在 `storageTargetDir ?? targetDir`，`loadCliConfig` 将 `loadOutputStyleCatalog` 保持在准入 `cwd`。
+- `Config` 将 `Storage`、`CronScheduler` 持久化任务存储、`plansDir`、`getPlansAnchorTargetDir()`、`ExtensionManager`（`workspaceDir`）及孤儿 worktree 扫描根锚定在 `storageTargetDir ?? targetDir`，`loadCliConfig` 将 `loadOutputStyleCatalog` 保持在准入 `cwd`。
 
-#### worktree 清理
+#### worktree 清理与保留策略
 
-session 结束时（`session_ended` 事件或 bridge 的退出回调），检查 session 的 worktree 元数据：
-
-- 有未提交改动 → 保留 worktree，在 session 摘要中标记 `worktree.cleanupNeeded: true`，Web Shell 提示用户。
-- 无改动 → 自动清理（`removeWorktree`）。
-- 用户也可以显式保留（后续 UI 支持）。
-
-清理逻辑放在 bridge/生命周期回调中，不在路由层。
+`POST /session` 创建的用户命名 worktree 由 daemon 按数量有界回收的 retention sweeper 统一管理（`worktree.maxRetained`，默认 `DEFAULT_RETENTION_COUNT = 15`，`packages/cli/src/serve/server/worktree-retention.ts`），删除前先为 checkout 制作快照使会话保持可恢复（`worktreeRemoved` / `canRestore`）。独立的启动孤儿扫描（`cleanupStaleAgentWorktrees`，`worktreeCleanup.ts`）仅覆盖超过 30 天的 `^agent-[0-9a-f]{7}$` slug。
 
 ### SDK 侧
 
@@ -180,20 +174,21 @@ export interface CreateSessionRequest {
   worktree?: { slug?: string };
 }
 
-// DaemonSessionSummary (session 列表 / SSE 事件)
-export interface DaemonSessionSummary {
-  // ... 现有字段
-  worktree?: {
-    slug: string;
-    path: string;
-    branch: string;
-    /** true 表示 session 已结束但 worktree 有未提交改动，需用户处理。 */
-    cleanupNeeded?: boolean;
-  };
+// DaemonWorktreeInfo (session 列表 / SSE 事件)
+export interface DaemonWorktreeInfo {
+  slug: string;
+  path: string;
+  branch: string;
+  baseCommit?: string;
+  baseBranch?: string;
+  worktreeRemoved?: boolean;
+  canRestore?: boolean;
 }
 ```
 
 ### Web Shell 侧
+
+_（既有 Web Shell 表面；一步初始化 daemon PR 不改动 Web Shell 代码。）_
 
 #### 新建会话 UI
 
@@ -209,33 +204,31 @@ Web Shell 的 session 创建是**懒加载**的：点"新建会话"只清前端�
 
 #### session 列表
 
-worktree session 在会话列表中显示分支标记：
+worktree session 在会话列表中显示 worktree 标记（`POST /session` 创建 detached checkout 且 `branch: ''`，直到显式调用 `POST /session/:id/worktree-branch` 建分支，因此徽标默认回退到 slug 或短 SHA）：
 
 ```text
 ┌─────────────────────────────────────────┐
 │ 💬 Fix login bug                        │  ← 普通 session
 │    main                                 │
 ├─────────────────────────────────────────┤
-│ 💬 Add dark mode  ⑂ worktree-dark-mode  │  ← worktree session
-│    worktree-dark-mode                   │
+│ 💬 Add dark mode  ⑂ add-dark-mode       │  ← detached worktree session（slug / 短 SHA）
+│    add-dark-mode                        │
 └─────────────────────────────────────────┘
 ```
 
 #### git chip
 
-worktree session 的 git chip 显示 worktree 分支名，git status 跟随 session 的实际 cwd（worktree 路径）而非 workspace cwd。
-
-实现：`App.tsx` 中 `workspaceGit()` 的调用改为使用 session 的 `worktree.path`（如果有）作为 cwd 参数。
+worktree session 的 git chip 在 detached 状态下回退显示 worktree slug 或短 SHA（显式建分支后显示分支名），并通过 `gitCwd: sessionWorktree?.path` 查询 worktree 的 git 状态，同时 `WorkspaceGitState`（`workspace-git-state.ts`）继续监听 `watchRepoBranch(workspaceCwd)`。
 
 > **已有基础**：daemon 也提供 `POST /session/:id/cd` 路由和 `session_cwd_changed` 事件（`bridge.changeSessionCwd`），Web Shell 的 mappers 未消费该事件。采用一步 `initialCwd` 后，worktree session 不再需要 spawn 后 cd 事件；创建响应直接返回 `worktree.path` 与 `currentCwd`，Web Shell 用它替代 `connection.workspaceCwd` 拉取 git 状态。
 
 #### `/diff`
 
-worktree session 中 `/diff` 显示 worktree 内的 diff，不是主目录的。`diffWorkspaceCwd` 改为从 session 的实际 cwd 取值。
+worktree session 中 `/diff` 将 `gitDiffWorkspaceCwd` 保留为主 workspace 并传入 `gitCwd: sessionWorktree?.path`（`App.tsx`），使 diff 视图展示 worktree 而非主目录。
 
 ### 刷新策略
 
-worktree session 的 git 状态刷新与普通 session 一致（focus / branch 变化 / 30s 轮询），只是 cwd 指向 worktree 路径。`watchRepoBranch` 对 worktree 同样有效（worktree 共享 `.git` 目录，reflog 变化会触发 watch）。
+worktree session 的 git 状态刷新与普通 session 一致（focus / branch 变化 / 30s 轮询），查询时传入 `gitCwd: sessionWorktree?.path`，同时 `workspace-git-state.ts` 监听 `watchRepoBranch(workspaceCwd)`（worktree 共享 `.git` 的 reflog 更新）。
 
 ## 兼容性
 
@@ -244,7 +237,7 @@ worktree session 的 git 状态刷新与普通 session 一致（focus / branch �
 - **新 daemon + 旧 ACP 子进程**：旧子进程忽略 `SESSION_INITIAL_CWD_META_KEY`、保留 `WORKTREE_MCP_DEFER_META_KEY` 且不返回回执，daemon 自动回退到 spawn 后 `changeSessionCwd`。
 - **非 git 仓库**：传 `worktree` 时返回 `400 worktree_not_git_repo`，client 应捕获并提示用户。
 - **worktree 创建失败**（磁盘满、权限、分支冲突、合并进行中）：返回 `400`/`409`/`500`，session 不创建，并回收为该请求预热的空闲通道。
-- **session 异常退出**（daemon 崩溃、kill -9）：worktree 残留在 `.qwen/worktrees/` 下。已有的 `cleanupStaleAgentWorktrees` 在启动时清理孤儿 `agent-*` worktree，用户命名的 worktree 保留并保持可诊断。
+- **session 异常退出**（daemon 崩溃、kill -9）：用户命名的 worktree 保留在 `.qwen/worktrees/` 下，待按数量有界的 retention sweeper（`worktree.maxRetained`，默认 `15`）回收；`cleanupStaleAgentWorktrees` 仅在 30 天后清理 `^agent-[0-9a-f]{7}$` slug。
 
 ## 关键修改点
 
@@ -285,9 +278,9 @@ worktree session 的 git 状态刷新与普通 session 一致（focus / branch �
 
 - **风险**：worktree 创建与冷子进程启动增加 `POST /session` 延迟。**控制**：通过 `SESSION_INITIAL_CWD_META_KEY` 在 worktree 中一步初始化（消除双次初始化与 spawn 后同步 MCP 重定位），并在冷工作区将工作区控制通道 `preheat()` 与 `createUserWorktree()` 并行重叠（spawn 前失败时自动回收未使用通道）。
 - **风险**：在 spawn 期将 `targetDir` 指向 worktree 可能意外移动工作区级状态，或在回滚时误删仍被活/放弃子进程占用的 checkout。**控制**：将 `Storage`、`plansDir`、`ExtensionManager`、`outputStyleCatalog`、设置、信任与 MCP 审批锚定在准入工作区（`storageTargetDir` / `cwd`），并让全部 worktree 回滚删除以确定性会话/通道清理为前提（保留时输出告警日志）。
-- **风险**：worktree 残留占用磁盘。**控制**：session 正常退出时自动清理无改动 worktree；异常退出由 `cleanupStaleAgentWorktrees` 兜底 `agent-*` slug，并为保留的用户命名 worktree 输出明确诊断日志/UI。
-- **风险**：worktree 内的 branch 与主目录 branch 冲突。**控制**：`createUserWorktree` 创建 detached checkout 或新分支 `worktree-<slug>`，不会 checkout 已被占用的分支。
-- **风险**：用户在 worktree session 里做的改动"找不到"。**控制**：session 摘要与 session 列表显示 worktree 分支名和路径。
+- **风险**：worktree 残留占用磁盘。**控制**：`POST /session` 创建的用户命名 worktree 由按数量有界的 retention sweeper 回收（`worktree.maxRetained`，默认 `DEFAULT_RETENTION_COUNT = 15`，`worktree-retention.ts`，删除前制作快照以维持 `worktreeRemoved`/`canRestore` 可恢复）；`cleanupStaleAgentWorktrees` 在 30 天后清理 `^agent-[0-9a-f]{7}$` slug。
+- **风险**：worktree 内的 branch 与主目录 branch 冲突。**控制**：`POST /session` 始终传入 `detached: true`（`createUserWorktree` 返回 `branch: ''`），在用户显式调用 `POST /session/:id/worktree-branch` 之前避免分支冲突。
+- **风险**：用户在 worktree session 里做的改动"找不到"。**控制**：session 摘要与 session 列表显示 worktree slug/路径元数据（显式建分支后同时显示分支名）。
 - **风险**：`sessionScope: 'single'` 下同一 workspace 的第二次 `POST /session` 会 attach 到主目录已有 session 而忽略 `worktree`。**控制**：worktree session 强制 `sessionScope: 'thread'`。
 
 ## 实施分步
