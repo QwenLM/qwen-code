@@ -1276,21 +1276,48 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       },
     ]);
 
-    // Two successful loads. The replay cache is installed only at the END of a
-    // load, so the first load builds it and both entries take the ordinary
-    // push; the second load is the one where `coveredId` reaches the
-    // cached-transcript push. The two pushes are not externally distinguishable
-    // in the records (that is why hoisting the guard above them is safe), so
-    // this test does not claim to pin either push site — it pins the shared
-    // skip on the failing load below.
-    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
-    expect(warm.map((r) => r.sessionId).sort()).toEqual(
-      [coveredId, ordinaryId].sort(),
-    );
-    const warmSecond = await loadUsageHistoryWithLive({ sinceMs: 0 });
-    expect(warmSecond.map((r) => r.sessionId).sort()).toEqual(
-      [coveredId, ordinaryId].sort(),
-    );
+    // One successful load so the fixture yields records before the failing
+    // load. The replay cache is installed only at the END of a load, so a
+    // second successful load is the first one that can take the
+    // cached-transcript push. The two push sites ARE distinguishable outside
+    // the records: the cached push `continue`s before the selection-loop
+    // `stats.isFile()` prefilter, and a warm cache hit also skips the later
+    // loop's `isFile()`, so the covered path calls it zero times while the
+    // ordinary path calls it twice. Asserting that pins the cached push as a
+    // distinct path, so tightening its predicate cannot ship green.
+    const isFileCalls = new Map<string, number>();
+    const warmOrigStat = fs.promises.stat.bind(fs.promises);
+    const warmStatSpy = vi
+      .spyOn(fs.promises, 'stat')
+      .mockImplementation((async (target: fs.PathLike, ...rest: unknown[]) => {
+        const st = await (
+          warmOrigStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
+        )(target, ...rest);
+        const p = String(target);
+        if (p === coveredPath || p === ordinaryPath) {
+          const origIsFile = st.isFile.bind(st);
+          st.isFile = () => {
+            isFileCalls.set(p, (isFileCalls.get(p) ?? 0) + 1);
+            return origIsFile();
+          };
+        }
+        return st;
+      }) as typeof fs.promises.stat);
+    try {
+      const first = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(first.map((r) => r.sessionId).sort()).toEqual(
+        [coveredId, ordinaryId].sort(),
+      );
+      isFileCalls.clear();
+      const second = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      expect(second.map((r) => r.sessionId).sort()).toEqual(
+        [coveredId, ordinaryId].sort(),
+      );
+      expect(isFileCalls.get(coveredPath) ?? 0).toBe(0);
+      expect(isFileCalls.get(ordinaryPath) ?? 0).toBe(2);
+    } finally {
+      warmStatSpy.mockRestore();
+    }
 
     const origStat = fs.promises.stat.bind(fs.promises);
     const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
@@ -1316,8 +1343,9 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       // stat-ed exactly once. `DiscoveredFile.stats` is still
       // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
       // this guard site would escape the shared discovery cap; this count is
-      // what catches it (the required `candidates.stats` type only forbids the
-      // removed second-loop shape).
+      // what catches the canonical `if (!stats)` shape. A retry gated on a
+      // different condition is not covered here (this fixture fails stats with
+      // EACCES only).
       for (const p of [coveredPath, ordinaryPath]) {
         expect(debugMock).toHaveBeenCalledWith(
           expect.stringContaining(`rebuildFromSessionJsonl: cannot stat ${p}:`),
@@ -1384,9 +1412,10 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       // Exactly one bounded discovery stat per transcript per load, on the
       // success path. Reviving an UNCONDITIONAL second-loop stat would push
       // these to 2 per load and escape the shared 16-op discovery cap. The
-      // required `candidates.stats` type additionally makes a conditional
-      // `if (!stats)` retry in that second loop unrepresentable. It does NOT
-      // cover the selection loop, whose `DiscoveredFile.stats` is still
+      // conditional `if (!stats)` retry in that second loop is unreachable dead
+      // code because the hoisted guard guarantees a defined stat — not because
+      // the type forbids writing it (it does not). This test does NOT cover the
+      // selection loop, whose `DiscoveredFile.stats` is still
       // `fs.Stats | undefined` — the stat-failure test above asserts the
       // per-path count at that site.
       for (const p of [coveredPath, ordinaryPath]) {

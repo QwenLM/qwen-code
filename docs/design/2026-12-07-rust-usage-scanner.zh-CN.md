@@ -4,7 +4,7 @@
 
 - **状态：** 已实现（PR #19321，提交 `03075499867`；PR #19421 与 PR #19464 针对 #19402 更新）
 - **日期：** 2026-12-07
-- **关联 PR / Issue：** 实现于 PR #19321（`03075499867`）；合入后跟进 Issue #19364（已由 #19368 关闭）与 #19402（PR #19421 部分覆盖：顶层 `forkedFrom` 行级过滤、前置嵌套 `"timestamp"` 支持与 Phase-1 异步发现）。承接 PR #19011（`qwen-session-scan` 会话目录扫描器）、PR #19163（转录索引加速）、PR #19167（跨会话全文搜索）与 PR #19268（按平台可选原生包分发）；并行跟进 Issue #19307（已由 #19319 关闭）、#19308、#19309、#19310（已关闭）、#19311（已由 #19325 关闭）
+- **关联 PR / Issue：** 实现于 PR #19321（`03075499867`）；合入后跟进 Issue #19364（已由 #19368 关闭）与 #19402（PR #19421 部分覆盖：顶层 `forkedFrom` 行级过滤、前置嵌套 `"timestamp"` 支持与 Phase-1 异步发现；PR #19464：发现候选 stat 改为必填、收敛为唯一一处上移的 stat 失败守卫并删除不可达的无上限 stat 重试，另加 2 条回归测试；PR #19479：在 stat 失败路径上新增逐路径发现 stat 计数）。承接 PR #19011（`qwen-session-scan` 会话目录扫描器）、PR #19163（转录索引加速）、PR #19167（跨会话全文搜索）与 PR #19268（按平台可选原生包分发）；并行跟进 Issue #19307（已由 #19319 关闭）、#19308、#19309、#19310（已关闭）、#19311（已由 #19325 关闭）
 
 ## 背景与问题
 
@@ -148,4 +148,6 @@ qwen-session-scan aggregate-token-ledger <file_path> [--since <YYYY-MM-DD>] [--t
 
 PR #19421 增量更新（Part of #19402）：在 5,211 份转录 / 12.41 GiB 真实语料上收回全部 9 份 `forkedFrom` 转录（`358.8 MiB`，回退文件 `39 → 30`，节省约 3.0 s 串行 JS 回放，且对已走快路径的文件保持性能中性），消除 Phase-1 发现期同步阻塞（`8,601` 次 `readdirSync` + `8,600` 次 `statSync` → `0 / 0`），并将测试扩展至 `packages/core` `372 / 372`（`usage-scanner.test.ts` 25、`usageHistoryService.test.ts` 200、`tokenUsageService.test.ts` 50、`usage-dashboard-service.test.ts` 97）、`statsDataService.history.test.ts` `10 / 10` 及 Rust 单元测试 `8 / 8`（5 项用量/账本测试 + 来自 `main` 的 3 项 PR 回填扫描测试），四个目标平台二进制重新经 `.github/workflows/verify-session-scan-helper.yml` 同步校验。
 
-PR #19464 跟进（Part of #19402）：将发现候选的 stat 结果改为必填，把重复的 stat 失败守卫收敛为唯一一处上移检查，并删除不可达的无帽 stat 兜底；新增 2 条永久测试（缓存覆盖与普通条目的 stat 失败跳过一致性；每次加载对每个转录恰好一次发现 stat）。`packages/core` 套件计数变为 `374 / 374`（`usageHistoryService.test.ts` 202；其余三个文件不变）。Rust 辅助程序源码未改动，四个平台二进制仍然有效。
+PR #19464 增量更新（Part of #19402）：将发现候选的 stat 结果改为必填，把重复的 stat 失败守卫收敛为唯一一处上移检查，并删除不可达的、不受 `DISCOVERY_CONCURRENCY` 上限约束的 stat 兜底；新增 2 条永久测试（缓存覆盖与普通条目的 stat 失败跳过一致性；每次加载对每个转录恰好一次发现 stat）。`packages/core` 套件计数变为 `374 / 374`（`usageHistoryService.test.ts` 202；其余三个文件不变）。Rust 辅助程序源码未改动，四个平台二进制仍然有效。
+
+PR #19479 跟进（Part of #19402）：在 stat 失败路径上新增逐路径发现 stat 计数，使在选择循环守卫处重加的 canonical `if (!stats)` 重试能被捕获；换成其它条件的重试不在覆盖内（该夹具只以 `EACCES` 让 stat 失败）。在后续回放循环中，这类重试是**不可达的死代码**——因为上移守卫保证 stat 已定义，而不是类型禁止书写它。另把缓存转录 push 钉成独立路径：暖加载下缓存覆盖条目调用 `stats.isFile()` 零次（缓存 push 与暖缓存命中各自跳过一处 prefilter），普通条目调用两次。套件计数保持 `374 / 374`（`usageHistoryService.test.ts` 202）；未改动生产代码。
