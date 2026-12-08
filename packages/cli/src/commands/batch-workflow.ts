@@ -301,7 +301,7 @@ function enforceBudget(
     throw new Error(
       `plan sets maxCostUsd=$${plan.maxCostUsd}, but the requests have no finite output bound to enforce it against; refusing to submit. ` +
         `Set maxOutputTokens, and either turn thinking off (enableThinking: false) or set a thinking_budget ` +
-        `(not honoured by the tiered-effort Qwen families) — or remove maxCostUsd.`,
+        `(ignored on the tiered-effort Qwen families — turn thinking off there instead) — or remove maxCostUsd.`,
     );
   }
   if (cost.boundCostUsd > plan.maxCostUsd) {
