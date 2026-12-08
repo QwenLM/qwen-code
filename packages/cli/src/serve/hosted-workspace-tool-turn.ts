@@ -6607,12 +6607,9 @@ export class HostedWorkspaceToolTurn {
             throw new Error('Tool publication reservation was not confirmed.');
           saved.originalBinding = parseToolPublicationBinding(binding);
         }
-        if (!restored) {
-          lastGrantRenewedAt = Date.now();
-        }
-        renewGrants = () => {
-          if (renewInFlight) return renewInFlight;
-          const pending = (async () => {
+        if (!restored) lastGrantRenewedAt = Date.now();
+        renewGrants = () =>
+          (renewInFlight ??= (async () => {
             const writer = await this.publication!.owner.owner();
             for (const saved of shellBindings.values()) {
               await this.publication!.owner.request(
@@ -6628,12 +6625,9 @@ export class HostedWorkspaceToolTurn {
               );
             }
             lastGrantRenewedAt = Date.now();
-          })();
-          renewInFlight = pending.finally(() => {
+          })().finally(() => {
             renewInFlight = null;
-          });
-          return renewInFlight;
-        };
+          }));
         renewTimer = setInterval(() => {
           void renewGrants!().catch((cause: unknown) => {
             writeStderrLineSafe(
@@ -7176,9 +7170,7 @@ export class HostedWorkspaceToolTurn {
         if ((request.isShell || request.monitoring) && this.publication) {
           const saved = shellBindings.get(executionCallId);
           if (!saved) throw new Error('Original Shell publication is missing.');
-          if (Date.now() - lastGrantRenewedAt >= 5_000) {
-            await renewGrants!();
-          }
+          if (Date.now() - lastGrantRenewedAt >= 5_000) await renewGrants!();
           let result: ToolResultEnvelope;
           try {
             result = await this.broker.executeV3(
