@@ -1679,7 +1679,7 @@ export async function loadCliConfig(
   // Resolve the per-workspace tool denylist. De-duplicate while preserving
   // original casing; shared helper since the MCP restart refresh path
   // must agree byte-for-byte with this.
-  const disabledTools =
+  let disabledTools =
     bareMode || safeMode
       ? []
       : normalizeDisabledToolList(settings.tools?.disabled);
@@ -1790,7 +1790,13 @@ export async function loadCliConfig(
       case ApprovalMode.YOLO:
         // One-shot runs do not wait for monitors or send late events to the
         // model. YOLO skips approval, but does not change that lifecycle.
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
+        // Unregister Monitor instead of denying it: a gated cron_create task
+        // evaluates its gate as a Monitor command, and a bare deny rule would
+        // refuse that task at every fire.
+        if (!isExplicitlyAllowed(ToolNames.MONITOR as ToolName)) {
+          const name = ToolNames.MONITOR as string;
+          if (!disabledTools.includes(name)) disabledTools.push(name);
+        }
         break;
       default:
         break;

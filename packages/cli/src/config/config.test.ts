@@ -5585,7 +5585,7 @@ describe('Approval mode tool exclusion logic', () => {
     },
     { yoloArgs: ['--yolo'], outputArgs: [] },
   ])(
-    'should exclude only Monitor for one-shot YOLO ($yoloArgs)',
+    'should unregister only Monitor for one-shot YOLO ($yoloArgs)',
     async ({ yoloArgs, outputArgs }) => {
       process.argv = [
         'node',
@@ -5598,11 +5598,14 @@ describe('Approval mode tool exclusion logic', () => {
       const argv = await parseArguments();
       const config = await loadCliConfig({}, argv, undefined, []);
 
-      const excludedTools = config.getPermissionsDeny();
-      expect(excludedTools).not.toContain(ToolNames.SHELL);
-      expect(excludedTools).toContain(ToolNames.MONITOR);
-      expect(excludedTools).not.toContain(ToolNames.EDIT);
-      expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+      // Monitor is removed from registration (disabledTools), not from the
+      // permission deny list: a gated cron_create task evaluates its gate as
+      // a Monitor command, so a bare deny would refuse it at every fire.
+      expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(true);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.SHELL);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.EDIT);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.WRITE_FILE);
     },
   );
 
@@ -5616,6 +5619,7 @@ describe('Approval mode tool exclusion logic', () => {
       [],
     );
 
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
@@ -5624,6 +5628,7 @@ describe('Approval mode tool exclusion logic', () => {
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
 
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
@@ -5640,6 +5645,7 @@ describe('Approval mode tool exclusion logic', () => {
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
 
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
