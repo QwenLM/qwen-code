@@ -299,9 +299,10 @@ async function resolveStyleFileToRead(
     try {
       realRoot = await fs.realpath(root);
     } catch {
-      // A nonempty root naming a missing directory grants nothing either,
-      // and must not abort the walk: the refusal still names the roots that
-      // could canonicalize instead of surfacing as a missing-path error.
+      // A nonempty root that cannot canonicalize -- a `HOME` naming a missing
+      // directory -- grants nothing either, and must not abort the walk: the
+      // refusal still names the roots that could canonicalize instead of
+      // surfacing as a missing-path error.
       continue;
     }
     if (realPath === realRoot || isWithinRoot(realPath, realRoot)) {
