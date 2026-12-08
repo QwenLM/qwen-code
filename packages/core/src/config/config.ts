@@ -7935,8 +7935,8 @@ export class Config {
    * global effort on the tiered-effort Qwen families — whatever
    * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
    * overrides it — so interactive callers can report the effective outcome
-   * instead of confirming a tier
-   * that will not reach the wire. The provider resolves extra_body before
+   * instead of confirming a tier that will not reach the wire. The provider
+   * resolves extra_body before
    * samplingParams before the unified reasoning setting; same-layer explicit
    * effort still wins budget.
    */

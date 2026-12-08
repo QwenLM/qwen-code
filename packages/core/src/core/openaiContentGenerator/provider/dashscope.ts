@@ -543,8 +543,8 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * Translate the unified reasoning effort into the wire shape the model
    * accepts. The tiered-effort Qwen families — whatever
    * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
-   * overrides it — take the tiered `reasoning_effort`
-   * directly; older qwen hybrid models expose only the on/off
+   * overrides it — take the tiered `reasoning_effort` directly; older qwen
+   * hybrid models expose only the on/off
    * `enable_thinking` switch, so the effort ladder collapses to on/off
    * there. Gated to qwen-family wire models (mirroring the pipeline's
    * disable gate) so the qwen-specific fields never leak to a non-qwen
