@@ -742,7 +742,77 @@ describe('aggregateChecks', () => {
       ]),
     ).toBe('none');
 
-    // Different workflows and CheckRun vs StatusContext stay independent.
+    // Single-sided startedAt vs completedAt (e.g. Go zero-time startedAt on an
+    // older completed run) still orders by timestamp in either array order.
+    expect(
+      aggregateChecks([
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+        run('FAILURE', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('SUCCESS', { startedAt: '2026-11-07T11:00:00Z' }),
+      ]),
+    ).toBe('passing');
+    // When completedAt ties and one entry also has an earlier startedAt, do not
+    // compare the other entry's completedAt against that earlier startedAt.
+    expect(
+      aggregateChecks([
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('SUCCESS', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        run('SUCCESS', {
+          startedAt: '0001-01-01T00:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+        run('FAILURE', {
+          startedAt: '2026-11-07T10:00:00Z',
+          completedAt: '2026-11-07T10:05:00Z',
+        }),
+      ]),
+    ).toBe('failing');
+
+    // Malformed entries in raw rollups (e.g. from parseGhPrList) do not throw.
+    expect(
+      aggregateChecks([
+        null as unknown as Record<string, unknown>,
+        'junk' as unknown as Record<string, unknown>,
+        {
+          __typename: 'StatusContext',
+          context: 'bad-state',
+          state: 123 as unknown as string,
+        },
+        run('SUCCESS'),
+      ]),
+    ).toBe('pending');
+    expect(
+      aggregateChecks([
+        null as unknown as Record<string, unknown>,
+        [] as unknown as Record<string, unknown>,
+        run('SUCCESS'),
+      ]),
+    ).toBe('passing');
+
+    // Different workflows, different non-Actions apps (by detailsUrl host),
+    // and CheckRun vs StatusContext stay independent; same-host retries still
+    // collapse.
     expect(
       aggregateChecks([
         run('FAILURE', { workflowName: 'CI', name: 'build' }),
@@ -751,11 +821,48 @@ describe('aggregateChecks', () => {
     ).toBe('failing');
     expect(
       aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T09:00:00Z',
+          detailsUrl: 'https://app-a.example/run/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T09:05:00Z',
+          detailsUrl: 'https://app-b.example/run/2',
+        },
+      ]),
+    ).toBe('failing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T09:00:00Z',
+          detailsUrl: 'https://app-a.example/run/1',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'build',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T09:05:00Z',
+          detailsUrl: 'https://APP-A.EXAMPLE/run/2',
+        },
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
         { __typename: 'CheckRun', name: 'lint', conclusion: 'FAILURE' },
         { __typename: 'StatusContext', context: 'lint', state: 'SUCCESS' },
       ]),
     ).toBe('failing');
-    // StatusContext updates take the latest startedAt.
+    // StatusContext updates take the latest startedAt (gh JSON) or createdAt
+    // (raw GraphQL), in either rollup order.
     expect(
       aggregateChecks([
         {
@@ -769,6 +876,22 @@ describe('aggregateChecks', () => {
           context: 'Approval gate',
           state: 'SUCCESS',
           startedAt: '2026-11-07T11:00:00Z',
+        },
+      ]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'SUCCESS',
+          createdAt: '2026-11-07T11:00:00Z',
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'Approval gate',
+          state: 'FAILURE',
+          createdAt: '2026-11-07T10:00:00Z',
         },
       ]),
     ).toBe('passing');
@@ -1013,6 +1136,7 @@ describe('parseGhPrView', () => {
   it('drops entries gh would never print instead of failing the view', () => {
     const view = parse({
       statusCheckRollup: [
+        [],
         { __typename: 'CheckRun', name: 'odd', conclusion: 7 },
         { __typename: 'StatusContext', context: 'odd', state: false },
         { __typename: 'CheckRun', name: 'lint', conclusion: 'SUCCESS' },

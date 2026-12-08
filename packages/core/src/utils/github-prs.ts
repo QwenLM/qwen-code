@@ -537,13 +537,22 @@ const FAILING_CHECK_RUN_CONCLUSIONS = new Set([
   'ACTION_REQUIRED',
   'STARTUP_FAILURE',
 ]);
+// Conclusions that count as neither failing nor passing/pending (so a head
+// whose only check was cancelled or marked stale reports `none`). Kept
+// separate from NON_DECISIVE_CHECK_RUN_CONCLUSIONS because `SKIPPED` alone
+// still counts as passing (e.g. docs-only PRs where all CI jobs are skipped).
 const IGNORED_CHECK_RUN_CONCLUSIONS = new Set(['CANCELLED', 'STALE']);
+// Non-decisive attempts never supersede an executed or active run of the same
+// check during deduplication, so a later review-triggered `SKIPPED` or a
+// cancelled rerun cannot mask an earlier failure or success.
 const NON_DECISIVE_CHECK_RUN_CONCLUSIONS = new Set([
   'SKIPPED',
   'CANCELLED',
   'STALE',
 ]);
 const FAILING_STATUS_CONTEXT_STATES = new Set(['ERROR', 'FAILURE']);
+// Best-effort ordering hint for same-repo GitHub Actions job URLs; other apps
+// and URL shapes do not match and fall back cleanly to timestamps.
 const ACTIONS_JOB_URL_PATTERN =
   /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/i;
 
@@ -563,6 +572,7 @@ interface GhStatusContext {
   context?: string;
   state?: string;
   startedAt?: string | null;
+  createdAt?: string | null;
 }
 
 /** One `statusCheckRollup` entry as `gh … --json` prints it. */
@@ -574,9 +584,15 @@ function checkRunConclusion(entry: GitHubCheckRollupEntry): string | undefined {
   return typeof raw === 'string' && raw !== '' ? raw.toUpperCase() : undefined;
 }
 
+function statusContextState(entry: GitHubCheckRollupEntry): string | undefined {
+  if (entry.__typename !== 'StatusContext') return undefined;
+  const raw = (entry as GhStatusContext).state;
+  return typeof raw === 'string' && raw !== '' ? raw.toUpperCase() : undefined;
+}
+
 function isFailingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
   if (entry.__typename === 'StatusContext') {
-    const state = (entry as GhStatusContext).state?.toUpperCase();
+    const state = statusContextState(entry);
     return state !== undefined && FAILING_STATUS_CONTEXT_STATES.has(state);
   }
   const conclusion = checkRunConclusion(entry);
@@ -595,13 +611,26 @@ function isNonDecisiveRollupEntry(entry: GitHubCheckRollupEntry): boolean {
 
 function isPendingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
   if (entry.__typename === 'StatusContext') {
-    const state = (entry as GhStatusContext).state?.toUpperCase();
+    const state = statusContextState(entry);
     return (
       state !== 'SUCCESS' &&
       (state === undefined || !FAILING_STATUS_CONTEXT_STATES.has(state))
     );
   }
   return checkRunConclusion(entry) === undefined;
+}
+
+function extractUrlHost(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value === '') return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return undefined;
+    }
+    return parsed.host.toLowerCase();
+  } catch {
+    return undefined;
+  }
 }
 
 function rollupEntryIdentity(
@@ -614,10 +643,15 @@ function rollupEntryIdentity(
       ? `status:${context}`
       : `anon:${index}`;
   }
-  const { name, workflowName } = entry as GhCheckRun;
+  const { name, workflowName, detailsUrl } = entry as GhCheckRun;
   if (typeof name !== 'string' || name === '') return `anon:${index}`;
   const workflow = typeof workflowName === 'string' ? workflowName : '';
-  return `check:${workflow}\0${name}`;
+  if (workflow !== '') return `check:${workflow}\0${name}`;
+  // Non-Actions apps omit `workflowName`; use the `detailsUrl` host when
+  // present so two different apps sharing a check name stay distinct while
+  // retries from the same app still collapse.
+  const host = extractUrlHost(detailsUrl);
+  return host !== undefined ? `check-app:${host}\0${name}` : `check:\0${name}`;
 }
 
 function extractActionsJobRef(
@@ -638,6 +672,19 @@ function parseRollupTimestamp(value: unknown): number | undefined {
   return Number.isFinite(ms) && ms > 0 ? ms : undefined;
 }
 
+function rollupStartTimestamp(
+  entry: GitHubCheckRollupEntry,
+): number | undefined {
+  // `gh --json` serializes StatusContext's timestamp as `startedAt`, while raw
+  // GraphQL responses name it `createdAt`; parse first so empty or Go zero
+  // `startedAt` still falls back to `createdAt`.
+  const started = parseRollupTimestamp(entry.startedAt);
+  if (started !== undefined || entry.__typename !== 'StatusContext') {
+    return started;
+  }
+  return parseRollupTimestamp((entry as GhStatusContext).createdAt);
+}
+
 function isNewerRollupEntry(
   candidate: GitHubCheckRollupEntry,
   current: GitHubCheckRollupEntry,
@@ -653,8 +700,8 @@ function isNewerRollupEntry(
     return candJob.jobId > currJob.jobId;
   }
 
-  const candStart = parseRollupTimestamp(candidate.startedAt);
-  const currStart = parseRollupTimestamp(current.startedAt);
+  const candStart = rollupStartTimestamp(candidate);
+  const currStart = rollupStartTimestamp(current);
   if (candStart !== undefined && currStart !== undefined) {
     if (candStart !== currStart) return candStart > currStart;
     const candPending = isPendingRollupEntry(candidate);
@@ -685,6 +732,24 @@ function isNewerRollupEntry(
     return candDone > currDone;
   }
 
+  // When one entry carries only `startedAt` and the other carries only
+  // `completedAt`, compare those timestamps rather than falling back to array
+  // order. Do not run when both carry `completedAt` (which already tied above).
+  if (
+    (candStart === undefined &&
+      candDone !== undefined &&
+      currStart !== undefined &&
+      currDone === undefined) ||
+    (currStart === undefined &&
+      currDone !== undefined &&
+      candStart !== undefined &&
+      candDone === undefined)
+  ) {
+    const candTime = candStart ?? candDone!;
+    const currTime = currStart ?? currDone!;
+    if (candTime !== currTime) return candTime > currTime;
+  }
+
   return true;
 }
 
@@ -693,7 +758,10 @@ function latestRollupEntries(
 ): GitHubCheckRollupEntry[] {
   const latest = new Map<string, GitHubCheckRollupEntry>();
   for (let i = 0; i < rollup.length; i += 1) {
-    const entry = rollup[i]!;
+    const entry = rollup[i];
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue;
+    }
     const key = rollupEntryIdentity(entry, i);
     const seen = latest.get(key);
     if (!seen) {
@@ -723,7 +791,7 @@ function aggregateLatestChecks(
   for (const entry of entries) {
     if (isFailingRollupEntry(entry)) return 'failing';
     if (entry.__typename === 'StatusContext') {
-      if ((entry as GhStatusContext).state?.toUpperCase() === 'SUCCESS') {
+      if (statusContextState(entry) === 'SUCCESS') {
         sawPassing = true;
       } else {
         sawPending = true;
@@ -1116,6 +1184,7 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
         (item) =>
           item !== null &&
           typeof item === 'object' &&
+          !Array.isArray(item) &&
           isOptionalString((item as GhStatusContext).state) &&
           isOptionalString((item as GhCheckRun).conclusion),
       )
