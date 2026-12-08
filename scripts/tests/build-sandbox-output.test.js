@@ -251,6 +251,9 @@ describe.skipIf(os.platform() === 'win32')(
         'ARG APT_MIRROR=',
         'ARG NPM_CONFIG_REGISTRY=',
         'ENV SANDBOX="$SANDBOX_NAME"',
+        'ENV CLI_VERSION=$CLI_VERSION_ARG',
+        'ENV NPM_CONFIG_PREFIX=/usr/local/share/npm-global',
+        'ENV PATH=$PATH:/usr/local/share/npm-global/bin',
       ]) {
         expect(runtimeStage).toContain(decl);
       }
