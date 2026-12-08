@@ -654,18 +654,43 @@ function formatLedgerMarker(payload: Ledger): string {
   return `${OPEN}${JSON.stringify(payload).replace(/--/g, '-\\u002d')}${CLOSE}`;
 }
 
-/** Update only the inline volume of a marker already emitted by the composer. */
-export function updateLedgerInlineVolume(
+/** Update an emitted marker by the original posting-set IDs, without re-minting. */
+export function updateLedgerAfterAnchorRecovery(
   marker: string,
-  posted: number,
+  {
+    posted,
+    discarded,
+    relocated,
+  }: {
+    posted: number;
+    discarded: ReadonlySet<string>;
+    relocated: ReadonlySet<string>;
+  },
 ): string {
   const payload = JSON.parse(
     marker.slice(OPEN.length, -CLOSE.length),
   ) as Ledger;
-  if (payload.posted === undefined) return marker;
-  // The serialized work list may already be partial and may include
-  // publication-only data the public parser discards.
-  return formatLedgerMarker({ ...payload, posted, fresh: undefined });
+  let omittedDiscarded = discarded.size;
+  payload.findings = payload.findings.flatMap((finding) => {
+    if (discarded.has(finding.id)) {
+      omittedDiscarded--;
+      return [];
+    }
+    return relocated.has(finding.id)
+      ? [{ ...finding, file: LEDGER_BODY_FILE, line: undefined, k: undefined }]
+      : [finding];
+  });
+  // Removing an omitted Suggestion reduces the known loss. An already
+  // withheld range certificate and other omitted findings stay withheld.
+  if (payload.dropped !== undefined) {
+    payload.dropped =
+      Math.max(0, payload.dropped - omittedDiscarded) || undefined;
+  }
+  if (payload.posted !== undefined) {
+    payload.posted = posted;
+    payload.fresh = undefined;
+  }
+  return formatLedgerMarker(payload);
 }
 
 /**

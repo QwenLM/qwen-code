@@ -785,7 +785,7 @@ function scanLines(body: string): ScannedLine[] {
  * so it maps like text. A body where nothing changed is returned
  * byte-identical.
  */
-export function mapLinesAware(
+function mapLinesAware(
   body: string,
   map: (line: string) => string | null,
 ): string {

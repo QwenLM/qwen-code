@@ -75,6 +75,8 @@ import {
   BODY_MAX_CHARS,
   ENTRY_FENCE_DELIMITER_RE,
   composeReview,
+  collapseToLine,
+  discardedSuggestionsNotice,
   normalizeSeverityFloor,
   tryIngestBodyCriticals,
   tryToCount,
@@ -84,7 +86,8 @@ import {
   type DeferredEntry,
   type FixedFinding,
   escapeTagOpeners,
-  quotedProse,
+  markCommentWithBodyCriticals,
+  renderBodyCriticalLine,
 } from './compose-review.js';
 import {
   carriedFindingOf,
@@ -118,6 +121,7 @@ import {
   carriedClaimLine,
   countInlineFindings,
   readClaimHead,
+  markerStrippedBody,
   severityOf,
 } from './lib/inline-counts.js';
 import {
@@ -126,14 +130,13 @@ import {
 } from './lib/anchors.js';
 import {
   parseLedger,
-  updateLedgerInlineVolume,
+  updateLedgerAfterAnchorRecovery,
   type Ledger,
 } from './lib/ledger.js';
 import { mdField } from './lib/md-field.js';
 import {
   commentMarker,
   footerVersion,
-  mapLinesAware,
   rendersAsNothing,
   reviewFooter,
   stripForgedFooterLines,
@@ -830,43 +833,77 @@ function readVerifiedGitHubAnchors(
     : undefined;
 }
 
-function foldUnavailableAnchors(
+function renderAnchorRecoveryBody(
   body: string,
-  comments: ReviewComment[],
+  unavailable: Array<{ comment: ReviewComment; id: string | undefined }>,
   inlineCount: number,
   attribution: boolean,
-): string {
+): { body: string; criticals: number; suggestions: number } {
   const separator = '\n\n';
   const marker = body.lastIndexOf(`${separator}<!-- qwen-review-ledger `);
   const visible = marker === -1 ? body : body.slice(0, marker);
   const text = stripReviewFooter(visible);
-  const footer = visible.slice(text.length);
+
+  const relocated = new Set<string>();
+  const discarded = new Set<string>();
+  const criticals: string[] = [];
+  let suggestions = 0;
+  for (const { comment, id } of unavailable) {
+    if (severityOf(comment) === 'suggestion') {
+      suggestions++;
+      if (id !== undefined) discarded.add(id);
+      continue;
+    }
+    if (id !== undefined) relocated.add(id);
+    const claim = readClaimHead(
+      collapseToLine(
+        markerStrippedBody(stripReviewFooter(comment.body ?? '')) ?? '',
+      ),
+    );
+    const findingId = id ?? claim.id;
+    const heading = renderBodyCriticalLine(
+      findingId === undefined ? claim.claim : `${findingId}: ${claim.claim}`,
+      attribution,
+    );
+    const { path, line, start_line, side } = comment;
+    const range = start_line === undefined ? line : `${start_line}–${line}`;
+    const oldSide = side === 'LEFT' ? ' (old side)' : '';
+    criticals.push(
+      `${heading}\n\nOriginal location: ${mdField(path ?? '')}, line ${range}${oldSide}.`,
+    );
+  }
+
   const ledger =
     marker === -1
       ? ''
       : separator +
-        updateLedgerInlineVolume(
-          body.slice(marker + separator.length),
-          inlineCount,
-        );
-  const section = comments.map(({ path, line, start_line, side, body }) => {
-    const range = start_line === undefined ? line : `${start_line}–${line}`;
-    const oldSide = side === 'LEFT' ? ' (old side)' : '';
-    const finding = quotedProse(
-      (body ?? '').replace(/\r\n?/g, '\n'),
-      attribution,
-    )
-      .split('\n')
-      .map((line) => `> ${line}`)
-      .join('\n');
-    return `**${mdField(path ?? '')}, line ${range}${oldSide}**\n\n${mapLinesAware(finding, escapeTagOpeners)}`;
-  });
-  return (
-    `${text}\n\n### Findings whose inline locations are unavailable\n\n` +
-    section.join(separator) +
-    footer +
-    ledger
-  );
+        updateLedgerAfterAnchorRecovery(body.slice(marker + separator.length), {
+          posted: inlineCount,
+          discarded,
+          relocated,
+        });
+  const recovery = [
+    ...criticals,
+    ...(suggestions === 0
+      ? []
+      : [
+          `During publication recovery, ${discardedSuggestionsNotice(suggestions).en}`,
+        ]),
+  ];
+  const rendered =
+    text +
+    separator +
+    recovery.join(separator) +
+    visible.slice(text.length) +
+    ledger;
+  return {
+    body:
+      criticals.length > 0
+        ? markCommentWithBodyCriticals(rendered, attribution)
+        : rendered,
+    criticals: criticals.length,
+    suggestions,
+  };
 }
 
 function inconsistencies(
@@ -2002,13 +2039,10 @@ function submit(
               `historical thread(s) unchanged; resolve them separately.`,
       );
     }
-    if (carried.length > 0) {
+    if (aoneWrite && carried.length > 0) {
       writeStderrLine(
-        aoneWrite
-          ? `Note: ${carried.length} carried finding(s) re-post as new ` +
-              `discussion(s); Aone's thread lifecycle stays as posted.`
-          : `COMMENT-only publication re-posts ${carried.length} carried ` +
-              `finding(s) as new threads; the earlier threads stay open.`,
+        `Note: ${carried.length} carried finding(s) re-post as new ` +
+          `discussion(s); Aone's thread lifecycle stays as posted.`,
       );
     }
   } else {
@@ -2444,6 +2478,7 @@ function submit(
   const postReview = () =>
     ghWithInput(JSON.stringify(post), 'api', target, '--input', '-');
   let response: string;
+  let inlineCarried = carried.length;
   try {
     response = postReview();
   } catch (err) {
@@ -2474,14 +2509,15 @@ function submit(
       throw err;
     }
     if (!valid) throw err;
-    const unavailable = post.comments.filter((_, index) => !valid[index]);
+    const marked = payload.comments ?? [];
+    const unavailable = marked.flatMap((comment, index) =>
+      valid[index] ? [] : [{ comment, id: draftedIds?.[index] }],
+    );
     if (unavailable.length === 0) throw err;
 
     const remaining = post.comments.filter((_, index) => valid[index]);
-    const stillInline = (payload.comments ?? []).filter(
-      (_, index) => valid[index],
-    );
-    const retryBody = foldUnavailableAnchors(
+    const stillInline = marked.filter((_, index) => valid[index]);
+    const recovery = renderAnchorRecoveryBody(
       countInlineFindings(stillInline).suggestionsInline === 0
         ? (bodyWithoutInlineClause ?? post.body)
         : post.body,
@@ -2489,22 +2525,36 @@ function submit(
       remaining.length,
       attribution,
     );
-    if (retryBody.length > BODY_MAX_CHARS) {
+    if (recovery.body.length > BODY_MAX_CHARS) {
       writeStderrLine(
         'COMMENT-only publication cannot move all unavailable findings into ' +
           `the ${BODY_MAX_CHARS.toLocaleString('en-US')}-character review limit.`,
       );
       throw err;
     }
-    post.body = retryBody;
+    post.body = recovery.body;
     post.comments = remaining.map((comment) =>
       comment.side === null ? { ...comment, side: undefined } : comment,
     );
-    writeStderrLine(
-      `COMMENT-only publication moves ${unavailable.length} finding(s) ` +
-        'with unavailable inline locations into the review body.',
+    try {
+      response = postReview();
+    } catch (retryError) {
+      writeStderrLineSafe(
+        'COMMENT-only publication retry failed after the original HTTP 422.',
+      );
+      throw retryError;
+    }
+    inlineCarried = carried.filter(({ index }) => valid[index]).length;
+    writeStderrLineSafe(
+      `COMMENT-only publication relocated ${recovery.criticals} Critical finding(s) ` +
+        `into the review body and dropped ${recovery.suggestions} unanchorable Suggestion(s).`,
     );
-    response = postReview();
+  }
+  if (commentOnly && inlineCarried > 0) {
+    writeStderrLineSafe(
+      `COMMENT-only publication re-posts ${inlineCarried} carried ` +
+        `finding(s) as new threads; the earlier threads stay open.`,
+    );
   }
   // GitHub's answer, read best-effort: `id` feeds the bypass-audit receipt
   // below; `html_url` is the deep link to the review just created, surfaced in

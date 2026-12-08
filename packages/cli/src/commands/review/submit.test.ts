@@ -3710,9 +3710,17 @@ describe('trusted CI COMMENT-only publication', () => {
       event: 'COMMENT',
     });
     expect(sent.comments).toEqual(first.comments.slice(2));
-    expect(sent.body).toContain('R1-1: Drops the error.');
-    expect(sent.body).toContain('Keep the cause.');
-    expect(sent.body).toContain('Corrupts the result.');
+    expect(sent.body).not.toContain('Drops the error.');
+    expect(sent.body).not.toContain('Keep the cause.');
+    expect(sent.body).toContain(
+      'During publication recovery, 1 Suggestion-level finding(s)',
+    );
+    expect(sent.body).toMatch(/^\*\*\[Critical\]\*\*/);
+    expect(sent.body).toContain('**[Critical]** R2-1: Corrupts the result.');
+    expect(sent.body).toContain('Suggestions are inline.');
+    expect(writeStderrSpy.mock.calls.flat().join('\n')).not.toContain(
+      're-posts 1 carried finding',
+    );
     const originalLedger = parseLedger(first.body);
     const postedLedger = parseLedger(sent.body);
     expect(originalLedger).toMatchObject({ posted: 4, fresh: 3 });
@@ -3720,6 +3728,13 @@ describe('trusted CI COMMENT-only publication', () => {
       ...originalLedger,
       posted: 2,
       fresh: undefined,
+      findings: originalLedger?.findings
+        .slice(1)
+        .map((finding) =>
+          finding.id === 'R2-1'
+            ? { ...finding, file: '(body)', line: undefined }
+            : finding,
+        ),
     });
     expect(postedLedger).not.toHaveProperty('fresh');
     expect(
@@ -3738,6 +3753,7 @@ describe('trusted CI COMMENT-only publication', () => {
     function submitWithMovedAnchor(
       comments: Array<Record<string, unknown>>,
       commentOnly = true,
+      retryError?: Error,
     ) {
       vi.stubEnv('GITHUB_ACTIONS', 'true');
       ghApiMock.mockReturnValue(snapshot);
@@ -3754,6 +3770,11 @@ describe('trusted CI COMMENT-only publication', () => {
       ghMock.mockImplementationOnce(() => {
         throw rejected;
       });
+      if (retryError !== undefined) {
+        ghMock.mockImplementationOnce(() => {
+          throw retryError;
+        });
+      }
       runSubmit({
         ...args({ userAuthorized: true, commentOnly }),
         review: file(
@@ -3765,7 +3786,7 @@ describe('trusted CI COMMENT-only publication', () => {
       });
     }
 
-    it('keeps a count-capped ledger partial when every finding moves to the body', () => {
+    it('drops only Suggestions from a count-capped ledger without minting new IDs', () => {
       submitWithMovedAnchor(
         Array.from({ length: 52 }, (_, index) => ({
           path: 'a.ts',
@@ -3784,12 +3805,15 @@ describe('trusted CI COMMENT-only publication', () => {
         ...ledger,
         posted: 0,
         fresh: undefined,
+        dropped: undefined,
+        findings: [],
       });
       expect(parseLedger(retry.body)).not.toHaveProperty('sha');
       expect(retry.comments).toEqual([]);
       expect(first.body).toContain('Suggestions are inline.');
       expect(retry.body).not.toContain('Suggestions are inline.');
-      expect(retry.body).toContain('R1-52: Explain item 51.');
+      expect(retry.body).toContain('52 Suggestion-level finding(s)');
+      expect(retry.body).not.toContain('Explain item');
     });
 
     it('keeps quoted marker text and a moved LEFT location separate from body metadata', () => {
@@ -3799,11 +3823,10 @@ describe('trusted CI COMMENT-only publication', () => {
           line: 39,
           side: 'LEFT',
           body: [
-            '**[Suggestion]** Keep this branch.',
+            '**[Critical]** Keep this branch.',
             '',
-            '~~~html',
-            '<span>Literal code</span>',
-            '~~~',
+            'Keep `example',
+            '<span>` literal.',
             '',
             '<details>Example',
             '<!-- qwen-review-ledger example',
@@ -3825,8 +3848,8 @@ describe('trusted CI COMMENT-only publication', () => {
       const prose = stripLedgerMarker(retry.body);
       expect(prose).toContain('line 39 (old side)');
       expect(prose).toContain('&lt;details>Example');
-      expect(prose).toContain('> <span>Literal code</span>');
-      expect(prose).toContain('> Last visible line.');
+      expect(prose).toContain('`example <span>` literal.');
+      expect(prose).toContain('Last visible line.');
     });
 
     it('treats a null single-line side as omitted during recovery', () => {
@@ -3852,7 +3875,7 @@ describe('trusted CI COMMENT-only publication', () => {
           {
             path: 'a.ts',
             line: 12,
-            body: `**[Suggestion]** Explain the failure.\n\n${'text '.repeat(13_080)}`,
+            body: `**[Critical]** Explain the failure.\n\n${'text '.repeat(13_080)}`,
           },
         ]),
       ).toThrow(rejected);
@@ -3864,6 +3887,33 @@ describe('trusted CI COMMENT-only publication', () => {
       expect(writeStderrSpy.mock.calls.flat().join('\n')).toContain(
         '65,536-character review limit',
       );
+    });
+
+    it('keeps the second error and reports no successful relocation on failure', () => {
+      const unavailable = Object.assign(
+        new Error('retry service unavailable'),
+        {
+          stderr: 'gh: Service Unavailable (HTTP 503)\n',
+        },
+      );
+      expect(() =>
+        submitWithMovedAnchor(
+          [
+            {
+              path: 'a.ts',
+              line: 12,
+              body: '**[Critical]** Explain the issue.',
+            },
+          ],
+          true,
+          unavailable,
+        ),
+      ).toThrow(unavailable);
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const log = writeStderrSpy.mock.calls.flat().join('\n');
+      expect(log).toContain('after the original HTTP 422');
+      expect(log).not.toContain('relocated');
+      expect(log).not.toContain('publication moves');
     });
 
     it('does not read recovery metadata in the ordinary publishing lane', () => {
@@ -3961,7 +4011,7 @@ describe('trusted CI COMMENT-only publication', () => {
       const oldFooter = '_— legacy-model via Qwen Code /review (v0.18.0)_';
       const priorBody =
         `Round 1.\n\n${oldFooter}\n\n` +
-        '<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"S","file":"a.ts","line":12,"title":"Drops the error."}]} -->';
+        '<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"C","file":"a.ts","line":12,"title":"Drops the error."}]} -->';
       const prevReviews = file(
         `prev-reviews-${seq++}.json`,
         JSON.stringify([
@@ -3996,7 +4046,7 @@ describe('trusted CI COMMENT-only publication', () => {
                   {
                     path: 'a.ts',
                     line: 12,
-                    body: `**[Suggestion]** R1-1: Drops the error.\n\nKeep the original cause.\n\n${oldFooter}`,
+                    body: `**[Critical]** R1-1: Drops the error.\n\nKeep the original cause.\n\n${oldFooter}`,
                   },
                   {
                     path: 'a.ts',
@@ -4025,20 +4075,21 @@ describe('trusted CI COMMENT-only publication', () => {
       const retryText = stripReviewFooter(retrySummary);
 
       expect(retried.comments).toEqual(first.comments.slice(1));
-      expect(
-        retryText.startsWith(
-          `${firstText}\n\n### Findings whose inline locations are unavailable\n`,
-        ),
-      ).toBe(true);
+      expect(retryText).toContain(firstText);
+      expect(/^\*\*\[Critical\]\*\*/.test(retryText)).toBe(attribution);
       expect(retrySummary.slice(retryText.length)).toBe(
         firstSummary.slice(firstText.length),
       );
       expect(retrySummary.length > retryText.length).toBe(attribution);
       expect(retried.body).not.toContain(oldFooter);
       expect(retried.body).toContain('R1-1: Drops the error.');
-      expect(retried.body).toContain('> Keep the original cause.');
+      expect(retried.body).toContain('Keep the original cause.');
       expect(parseLedger(retried.body)?.findings).toEqual(
-        parseLedger(first.body)?.findings,
+        parseLedger(first.body)?.findings.map((finding) =>
+          finding.id === 'R1-1'
+            ? { ...finding, file: '(body)', line: undefined }
+            : finding,
+        ),
       );
       expect(parseLedger(retried.body)?.posted).toBe(1);
     },

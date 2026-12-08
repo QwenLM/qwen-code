@@ -762,7 +762,7 @@ export function renderDeferredEntry(entry: DeferredEntry): string {
  * model-written with no length cap — one such entry stalled a measured
  * probe for seconds at 80k characters.
  */
-function collapseToLine(text: string): string {
+export function collapseToLine(text: string): string {
   return text
     .split(/\r\n?|\n/)
     .map((seg) => seg.trim())
@@ -2100,7 +2100,7 @@ function asListLine(text: string, pr: PrIdentity | null): string {
  * marker line, no footer span and no trailing footer at once — the
  * closure a caller can rely on without knowing which strip ran last.
  */
-export function quotedProse(text: string, attribution: boolean): string {
+function quotedProse(text: string, attribution: boolean): string {
   let current = text;
   for (;;) {
     const inert = stripCommentGrammar(
@@ -2112,6 +2112,38 @@ export function quotedProse(text: string, attribution: boolean): string {
     if (next === current) return current;
     current = next;
   }
+}
+
+export function renderBodyCriticalLine(
+  line: string,
+  attribution: boolean,
+): string {
+  const quoted = escapeTagOpeners(quotedProse(line, attribution));
+  return attribution ? withMarker(quoted) : quoted;
+}
+
+export function markCommentWithBodyCriticals(
+  body: string,
+  attribution: boolean,
+): string {
+  return attribution && !body.startsWith(CRITICAL_PREFIX)
+    ? `${CRITICAL_PREFIX} Blocking finding(s) follow.\n\n${body}`
+    : body;
+}
+
+export function discardedSuggestionsNotice(count: number): {
+  en: string;
+  zh: string;
+} {
+  return {
+    en:
+      `${count} Suggestion-level finding(s) could not be ` +
+      `anchored to a changed line and were dropped; nothing further to act ` +
+      `on here.`,
+    zh:
+      `${count} 条建议级发现无法锚定到改动行，已丢弃；` +
+      `此处无需进一步处理。`,
+  };
 }
 
 /**
@@ -7533,7 +7565,7 @@ function composeReviewBody(
   // sanitation, then again after anything the sanitation spliced back
   // together, until neither has work left (`quotedProse`).
   const bodyCriticalBlock: Bi[] = bodyCriticals
-    .map((l) => {
+    .map((l) =>
       // …and stops at raw HTML openers too: an entry is a top-level
       // PARAGRAPH, so one unbalanced `<details>` in blocker prose — an
       // ordinary sentence naming a tag without backticks — left the
@@ -7551,9 +7583,8 @@ function composeReviewBody(
       // whose content model runs to a matching close tag that never
       // comes — measured swallowing the footer from all three channels
       // (#9940 review, round 30 reverse audit).
-      const quoted = escapeTagOpeners(quotedProse(l, attribution));
-      return attribution ? withMarker(quoted) : quoted;
-    })
+      renderBodyCriticalLine(l, attribution),
+    )
     .map((l) => ({ keep: 2, en: l, zh: l }));
 
   // Confirmed-but-duplicate Suggestions — dropped from the payload by the
@@ -8606,13 +8637,7 @@ function composeReviewBody(
     // different pull requests.
     clauses.push({
       keep: 1,
-      en:
-        `${suggestionsDiscarded} Suggestion-level finding(s) could not be ` +
-        `anchored to a changed line and were dropped; nothing further to act ` +
-        `on here.`,
-      zh:
-        `${suggestionsDiscarded} 条建议级发现无法锚定到改动行，已丢弃；` +
-        `此处无需进一步处理。`,
+      ...discardedSuggestionsNotice(suggestionsDiscarded),
     });
   }
 
@@ -8732,11 +8757,9 @@ function composeReviewBody(
   // Critical-only consumers use a body-leading marker. This must happen after
   // rendering because budget notices can otherwise precede the marked details.
   const finish = (rendered: string): string =>
-    attribution &&
     event === 'COMMENT' &&
-    (bodyCriticalBlock.length > 0 || cannotTellBlock.length > 0) &&
-    !rendered.startsWith(CRITICAL_PREFIX)
-      ? `${CRITICAL_PREFIX} Blocking finding(s) follow.\n\n${rendered}`
+    (bodyCriticalBlock.length > 0 || cannotTellBlock.length > 0)
+      ? markCommentWithBodyCriticals(rendered, attribution)
       : rendered;
   // ONE render, two bodies. The inline-Suggestions clause renders as a run
   // of a placeholder character of the clause's exact length (per

@@ -978,6 +978,26 @@ describe('validateGitHubAnchors', () => {
     ).toEqual([true, false, false, true, false, false]);
   });
 
+  it('does not count git no-final-newline metadata as hunk content', () => {
+    const diff = [
+      'diff --git a/source.ts b/source.ts',
+      '--- a/source.ts',
+      '+++ b/source.ts',
+      '@@ -14 +14 @@',
+      '-old',
+      '\\ No newline at end of file',
+      '+new',
+      '\\ No newline at end of file',
+    ].join('\n');
+    expect(
+      validateGitHubAnchors(
+        diff,
+        [{ path: 'source.ts', line: 14, side: 'RIGHT' }],
+        { changed_files: 1, additions: 1, deletions: 1 },
+      ),
+    ).toEqual([true]);
+  });
+
   it('declines to classify anchors when the comparison has duplicate paths', () => {
     const oneFile = MULTI_DIFF.slice(
       0,
