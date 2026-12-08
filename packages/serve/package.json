@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@qwen-code/acp-bridge": "file:../acp-bridge"
+    "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/qwen-code-core": "file:../core"
   },
   "devDependencies": {
     "typescript": "^5.0.0"
