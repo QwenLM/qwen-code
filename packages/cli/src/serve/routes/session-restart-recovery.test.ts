@@ -1024,12 +1024,7 @@ describe('POST /sessions/recovery', () => {
     expect(
       metadataReadSpy.mock.calls.map(([sessionId]) => sessionId).sort(),
     ).toEqual([recentInterrupted, recentPlainInterrupted].sort());
-    const createReadStreamPaths = createReadStreamSpy.mock.calls.map(
-      ([filePath]) => String(filePath),
-    );
-    expect(createReadStreamPaths).toEqual([
-      path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
-    ]);
+    expect(createReadStreamSpy).not.toHaveBeenCalled();
     const openedPaths = openSpy.mock.calls.map(([filePath]) =>
       String(filePath),
     );
@@ -1052,6 +1047,7 @@ describe('POST /sessions/recovery', () => {
     expect(openedTranscripts).toEqual(
       [
         path.join(chatsDir, `${recentInterrupted}.jsonl`),
+        path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
         path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
         path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
       ].sort(),

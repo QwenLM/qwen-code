@@ -5,7 +5,9 @@
  */
 
 import * as crypto from 'node:crypto';
+import fs from 'node:fs';
 import type * as fsp from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   isUnverifiableIdentityError,
@@ -564,27 +566,70 @@ function closeReadOnlyHandleBestEffort(handle: fsp.FileHandle): Promise<void> {
   return handle.close().catch(() => {});
 }
 
-export async function openRegularTranscriptFile(
+export interface OpenRegularTranscriptFileOptions {
+  signal?: AbortSignal;
+  /**
+   * When true, falls back to an `lstat` + non-blocking open if `openNoFollow`
+   * cannot prove inode identity (e.g. Windows FAT/exFAT/SMB volumes that
+   * report inode 0). Static symlinks and non-regular files are still rejected
+   * by `lstat` and `handle.stat()`.
+   */
+  allowUnverifiableIdentityFallback?: boolean;
+}
+
+export async function openRegularTranscriptFileWithStat(
   filePath: string,
-  signal?: AbortSignal,
-): Promise<fsp.FileHandle | undefined> {
+  options: OpenRegularTranscriptFileOptions = {},
+): Promise<{ handle: fsp.FileHandle; stats: fs.Stats } | undefined> {
+  const { signal, allowUnverifiableIdentityFallback = false } = options;
   signal?.throwIfAborted();
   let handle: fsp.FileHandle;
   try {
     handle = await openNoFollow(filePath, { nonBlocking: true });
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
     if (
-      isUnverifiableIdentityError(error) ||
-      code === 'ELOOP' ||
-      code === 'ENOENT' ||
-      code === 'ENOTDIR' ||
-      code === 'EISDIR' ||
-      code === 'ENXIO'
+      allowUnverifiableIdentityFallback &&
+      isUnverifiableIdentityError(error)
     ) {
-      return undefined;
+      signal?.throwIfAborted();
+      try {
+        const lstat = await fs.promises.lstat(filePath);
+        if (!lstat.isFile()) return undefined;
+        signal?.throwIfAborted();
+        const nonBlock =
+          typeof fs.constants.O_NONBLOCK === 'number'
+            ? fs.constants.O_NONBLOCK
+            : 0;
+        handle = await fs.promises.open(
+          filePath,
+          fs.constants.O_RDONLY | nonBlock,
+        );
+      } catch (fallbackError) {
+        const fallbackCode = (fallbackError as NodeJS.ErrnoException).code;
+        if (
+          fallbackCode === 'ENOENT' ||
+          fallbackCode === 'ENOTDIR' ||
+          fallbackCode === 'EISDIR' ||
+          fallbackCode === 'ENXIO'
+        ) {
+          return undefined;
+        }
+        throw fallbackError;
+      }
+    } else {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        isUnverifiableIdentityError(error) ||
+        code === 'ELOOP' ||
+        code === 'ENOENT' ||
+        code === 'ENOTDIR' ||
+        code === 'EISDIR' ||
+        code === 'ENXIO'
+      ) {
+        return undefined;
+      }
+      throw error;
     }
-    throw error;
   }
   try {
     signal?.throwIfAborted();
@@ -593,11 +638,63 @@ export async function openRegularTranscriptFile(
       await closeReadOnlyHandleBestEffort(handle);
       return undefined;
     }
-    return handle;
+    return { handle, stats };
   } catch (error) {
     await closeReadOnlyHandleBestEffort(handle);
     throw error;
   }
+}
+
+export async function openRegularTranscriptFile(
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<fsp.FileHandle | undefined> {
+  const opened = await openRegularTranscriptFileWithStat(filePath, { signal });
+  return opened?.handle;
+}
+
+/**
+ * Streams bytes from an already-opened {@link fsp.FileHandle} via positional
+ * `handle.read(...)` without closing the handle when the stream ends or is
+ * destroyed. The caller remains the sole owner and closes the handle after any
+ * follow-up reads on the same descriptor complete.
+ */
+export function createBorrowedHandleReadStream(
+  handle: fsp.FileHandle,
+): Readable {
+  let position = 0;
+  let inFlight: Promise<unknown> | undefined;
+  return new Readable({
+    highWaterMark: 16 * 1024,
+    read(size) {
+      if (this.destroyed) return;
+      const buffer = Buffer.allocUnsafe(size);
+      const pending = handle.read(buffer, 0, size, position).then(
+        ({ bytesRead }) => {
+          if (inFlight === pending) inFlight = undefined;
+          if (this.destroyed) return;
+          if (bytesRead === 0) {
+            this.push(null);
+          } else {
+            position += bytesRead;
+            this.push(buffer.subarray(0, bytesRead));
+          }
+        },
+        (error) => {
+          if (inFlight === pending) inFlight = undefined;
+          if (!this.destroyed) this.destroy(error);
+        },
+      );
+      inFlight = pending;
+    },
+    destroy(error, callback) {
+      if (inFlight) {
+        void inFlight.finally(() => callback(error));
+      } else {
+        callback(error);
+      }
+    },
+  });
 }
 
 export async function verifyByteIsNewline(

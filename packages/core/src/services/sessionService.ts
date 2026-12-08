@@ -5,6 +5,10 @@
  */
 
 import {
+  createBorrowedHandleReadStream,
+  openRegularTranscriptFileWithStat,
+} from './session-transcript-prefix-hash.js';
+import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
@@ -662,6 +666,10 @@ export interface SessionContentSearchHit {
  * Used by readLastRecordUuid which still does its own tail read.
  */
 const TAIL_READ_SIZE = 64 * 1024;
+// Reused by synchronous tail metadata/title reads in `readCreationMetadataInternal`
+// and `getSessionListItem`; each reader consumes the slice synchronously before
+// returning, so no cross-call interleaving occurs on the JS event loop.
+const CREATION_METADATA_TAIL_BUFFER = Buffer.alloc(TAIL_READ_SIZE);
 
 const readGoalStateObjective: MatchingRecordFieldReader = (record) => {
   if (typeof record !== 'object' || record === null) {
@@ -1617,19 +1625,14 @@ export class SessionService {
       const filePath = this.getSessionFilePath(sessionId, state);
       let handle: FileHandle | undefined;
       try {
+        const opened = await openRegularTranscriptFileWithStat(filePath, {
+          allowUnverifiableIdentityFallback: true,
+        });
+        if (!opened) continue;
+        handle = opened.handle;
+        const stream = createBorrowedHandleReadStream(handle);
         let records: ChatRecord[];
-        let tailSource: { sourceType?: string; sourceId?: string } | undefined;
         if (requireCompleteLines) {
-          handle = await openNoFollow(filePath, { nonBlocking: true });
-          const stat = await handle.stat();
-          if (!stat.isFile()) continue;
-          tailSource = this.readSessionSourceFromTail(filePath, undefined, {
-            fd: handle.fd,
-            size: stat.size,
-          });
-          const stream = handle.createReadStream();
-          // The line reader closes the stream and its handle.
-          handle = undefined;
           const result = await jsonl.readLinesWithIntegrity<ChatRecord>(
             filePath,
             MAX_PROMPT_SCAN_LINES,
@@ -1641,6 +1644,7 @@ export class SessionService {
           records = await jsonl.readLines<ChatRecord>(
             filePath,
             MAX_PROMPT_SCAN_LINES,
+            { stream },
           );
         }
         if (records.length === 0) continue;
@@ -1660,19 +1664,13 @@ export class SessionService {
         return this.extractCreationMetadataFromFile(
           filePath,
           records,
+          CREATION_METADATA_TAIL_BUFFER,
+          isManagedFirstRecord(firstRecord),
           undefined,
-          requireCompleteLines ? isManagedFirstRecord(firstRecord) : undefined,
-          tailSource,
+          { fd: handle.fd, size: opened.stats.size },
         );
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (
-          code === 'ENOENT' ||
-          (requireCompleteLines &&
-            (code === 'ELOOP' || isUnverifiableIdentityError(error)))
-        ) {
-          continue;
-        }
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         this.warn(
           `readCreationMetadata: failed to read ${sessionId}: ${error}`,
         );
@@ -2667,6 +2665,7 @@ export class SessionService {
     tailBuffer?: Buffer,
     knownManaged?: boolean,
     catalogTailSource?: CatalogTranscriptMetadata['source'],
+    verifiedFile?: { fd: number; size: number },
   ): {
     parentSessionId?: string;
     sourceType?: string;
@@ -2676,7 +2675,8 @@ export class SessionService {
     if (metadata.sourceType !== undefined) return metadata;
 
     const tailSource =
-      catalogTailSource ?? this.readSessionSourceFromTail(filePath, tailBuffer);
+      catalogTailSource ??
+      this.readSessionSourceFromTail(filePath, tailBuffer, verifiedFile);
     if (tailSource.sourceType === undefined) {
       const managedSource =
         knownManaged === false
@@ -3780,78 +3780,88 @@ export class SessionService {
   ): Promise<SessionListItem | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const filePath = this.getSessionFilePath(sessionId, archiveState);
-    let stats: fs.Stats;
+    let handle: FileHandle | undefined;
     try {
-      stats = fs.statSync(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw error;
-    }
-    const readResult = await jsonl.readLinesWithIntegrity<ChatRecord>(
-      filePath,
-      MAX_PROMPT_SCAN_LINES,
-    );
-    const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
-    if (records.length === 0) return undefined;
-    const firstRecord = records[0];
-    if (
-      !(await this.sessionBelongsToCurrentProject(
-        firstRecord.sessionId,
-        firstRecord.cwd,
-      ))
-    ) {
-      return undefined;
-    }
-    const knownManaged = isManagedFirstRecord(firstRecord);
-    const titleInfo = this.readSessionTitleInfoFromFile(
-      filePath,
-      undefined,
-      knownManaged,
-    );
-    const source = this.extractCreationMetadataFromFile(
-      filePath,
-      records,
-      undefined,
-      knownManaged,
-    );
-    const prompt = this.extractFirstPromptFromRecords(records);
-    const sidecar =
-      prompt && titleInfo.title
-        ? undefined
-        : this.readSessionTitleSidecarForSession(sessionId, archiveState);
-    const fallbackPrompt =
-      prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-    const fallbackTitle =
-      titleInfo.title ||
-      (sidecar && sidecar.source !== 'prompt'
-        ? sidecar.displayName
-        : undefined);
-    return {
-      sessionId: firstRecord.sessionId,
-      cwd: firstRecord.cwd,
-      startTime: firstRecord.timestamp,
-      mtime: stats.mtimeMs,
-      prompt: fallbackPrompt,
-      gitBranch: firstRecord.gitBranch,
-      filePath,
-      customTitle: fallbackTitle,
-      goalObjective: this.resolveGoalObjective(
-        fallbackPrompt,
-        fallbackTitle,
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return undefined;
+      handle = opened.handle;
+      const stats = opened.stats;
+      const readResult = await jsonl.readLinesWithIntegrity<ChatRecord>(
+        filePath,
+        MAX_PROMPT_SCAN_LINES,
+        { stream: createBorrowedHandleReadStream(handle) },
+      );
+      const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
+      if (records.length === 0) return undefined;
+      const firstRecord = records[0];
+      if (
+        typeof firstRecord.sessionId !== 'string' ||
+        typeof firstRecord.cwd !== 'string' ||
+        !(await this.sessionBelongsToCurrentProject(
+          firstRecord.sessionId,
+          firstRecord.cwd,
+        ))
+      ) {
+        return undefined;
+      }
+      const knownManaged = isManagedFirstRecord(firstRecord);
+      const titleInfo = this.readSessionTitleInfoFromFile(
+        filePath,
+        CREATION_METADATA_TAIL_BUFFER,
+        knownManaged,
+      );
+      const source = this.extractCreationMetadataFromFile(
         filePath,
         records,
-        readResult.complete,
-      ),
-      titleSource:
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined),
-      ...(source.parentSessionId
-        ? { parentSessionId: source.parentSessionId }
-        : {}),
-      ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-      ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-      isArchived: archiveState === 'archived',
-    };
+        CREATION_METADATA_TAIL_BUFFER,
+        knownManaged,
+        undefined,
+        { fd: handle.fd, size: stats.size },
+      );
+      const prompt = this.extractFirstPromptFromRecords(records);
+      const sidecar =
+        prompt && titleInfo.title
+          ? undefined
+          : this.readSessionTitleSidecarForSession(sessionId, archiveState);
+      const fallbackPrompt =
+        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+      const fallbackTitle =
+        titleInfo.title ||
+        (sidecar && sidecar.source !== 'prompt'
+          ? sidecar.displayName
+          : undefined);
+      return {
+        sessionId: firstRecord.sessionId,
+        cwd: firstRecord.cwd,
+        startTime: firstRecord.timestamp,
+        mtime: stats.mtimeMs,
+        prompt: fallbackPrompt,
+        gitBranch: firstRecord.gitBranch,
+        filePath,
+        customTitle: fallbackTitle,
+        goalObjective: this.resolveGoalObjective(
+          fallbackPrompt,
+          fallbackTitle,
+          filePath,
+          records,
+          readResult.complete,
+          CREATION_METADATA_TAIL_BUFFER,
+        ),
+        titleSource:
+          titleInfo.source ??
+          (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined),
+        ...(source.parentSessionId
+          ? { parentSessionId: source.parentSessionId }
+          : {}),
+        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
+        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
+        isArchived: archiveState === 'archived',
+      };
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
   }
 
   /**

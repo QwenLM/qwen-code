@@ -133,9 +133,9 @@ prompt 仍为 `in_flight`，会话就算中断，即使另一个 prompt 的终�
 
 不可读的 ledger 跳过（失败关闭）。尾部截断只丢失不完整的行：更早的有效记录仍能
 决定结果，因此崩溃在写入中断前留下 `in_flight` 记录时仍会列出。被跳过的会话绝不
-用猜测替代。跳过归档目录，丢弃早于请求时间窗的条目。每个 workspace 最多保留 200 条，
-按时间倒序；超过 200 条中断条目时返回 `truncated: true`。ledger 枚举直接扫描活跃
-chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条响应上限。
+用猜测替代。跳过归档目录，丢弃早于请求时间窗的条目。每个 workspace 最多保留 200 条可见条目，
+按时间倒序；超过 200 条过滤后的可见中断条目时返回 `truncated: true`。ledger 枚举直接扫描活跃
+chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可见响应上限。
 
 扫描只报告 ledger 能证明的事实：某个 prompt 要么从未到达终态，要么到达了
 `interrupted` 终态，要么以 `daemon_shutdown`、`channel_closed` 等 daemon 生命周期错误

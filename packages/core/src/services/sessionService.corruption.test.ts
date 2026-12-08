@@ -199,10 +199,43 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
     ).resolves.toBeUndefined();
   });
 
-  it('rejects a directory at the transcript path without reading it', async () => {
+  it('rejects a directory at the transcript path without reading it and closes the handle', async () => {
     const { service, sessionId, filePath } = createCreationMetadataHarness();
     fs.mkdirSync(filePath, { recursive: true });
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toBeUndefined();
+      // On POSIX open(dir, O_RDONLY) succeeds and is then rejected via
+      // handle.stat().isFile(); assert that the handle was closed (fd === -1)
+      // so deleting the cleanup close fails this test.
+      const resolvedHandles = await Promise.all(
+        openSpy.mock.results
+          .filter((result) => result.type === 'return')
+          .map((result) =>
+            Promise.resolve(
+              result.value as Promise<fs.promises.FileHandle>,
+            ).catch(() => undefined),
+          ),
+      );
+      for (const handle of resolvedHandles) {
+        if (handle) {
+          expect(handle.fd).toBe(-1);
+        }
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 
+  it('rejects a writerless FIFO at the transcript path without blocking', async () => {
+    if (process.platform === 'win32') return;
+    const { service, sessionId, filePath } = createCreationMetadataHarness();
+    execFileSync('mkfifo', [filePath]);
+
+    // Hold NO writer on the FIFO: without `{ nonBlocking: true }`, the
+    // read-only open blocks indefinitely and fails this test by timeout.
     await expect(
       service.readCreationMetadataIfReadable(sessionId, 'active'),
     ).resolves.toBeUndefined();
@@ -227,6 +260,195 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
     } finally {
       fs.closeSync(pipeFd);
     }
+  });
+
+  it('skips the 64 KiB tail read when session_source is already in the head records', async () => {
+    const { service, sessionId, filePath, baseRecord, user } =
+      createCreationMetadataHarness();
+    const headSource = {
+      ...baseRecord,
+      uuid: 'u-head-source',
+      parentUuid: 'u1',
+      type: 'system',
+      subtype: 'session_source',
+      systemPayload: {
+        sourceType: 'channel',
+        sourceId: 'head-1',
+      },
+    };
+    const bulkPadding = Array.from({ length: 400 }, (_, index) =>
+      JSON.stringify({
+        ...user,
+        uuid: `u-pad-${index}`,
+        parentUuid: 'u-head-source',
+        message: { role: 'user', parts: [{ text: 'x'.repeat(256) }] },
+      }),
+    );
+    fs.writeFileSync(
+      filePath,
+      `${[JSON.stringify(user), JSON.stringify(headSource), ...bulkPadding].join('\n')}\n`,
+      'utf8',
+    );
+
+    const readSyncSpy = vi.spyOn(fs, 'readSync');
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toEqual({
+        sourceType: 'channel',
+        sourceId: 'head-1',
+      });
+      expect(readSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      readSyncSpy.mockRestore();
+    }
+  });
+
+  it('skips managed-source reopen when the opening record is a plain user record', async () => {
+    const { service, sessionId, filePath, baseRecord, user } =
+      createCreationMetadataHarness();
+    const lateManagedMarker = {
+      ...baseRecord,
+      uuid: 'u-late-managed',
+      parentUuid: 'u1',
+      type: 'system',
+      subtype: 'managed_session_header_v1',
+      systemPayload: { schemaVersion: 1 },
+    };
+    fs.writeFileSync(
+      filePath,
+      `${[JSON.stringify(user), JSON.stringify(lateManagedMarker)].join('\n')}\n`,
+      'utf8',
+    );
+
+    const openSyncSpy = vi.spyOn(fs, 'openSync');
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toEqual({});
+      expect(openSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      openSyncSpy.mockRestore();
+    }
+  });
+
+  it('falls back to lstat-verified open when openNoFollow reports EUNVERIFIABLE', async () => {
+    const { service, sessionId, filePath, baseRecord, user } =
+      createCreationMetadataHarness();
+    const standaloneSource = {
+      ...baseRecord,
+      uuid: 'u-standalone',
+      parentUuid: 'u1',
+      type: 'system',
+      subtype: 'session_source',
+      systemPayload: { sourceType: 'standalone' },
+    };
+    fs.writeFileSync(
+      filePath,
+      `${[JSON.stringify(user), JSON.stringify(standaloneSource)].join('\n')}\n`,
+      'utf8',
+    );
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const noFollowFlag =
+      typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+    let unverifiableInjected = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          String(targetPath) === filePath &&
+          typeof flags === 'number' &&
+          (noFollowFlag === 0 || (flags & noFollowFlag) !== 0)
+        ) {
+          unverifiableInjected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toEqual({ sourceType: 'standalone' });
+      expect(unverifiableInjected).toBeGreaterThan(0);
+
+      // A static symlink must still be rejected by the EUNVERIFIABLE fallback's
+      // lstat regular-file check.
+      if (process.platform !== 'win32') {
+        const externalTarget = path.join(
+          path.dirname(filePath),
+          'eunverifiable-symlink-target.jsonl',
+        );
+        fs.renameSync(filePath, externalTarget);
+        fs.symlinkSync(externalTarget, filePath);
+        await expect(
+          service.readCreationMetadataIfReadable(sessionId, 'active'),
+        ).resolves.toBeUndefined();
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('rejects writerless FIFOs and symlinks in readCreationMetadata, readParentSessionId, and getSessionListItem', async () => {
+    if (process.platform === 'win32') return;
+    // Positive control: getSessionListItem still reads a normal active transcript.
+    const normal = createCreationMetadataHarness();
+    fs.writeFileSync(
+      normal.filePath,
+      `${JSON.stringify(normal.user)}\n`,
+      'utf8',
+    );
+    await expect(
+      normal.service.getSessionListItem(normal.sessionId, 'active'),
+    ).resolves.toMatchObject({ sessionId: normal.sessionId, prompt: 'hello' });
+
+    // Writerless FIFO must not hang any of the three sibling readers.
+    const fifo = createCreationMetadataHarness();
+    execFileSync('mkfifo', [fifo.filePath]);
+    await expect(
+      fifo.service.readCreationMetadata(fifo.sessionId),
+    ).resolves.toEqual({});
+    await expect(
+      fifo.service.readParentSessionId(fifo.sessionId),
+    ).resolves.toBeUndefined();
+    await expect(
+      fifo.service.getSessionListItem(fifo.sessionId, 'active'),
+    ).resolves.toBeUndefined();
+
+    // Symlink to an external valid transcript must not be followed by any of
+    // the three sibling readers.
+    const linked = createCreationMetadataHarness();
+    const externalTarget = path.join(
+      path.dirname(linked.filePath),
+      'sibling-symlink-target.jsonl',
+    );
+    const parentRecord = {
+      ...linked.baseRecord,
+      uuid: 'u-parent',
+      parentUuid: 'u1',
+      type: 'system',
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId: 'parent-external' },
+    };
+    fs.writeFileSync(
+      externalTarget,
+      `${[JSON.stringify(linked.user), JSON.stringify(parentRecord)].join('\n')}\n`,
+      'utf8',
+    );
+    fs.symlinkSync(externalTarget, linked.filePath);
+
+    await expect(
+      linked.service.readCreationMetadata(linked.sessionId),
+    ).resolves.toEqual({});
+    await expect(
+      linked.service.readParentSessionId(linked.sessionId),
+    ).resolves.toBeUndefined();
+    await expect(
+      linked.service.getSessionListItem(linked.sessionId, 'active'),
+    ).resolves.toBeUndefined();
   });
 
   it('rejects a symlink swapped in after lstat via no-follow open', async () => {

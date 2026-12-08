@@ -177,11 +177,11 @@ An unreadable ledger is skipped (fail closed). A torn tail loses only the
 partial line: earlier valid records still decide the result, so a crash that
 left an `in_flight` record before the torn write is still listed. Skipped
 sessions are never replaced with a guess. Skip the archive directory and drop
-entries older than the requested window. Keep at most 200 entries per
+entries older than the requested window. Keep at most 200 visible entries per
 workspace, newest first, and report `truncated: true` when more than 200
-interrupted entries were present. Ledger enumeration scans the active chats
-directory without a file-count cap, so `truncated` reflects only the 200-item
-response cap.
+visible interrupted entries survive filtering. Ledger enumeration scans the
+active chats directory without a file-count cap, so `truncated` reflects only
+the 200-item visible-response cap.
 
 The scan reports what the ledger proves: a prompt either never reached a
 terminal, reached an `interrupted` one, or ended with a daemon-lifecycle error

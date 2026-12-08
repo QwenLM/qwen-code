@@ -29,7 +29,7 @@ import {
   SessionWriterLostError,
   writeSessionPrs,
 } from '@qwen-code/qwen-code-core';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -4501,6 +4501,88 @@ describe('creation failure diagnostics', () => {
     expect(h.bridge.commitManagedConversationBinding).not.toHaveBeenCalled();
     expect(h.bridge.sendPrompt).not.toHaveBeenCalled();
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain('SECRET_DURABLE');
+  });
+
+  it('does not quarantine the runtime when durable metadata validation hits EUNVERIFIABLE on an inode-0 volume', async () => {
+    const tmpRuntimeDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'standalone-eunverifiable-'),
+    );
+    const h = createHarness();
+    (
+      h.runtime as unknown as { sessionRuntimeBaseDir: string }
+    ).sessionRuntimeBaseDir = tmpRuntimeDir;
+    const diskService = new SessionService(h.runtime.workspaceCwd, {
+      runtimeBaseDir: tmpRuntimeDir,
+    });
+    const transcriptPath = diskService.getSessionTranscriptPath(sessionId);
+    h.bridge.spawnStandaloneSession.mockImplementationOnce(async () => {
+      await fs.mkdir(path.dirname(transcriptPath), { recursive: true });
+      const nowIso = new Date().toISOString();
+      await fs.writeFile(
+        transcriptPath,
+        `${[
+          JSON.stringify({
+            uuid: 'src-1',
+            parentUuid: null,
+            sessionId,
+            timestamp: nowIso,
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'standalone' },
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+          }),
+          JSON.stringify({
+            uuid: 'u-1',
+            parentUuid: 'src-1',
+            sessionId,
+            timestamp: nowIso,
+            type: 'user',
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }),
+        ].join('\n')}\n`,
+        'utf8',
+      );
+      return {
+        sessionId,
+        workspaceCwd: h.runtime.workspaceCwd,
+        attached: false,
+        sourceType: 'standalone',
+        sourcePersisted: true,
+      };
+    });
+
+    const realOpen = fs.open.bind(fs);
+    const noFollowFlag =
+      typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          String(targetPath) === transcriptPath &&
+          typeof flags === 'number' &&
+          (noFollowFlag === 0 || (flags & noFollowFlag) !== 0)
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      await expect(h.service.create({ sessionId })).resolves.toMatchObject({
+        session: { sessionId },
+      });
+      expect(injected).toBeGreaterThan(0);
+      expect(h.quarantineRuntime).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(tmpRuntimeDir, { recursive: true, force: true });
+    }
   });
 
   it.each(['pre-dispatch', 'source-persistence'] as const)(

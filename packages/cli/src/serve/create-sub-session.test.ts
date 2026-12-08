@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -4538,6 +4539,90 @@ describe('following up a sub-session', () => {
     } finally {
       read.mockRestore();
       resolve.mockRestore();
+    }
+  });
+
+  it('resumes an existing cold session when creation-metadata open reports EUNVERIFIABLE', async () => {
+    const tmpDir = await mkdtemp(path.join(tmpdir(), 'sub-eunverifiable-'));
+    const workspaceDir = path.join(tmpDir, 'workspace');
+    const runtimeBaseDir = path.join(tmpDir, 'runtime');
+    await mkdir(workspaceDir, { recursive: true });
+    const sessionId = randomUUID();
+    const diskService = new SessionService(workspaceDir, { runtimeBaseDir });
+    const transcriptPath = diskService.getSessionTranscriptPath(sessionId);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    const nowIso = new Date().toISOString();
+    await writeFile(
+      transcriptPath,
+      `${[
+        JSON.stringify({
+          uuid: 'u-1',
+          parentUuid: null,
+          sessionId,
+          timestamp: nowIso,
+          type: 'user',
+          cwd: workspaceDir,
+          version: '1.0.0',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+        }),
+        JSON.stringify({
+          uuid: 'p-1',
+          parentUuid: 'u-1',
+          sessionId,
+          timestamp: nowIso,
+          type: 'system',
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'caller' },
+          cwd: workspaceDir,
+          version: '1.0.0',
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const noFollowFlag =
+      typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          String(targetPath) === transcriptPath &&
+          typeof flags === 'number' &&
+          (noFollowFlag === 0 || (flags & noFollowFlag) !== 0)
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      const fake = makeFakeBridge({
+        notLive: [sessionId],
+        resumable: [sessionId],
+        defaultMode: 'default',
+        events: (pid) => [chunkFor(pid, 'ok'), turnComplete(pid)],
+      });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: workspaceDir,
+        runtimeBaseDir,
+        getArchiveCoordinator,
+      });
+      await expect(
+        followUp(launcher, 'first-turn', sessionId),
+      ).resolves.toMatchObject({ sessionId, result: 'ok' });
+      expect(injected).toBeGreaterThan(0);
+      expect(fake.resumes).toEqual([
+        { sessionId, workspaceCwd: workspaceDir, parentSessionId: 'caller' },
+      ]);
+      launcher.stop();
+    } finally {
+      openSpy.mockRestore();
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 
