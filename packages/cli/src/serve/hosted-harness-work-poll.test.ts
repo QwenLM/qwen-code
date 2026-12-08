@@ -429,6 +429,50 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(java.polls).toHaveLength(2));
   });
 
+  it.each(['1', '0'])(
+    'tells the prompt route when it received a prompt with QWEN_SERVE_DEBUG=%s',
+    async (debug) => {
+      vi.stubEnv('QWEN_SERVE_DEBUG', debug);
+      const before = Date.now();
+      const java = await controlPlane((poll) =>
+        poll === 1
+          ? {
+              status: 200,
+              body: {
+                claims: [],
+                requests: [
+                  {
+                    requestId: 'request-1',
+                    tenantId: 'tenant-a',
+                    sessionId: SESSION_ID,
+                    placementEpoch: 2,
+                    method: 'POST',
+                    path: `/session/${SESSION_ID}/prompt`,
+                    headers: {},
+                    body: null,
+                  },
+                ],
+              },
+            }
+          : undefined,
+      );
+      let received: string | undefined;
+      const app = express();
+      app.get('/capabilities', (_req, res) => {
+        res.json(DEFAULT_CAPABILITIES);
+      });
+      app.post('/session/:id/prompt', (req, res) => {
+        received = req.get('x-qwen-turn-received-at');
+        res.status(202).end();
+      });
+      start(java.url, localDispatch(app));
+
+      await vi.waitFor(() => expect(java.replies).toHaveLength(1));
+      if (debug === '0') expect(received).toBeUndefined();
+      else expect(Number(received)).toBeGreaterThanOrEqual(before);
+    },
+  );
+
   it('reports its free Turn slots, counting a delivered prompt until it is answered, and polls briefly while none is free', async () => {
     const prompt = {
       requestId: 'prompt-1',
@@ -1111,6 +1155,52 @@ describe('Hosted Harness work poll', () => {
       ]);
     expect(self.loads).toHaveLength(1);
     await vi.waitFor(() => expect(self.calls).toHaveLength(1));
+  });
+
+  it('polls again at once after a started re-offer arrives with a new placement-only claim, then paces their re-offers', async () => {
+    const placementOnly = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      load: null,
+    };
+    const java = await controlPlane((poll) => ({
+      status: 200,
+      body: { claims: poll === 1 ? [claim] : [claim, placementOnly] },
+    }));
+    const self = await harness();
+    start(java.url, self.dispatch, () => 3, { pauseMs: 5_000 });
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(java.polls).toHaveLength(3);
+    expect(self.loads).toHaveLength(1);
+  });
+
+  it('paces re-offers first seen without a free slot, including a placement-only one', async () => {
+    const placementOnly = {
+      ...claim,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      load: null,
+    };
+    const java = await controlPlane((poll) => ({
+      status: 200,
+      body: {
+        claims:
+          poll === 1
+            ? [placementOnly]
+            : [claim, { ...placementOnly, placementEpoch: 3 }],
+      },
+    }));
+    const self = await harness();
+    let calls = 0;
+    start(java.url, self.dispatch, () => (calls++ === 0 ? 1 : 0), {
+      pauseMs: 5_000,
+    });
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(java.polls).toHaveLength(2);
+    expect(self.loads).toHaveLength(0);
   });
 
   it('stops writer renewal of a Session it received a request for once polls stall', async () => {

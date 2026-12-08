@@ -22,17 +22,17 @@ import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
-  claimPrWatchOwnershipSync,
-  deletePrWatchStateFileSync,
-  listPrWatchStateFilesSync,
+  claimPrWatchOwnership,
+  deletePrWatchStateFile,
+  listPrWatchStateFiles,
   PR_WATCH_CI_FIRED_CAP,
   PR_WATCH_PENDING_CAP,
   isPrWatchTransitionSuppressed,
   prWatchFileKey,
   prWatchStateFileStem,
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
   type PrTransitionType,
   type PrWatchIdentity,
   type PrWatchState,
@@ -499,6 +499,8 @@ export interface ObserveWorkspacePrBindingsOptions {
    * deadline or failed view can leave keys unrefreshed on the switch tick.
    */
   suppressTransitionFiles?: Set<string>;
+  /** Stops further views and cancels any in-flight `gh` subprocess. */
+  signal?: AbortSignal;
 }
 
 export interface ObserveWorkspacePrBindingsResult {
@@ -593,7 +595,7 @@ export async function observeWorkspacePrBindings(
       }
       const events =
         deps.eventsForHost?.(normalizeWatchHost(identity.host)) ?? deps.events;
-      const existing = readPrWatchStateSync(deps.watchDir, identity);
+      const existing = await readPrWatchState(deps.watchDir, identity);
       if (existing.kind === 'error') {
         // Fail closed before spending a view: master §2 skips a PR whose
         // watch file cannot be read for the whole tick — no view, no write —
@@ -623,6 +625,7 @@ export async function observeWorkspacePrBindings(
   let observed = 0;
   let failed = 0;
   for (const target of rotated) {
+    if (options.signal?.aborted) break;
     // The cap bounds views actually started, not the rotated window: a PR
     // already viewed by another workspace this tick is skipped without
     // consuming the cap (master §1), so unique PRs past it are still observed.
@@ -638,8 +641,13 @@ export async function observeWorkspacePrBindings(
       // it only once the guard passes and the view is about to start.
       deps.assertGenerationOpen?.();
       consumed += 1;
-      result = await view(target.url, deps.watchDir, deps.env);
+      result = options.signal
+        ? await view(target.url, deps.watchDir, deps.env, {
+            signal: options.signal,
+          })
+        : await view(target.url, deps.watchDir, deps.env);
     } catch (error) {
+      if (options.signal?.aborted) break;
       failed += 1;
       recordViewFailure(
         target,
@@ -648,6 +656,7 @@ export async function observeWorkspacePrBindings(
       );
       continue;
     }
+    if (options.signal?.aborted) break;
     if (result.kind !== 'ok') {
       failed += 1;
       recordViewFailure(
@@ -681,15 +690,20 @@ export async function observeWorkspacePrBindings(
     if (
       deps.viewCommentActivity &&
       result.view.state === 'open' &&
+      !options.signal?.aborted &&
       (options.deadline === undefined || now() <= options.deadline)
     ) {
       try {
         deps.assertGenerationOpen?.();
-        const commentResult = await deps.viewCommentActivity(
-          target.url,
-          deps.watchDir,
-          deps.env,
-        );
+        const commentResult = options.signal
+          ? await deps.viewCommentActivity(
+              target.url,
+              deps.watchDir,
+              deps.env,
+              { signal: options.signal },
+            )
+          : await deps.viewCommentActivity(target.url, deps.watchDir, deps.env);
+        if (options.signal?.aborted) break;
         if (commentResult.kind === 'ok') {
           latestComment = commentResult.latestComment ?? null;
         } else {
@@ -698,11 +712,13 @@ export async function observeWorkspacePrBindings(
           );
         }
       } catch (error) {
+        if (options.signal?.aborted) break;
         log(
           `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
         );
       }
     }
+    if (options.signal?.aborted) break;
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
@@ -710,7 +726,7 @@ export async function observeWorkspacePrBindings(
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {
-        const read = readPrWatchStateSync(deps.watchDir, target.identity);
+        const read = await readPrWatchState(deps.watchDir, target.identity);
         if (read.kind === 'error') {
           // Fail closed: leave the file and its pending entries intact.
           failed += 1;
@@ -755,7 +771,11 @@ export async function observeWorkspacePrBindings(
             `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
           );
         }
-        writePrWatchStateSync(deps.watchDir, target.identity, detection.state);
+        await writePrWatchState(
+          deps.watchDir,
+          target.identity,
+          detection.state,
+        );
         // Only a persisted refresh retires the key: a failed or skipped view
         // leaves it suppressed for the next tick.
         options.suppressTransitionFiles?.delete(stem);
@@ -833,6 +853,8 @@ export interface PrWatchObservationTickOptions {
    * while the tick is in flight without recording a `blocked` directory.
    */
   onClaimed?: () => void;
+  /** Stops further workspace/PR views and cancels any in-flight `gh` child. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -851,7 +873,7 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const claim = claimPrWatchOwnershipSync(deps.watchDir, log);
+  const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.
     return { claimed: false, observed: 0 };
@@ -863,6 +885,7 @@ export async function runPrWatchObservationTick(
   let anyPartial = false;
   let observed = 0;
   for (const runtime of workspaces) {
+    if (options.signal?.aborted) break;
     const bindings: SessionPrBindingSummary[] = [];
     try {
       if (await scanWorkspaceBindings(runtime, bindings)) anyPartial = true;
@@ -917,6 +940,7 @@ export async function runPrWatchObservationTick(
         ...(options.suppressTransitionFiles
           ? { suppressTransitionFiles: options.suppressTransitionFiles }
           : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
       },
     );
     options.sweepOffsets.set(
@@ -930,15 +954,18 @@ export async function runPrWatchObservationTick(
   // non-empty workspace list, no draining/transitioning entries, no partial
   // binding scan).
   const pruneBlocked =
-    anyPartial || options.coveragePartial === true || workspaces.length === 0;
+    options.signal?.aborted === true ||
+    anyPartial ||
+    options.coveragePartial === true ||
+    workspaces.length === 0;
   if (deps.drainEnabled === false && !pruneBlocked) {
     try {
-      for (const fileName of listPrWatchStateFilesSync(deps.watchDir)) {
+      for (const fileName of await listPrWatchStateFiles(deps.watchDir)) {
         if (activeStateFiles.has(fileName)) continue;
         const filePath = path.join(deps.watchDir, fileName);
         await deps.locks.runExclusive(filePath, async () => {
           try {
-            deletePrWatchStateFileSync(deps.watchDir, fileName);
+            await deletePrWatchStateFile(deps.watchDir, fileName);
           } catch (error) {
             log(
               `PR watch: failed to prune unbound file ${fileName}: ${String(error)}`,

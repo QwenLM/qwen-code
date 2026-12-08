@@ -1389,19 +1389,28 @@ describe('resident tool gating (#12032)', () => {
     expect(promptFor(everyTool)).toBe(promptFor());
   });
 
-  it('drops the dedicated-tool lines for tools the session did not declare', () => {
-    const prompt = promptFor(new Set([ToolNames.SHELL, ToolNames.READ_FILE]));
+  it.each([
+    { tools: [ToolNames.SHELL] },
+    { tools: [ToolNames.SHELL, ToolNames.READ_FILE] },
+  ])(
+    'keeps the dedicated-tool rule without naming omitted tools ($tools)',
+    ({ tools }) => {
+      const prompt = promptFor(new Set(tools));
 
-    expect(prompt).toContain(`To read files use '${ToolNames.READ_FILE}'`);
-    expect(prompt).not.toContain(`To search for files use '${ToolNames.GLOB}'`);
-    expect(prompt).not.toContain('- **Subagent Delegation:**');
-    expect(prompt).not.toContain('- **Codebase Search:**');
-    // Shell policy survives because the shell itself is declared.
-    expect(prompt).toContain('- **Background Processes:**');
-  });
+      expect(prompt).toContain(
+        '- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.',
+      );
+      expect(prompt).not.toContain(
+        `To search for files use '${ToolNames.GLOB}'`,
+      );
+      expect(prompt).not.toContain('- **Subagent Delegation:**');
+      expect(prompt).not.toContain('- **Codebase Search:**');
+      expect(prompt).toContain('- **Background Processes:**');
+    },
+  );
 
-  it('drops the prefer-dedicated bullet when it would recommend nothing', () => {
-    const prompt = promptFor(new Set([ToolNames.AGENT]));
+  it('drops the dedicated-tool rule when the shell is excluded', () => {
+    const prompt = promptFor(new Set([ToolNames.AGENT, ToolNames.READ_FILE]));
 
     expect(prompt).not.toContain('- **Prefer Dedicated Tools:**');
     expect(prompt).not.toContain('- **Background Processes:**');
@@ -1531,11 +1540,6 @@ describe('resident tool gating (#12032)', () => {
     expectText(
       promptFor(FILE_WORK_TOOLS),
       [
-        `To read files use '${ToolNames.READ_FILE}'`,
-        `To edit files use '${ToolNames.EDIT}'`,
-        `To create files use '${ToolNames.WRITE_FILE}'`,
-        `To search for files use '${ToolNames.GLOB}'`,
-        `To search the content of files, use '${ToolNames.GREP}'`,
         '- **Prefer Dedicated Tools:**',
         '- **File Paths:**',
         '- **Background Processes:**',
@@ -1818,7 +1822,7 @@ describe('CodeModeOnly tool guidance', () => {
     expectText(
       getCoreSystemPrompt(undefined, 'gpt-4'),
       [
-        "To read files use 'read_file'",
+        'Use a dedicated file or search tool when available.',
         'Call independent tools in parallel; run dependent calls sequentially',
         '[tool_call: run_shell_command for',
       ],

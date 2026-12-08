@@ -44,6 +44,7 @@ import {
 } from './config.js';
 import {
   AGENT_LOOP_SURFACES,
+  LEGACY_LOOP_REMOVED,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
@@ -8107,7 +8108,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8118,13 +8119,26 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['headless', 'acp', 'ink', 'opentui', 'agent-core'] as const)(
+      it.each(['acp', 'ink', 'opentui'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
+        },
+      );
+
+      it.each([...LEGACY_LOOP_REMOVED])(
+        'keeps %s on the shared loop whatever the setting and the environment say',
+        (surface) => {
+          const off = makeConfig({ unifiedAgentLoopEnabled: false });
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
+          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
+          expect(off.getAgentLoopPath(surface)).not.toBe('legacy');
         },
       );
 
@@ -8802,7 +8816,7 @@ describe('Server Config (config.ts)', () => {
     it('reports static overrides for the resolved configured tiered route', () => {
       const config = makeConfig();
       const cfg: ContentGeneratorConfig = {
-        model: 'qwen3.8-flash',
+        model: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         reasoning: { effort: 'low' },
@@ -10948,6 +10962,75 @@ describe('Server Config (config.ts)', () => {
     );
     expect(config.getWorkingDir()).toBe(NEW_DIR);
     expect(config.getProjectMemoryOwner()).toEqual(owner);
+  });
+
+  it('anchors storage, plansDir, savePlan, CronScheduler, stale-worktree sweep, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', async () => {
+    const workspaceRoot = path.resolve('/test/dir');
+    const worktreeRoot = path.join(workspaceRoot, '.qwen', 'worktrees', 'wt-1');
+    const absPlansDir = path.join(workspaceRoot, 'plans');
+    const config = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: absPlansDir,
+    });
+
+    expect(config.getTargetDir()).toBe(worktreeRoot);
+    expect(config.getCwd()).toBe(worktreeRoot);
+    expect(config.getWorkingDir()).toBe(worktreeRoot);
+    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(worktreeRoot);
+    expect(config.storage.getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(config.getPlanFilePath()).toContain(absPlansDir);
+    expect(() => config.savePlan('# Worktree Plan')).not.toThrow();
+    expect(
+      (config.getCronScheduler() as unknown as { projectRoot: string })
+        .projectRoot,
+    ).toBe(workspaceRoot);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceRoot);
+
+    const debugSpy = vi.spyOn(
+      (
+        config as unknown as {
+          debugLogger: { debug: (...a: unknown[]) => void };
+        }
+      ).debugLogger,
+      'debug',
+    );
+    await config.initialize({ skipMcpDiscovery: true });
+    await vi.waitFor(() => {
+      expect(debugSpy).toHaveBeenCalledWith(
+        `Stale worktree sweep skipped: ${path.join(workspaceRoot, '.qwen', 'worktrees')} does not exist`,
+      );
+    });
+    expect(debugSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining(path.join(worktreeRoot, '.qwen', 'worktrees')),
+    );
+    debugSpy.mockRestore();
+
+    const relativePlansConfig = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: './custom-plans',
+    });
+    expect(relativePlansConfig.getPlansDir()).toBe(
+      path.join(workspaceRoot, 'custom-plans'),
+    );
+    expect(() => relativePlansConfig.savePlan('# Relative Plan')).not.toThrow();
+
+    expect(() =>
+      makeConfig({
+        targetDir: worktreeRoot,
+        cwd: worktreeRoot,
+        storageTargetDir: workspaceRoot,
+        plansDirectory: path.resolve('/outside/plans'),
+      }),
+    ).toThrow('plansDirectory must resolve within the project root');
   });
 
   it('relocateWorkingDirectory should update the session working roots', async () => {

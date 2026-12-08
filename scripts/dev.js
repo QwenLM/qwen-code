@@ -133,14 +133,23 @@ coreSubpathSourceUrls['@qwen-code/channel-base/markdown-chunks'] =
     join(root, 'packages/channels/base/src/markdown-chunks.ts'),
   ).href;
 
+// Packages imported by deep path (`<package>/<path under src>.js`), each with
+// its source directory.
+const deepSourceRoots = [
+  [`${coreSpecifier}/`, coreSrcUrl],
+  [
+    '@qwen-code/serve/',
+    pathToFileURL(join(root, 'packages', 'serve', 'src') + '/').href,
+  ],
+];
+
 const loaderCode = `
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const coreSourceUrl = '${coreSourceUrl}';
 const coreSubpathSourceUrls = ${JSON.stringify(coreSubpathSourceUrls, null, 2)};
-const coreSrcUrl = '${coreSrcUrl}';
-const corePrefix = '${coreSpecifier}/';
+const deepSourceRoots = ${JSON.stringify(deepSourceRoots)};
 
 export function resolve(specifier, context, nextResolve) {
   const url =
@@ -154,11 +163,12 @@ export function resolve(specifier, context, nextResolve) {
       format: 'module',
     };
   }
-  if (specifier.startsWith(corePrefix)) {
-    // Deep paths mirror packages/core/src; leave missing files to Node.
-    const sub = specifier.slice(corePrefix.length).replace(/\\.js$/, '');
+  for (const [prefix, srcUrl] of deepSourceRoots) {
+    if (!specifier.startsWith(prefix)) continue;
+    // Deep paths mirror the package's src; leave missing files to Node.
+    const sub = specifier.slice(prefix.length).replace(/\\.js$/, '');
     for (const ext of ['.ts', '.tsx']) {
-      const candidate = new URL(sub + ext, coreSrcUrl);
+      const candidate = new URL(sub + ext, srcUrl);
       if (existsSync(fileURLToPath(candidate))) {
         return { shortCircuit: true, url: candidate.href, format: 'module' };
       }
