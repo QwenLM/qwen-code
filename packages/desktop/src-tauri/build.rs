@@ -5,10 +5,13 @@
 const COMMANDS: &[&str] = &[
     "bootstrap_state",
     "change_zoom",
+    "choose_conversations_dir",
     "choose_workspace",
+    "conversations_dir_state",
     "install_update",
     "open_download_page",
     "open_logs",
+    "reset_conversations_dir",
     "restart_runtime",
 ];
 
