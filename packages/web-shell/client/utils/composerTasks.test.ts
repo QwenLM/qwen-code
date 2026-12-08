@@ -674,12 +674,24 @@ describe('findComposerTaskTab', () => {
   });
 
   it('keeps a session on a linked daemon apart from one with the same id here', () => {
-    const remote = { ...session, daemonLink: 'devbox' };
+    const target = {
+      daemonLink: 'devbox',
+      origin: 'https://devbox.example',
+      workspaceGeneration: 'generation-b',
+    };
+    const remote = {
+      ...session,
+      daemonLink: target.daemonLink,
+      workspaceGeneration: target.workspaceGeneration,
+    };
     const local = tab(sessionTabId(session));
-    expect(sessionTabId(remote)).toBe('session:devbox:child');
+    const linked = {
+      ...tab(sessionTabId({ ...session, remote: target })),
+      remote: target,
+    };
+    expect(linked.id).not.toBe(local.id);
     expect(findComposerTaskTab([local], session, 'source')).toBe(local);
     expect(findComposerTaskTab([local], remote, 'source')).toBeUndefined();
-    const linked = tab(sessionTabId(remote));
     expect(findComposerTaskTab([local, linked], remote, 'source')).toBe(linked);
   });
 });

@@ -376,15 +376,16 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   of the runtime's generation guard, which is new whenever the workspace is
   registered again. The sub-session index uses the same id, so a remote
   record and B's listing agree.
-- Selecting a remote chip sends one `capabilities()` request to each saved
-  connection that the page may reach and holds a token for. A connection
-  matches when it lists a workspace with the record's id and generation.
+- Selecting a remote chip sends a `capabilities()` request to the page's
+  daemon and each saved connection the page may reach, using each connection's
+  own token. A connection matches when it lists a workspace with the
+  record's id and generation.
   Since PR④ the first match opens the panel, and only a miss waits for every
   connection, up to its 5-second timeout. The panel's workspace path is the
   one the match lists, so a link need not carry B's path.
-  Cached workspace lists are not used and no generation is stored, so a
-  re-registered workspace never matches a stale entry. This also works when A
-  and the browser reach B at different URLs, for example through a tunnel.
+  Each lookup fetches the workspace list again, so re-registering a workspace
+  invalidates the old binding. This also works when A and the browser reach B
+  at different URLs, for example through a tunnel.
 - The match opens the session panel inside its own workspace connection to
   that origin, with the browser's token for it. Every load and reconnect of
   the child sends the expected `workspaceGeneration`. B checks it on the
@@ -395,8 +396,8 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   access.
 - The panel is a view of B. Its file previews and turn outputs stay inside
   it and are not handed to the page's right panel, which belongs to A. The
-  tab is keyed by link name and session id, since A and B can hold the same
-  session id for the same workspace path.
+  tab is keyed by the resolved connection, workspace path, generation and
+  session id. Clicking a chip resolves its target before reusing a tab.
 - With no match, a notice names the linked daemon and
   asks the person to connect this browser to it. A catalog match on the
   session UUID alone is insufficient, even if only one connected daemon
@@ -415,8 +416,7 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   `qwen-remote-session://<link>/<session>?workspace=<id>&generation=<generation>`.
   The completion's model text keeps the plain link name and session id.
 - Clicking it runs the same lookup as the chip, by workspace id and
-  generation; the link name only labels the tab and the notice. With no
-  match, the same notice names the link.
+  generation. With no match, the notice uses the link name.
 - A remote panel's own content names sessions on B. Its `qwen-session://`
   links open in another remote panel on the same connection, never on A.
   A link into the panel's workspace keeps the panel's generation; a link to

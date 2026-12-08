@@ -16,7 +16,10 @@ import {
   findRemoteSessionTarget,
   useOpenRemoteSession,
 } from './use-open-remote-session';
-import { openRemoteSession } from '../components/messages/session-link';
+import {
+  openRemoteSession,
+  remotePanelLinkOpener,
+} from '../components/messages/session-link';
 
 const workspacesByOrigin = vi.hoisted(
   () => new Map<string, Array<Record<string, unknown>> | Error | 'hang'>(),
@@ -227,6 +230,48 @@ describe('session links to a linked daemon', () => {
         },
       }),
     );
+  });
+
+  it('opens a link from a remote panel back to the focused page daemon', async () => {
+    const pageOrigin = window.location.origin;
+    window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);
+    rememberRemoteConnection(B);
+    persistDaemonToken('devbox-token', B);
+    persistDaemonToken('page-token', pageOrigin);
+    tokensByOrigin.set(B, 'devbox-token');
+    tokensByOrigin.set(pageOrigin, 'page-token');
+    workspacesByOrigin.set(B, [
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+    ]);
+    workspacesByOrigin.set(pageOrigin, [
+      { id: 'ws-a', cwd: '/srv/a', workspaceGeneration: 'generation-a' },
+    ]);
+    const { open, unavailable } = mountListener();
+    const openFromPanel = remotePanelLinkOpener({
+      daemonLink: 'devbox',
+      origin: B,
+      workspaceCwd: '/srv/b',
+      workspaceGeneration: 'generation-b',
+    });
+
+    await act(async () => {
+      openFromPanel(
+        'qwen-remote-session://page-daemon/child-a?workspace=ws-a&generation=generation-a',
+      );
+    });
+
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'child-a',
+      workspaceCwd: '/srv/a',
+      label: '',
+      daemonLink: 'page-daemon',
+      remote: {
+        daemonLink: 'page-daemon',
+        origin: pageOrigin,
+        workspaceGeneration: 'generation-a',
+      },
+    });
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it('opens a link from a panel on its daemon without a lookup', async () => {

@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import type {
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
@@ -275,16 +277,21 @@ export function buildTaskExplainQuestion(
   return t('tasks.explain.question', { facts });
 }
 
-/**
- * The panel tab of a session chip. A session on a linked daemon gets its own
- * id, since this daemon can hold a session with the same id.
- */
 export function sessionTabId(
-  task: Pick<DaemonSessionSubSessionTaskStatus, 'sessionId' | 'daemonLink'>,
+  task: Pick<
+    Extract<ArtifactPanelTab, { kind: 'session' }>,
+    'sessionId' | 'workspaceCwd' | 'remote'
+  >,
 ): string {
-  return task.daemonLink
-    ? `session:${task.daemonLink}:${task.sessionId}`
-    : `session:${task.sessionId}`;
+  if (!task.remote) return `session:${task.sessionId}`;
+  const identity = JSON.stringify([
+    task.remote.origin,
+    task.workspaceCwd,
+    task.remote.workspaceGeneration,
+    task.sessionId,
+  ]);
+  // The session panel also uses this key in the daemon's client ID header.
+  return `remote-session:${bytesToHex(sha256(identity))}`;
 }
 
 export function findComposerTaskTab(
@@ -299,9 +306,21 @@ export function findComposerTaskTab(
     case 'remote-run':
     case 'workflow':
       return undefined;
-    case 'session':
+    case 'session': {
+      if (task.daemonLink) {
+        const generation = task.workspaceGeneration;
+        if (!generation) return undefined;
+        return tabs.find(
+          (tab) =>
+            (activeTabId === undefined || tab.id === activeTabId) &&
+            tab.kind === 'session' &&
+            tab.sessionId === task.sessionId &&
+            tab.remote?.workspaceGeneration === generation,
+        );
+      }
       ids = [sessionTabId(task)];
       break;
+    }
     case 'shell':
       ids = [`shell:${task.id}`, `background:${sourceSessionId}:${task.id}`];
       break;

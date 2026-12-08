@@ -85,6 +85,7 @@ export function useOpenRemoteSession(
         daemonLink?: string;
         label?: string;
       },
+      onOpen = open,
     ) => {
       const { daemonLink, sessionId, workspaceId, workspaceGeneration } =
         request;
@@ -93,7 +94,7 @@ export function useOpenRemoteSession(
       // From a panel already open on that daemon.
       if (request.origin) {
         if (request.workspaceCwd) {
-          open({
+          onOpen({
             sessionId,
             workspaceCwd: request.workspaceCwd,
             label,
@@ -103,15 +104,10 @@ export function useOpenRemoteSession(
         }
         return;
       }
-      const pageOrigin = window.location.origin;
-      const origins = readRemoteConnections();
-      if (daemonTarget && daemonTarget.activeOrigin !== pageOrigin) {
-        origins.push(pageOrigin);
-      }
-      // Only origins this page may connect to.
-      const reachableOrigins = origins.filter(
-        (origin) => daemonTarget?.coversOrigin(origin) === true,
-      );
+      const reachableOrigins = [
+        ...readRemoteConnections(),
+        window.location.origin,
+      ].filter((origin) => daemonTarget?.coversOrigin(origin) === true);
       void (
         workspaceId && workspaceGeneration
           ? findRemoteSessionTarget(
@@ -121,7 +117,7 @@ export function useOpenRemoteSession(
           : Promise.resolve(undefined)
       ).then((match) =>
         match
-          ? open({
+          ? onOpen({
               sessionId,
               workspaceCwd: match.workspaceCwd,
               label,
