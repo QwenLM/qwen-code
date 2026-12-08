@@ -1812,6 +1812,30 @@ describe('maxCostUsd against the worst case (#12707 thinking note)', () => {
     expect(h.api.uploadJsonl).not.toHaveBeenCalled();
   });
 
+  it('names the tiered set and the remedy for a tiered task that cannot bound thinking', async () => {
+    // A flash task is in the tiered set, so its thinking_budget is dropped and
+    // turning thinking off is the only remedy. Pin both halves of the guidance
+    // so the wording cannot drift back to naming a single family.
+    const h = (harness = setup({ maxCostUsd: 1, maxOutputTokens: 100 }));
+    h.deps.env = { ...h.deps.env, ...prices };
+    h.deps.ep = {
+      ...h.deps.ep,
+      model: 'qwen3.8-flash',
+      generationConfig: {
+        extra_body: { enable_thinking: true, thinking_budget: 100000 },
+      },
+    };
+    const message = await runPlan(h.deps, h.planPath).then(
+      () => '',
+      (err: unknown) => String((err as Error).message),
+    );
+    expect(message).toContain(
+      'ignored on the tiered-effort Qwen families — turn thinking off there instead',
+    );
+    expect(message).not.toContain('qwen3.8-max');
+    expect(h.api.uploadJsonl).not.toHaveBeenCalled();
+  });
+
   it('bounds a thinking request by its thinking_budget', async () => {
     const h = (harness = setup({ maxCostUsd: 0.01, maxOutputTokens: 100 }));
     h.deps.env = { ...h.deps.env, ...prices };

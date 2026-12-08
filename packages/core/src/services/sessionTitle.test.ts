@@ -1334,10 +1334,15 @@ describe('tryGenerateSessionTitle', () => {
       captured.match(
         /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
       )?.[1] ?? '';
-    // The opening plus the assistant reply stay under the budget, so the cut
-    // genuinely lands inside the latest user turn rather than before it.
     expect(transcript).toContain('User (language sample): 请修复这个错误');
-    expect(transcript.length).toBeLessThanOrEqual(1000);
+    // Pin the straddle itself, not just the sample: the retained excerpt must
+    // reach the latest turn's own `User: ` role prefix, and the budget must be
+    // fully consumed so that turn is cut off mid-message. Asserting only the
+    // sample would let a longer opening push the turn entirely past the cut,
+    // where the bare-offset mutant also emits a sample and the case silently
+    // stops discriminating. These two fail loudly on that fixture drift.
+    expect(transcript).toContain('User: 请修复这个错误');
+    expect(transcript.length).toBe(1000);
   });
 
   it('omits the language sample when the opening already carries the latest user message', async () => {
