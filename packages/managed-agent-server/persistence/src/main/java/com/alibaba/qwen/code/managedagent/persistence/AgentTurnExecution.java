@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -57,6 +58,10 @@ final class AgentTurnExecution {
 
     long databaseNow() {
         return storeRows.lifecycleDatabaseTime();
+    }
+
+    Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return storeRows.findLeasedTurn(tenantId, sessionId, turnId);
     }
 
     List<DispatchTarget> findDispatchable(int limit) {
