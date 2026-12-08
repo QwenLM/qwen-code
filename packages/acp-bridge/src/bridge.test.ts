@@ -123,6 +123,7 @@ import {
   DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
   DAEMON_MODEL_PROMPT_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
   WORKTREE_MCP_DEFER_META_KEY,
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
@@ -5017,6 +5018,226 @@ describe('createAcpSessionBridge', () => {
       [WORKTREE_MCP_DEFER_META_KEY]: true,
     });
     await bridge.shutdown();
+  });
+
+  it('passes initialCwd during session/new and records effectiveCwd when agent acknowledges it', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/one-step`;
+    const handle = makeChannel({
+      newSessionImpl: async () => ({
+        sessionId: 'sess-one-step',
+        _meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: wtPath,
+        },
+      }),
+    });
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+    });
+
+    const spawned = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      worktree: { slug: 'one-step', path: wtPath, branch: 'worktree-one-step' },
+      initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+    });
+
+    expect(handle.agent.newSessionCalls[0]?._meta).toMatchObject({
+      [WORKTREE_MCP_DEFER_META_KEY]: true,
+      [SESSION_INITIAL_CWD_META_KEY]: {
+        path: wtPath,
+        allowedRoots: [wtRoot],
+      },
+    });
+    expect(spawned.workspaceCwd).toBe(WS_A);
+    expect(spawned.currentCwd).toBe(wtPath);
+    expect(bridge.getSessionCurrentCwd(spawned.sessionId)).toBe(wtPath);
+    await bridge.shutdown();
+  });
+
+  it('leaves currentCwd unset when an older agent ignores initialCwd metadata', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/legacy-fallback`;
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+    });
+
+    const spawned = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+      worktree: {
+        slug: 'legacy-fallback',
+        path: wtPath,
+        branch: 'worktree-legacy-fallback',
+      },
+      initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+    });
+
+    expect(spawned.currentCwd).toBeUndefined();
+    expect(bridge.getSessionCurrentCwd(spawned.sessionId)).toBe(WS_A);
+    await bridge.shutdown();
+  });
+
+  it('notifies onFailedSpawnTeardown on shared-channel newSession timeout and settles true only after abandoned close', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/timed-out-wt`;
+    let resolveLateNewSession!: (resp: { sessionId: string }) => void;
+    let callCount = 0;
+    let closeCalls = 0;
+    const handle = makeChannel({
+      newSessionImpl: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({ sessionId: 'sess-existing' });
+        }
+        return new Promise((resolve) => {
+          resolveLateNewSession = resolve;
+        });
+      },
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls += 1;
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      initializeTimeoutMs: 40,
+      channelFactory: async () => handle.channel,
+    });
+
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const teardowns: Array<Promise<boolean>> = [];
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          worktree: {
+            slug: 'timed-out-wt',
+            path: wtPath,
+            branch: 'worktree-timed-out-wt',
+          },
+          initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+          onFailedSpawnTeardown: (settlement) => {
+            teardowns.push(settlement);
+          },
+        }),
+      ).rejects.toThrow(BridgeTimeoutError);
+
+      expect(teardowns).toHaveLength(1);
+      let settled: boolean | undefined;
+      void teardowns[0]!.then((value) => {
+        settled = value;
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(settled).toBeUndefined();
+
+      resolveLateNewSession({ sessionId: 'sess-late-abandoned' });
+      await expect(teardowns[0]).resolves.toBe(true);
+      expect(closeCalls).toBe(1);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('resolves onFailedSpawnTeardown to false when empty-channel teardown kill rejects (R2-1)', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/kill-failed-wt`;
+    const handle = makeChannel({
+      newSessionImpl: async () => {
+        throw new Error('newSession boom');
+      },
+    });
+    vi.spyOn(handle.channel, 'kill').mockRejectedValueOnce(
+      new Error('process tree survived SIGKILL'),
+    );
+    vi.spyOn(handle.channel, 'killSync').mockImplementation(() => {});
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+    });
+
+    try {
+      const teardowns: Array<Promise<boolean>> = [];
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          worktree: {
+            slug: 'kill-failed-wt',
+            path: wtPath,
+            branch: 'worktree-kill-failed-wt',
+          },
+          initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+          onFailedSpawnTeardown: (settlement) => {
+            teardowns.push(settlement);
+          },
+        }),
+      ).rejects.toThrow();
+
+      expect(teardowns).toHaveLength(1);
+      await expect(teardowns[0]).resolves.toBe(false);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('resolves onFailedSpawnTeardown to false when a timed-out session id is reclaimed by a live session (R2-3)', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/reclaimed-wt`;
+    const reclaimedId = 'sess-reclaimed';
+    let resolveTimedOut!: (resp: { sessionId: string }) => void;
+    let callCount = 0;
+    const handle = makeChannel({
+      newSessionImpl: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({ sessionId: 'sess-existing' });
+        }
+        if (callCount === 2) {
+          return new Promise((resolve) => {
+            resolveTimedOut = resolve;
+          });
+        }
+        return Promise.resolve({ sessionId: reclaimedId });
+      },
+    });
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      initializeTimeoutMs: 40,
+      channelFactory: async () => handle.channel,
+    });
+
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const teardowns: Array<Promise<boolean>> = [];
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          worktree: {
+            slug: 'reclaimed-wt',
+            path: wtPath,
+            branch: 'worktree-reclaimed-wt',
+          },
+          initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+          onFailedSpawnTeardown: (settlement) => {
+            teardowns.push(settlement);
+          },
+        }),
+      ).rejects.toThrow(BridgeTimeoutError);
+
+      // A live session claims `reclaimedId` on the same channel before the
+      // abandoned newSession resolves, hitting the `id_reclaimed` branch.
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      resolveTimedOut({ sessionId: reclaimedId });
+      await expect(teardowns[0]).resolves.toBe(false);
+    } finally {
+      await bridge.shutdown();
+    }
   });
 
   it('does not fail initialization when span enrichment throws', async () => {
