@@ -915,7 +915,6 @@
   z-index: 4;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   pointer-events: none;
 }
 
@@ -955,37 +954,41 @@
     0 10px 28px color-mix(in srgb, #000 14%, transparent);
 }
 
-.collapsedComposerButton:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.collapsedComposerStopButton {
-  border-color: color-mix(
-    in srgb,
-    var(--status-running-fg, var(--agent-blue-500)) 45%,
-    var(--border)
-  );
-  color: var(--status-running-fg, var(--agent-blue-500));
-}
-
 .collapsedComposerIcon {
   width: 18px;
   height: 18px;
 }
 
-.collapsedComposerStopIcon {
-  display: block;
-  width: 12px;
-  height: 12px;
-  border-radius: 2.5px;
-  background: currentColor;
+/* Non-destructive in-flight turn indicator around the expand FAB. Keeps
+   running state visible while scrolled away from the transcript tail without
+   placing a one-tap cancel target in the thumb collapse/scroll zone. */
+.collapsedComposerRunningRing {
+  position: absolute;
+  inset: -1px;
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  border-top-color: var(--status-running-fg, var(--agent-blue-500));
+  border-right-color: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--agent-blue-500)) 35%,
+    transparent
+  );
+  border-radius: 50%;
+  pointer-events: none;
+  animation: collapsedComposerSpin 1.1s linear infinite;
+}
+
+@keyframes collapsedComposerSpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .collapsedComposerDraftDot {
   position: absolute;
   top: 4px;
   right: 4px;
+  z-index: 1;
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -997,6 +1000,15 @@
 @media (prefers-reduced-motion: reduce) {
   .collapsedComposerButton {
     transition: none;
+  }
+
+  .collapsedComposerRunningRing {
+    animation: none;
+    border-color: color-mix(
+      in srgb,
+      var(--status-running-fg, var(--agent-blue-500)) 65%,
+      transparent
+    );
   }
 }
 

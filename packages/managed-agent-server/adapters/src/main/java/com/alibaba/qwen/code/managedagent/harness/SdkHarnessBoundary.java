@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Converts SDK failures at the adapter boundary, including deferred stream reads. */
@@ -188,6 +189,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public void requestAnswered(String tenantId, String requestId) {
         delegate.requestAnswered(tenantId, requestId);
+    }
+
+    @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        delegate.observeTerminal(tenantId, sessionId, bootId, promptId);
     }
 
     @Override
@@ -471,8 +477,10 @@ public final class SdkHarnessBoundary implements HarnessConnector {
 
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
-        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId));
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
+        return call(() -> delegate.submit(tenantId, sessionId, promptId, input, payloadDigest, ingestTurnId,
+                dispatchLeased));
     }
 
     @Override

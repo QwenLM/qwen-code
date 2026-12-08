@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # REPO/RUN_ID/RUN_URL/DEDUP_LABEL are injected by the invoking step's env block in update-ecs-runner-qwen.yml; RUNNER_TEMP is runner-provided.
 # File (or update) one issue when the ECS runner fleet's `qwen` update fails.
 #
 # The body below is the 'File or update the stale-fleet issue' step of the

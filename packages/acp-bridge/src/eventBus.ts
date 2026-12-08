@@ -22,6 +22,7 @@
 import { randomUUID } from 'node:crypto';
 import { summarizeReplayEvent } from './replay-summary.js';
 import {
+  hasAvailableSkillDetailBodies,
   isAvailableCommandsEvent,
   omitAvailableSkillDetails,
 } from './available-commands-retention.js';
@@ -584,13 +585,16 @@ export class EventBus {
   }
 
   private retainCommandSnapshot(event: BridgeEvent): BridgeEvent {
-    const retained = omitAvailableSkillDetails(event);
-    if (isAvailableCommandsEvent(event)) {
-      this.latestAvailableCommands =
-        retained === event
-          ? undefined
-          : { event, bytes: serializedBridgeEventByteLength(event) ?? 0 };
+    if (!isAvailableCommandsEvent(event)) return event;
+    if (!hasAvailableSkillDetailBodies(event)) {
+      this.latestAvailableCommands = undefined;
+      return event;
     }
+    const retained = omitAvailableSkillDetails(event);
+    this.latestAvailableCommands = {
+      event,
+      bytes: serializedBridgeEventByteLength(event) ?? 0,
+    };
     return retained;
   }
 
@@ -722,8 +726,11 @@ export class EventBus {
     let retainedBytes: number | undefined;
     let commandSnapshot: boolean;
     try {
-      retained = omitAvailableSkillDetails(event);
       commandSnapshot = isAvailableCommandsEvent(event);
+      retained =
+        commandSnapshot && hasAvailableSkillDetailBodies(event)
+          ? omitAvailableSkillDetails(event)
+          : event;
       retainedBytes =
         retained === event
           ? eventBytes

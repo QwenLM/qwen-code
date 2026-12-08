@@ -6078,6 +6078,7 @@ async function runQwenServeImpl(
       secondary: boundWorkspaces.slice(1),
       ideEnvPresent: !!process.env['QWEN_CODE_IDE_WORKSPACE_PATH'],
     });
+    core.warnIfNativeSessionScannerUnavailable(daemonLog);
     const primaryGenerationGuard = runtime.createWorkspaceGenerationGuard();
     const primaryTrustMaterialization = JSON.stringify({
       trusted: trustedWorkspace,
@@ -8307,9 +8308,8 @@ async function runQwenServeImpl(
           })();
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
-            // The coordinator lives on the serve app (createServeApp below),
-            // which is built after this timer starts; read it per tick like
-            // the metrics sampler reads `acpHandle`.
+            daemonLog,
+            // Coordinator lives on the serve app built below; read per tick.
             getArchiveCoordinator: () =>
               (
                 app.locals as {

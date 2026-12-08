@@ -38,6 +38,7 @@ import {
   MAX_ARCHIVE_EXPANDED_BYTES,
 } from './archive-safety.js';
 import type { ExtensionInstallMetadata } from '../config/config.js';
+import { parseMaxTurns } from '../subagents/agent-frontmatter-schema.js';
 import { parseManagedMcpRecipe } from './managed-mcp-recipe.js';
 
 export const MANAGED_PACKAGE_COMPILER_VERSION = 1;
@@ -142,6 +143,7 @@ export interface ManagedPackageAgent {
   disallowedTools?: string[];
   model?: string;
   approvalMode?: ManagedSubagentApprovalMode;
+  maxTurns?: number;
 }
 export interface ManagedPackageContributions {
   skills: ManagedPackageSkill[];
@@ -566,6 +568,20 @@ export async function compileManagedExtensionPackage(
         approvalMode = metadata['approvalMode'] as ManagedSubagentApprovalMode;
       }
     }
+    let maxTurns: number | undefined;
+    if (
+      metadata['maxTurns'] !== undefined &&
+      metadata['maxTurns'] !== null &&
+      metadata['maxTurns'] !== ''
+    ) {
+      const parsed = parseMaxTurns(metadata['maxTurns']);
+      if (parsed === undefined || !Number.isSafeInteger(parsed)) {
+        throw new ManagedPackageCompatibilityError([
+          `${file}.maxTurns: invalid`,
+        ]);
+      }
+      maxTurns = parsed;
+    }
     const agent: ManagedPackageAgent = {
       name: `${name}:${text(metadata['name'] ?? path.posix.basename(file, '.md'), file, 128)}`,
       description: text(metadata['description'], `${file}.description`, 4096),
@@ -580,6 +596,7 @@ export async function compileManagedExtensionPackage(
         ? { model: text(metadata['model'], `${file}.model`, 512) }
         : {}),
       ...(approvalMode !== undefined ? { approvalMode } : {}),
+      ...(maxTurns !== undefined ? { maxTurns } : {}),
     };
     contributions.agents.push(agent);
   }

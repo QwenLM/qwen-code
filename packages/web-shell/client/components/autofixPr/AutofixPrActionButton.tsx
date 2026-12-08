@@ -20,19 +20,33 @@ import {
   isWatchActivePhase,
   nonEmptyCwd,
   parseAutofixPrInput,
+  resolveSessionAutofixPrAction,
   resumeCommand,
+  type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
 import {
+  getAutofixWatchListForWorkspace,
   isAutofixWatchStateReady,
   useAutofixPrOptional,
 } from './AutofixPrContext';
 import styles from './AutofixPrActionButton.module.css';
+
+export interface AutofixPrTargetSession {
+  sessionId: string;
+  isArchived?: boolean;
+  worktreeRemoved?: boolean;
+}
 
 export interface AutofixPrActionButtonProps {
   prNumber: number;
   prUrl: string;
   prState?: string;
   workspaceCwd?: string;
+  /**
+   * When present, dispatch autofix/resume into this session in place (matching
+   * the session overflow menu) instead of opening a dedicated session.
+   */
+  targetSession?: AutofixPrTargetSession;
   /** Highlight unwatched open PRs that already need attention (e.g. failing CI). */
   prominent?: boolean;
   /** Slightly tighter padding for dense hover tooltips. */
@@ -43,16 +57,19 @@ export interface AutofixPrActionButtonProps {
 }
 
 /**
- * State-aware `/autofix-pr` trigger shared by PR list surfaces:
+ * State-aware `/autofix-pr` trigger shared by PR surfaces:
  * - active watch → status pill that jumps to the watch session / PR watches page
  * - idle watch → Resume button running `/autofix-pr resume <n>`
  * - unwatched or ended open PR → Autofix button running `/autofix-pr <url>`
+ *   (in a new session on cross-session PR lists, or in place inside
+ *   `targetSession` on session-owned surfaces)
  */
 export function AutofixPrActionButton({
   prNumber,
   prUrl,
   prState,
   workspaceCwd,
+  targetSession,
   prominent = false,
   compact = false,
   tabIndex,
@@ -75,9 +92,7 @@ export function AutofixPrActionButton({
   if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return null;
   const canonicalPrUrl = parsedPrUrl.url;
 
-  const entry = findWatchForPr(ctx.watchIndex, canonicalPrUrl);
   const surfaceCwd = nonEmptyCwd(workspaceCwd);
-  const watchCwd = nonEmptyCwd(entry?.workspaceCwd);
 
   const runAction = (work: () => Promise<void>) => {
     if (busy) return;
@@ -90,7 +105,107 @@ export function AutofixPrActionButton({
       });
   };
 
-  if (entry && isWatchActivePhase(entry.phase)) {
+  let decision:
+    | { kind: 'open'; entry: IndexedAutofixPrWatch }
+    | { kind: 'resume'; hint: string; dispatch: () => Promise<void> }
+    | { kind: 'start'; hint: string; dispatch: () => Promise<void> }
+    | null = null;
+
+  if (targetSession) {
+    const targetSessionId = targetSession.sessionId.trim();
+    const resolved = resolveSessionAutofixPrAction({
+      prUrl: canonicalPrUrl,
+      prState,
+      sessionId: targetSession.sessionId,
+      sessionWorkspaceCwd: surfaceCwd,
+      sessionUnavailable:
+        targetSession.isArchived === true ||
+        targetSession.worktreeRemoved === true,
+      watchIndex: ctx.watchIndex,
+      sessionWatchList: getAutofixWatchListForWorkspace(ctx, surfaceCwd),
+      watchStateReady: isAutofixWatchStateReady(ctx, surfaceCwd),
+      canStartInWorkspace: ctx.canStartInWorkspace(surfaceCwd),
+    });
+    if (!resolved || !targetSessionId) return null;
+    if (resolved.kind === 'open') {
+      decision = resolved;
+    } else if (resolved.kind === 'resume') {
+      decision = {
+        kind: 'resume',
+        hint: t('autofixPr.action.resumeHint', { number: prNumber }),
+        dispatch: () =>
+          ctx.startInSession({
+            prompt: resolved.prompt,
+            sessionId: targetSessionId,
+            workspaceCwd: surfaceCwd,
+            failureFallback: t('autofixPrWatches.resumeFailed'),
+          }),
+      };
+    } else {
+      decision = {
+        kind: 'start',
+        hint: t('autofixPr.action.startInSessionHint', { number: prNumber }),
+        dispatch: () =>
+          ctx.startInSession({
+            prompt: resolved.prompt,
+            sessionId: targetSessionId,
+            workspaceCwd: surfaceCwd,
+          }),
+      };
+    }
+  } else {
+    const entry = findWatchForPr(ctx.watchIndex, canonicalPrUrl);
+    const watchCwd = nonEmptyCwd(entry?.workspaceCwd);
+    if (entry && isWatchActivePhase(entry.phase)) {
+      decision = { kind: 'open', entry };
+    } else if (
+      entry &&
+      (entry.phase === 'merged' || entry.phase === 'closed')
+    ) {
+      // Live watch state knows the PR was merged/closed even when the session's
+      // cached PR state is stale or absent.
+      return null;
+    } else if (entry && entry.phase === 'idle') {
+      const resumeCwd = watchCwd ?? surfaceCwd;
+      if (!ctx.canStartInWorkspace(resumeCwd)) return null;
+      decision = {
+        kind: 'resume',
+        hint: t('autofixPr.action.resumeHint', { number: prNumber }),
+        dispatch: () =>
+          ctx.startInNewSession({
+            prompt: resumeCommand(entry.watch),
+            workspaceCwd: resumeCwd,
+            sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
+          }),
+      };
+    } else {
+      const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;
+      if (!entry && !isAutofixWatchStateReady(ctx, startCwd)) return null;
+      if (!ctx.canStartInWorkspace(startCwd)) return null;
+      const startPrompt = entry
+        ? buildAutofixPrRestartCommand({
+            pr: entry.watch.pr,
+            url: entry.watch.url || canonicalPrUrl,
+            inPlace: entry.watch.inPlace,
+            watch: entry.watch.watch,
+            lastWatch: entry.watch.lastWatch,
+          })
+        : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
+      decision = {
+        kind: 'start',
+        hint: t('autofixPr.action.startHint', { number: prNumber }),
+        dispatch: () =>
+          ctx.startInNewSession({
+            prompt: startPrompt,
+            workspaceCwd: startCwd,
+            sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
+          }),
+      };
+    }
+  }
+
+  if (decision.kind === 'open') {
+    const { entry } = decision;
     const needsHumanCount = entry.needsHumanCount;
     let toneClass = styles.watching;
     let label = t('autofixPr.action.watching');
@@ -131,17 +246,9 @@ export function AutofixPrActionButton({
     );
   }
 
-  // Live watch state knows the PR was merged/closed even when the session's
-  // cached PR state is stale or absent.
-  if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
-    return null;
-  }
-
-  if (entry && entry.phase === 'idle') {
-    const resumeCwd = watchCwd ?? surfaceCwd;
-    if (!ctx.canStartInWorkspace(resumeCwd)) return null;
+  if (decision.kind === 'resume') {
     const label = t('autofixPr.action.resume');
-    const hint = t('autofixPr.action.resumeHint', { number: prNumber });
+    const { hint, dispatch } = decision;
     return (
       <button
         type="button"
@@ -155,13 +262,7 @@ export function AutofixPrActionButton({
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          runAction(() =>
-            ctx.startInNewSession({
-              prompt: resumeCommand(entry.watch),
-              workspaceCwd: resumeCwd,
-              sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
-            }),
-          );
+          runAction(dispatch);
         }}
       >
         <RotateCwIcon className={styles.icon} aria-hidden="true" />
@@ -170,21 +271,8 @@ export function AutofixPrActionButton({
     );
   }
 
-  const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;
-  if (!entry && !isAutofixWatchStateReady(ctx, startCwd)) return null;
-  if (!ctx.canStartInWorkspace(startCwd)) return null;
-
-  const startPrompt = entry
-    ? buildAutofixPrRestartCommand({
-        pr: entry.watch.pr,
-        url: entry.watch.url || canonicalPrUrl,
-        inPlace: entry.watch.inPlace,
-        watch: entry.watch.watch,
-      })
-    : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
-
   const label = t('autofixPr.action.start');
-  const hint = t('autofixPr.action.startHint', { number: prNumber });
+  const { hint, dispatch } = decision;
   return (
     <button
       type="button"
@@ -198,13 +286,7 @@ export function AutofixPrActionButton({
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        runAction(() =>
-          ctx.startInNewSession({
-            prompt: startPrompt,
-            workspaceCwd: startCwd,
-            sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
-          }),
-        );
+        runAction(dispatch);
       }}
     >
       <WrenchIcon className={styles.icon} aria-hidden="true" />

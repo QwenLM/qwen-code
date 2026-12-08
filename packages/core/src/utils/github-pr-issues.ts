@@ -16,9 +16,10 @@ export const GITHUB_PR_ISSUES_BATCH_SIZE = 100;
 
 /**
  * Closing references fetched per PR, and the bound on the issues a session
- * PR sidecar entry keeps: the sidecar reader voids the whole file above it,
- * so the fetch and the schema must share one constant (declared here, the
- * leaf layer, and imported by the sidecar service).
+ * PR sidecar entry keeps: the sidecar reader drops an over-limit `issues`
+ * snapshot on read (and writers decline it), so the fetch and the schema
+ * must share one constant (declared here, the leaf layer, and imported by
+ * the sidecar service).
  */
 export const SESSION_PR_ISSUE_LIST_LIMIT = 10;
 

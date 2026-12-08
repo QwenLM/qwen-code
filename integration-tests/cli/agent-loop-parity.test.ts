@@ -6,9 +6,8 @@
 
 /**
  * Headless runs each scripted scenario twice, with
- * `experimental.unifiedAgentLoop` off and on, and the two runs must send the
- * model the same requests and print the same stream-json frames. Differences
- * the shared loop makes on purpose are asserted separately below.
+ * `experimental.eventBusAgentLoop` off and on, and the two runs must send the
+ * model the same requests and print the same stream-json frames.
  */
 
 import { spawn } from 'node:child_process';
@@ -245,7 +244,7 @@ function streamFrames(stdout: string, dir: string): unknown[] {
     });
 }
 
-describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
+describe('agent loop parity (experimental.eventBusAgentLoop)', () => {
   let rig: TestRig;
   let server: FakeOpenAIServer | undefined;
 
@@ -269,17 +268,13 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     await rig?.cleanup();
   });
 
-  async function run(
-    scenario: Scenario,
-    shared: boolean,
-    kernel = false,
-  ): Promise<Run> {
+  async function run(scenario: Scenario, kernel: boolean): Promise<Run> {
     await server?.close();
     rig = new TestRig();
     await rig.setup(`agent-loop-parity ${scenario.name}`, {
       settings: {
         ...scenario.settings,
-        experimental: { unifiedAgentLoop: shared, eventBusAgentLoop: kernel },
+        experimental: { eventBusAgentLoop: kernel },
       },
     });
     const dir = rig.testDir!;
@@ -400,18 +395,16 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     };
   }
 
-  /** The current loop, the shared loop, and the shared loop on the kernel. */
+  /** The shared loop, and the shared loop on the kernel. */
   async function arms(scenario: Scenario) {
-    const current = await run(scenario, false);
-    const shared = await run(scenario, true);
-    const kernel = await run(scenario, true, true);
-    expect(current.kernelMainRounds + current.kernelSubagentRounds).toBe(0);
+    const shared = await run(scenario, false);
+    const kernel = await run(scenario, true);
     expect(shared.kernelMainRounds + shared.kernelSubagentRounds).toBe(0);
     // The main session runs each round in its own `runAgentLoop` call.
     expect(kernel.kernelMainRounds).toBe(
       scenario.mainRounds ?? kernel.requests.length - kernel.subagentRequests,
     );
-    return { current, shared, kernel };
+    return { shared, kernel };
   }
 
   const read = (file: string, id: string) =>
@@ -701,27 +694,20 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
   it.each(scenarios.map((scenario) => [scenario.name, scenario] as const))(
     '%s: same requests and output',
     async (_name, scenario) => {
-      const { current, shared, kernel } = await arms(scenario);
+      const { shared, kernel } = await arms(scenario);
 
-      expect(current.exitCode).toBe(scenario.exitCode ?? 0);
-      expect(shared.exitCode).toBe(current.exitCode);
-      expect(shared.requests).toEqual(current.requests);
-      expect(shared.frames).toEqual(current.frames);
+      expect(shared.exitCode).toBe(scenario.exitCode ?? 0);
       // The kernel must send and print what the shared loop does.
       expect(kernel.exitCode).toBe(shared.exitCode);
       expect(kernel.requests).toEqual(shared.requests);
       expect(kernel.frames).toEqual(shared.frames);
-      // Only the run with the setting on sends its subagent rounds on the
-      // shared loop.
-      expect(current.sharedSubagentRounds).toBe(0);
       expect(shared.sharedSubagentRounds).toBe(scenario.subagentRounds ?? 0);
-      expect(current.sharedSubagentBatches).toBe(0);
       expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
       expect(kernel.kernelSubagentRounds).toBe(scenario.subagentRounds ?? 0);
       expect(kernel.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
       const recovery = scenario.subagentRecovery;
       if (recovery) {
-        for (const run of [current, shared, kernel]) {
+        for (const run of [shared, kernel]) {
           expect(run.subagentRequests).toBe(recovery.requests);
           expect(run.frames).toContainEqual({
             type: 'user',
@@ -748,20 +734,12 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
       reply: (messages) => ({ content: `answer ${userTurns(messages)}` }),
     };
 
-    const { current, shared, kernel } = await arms(scenario);
+    const { shared, kernel } = await arms(scenario);
     const results = (frames: unknown[]) =>
       frames.filter((frame) => (frame as JsonObject)['type'] === 'result');
 
-    // The current loop reports the second message as a success that repeats
-    // the first answer, without asking the model.
-    expect(current.exitCode).toBe(0);
-    expect(current.requests).toHaveLength(1);
-    expect(results(current.frames)).toMatchObject([
-      { is_error: false, result: 'answer 1' },
-      { is_error: false, result: 'answer 1' },
-    ]);
-    // The shared loop ends the run at the limit the way headless reports its
-    // own limit: the error on stderr and exit code 53.
+    // The run ends at the limit the way headless reports its own limit: the
+    // error on stderr and exit code 53.
     expect(shared.exitCode).toBe(53);
     expect(shared.requests).toHaveLength(1);
     expect(results(shared.frames)).toMatchObject([
@@ -799,20 +777,15 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
           : { content: 'Both written.' },
     };
 
-    const { current, shared, kernel } = await arms(scenario);
+    const { shared, kernel } = await arms(scenario);
     const output = (frames: unknown[]) =>
       frames.filter(
         (frame) => (frame as JsonObject)['type'] !== 'control_request',
       );
 
-    expect(current.exitCode).toBe(55);
     expect(shared.exitCode).toBe(55);
-    expect(shared.requests).toEqual(current.requests);
-    expect(output(shared.frames)).toEqual(output(current.frames));
-    // The current loop asks for each call right before it runs, so the call
-    // past the budget is never asked. The shared loop asks for the whole batch
-    // first, and the budget then stops the second call before it runs.
-    expect(current.approvals).toEqual(['call_one']);
+    // The whole batch is asked first, and the budget then stops the second
+    // call before it runs.
     expect(shared.approvals).toEqual(['call_one', 'call_two']);
     expect(kernel.exitCode).toBe(shared.exitCode);
     expect(kernel.requests).toEqual(shared.requests);
