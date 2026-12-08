@@ -3082,6 +3082,10 @@
           "trusted": {
             "type": "boolean"
           },
+          "workspaceGeneration": {
+            "type": "string",
+            "description": "Present on active workspaces. Changes whenever the workspace is registered again; a routing identifier that grants no access."
+          },
           "removable": {
             "type": "boolean"
           },
@@ -3331,6 +3335,10 @@
           "sourceId": {
             "type": "string"
           },
+          "workspaceGeneration": {
+            "type": "string",
+            "description": "When set, the restore is refused with 409 `workspace_changed` unless the resolved workspace runtime still has this generation (the `workspaceGeneration` of its `GET /capabilities` entry)."
+          },
           "compactedReplayMode": {
             "type": "string",
             "enum": ["full", "summary"],
@@ -3355,6 +3363,10 @@
           },
           "sourceId": {
             "type": "string"
+          },
+          "workspaceGeneration": {
+            "type": "string",
+            "description": "When set, the restore is refused with 409 `workspace_changed` unless the resolved workspace runtime still has this generation."
           }
         },
         "additionalProperties": false

@@ -5,6 +5,7 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 
 const WINDOWS_ABSOLUTE_PATH_RE = /^([A-Za-z]):[\\/](.*)$/;
@@ -43,23 +44,21 @@ export function _setSandboxMountExistsForTest(
   sandboxMountExistsOverrideForTest = fn;
 }
 
-export function translateWindowsWorkspaceForPosixSandbox(
+function resolveWindowsSandboxCandidate(
   p: string,
   opts: {
     platform?: NodeJS.Platform;
     sandboxEnv?: string | undefined;
-    exists?: (candidate: string) => boolean;
   } = {},
-): string {
+): { translated: string; resolvedTranslated: string } | null {
   const platform = opts.platform ?? process.platform;
   const sandboxEnv =
     'sandboxEnv' in opts ? opts.sandboxEnv : process.env['SANDBOX'];
-  const exists = opts.exists ?? sandboxMountExistsOverrideForTest ?? existsSync;
   if (platform === 'win32' || !sandboxEnv || sandboxEnv === 'sandbox-exec') {
-    return p;
+    return null;
   }
   const match = WINDOWS_ABSOLUTE_PATH_RE.exec(p);
-  if (!match) return p;
+  if (!match) return null;
   const translated = `/${match[1]!.toLowerCase()}/${match[2]!.replace(/\\/g, '/')}`;
   // `..` segments would let the existence probe resolve outside the drive
   // mount (`C:\..\..\etc` -> existsSync('/c/../../etc') === true via /etc),
@@ -71,9 +70,23 @@ export function translateWindowsWorkspaceForPosixSandbox(
     resolvedTranslated !== `/${match[1]!.toLowerCase()}` &&
     !resolvedTranslated.startsWith(`/${match[1]!.toLowerCase()}/`)
   ) {
-    return p;
+    return null;
   }
-  return exists(resolvedTranslated) ? translated : p;
+  return { translated, resolvedTranslated };
+}
+
+export function translateWindowsWorkspaceForPosixSandbox(
+  p: string,
+  opts: {
+    platform?: NodeJS.Platform;
+    sandboxEnv?: string | undefined;
+    exists?: (candidate: string) => boolean;
+  } = {},
+): string {
+  const candidate = resolveWindowsSandboxCandidate(p, opts);
+  if (!candidate) return p;
+  const exists = opts.exists ?? sandboxMountExistsOverrideForTest ?? existsSync;
+  return exists(candidate.resolvedTranslated) ? candidate.translated : p;
 }
 
 /**
@@ -148,6 +161,46 @@ export function canonicalizeWorkspace(p: string): string {
     // yet). Other filesystem errors (EACCES, EIO, ELOOP) should
     // propagate — swallowing them would hide transient I/O failures
     // behind misleading workspace_mismatch rejections.
+    if (
+      err &&
+      typeof err === 'object' &&
+      (err as { code?: unknown }).code === 'ENOENT'
+    ) {
+      return resolved;
+    }
+    throw err;
+  }
+}
+
+async function translateWindowsWorkspaceForPosixSandboxAsync(
+  p: string,
+  opts: {
+    platform?: NodeJS.Platform;
+    sandboxEnv?: string | undefined;
+  } = {},
+): Promise<string> {
+  const candidate = resolveWindowsSandboxCandidate(p, opts);
+  if (!candidate) return p;
+  if (sandboxMountExistsOverrideForTest) {
+    return sandboxMountExistsOverrideForTest(candidate.resolvedTranslated)
+      ? candidate.translated
+      : p;
+  }
+  try {
+    await fsPromises.access(candidate.resolvedTranslated);
+    return candidate.translated;
+  } catch {
+    return p;
+  }
+}
+
+export async function canonicalizeWorkspaceAsync(p: string): Promise<string> {
+  const resolved = path.resolve(
+    await translateWindowsWorkspaceForPosixSandboxAsync(p),
+  );
+  try {
+    return await fsPromises.realpath(resolved);
+  } catch (err) {
     if (
       err &&
       typeof err === 'object' &&
