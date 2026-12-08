@@ -11901,6 +11901,27 @@ mod tests {
     }
 
     #[test]
+    fn shared_string_scan_skips_the_escaped_byte() {
+        // An escaped quote inside a value must not close the token: skipping
+        // only the backslash would read it as the closing quote and desync
+        // every later token on the line.
+        assert_eq!(
+            scan_non_telemetry_usage_line(br#"{"type":"user","text":"a\"b","timestamp":"t"}"#),
+            Ok((Some("t".to_string()), false))
+        );
+    }
+
+    #[test]
+    fn comma_only_arms_a_key_at_depth_one() {
+        // A comma inside a nested object must not arm key position: the
+        // depth-1 `"timestamp"` that follows a missing comma has to stay a
+        // non-key string and fall back, not be parsed as a top-level key.
+        assert!(
+            scan_non_telemetry_usage_line(br#"{"payload":{"a":1,"b":2} "timestamp":"t"}"#).is_err()
+        );
+    }
+
+    #[test]
     fn fork_check_matches_js_depth_one_rule() {
         // No raw substring -> Clean (the common fast path).
         assert!(matches!(
