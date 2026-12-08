@@ -122,7 +122,8 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
-    | 'system_overloaded';
+    | 'system_overloaded'
+    | 'native_scanner_unavailable';
   severity: IssueSeverity;
   message: string;
   section?: string;
@@ -1015,6 +1016,21 @@ export async function buildDaemonStatusResponse(
         'Daemon file logging is degraded; inspect full status for details.',
     });
   }
+  const nativeScanner = input.getNativeScannerHealth?.();
+  if (
+    nativeScanner &&
+    !nativeScanner.available &&
+    !nativeScanner.disabled &&
+    nativeScanner.sessionScanShipped
+  ) {
+    issues.push({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message: nativeScanner.expectedPackage
+        ? `Native session-scan helper (${nativeScanner.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
+        : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
+    });
+  }
 
   if (detail === 'full') {
     full = await buildFullStatus(
@@ -1233,9 +1249,7 @@ export async function buildDaemonStatusResponse(
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
-      ...(input.getNativeScannerHealth
-        ? { nativeScanner: input.getNativeScannerHealth() }
-        : {}),
+      ...(nativeScanner ? { nativeScanner } : {}),
       process: process.memoryUsage(),
     },
     ...(full ? { full } : {}),

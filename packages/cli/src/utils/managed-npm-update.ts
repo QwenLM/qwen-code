@@ -438,6 +438,12 @@ export function prepareManagedNpmUpdate(
       '--package-lock=false',
       '--no-audit',
       '--no-fund',
+      // npm's default `replace-registry-host=npmjs` rewrites tarballs resolved
+      // from a scoped `@qwen-code:registry=https://registry.npmjs.org` back to
+      // a top-level mirror registry; since this install runs without a
+      // lockfile, disabling host replacement preserves scoped tarball routing
+      // without changing mirror or private-registry behavior.
+      '--replace-registry-host=never',
       `${PACKAGE_NAME}@${version}`,
     ],
   };
@@ -503,7 +509,7 @@ export async function stageManagedNpmUpdate(
         await runNpmInstall(retryArgs, update.stagingDir, env, spawnFn);
       } catch (error) {
         throw new Error(
-          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet): ${error instanceof Error ? error.message : String(error)}`,
+          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or configure \`@qwen-code:registry=https://registry.npmjs.org\` with \`replace-registry-host=never\` in ~/.npmrc): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

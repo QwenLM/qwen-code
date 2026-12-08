@@ -2853,21 +2853,83 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
   it('includes runtime.nativeScanner when supplied and omits it otherwise', async () => {
     const omitted = await buildDaemonStatusResponse('summary', makeOptions());
     expect(omitted.runtime.nativeScanner).toBeUndefined();
+    expect(omitted.status).toBe('ok');
+    expect(omitted.issues).toEqual([]);
 
+    const getHealth = vi.fn(() => ({
+      available: false,
+      disabled: false,
+      sessionScanShipped: true,
+      expectedPackage: '@qwen-code/native-linux-x64',
+    }));
     const degraded = await buildDaemonStatusResponse('summary', {
       ...makeOptions(),
-      getNativeScannerHealth: () => ({
-        available: false,
-        disabled: false,
-        sessionScanShipped: true,
-        expectedPackage: '@qwen-code/native-linux-x64',
-      }),
+      getNativeScannerHealth: getHealth,
     });
+    expect(getHealth).toHaveBeenCalledTimes(1);
     expect(degraded.runtime.nativeScanner).toEqual({
       available: false,
       disabled: false,
       sessionScanShipped: true,
       expectedPackage: '@qwen-code/native-linux-x64',
+    });
+    expect(degraded.status).toBe('warning');
+    expect(degraded.issues).toContainEqual({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message:
+        'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
+    });
+  });
+
+  it('omits native_scanner_unavailable when healthy, disabled, or not shipped for the target', async () => {
+    const cases = [
+      {
+        available: true,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+      },
+      {
+        available: false,
+        disabled: true,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+      },
+      {
+        available: false,
+        disabled: false,
+        sessionScanShipped: false,
+      },
+    ];
+
+    for (const health of cases) {
+      const response = await buildDaemonStatusResponse('summary', {
+        ...makeOptions(),
+        getNativeScannerHealth: () => health,
+      });
+      expect(response.status).toBe('ok');
+      expect(
+        response.issues.filter(
+          (issue) => issue.code === 'native_scanner_unavailable',
+        ),
+      ).toEqual([]);
+    }
+
+    const degradedWithoutPackage = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+      }),
+    });
+    expect(degradedWithoutPackage.status).toBe('warning');
+    expect(degradedWithoutPackage.issues).toContainEqual({
+      code: 'native_scanner_unavailable',
+      severity: 'warning',
+      message:
+        'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
     });
   });
 
@@ -2927,6 +2989,21 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     });
     expect(nativeScanner).not.toHaveProperty('expectedPath');
     expect(nativeScanner).not.toHaveProperty('resolvedPath');
+    const issues = (payload?.['issues'] ?? []) as Array<{
+      code: string;
+      severity: string;
+      message: string;
+    }>;
+    const scannerIssues = issues.filter(
+      (issue) => issue.code === 'native_scanner_unavailable',
+    );
+    if (nativeScanner['sessionScanShipped'] === true) {
+      expect(payload?.['status']).toBe('warning');
+      expect(scannerIssues).toHaveLength(1);
+      expect(scannerIssues[0]!.message).not.toContain('/nonexistent');
+    } else {
+      expect(scannerIssues).toEqual([]);
+    }
   });
 
   it('warns at daemon startup only when native session-scan is unexpectedly unavailable', () => {
