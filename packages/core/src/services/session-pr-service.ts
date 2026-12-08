@@ -1069,7 +1069,7 @@ export function upsertSessionPrs(
         if (candidate.role !== undefined && upgraded.role === undefined) {
           upgraded = { ...upgraded, role: candidate.role };
         }
-        if (upgraded !== known) {
+        if (upgraded !== known && isValidSessionPr(upgraded)) {
           next[knownIndex] = upgraded;
           changed = true;
         }

@@ -491,6 +491,26 @@ describe('readSessionPrs', () => {
     expect(batch.added).toEqual([]);
     expect(batch.unresolved).toEqual([2, 3]);
     expect(await readRaw()).toBe(before);
+
+    // Same-URL in-place upgrades in upsertSessionPrs must enforce the same
+    // write boundary (even when a weak persisted source like 'review' has a
+    // lower authority rank than the default rank returned for unknown strings).
+    await seed({ ...entry(4), state: 'open', source: 'review' });
+    const beforeUpgrade = await readRaw();
+    for (const bad of [
+      { number: 4, url: entry(4).url, source: 'manual' as never },
+      { number: 4, url: entry(4).url, state: 'draft' as never },
+      { number: 4, url: entry(4).url, role: 'triage' as never },
+    ]) {
+      const upgraded = await upsertSessionPrs(filePath, [bad]);
+      expect(upgraded.added).toEqual([]);
+      expect(upgraded.alreadyBound).toEqual([4]);
+      expect(await readRaw()).toBe(beforeUpgrade);
+    }
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(4), state: 'open', source: 'review' }],
+    });
   });
 
   it('still fails closed when another entry violates core fields alongside a malformed derived snapshot', async () => {
@@ -1802,6 +1822,27 @@ describe('moveSessionPrSidecar', () => {
     await writeSessionPrs(destinationPath, [entry(2)]);
     await moveSessionPrSidecar(sourcePath, destinationPath);
     expect(numbers(await readSessionPrs(destinationPath))).toEqual([2, 1]);
+    await expectSourceGone();
+  });
+
+  it('preserves and heals a split pair when one half carries off-vocabulary source or state', async () => {
+    await fs.mkdir(path.dirname(sourcePath), { recursive: true });
+    await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+    await fs.writeFile(
+      sourcePath,
+      JSON.stringify({
+        prs: [{ ...entry(1), state: 'draft', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    await writeSessionPrs(destinationPath, [{ ...entry(2), state: 'merged' }]);
+    await moveSessionPrSidecar(sourcePath, destinationPath);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(destinationPath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(2), state: 'merged' }, entry(1)],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
     await expectSourceGone();
   });
 
