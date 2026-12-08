@@ -197,7 +197,12 @@ export class ManagedRuntimeTerminals {
     }
     const state: { owner: string; exitCode?: number } = { owner };
     this.commands.set(id, state);
+    let lastOutput: string | undefined;
     const abort = () => {
+      // release() deletes the session before firing the exit listener that
+      // resolves the await below, so the post-await readSnapshot would return
+      // undefined and drop every byte the command had already produced.
+      lastOutput ??= this.registry.readSnapshot(id)?.output;
       state.exitCode ??= TERMINAL_RELEASE_EXIT_CODE;
       this.registry.release(id);
     };
@@ -246,7 +251,9 @@ export class ManagedRuntimeTerminals {
         snapshot = this.registry.readSnapshot(id);
       }
       if (snapshot?.failed) throw new Error('User Shell terminal failed');
-      const output = stripVTControlCharacters(snapshot?.output ?? '');
+      const output = stripVTControlCharacters(
+        snapshot?.output ?? lastOutput ?? '',
+      );
       state.exitCode ??= snapshot?.exitCode ?? TERMINAL_RELEASE_EXIT_CODE;
       return {
         output: output.slice(-COMMAND_PREVIEW_CHARS),
