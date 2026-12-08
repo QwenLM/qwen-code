@@ -368,7 +368,7 @@ export interface ManagedShellCapturePublisher {
     result: ToolResultEnvelope,
   ): Promise<void>;
   /** Releases a prepared run that never started, so no terminal will retire it. */
-  discardWorkerRun?(executionCallId: string): void;
+  discardWorkerRun?(executionCallId: string): void | Promise<void>;
   /**
    * Whether this lane's retirement is proven by the publisher itself rather
    * than by an acknowledgement naming the worker's own manifest. The external
@@ -3016,6 +3016,10 @@ export class ManagedToolExecutor {
               historyRevision: receipt.historyRevision,
             };
           }
+        } else if (entry.v3Result.executionStatus === 'not_started') {
+          await entry.capturePublisher!.discardWorkerRun?.(
+            entry.v3Capture!.executionCallId,
+          );
         }
       } catch {
         entry.state = 'unknown';

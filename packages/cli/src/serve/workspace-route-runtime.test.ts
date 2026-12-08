@@ -14,8 +14,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createSingleWorkspaceRegistry,
   createWorkspaceRegistry,
+  type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import { canonicalizeWorkspaceAsync } from './acp-session-bridge.js';
+
+vi.mock('./acp-session-bridge.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./acp-session-bridge.js')>();
+  return {
+    ...actual,
+    canonicalizeWorkspaceAsync: vi.fn(actual.canonicalizeWorkspaceAsync),
+  };
+});
 import {
   resolveContainedCwd,
   resolveContainedCwdOrFail,
@@ -24,6 +35,7 @@ import {
   resolveRegisteredWorkspaceRuntimeByPathSelector,
   resolveTrustedRuntime,
   resolveWorkspaceEntryBySelector,
+  resolveWorkspaceEntryBySelectorAsync,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
   resolveWorkspaceRuntimeFromParamAsync,
@@ -1281,6 +1293,199 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches a symlinked selector against normalized canonical entries without scanning candidates, and tolerates a broken candidate in fallback', async () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-async-symlink-')),
+    );
+    try {
+      const ws1 = path.join(root, 'ws-1');
+      const ws2 = path.join(root, 'ws-2');
+      const linkToWs2 = path.join(root, 'link-ws-2');
+      const loopA = path.join(root, 'loop-a');
+      const loopB = path.join(root, 'loop-b');
+      fs.mkdirSync(ws1);
+      fs.mkdirSync(ws2);
+      fs.symlinkSync(ws2, linkToWs2, 'dir');
+      fs.symlinkSync(loopB, loopA);
+      fs.symlinkSync(loopA, loopB);
+
+      const rt1 = {
+        workspaceId: 'ws-1',
+        workspaceCwd: ws1,
+        primary: true,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+      const rt2 = {
+        workspaceId: 'ws-2',
+        workspaceCwd: ws2,
+        primary: false,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+      const rtLoop = {
+        workspaceId: 'ws-loop',
+        workspaceCwd: loopA,
+        primary: false,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+
+      // 1. Canonical match via normalizedCanonicalMatch (even when exact cwd
+      //    lookup misses due to trailing separator in stored cwd): must invoke
+      //    canonicalizeWorkspaceAsync ONLY once (for the selector), never for
+      //    the 20 registered candidates.
+      const extraEntries = Array.from({ length: 18 }, (_, i) => ({
+        workspaceId: `ws-extra-${i}`,
+        workspaceCwd: path.join(root, `extra-${i}`),
+        state: 'active' as const,
+        current: {
+          runtime: {
+            workspaceId: `ws-extra-${i}`,
+            workspaceCwd: path.join(root, `extra-${i}`),
+            primary: false,
+            trusted: true,
+          } as unknown as WorkspaceRuntime,
+        },
+      }));
+      const registry = {
+        getEntryByWorkspaceId: () => undefined,
+        getEntryByWorkspaceCwd: () => undefined,
+        listEntries: () => [
+          {
+            workspaceId: 'ws-loop',
+            workspaceCwd: loopA,
+            state: 'active',
+            current: { runtime: rtLoop },
+          },
+          ...extraEntries,
+          {
+            workspaceId: 'ws-2',
+            workspaceCwd: `${ws2}${path.sep}`,
+            state: 'active',
+            current: { runtime: rt2 },
+          },
+        ],
+      } as unknown as WorkspaceRegistry;
+
+      const canonicalizeSpy = vi.mocked(canonicalizeWorkspaceAsync);
+      canonicalizeSpy.mockClear();
+      const resolvedNormalized = await resolveWorkspaceRuntimeFromParamAsync(
+        registry,
+        { params: { workspace: linkToWs2 } } as unknown as Request,
+        makeResponse(),
+      );
+      expect(resolvedNormalized).toBe(rt2);
+      expect(canonicalizeSpy).toHaveBeenCalledTimes(1);
+      expect(canonicalizeSpy).toHaveBeenCalledWith(linkToWs2);
+
+      // 2. Fallback parallel canonicalization when a registered entry itself
+      //    stores a symlink: an ELOOP sibling entry must not abort the match.
+      const linkToWs1 = path.join(root, 'link-ws-1');
+      fs.symlinkSync(ws1, linkToWs1, 'dir');
+      const fallbackRegistry = {
+        getEntryByWorkspaceId: () => undefined,
+        getEntryByWorkspaceCwd: () => undefined,
+        listEntries: () => [
+          {
+            workspaceId: 'ws-loop',
+            workspaceCwd: loopA,
+            state: 'active',
+            current: { runtime: rtLoop },
+          },
+          {
+            workspaceId: 'ws-1',
+            workspaceCwd: linkToWs1,
+            state: 'active',
+            current: { runtime: rt1 },
+          },
+        ],
+      } as unknown as WorkspaceRegistry;
+
+      const resolvedFallback = await resolveWorkspaceRuntimeFromParamAsync(
+        fallbackRegistry,
+        { params: { workspace: ws1 } } as unknown as Request,
+        makeResponse(),
+      );
+      expect(resolvedFallback).toBe(rt1);
+
+      // Sync twin (R1-2): resolveWorkspaceEntryBySelector must also isolate
+      // per-candidate ELOOP errors and keep returning undefined for an
+      // unresolvable selector outside the registry.
+      const resolvedFallbackSync = resolveWorkspaceEntryBySelector(
+        fallbackRegistry,
+        ws1,
+      );
+      expect(resolvedFallbackSync?.current?.runtime).toBe(rt1);
+      const missingLoopA = path.join(root, 'missing-loop-a');
+      const missingLoopB = path.join(root, 'missing-loop-b');
+      fs.symlinkSync(missingLoopB, missingLoopA);
+      fs.symlinkSync(missingLoopA, missingLoopB);
+      expect(
+        resolveWorkspaceEntryBySelector(fallbackRegistry, missingLoopA),
+      ).toBeUndefined();
+      expect(
+        await resolveWorkspaceEntryBySelectorAsync(
+          fallbackRegistry,
+          missingLoopA,
+        ),
+      ).toBeUndefined();
+
+      // Parity & canonical-first order pin (kills M8-lexical-first-order): on
+      // a synthetic registry holding both a symlink spelling and the canonical
+      // spelling of one directory, trailing/redundant-slash selectors resolve
+      // to the canonical entry in BOTH sync and async resolvers.
+      const collisionRegistry = {
+        getEntryByWorkspaceId: () => undefined,
+        getEntryByWorkspaceCwd: () => undefined,
+        listEntries: () => [
+          {
+            workspaceId: 'via-link',
+            workspaceCwd: linkToWs1,
+            state: 'active',
+            current: { runtime: rtLoop },
+          },
+          {
+            workspaceId: 'via-real',
+            workspaceCwd: ws1,
+            state: 'active',
+            current: { runtime: rt1 },
+          },
+        ],
+      } as unknown as WorkspaceRegistry;
+      for (const selector of [
+        `${ws1}${path.sep}${path.sep}`,
+        `${ws1}${path.sep}`,
+        `${linkToWs1}${path.sep}${path.sep}`,
+        `${linkToWs1}${path.sep}`,
+      ]) {
+        expect(
+          resolveWorkspaceEntryBySelector(collisionRegistry, selector)
+            ?.workspaceId,
+        ).toBe('via-real');
+        expect(
+          (
+            await resolveWorkspaceEntryBySelectorAsync(
+              collisionRegistry,
+              selector,
+            )
+          )?.workspaceId,
+        ).toBe('via-real');
+      }
+
+      // 3. When canonicalizing the selector itself fails (e.g. ELOOP), fall
+      //    through to lexical normalized matching just like the sync resolver.
+      const resolvedLexicalAfterError =
+        await resolveWorkspaceRuntimeFromParamAsync(
+          registry,
+          {
+            params: { workspace: `${loopA}${path.sep}` },
+          } as unknown as Request,
+          makeResponse(),
+        );
+      expect(resolvedLexicalAfterError).toBe(rtLoop);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
