@@ -456,7 +456,7 @@ describe('HTML export formatter', () => {
       delegated: true,
       schemaMaxVersion: 2,
       schemaOverride: '2',
-      delegatedIdentity: '0.23.3+88485ce86a090982',
+      delegatedIdentity: '0.28.4+88485ce86a090982',
     },
     {
       delegated: true,
