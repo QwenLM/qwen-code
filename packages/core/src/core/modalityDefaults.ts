@@ -200,7 +200,8 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
 
 /**
  * A configured Qwen reasoning protocol takes precedence over the legacy
- * qwen3.8-max family fallback. Other providers use independent wire rules.
+ * qwen3.8-max/flash family fallback. Other providers use independent wire
+ * rules.
  */
 export function isTieredEffortWireModel(
   model: string | undefined,
@@ -217,8 +218,10 @@ export function isTieredEffortWireModel(
       reasoning.disableField === 'reasoning_effort'
     );
   }
+  const normalized = model.toLowerCase();
   return (
-    model.toLowerCase().startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-flash') ||
     isTieredEffortQwenPrefix(model)
   );
 }

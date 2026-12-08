@@ -119,11 +119,11 @@ Java decodes each envelope with the rules of the SDK stream decoder, so the proj
    - If `throughSequence` is at or below the cursor, acknowledge without writing.
 4. **Record.** Walk the envelopes in order with the `consumeStream` rules:
    - Skip foreign and ID-less envelopes.
-   - Group deltas up to 64 events or 64 KiB.
+   - Group deltas up to 64 events or 64 KiB. The request already holds the whole batch, so its first visible text is not recorded separately as on the stream.
    - Record each other projected event, each retraction and each terminal event in its own call to the existing `recordHarnessEvents` or `retractHarnessTurnOutput`, with owner `harness:` + `writerId` and source keys `writerId:eventEpoch:sourceId`.
    - Each call keeps its current transaction, lock order and checks. A failure part-way leaves a committed prefix. The Harness resends the same request, and the envelopes already at or below the cursor are ignored.
    - Transaction boundaries can differ from the stream's, because a request is its own batch. The recorded events do not differ.
-5. **Advance and renew.** If the Turn is not terminal, advance the cursor to `throughSequence` (the trailing envelopes were filtered) and renew the lease through `renewTurn` with the Harness owner.
+5. **Advance and renew.** If the Turn is not terminal, advance the cursor to `throughSequence` (the trailing envelopes were filtered). Each write that advances the cursor for a `harness:` owner also renews the lease in the same update. A request that writes nothing, such as a heartbeat, renews through `renewTurn`.
 6. **End.**
    - `parked` requires the cursor to equal the head's committed sequence, then calls `parkTurnForAction` with the Harness owner.
    - `recovery_blocked` requires the same cursor condition, then calls `markTurnRecoveryBlocked` with `HARNESS_RECOVERY_BLOCKED`.

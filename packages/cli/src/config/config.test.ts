@@ -27,11 +27,11 @@ import {
   buildSkillSettingsListsProvider,
   isValidSessionId,
   loadCliConfig,
-  parseArguments,
   SessionIdConflictError,
   type CliArgs,
   resetOutputStyleWarningsForTesting,
 } from './config.js';
+import { parseArguments } from './parse-arguments.js';
 import type { Settings } from './settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
