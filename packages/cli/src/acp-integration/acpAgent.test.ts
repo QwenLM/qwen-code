@@ -34297,7 +34297,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       await lastManagedConversationActivation!();
 
       expect(loadSettings).toHaveBeenCalledWith(worktreeCwd, {
-        consumeCorruptionEnvVars: true,
         skipLoadEnvironment: true,
       });
       expect(reloadEnvironment).not.toHaveBeenCalled();
@@ -34425,7 +34424,6 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       });
 
       expect(loadSettings).toHaveBeenCalledWith(worktreeCwd, {
-        consumeCorruptionEnvVars: true,
         skipLoadEnvironment: true,
       });
       // Without `_meta` this request is not a provisional standalone, so
