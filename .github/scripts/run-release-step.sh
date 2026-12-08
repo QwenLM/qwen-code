@@ -651,6 +651,51 @@ BODY
     done < <(jq -r '.[].url' <<< "${linked_issues}")
     ;;
 
+  publish-export-renderer)
+    if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+      echo "::error::Missing Aliyun STS credentials from OIDC authentication. Set ALIYUN_OIDC_PROVIDER_ARN and ALIYUN_OSS_ROLE_ARN in the production-release environment variables."
+      exit 1
+    fi
+    ossutil_url="${OSSUTIL_URL:-https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip}"
+    ossutil_sha256="${OSSUTIL_SHA256:-dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343}"
+    oss_endpoint="${ALIYUN_OSS_ENDPOINT:-https://oss-cn-hangzhou.aliyuncs.com}"
+    oss_bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
+    oss_public_base_url="${ALIYUN_OSS_PUBLIC_BASE_URL:-https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com}"
+
+    tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ossutil-export-renderer.XXXXXX")"
+    ossutil_config="${tmp_dir}/.ossutilconfig"
+    trap 'rm -rf -- "${tmp_dir}"' EXIT
+
+    if ! command -v ossutil >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 15 --max-time 300 "${ossutil_url}" -o "${tmp_dir}/ossutil.zip"
+      echo "${ossutil_sha256}  ${tmp_dir}/ossutil.zip" | sha256sum -c -
+      unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}/unzipped"
+      ossutil_path="$(find "${tmp_dir}/unzipped" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
+      if [[ -z "${ossutil_path}" ]]; then
+        echo "::error::ossutil binary not found in downloaded archive"
+        exit 1
+      fi
+      chmod +x "${ossutil_path}"
+      mkdir -p "${HOME}/.local/bin"
+      install -m 0755 "${ossutil_path}" "${HOME}/.local/bin/ossutil"
+      export PATH="${HOME}/.local/bin:${PATH}"
+    fi
+
+    umask 077
+    ossutil config \
+      -e "${oss_endpoint}" \
+      -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
+      -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
+      -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" \
+      -L EN \
+      -c "${ossutil_config}"
+
+    node scripts/publish-export-renderer-oss.js \
+      --bucket "${oss_bucket}" \
+      --config "${ossutil_config}" \
+      --base-url "${oss_public_base_url}"
+    ;;
+
   *)
     echo "unknown release step: ${step}" >&2
     exit 2

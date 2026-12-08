@@ -1,0 +1,237 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
+import {
+  IMMUTABLE_CACHE_CONTROL,
+  parseArgs,
+  probeRemoteAsset,
+  publishOrVerifyExportRenderer,
+  readAndVerifyManifest,
+  resolvePublicAssetUrl,
+  sha384Integrity,
+} from '../publish-export-renderer-oss.js';
+
+const tempDirs = [];
+
+function createTempFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'export-renderer-oss-'));
+  tempDirs.push(dir);
+  const jsBytes = Buffer.from('console.log("renderer");\n');
+  const cssBytes = Buffer.from('.transcript { color: red; }\n');
+  const jsIntegrity = sha384Integrity(jsBytes);
+  const cssIntegrity = sha384Integrity(cssBytes);
+  const jsHex = createHash('sha384').update(jsBytes).digest('hex').slice(0, 32);
+  const cssHex = createHash('sha384')
+    .update(cssBytes)
+    .digest('hex')
+    .slice(0, 32);
+  const baseUrl =
+    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer';
+  const manifest = {
+    baseUrl,
+    rendererVersion: '0.29.6+1234567890abcdef',
+    assets: [
+      {
+        file: 'export-transcript-document.js',
+        contentType: 'application/javascript; charset=utf-8',
+        objectKey: `export-renderer/sha384-${jsHex}/export-transcript-document.js`,
+        url: `${baseUrl}/sha384-${jsHex}/export-transcript-document.js`,
+        integrity: jsIntegrity,
+        bytes: jsBytes.byteLength,
+      },
+      {
+        file: 'export-transcript-document.css',
+        contentType: 'text/css; charset=utf-8',
+        objectKey: `export-renderer/sha384-${cssHex}/export-transcript-document.css`,
+        url: `${baseUrl}/sha384-${cssHex}/export-transcript-document.css`,
+        integrity: cssIntegrity,
+        bytes: cssBytes.byteLength,
+      },
+    ],
+  };
+  writeFileSync(join(dir, 'export-transcript-document.js'), jsBytes);
+  writeFileSync(join(dir, 'export-transcript-document.css'), cssBytes);
+  const manifestPath = join(dir, 'export-transcript-renderer-manifest.json');
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return { dir, manifestPath, manifest, jsBytes, cssBytes };
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+describe('publish-export-renderer-oss', () => {
+  it('validates local manifest bytes and sha384 digests before upload', () => {
+    const { dir, manifestPath } = createTempFixture();
+    const assets = readAndVerifyManifest(manifestPath);
+    expect(assets).toHaveLength(2);
+
+    writeFileSync(join(dir, 'export-transcript-document.js'), 'tampered');
+    expect(() => readAndVerifyManifest(manifestPath)).toThrow(
+      /sha384 mismatch/,
+    );
+  });
+
+  it('joins --base-url with each asset objectKey', () => {
+    const { manifest } = createTempFixture();
+    const [jsAsset] = manifest.assets;
+    expect(resolvePublicAssetUrl(jsAsset, 'https://cdn.example.com/')).toBe(
+      `https://cdn.example.com/${jsAsset.objectKey}`,
+    );
+    expect(resolvePublicAssetUrl(jsAsset, '')).toBe(jsAsset.url);
+  });
+
+  it('requires Access-Control-Allow-Origin: * for Origin: null probes', async () => {
+    const bytes = Buffer.from('ok');
+    const integrity = sha384Integrity(bytes);
+    const missingCors = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async () => new Response(bytes, { status: 200 }),
+      },
+    );
+    expect(missingCors.ok).toBe(false);
+    expect(missingCors.reason).toContain('Access-Control-Allow-Origin');
+
+    const withCors = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async (_url, init) => {
+          expect(init.headers.Origin).toBe('null');
+          return new Response(bytes, {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          });
+        },
+      },
+    );
+    expect(withCors).toEqual({ ok: true });
+  });
+
+  it('skips upload when asset is already live and uploads missing ones with immutable metadata', async () => {
+    const { dir, manifestPath, manifest, jsBytes, cssBytes } =
+      createTempFixture();
+    const ossLogPath = join(dir, 'ossutil.log');
+    const fakeOssutil = join(dir, 'fake-ossutil.mjs');
+    writeFileSync(
+      fakeOssutil,
+      `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(ossLogPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+`,
+    );
+    chmodSync(fakeOssutil, 0o755);
+
+    const uploaded = new Set([manifest.assets[1].url]);
+    const fetchImpl = vi.fn(async (url) => {
+      if (!uploaded.has(url)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const body = url.endsWith('.js') ? jsBytes : cssBytes;
+      return new Response(body, {
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--bucket',
+      'qwen-code-assets',
+      '--config',
+      join(dir, '.ossutilconfig'),
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '0',
+    ]);
+
+    // Simulate ossutil making the uploaded JS immediately live on next probe.
+    const origFetch = fetchImpl;
+    let callsForJs = 0;
+    const statefulFetch = async (url, init) => {
+      if (url === manifest.assets[0].url) {
+        callsForJs += 1;
+        if (callsForJs >= 2) {
+          uploaded.add(url);
+        }
+      }
+      return origFetch(url, init);
+    };
+
+    await publishOrVerifyExportRenderer(args, {
+      fetchImpl: statefulFetch,
+      ossutilCommand: process.execPath,
+      ossutilCommandArgs: [fakeOssutil],
+      sleep: () => {},
+      sleepAsync: async () => {},
+    });
+
+    const calls = readFileSync(ossLogPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    // CSS was already live, so only JS was uploaded.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('--acl');
+    expect(calls[0]).toContain('public-read');
+    expect(calls[0]).toContain('--meta');
+    expect(calls[0]).toContain(
+      `Cache-Control:${IMMUTABLE_CACHE_CONTROL}#Content-Type:application/javascript; charset=utf-8`,
+    );
+  });
+
+  it('wires OSS publish in release.yml before GitHub Release and short OSS verification in release-vscode-companion.yml', () => {
+    const releaseYml = parse(
+      readFileSync('.github/workflows/release.yml', 'utf8'),
+    );
+    const publishSteps = releaseYml.jobs.publish.steps;
+    const authIdx = publishSteps.findIndex(
+      (step) =>
+        step.name === 'Authenticate to Aliyun via OIDC for export renderer',
+    );
+    const uploadIdx = publishSteps.findIndex(
+      (step) => step.name === 'Publish export renderer to Aliyun OSS',
+    );
+    const ghReleaseIdx = publishSteps.findIndex(
+      (step) => step.name === 'Create GitHub Release and Tag',
+    );
+    expect(authIdx).toBeGreaterThan(-1);
+    expect(uploadIdx).toBe(authIdx + 1);
+    expect(ghReleaseIdx).toBeGreaterThan(uploadIdx);
+    expect(publishSteps[uploadIdx].run).toBe(
+      '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer',
+    );
+
+    const vscodeYml = parse(
+      readFileSync('.github/workflows/release-vscode-companion.yml', 'utf8'),
+    );
+    const verifyStep = vscodeYml.jobs.prepare.steps.find(
+      (step) => step.name === 'Verify published export renderer',
+    );
+    expect(verifyStep).toBeDefined();
+    expect(verifyStep.run).toContain('publish-export-renderer-oss.js');
+    expect(verifyStep.run).toContain('--verify-only');
+    expect(verifyStep.run).not.toContain('unpkg.com');
+  });
+});

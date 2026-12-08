@@ -455,6 +455,46 @@ const { version: exportTranscriptRendererPackageVersion } = JSON.parse(
 );
 const rendererVersionPlaceholder = '__QWEN_RENDERER_BUILD_ID__';
 
+const DEFAULT_EXPORT_RENDERER_BASE_URL =
+  'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer';
+
+function resolveRendererBaseUrl(rawValue) {
+  const candidate = rawValue?.trim();
+  if (!candidate) {
+    return DEFAULT_EXPORT_RENDERER_BASE_URL;
+  }
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error(
+      `QWEN_EXPORT_RENDERER_BASE_URL must be a valid https URL; got ${candidate}.`,
+    );
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error(
+      `QWEN_EXPORT_RENDERER_BASE_URL must be an https URL without credentials, query, or fragment; got ${candidate}.`,
+    );
+  }
+  return candidate.replace(/\/+$/, '');
+}
+
+function integrityToHashSegment(integrity) {
+  const base64 = integrity.slice('sha384-'.length);
+  const hex = Buffer.from(base64, 'base64').toString('hex').slice(0, 32);
+  return `sha384-${hex}`;
+}
+
+const rendererBaseUrl = resolveRendererBaseUrl(
+  process.env.QWEN_EXPORT_RENDERER_BASE_URL,
+);
+
 // Source builds may delegate generated documents to a version that already
 // publishes both renderer assets. All three values are required; CI serves the
 // local assets and intentionally leaves delegation disabled.
@@ -670,16 +710,22 @@ if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
     `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
+const localRendererIntegrity = `sha384-${createHash('sha384').update(documentJs).digest('base64')}`;
+const localRendererCssIntegrity = `sha384-${createHash('sha384').update(extractedTranscriptCss.css).digest('base64')}`;
 const exportTranscriptRendererVersion =
   rendererDelegateIdentity ?? localRendererVersion;
-const documentRendererUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`;
 const documentRendererIntegrity =
-  rendererDelegateIntegrity ??
-  `sha384-${createHash('sha384').update(documentJs).digest('base64')}`;
-const documentRendererCssUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`;
+  rendererDelegateIntegrity ?? localRendererIntegrity;
 const documentRendererCssIntegrity =
-  rendererDelegateCssIntegrity ??
-  `sha384-${createHash('sha384').update(extractedTranscriptCss.css).digest('base64')}`;
+  rendererDelegateCssIntegrity ?? localRendererCssIntegrity;
+const documentRendererHashSegment = integrityToHashSegment(
+  documentRendererIntegrity,
+);
+const documentRendererCssHashSegment = integrityToHashSegment(
+  documentRendererCssIntegrity,
+);
+const documentRendererUrl = `${rendererBaseUrl}/${documentRendererHashSegment}/export-transcript-document.js`;
+const documentRendererCssUrl = `${rendererBaseUrl}/${documentRendererCssHashSegment}/export-transcript-document.css`;
 if (rendererDelegateIdentity) {
   console.log(
     `Document export delegates its renderer to ${documentRendererUrl} ` +
@@ -736,6 +782,33 @@ export const EXPORT_TRANSCRIPT_RENDERER_LIMITS = Object.freeze({
 });
 `;
 
+const localRendererHashSegment = integrityToHashSegment(localRendererIntegrity);
+const localRendererCssHashSegment = integrityToHashSegment(
+  localRendererCssIntegrity,
+);
+const rendererManifest = {
+  baseUrl: rendererBaseUrl,
+  rendererVersion: localRendererVersion,
+  assets: [
+    {
+      file: 'export-transcript-document.js',
+      contentType: 'application/javascript; charset=utf-8',
+      objectKey: `export-renderer/${localRendererHashSegment}/export-transcript-document.js`,
+      url: `${rendererBaseUrl}/${localRendererHashSegment}/export-transcript-document.js`,
+      integrity: localRendererIntegrity,
+      bytes: documentRendererJsBytes,
+    },
+    {
+      file: 'export-transcript-document.css',
+      contentType: 'text/css; charset=utf-8',
+      objectKey: `export-renderer/${localRendererCssHashSegment}/export-transcript-document.css`,
+      url: `${rendererBaseUrl}/${localRendererCssHashSegment}/export-transcript-document.css`,
+      integrity: localRendererCssIntegrity,
+      bytes: transcriptCssBytes,
+    },
+  ],
+};
+
 await writeFile(join(assetsDistDir, 'document.html'), documentHtmlOutput);
 await writeFile(
   join(assetsDistDir, 'export-transcript-document.js'),
@@ -744,5 +817,9 @@ await writeFile(
 await writeFile(
   join(assetsDistDir, 'export-transcript-document.css'),
   extractedTranscriptCss.css,
+);
+await writeFile(
+  join(assetsDistDir, 'export-transcript-renderer-manifest.json'),
+  `${JSON.stringify(rendererManifest, null, 2)}\n`,
 );
 await writeFile(documentTemplateModulePath, documentTemplateModule);
