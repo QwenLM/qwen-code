@@ -167,6 +167,113 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
       sourceId: 'realtime_voice:call-1',
     });
   });
+
+  it('rejects a transcript whose first record sessionId does not match the requested id', async () => {
+    const { service, sessionId, filePath, user } =
+      createCreationMetadataHarness();
+    const otherSessionId = randomUUID();
+    fs.writeFileSync(
+      filePath,
+      `${JSON.stringify({ ...user, sessionId: otherSessionId })}\n`,
+      'utf8',
+    );
+
+    await expect(
+      service.readCreationMetadataIfReadable(sessionId, 'active'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects a symlink transcript without following it', async () => {
+    if (process.platform === 'win32') return;
+    const { service, sessionId, filePath, user } =
+      createCreationMetadataHarness();
+    const externalTarget = path.join(
+      path.dirname(filePath),
+      'external-target.jsonl',
+    );
+    fs.writeFileSync(externalTarget, `${JSON.stringify(user)}\n`, 'utf8');
+    fs.symlinkSync(externalTarget, filePath);
+
+    await expect(
+      service.readCreationMetadataIfReadable(sessionId, 'active'),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('SessionService.listPromptLedgerSessionIds', () => {
+  it('returns only valid ledger session ids in sorted order per archive state', async () => {
+    const { service } = createCreationMetadataHarness();
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(activeDir, { recursive: true });
+    fs.mkdirSync(archivedDir, { recursive: true });
+
+    const idB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const idA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const archivedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    fs.writeFileSync(path.join(activeDir, `${idB}.ledger.jsonl`), '', 'utf8');
+    fs.writeFileSync(path.join(activeDir, `${idA}.ledger.jsonl`), '', 'utf8');
+    fs.writeFileSync(path.join(activeDir, `${idA}.jsonl`), '', 'utf8');
+    fs.writeFileSync(path.join(activeDir, `${idA}.pr.json`), '', 'utf8');
+    fs.writeFileSync(
+      path.join(activeDir, 'not-a-uuid.ledger.jsonl'),
+      '',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(archivedDir, `${archivedId}.ledger.jsonl`),
+      '',
+      'utf8',
+    );
+
+    await expect(service.listPromptLedgerSessionIds('active')).resolves.toEqual(
+      [idA, idB],
+    );
+    await expect(
+      service.listPromptLedgerSessionIds('archived'),
+    ).resolves.toEqual([archivedId]);
+  });
+
+  it('returns an empty list when the chats directory does not exist', async () => {
+    const runtimeBaseDir = fs.mkdtempSync(
+      path.join(tmpRoot, 'ledger-missing-'),
+    );
+    const cwd = path.join(runtimeBaseDir, 'workspace');
+    fs.mkdirSync(cwd, { recursive: true });
+    const service = new SessionService(cwd, { runtimeBaseDir });
+
+    await expect(service.listPromptLedgerSessionIds('active')).resolves.toEqual(
+      [],
+    );
+  });
+
+  it('rethrows non-ENOENT directory read errors', async () => {
+    const runtimeBaseDir = fs.mkdtempSync(
+      path.join(tmpRoot, 'ledger-enotdir-'),
+    );
+    const cwd = path.join(runtimeBaseDir, 'workspace');
+    fs.mkdirSync(cwd, { recursive: true });
+    const service = new SessionService(cwd, { runtimeBaseDir });
+    const chatsDir = service.getChatsDirForArchiveState('active');
+    fs.mkdirSync(path.dirname(chatsDir), { recursive: true });
+    fs.writeFileSync(chatsDir, 'not-a-directory', 'utf8');
+
+    await expect(
+      service.listPromptLedgerSessionIds('active'),
+    ).rejects.toThrow();
+  });
+
+  it('rejects promptly when the caller AbortSignal is aborted', async () => {
+    const { service } = createCreationMetadataHarness();
+    const controller = new AbortController();
+    const reason = new Error('aborted');
+    controller.abort(reason);
+
+    await expect(
+      service.listPromptLedgerSessionIds('active', controller.signal),
+    ).rejects.toBe(reason);
+  });
 });
 
 describe('SessionService.countSessionMessagesFromPath (corruption recovery)', () => {

@@ -1840,6 +1840,81 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
   });
 
+  it('counts raw bytes rather than re-encoded UTF-8 bytes, so invalid UTF-8 bytes never drift the cached offset', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // Each invalid byte (0xFF) decodes to U+FFFD (3 UTF-8 bytes), so measuring
+    // consumed bytes from `Buffer.byteLength(line.toString('utf8'))` instead of
+    // raw bytes overshoots the cached offset by +2 bytes per invalid byte and
+    // slices off the leading `{"` of the next appended record. Include one
+    // invalid byte in a marker-less telemetry line and one in a marker-carrying
+    // non-creation line so both whole-line and marker-only decode accounting
+    // are pinned.
+    const invalidTelemetry = Buffer.concat([
+      Buffer.from('{"type":"ui_telemetry","raw":"'),
+      Buffer.from([0xff]),
+      Buffer.from('"}\n'),
+    ]);
+    const markerRead = JSON.stringify(shellResult('gh pr view 1', 'MARKER'));
+    const markerSplit = markerRead.indexOf('MARKER');
+    expect(markerSplit).toBeGreaterThan(0);
+    const invalidMarkerRead = Buffer.concat([
+      Buffer.from(markerRead.slice(0, markerSplit)),
+      Buffer.from([0xff]),
+      Buffer.from(`${markerRead.slice(markerSplit + 'MARKER'.length)}\n`),
+    ]);
+
+    await writeFile(path, Buffer.concat([invalidTelemetry, invalidMarkerRead]));
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+
+    const appended = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    await appendFile(path, `${appended}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
+  it('counts raw bytes rather than UTF-16 code units, so multi-byte lines never regress the cached offset', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // A CJK character is 3 raw bytes but 1 UTF-16 code unit, so accounting by
+    // `line.toString('utf8').length` UNDER-counts by 2 bytes per character and
+    // regresses the cached offset. Re-read ORDER is what makes that observable:
+    // the regressed window reaches the orphan result before the call line that
+    // would re-index its id, so the orphan still finds the pending command
+    // carried over from the first scan and attributes ic:10 — a comment the
+    // session never posted, which would suppress the genuine event. Both
+    // code-unit mutants fail here with `expected [ 'ic:10' ] to deeply equal []`.
+    // Cover a marker-less telemetry line and a marker-carrying non-creation line
+    // so both whole-line and marker-only code-unit accounting are pinned. Both
+    // lines stay below getSessionTranscriptMaxLineBytes(), which would otherwise
+    // skip decoding entirely and stop exercising decoded accounting.
+    const cjk = '中'.repeat(600);
+    const cjkTelemetry = JSON.stringify({ type: 'ui_telemetry', note: cjk });
+    const cjkRead = JSON.stringify(shellResult('gh pr view 1', cjk));
+    const orphan = JSON.stringify(compactShellResult('x', 10));
+    const call = JSON.stringify(shellCall('x', 'gh pr comment 1 --body a'));
+    // Fixture self-check: the marker-only variant under-counts on cjkRead
+    // alone, so that single line's shortfall must already reach back past the
+    // orphan result and the call in full.
+    expect(Buffer.byteLength(cjkRead) - cjkRead.length).toBeGreaterThan(
+      Buffer.byteLength(orphan) + Buffer.byteLength(call) + 2,
+    );
+    expect(Buffer.byteLength(cjkRead)).toBeLessThan(SCAN_CHUNK_BYTES);
+    await writeFile(
+      path,
+      [cjkTelemetry, cjkRead, orphan, call].join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+    await appendFile(path, `${JSON.stringify({ type: 'ui_telemetry' })}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+  });
+
   it('consumes the full length of multi-chunk lines, not just the tail fragment', async () => {
     dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
     const path = join(dir, 'session.jsonl');

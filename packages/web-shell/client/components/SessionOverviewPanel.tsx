@@ -71,6 +71,7 @@ import { getDaemonToken } from '../config/daemon';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_LIVE_STATE_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
 } from '../constants/sessions';
@@ -450,12 +451,18 @@ function SessionOverviewPanelInner({
     (connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
       false) &&
     liveStateWorkspaceCwds.length > 0;
+  const liveStateBatchEnabled = Boolean(
+    connection.capabilities?.features?.includes(
+      SESSION_LIVE_STATE_BATCH_FEATURE,
+    ) && typeof workspace.client.getSessionsLiveState === 'function',
+  );
   // Live state only replaces catalog/status polling when this panel runs the
   // channel itself. When another view owns it, keep the fallback because that
   // view may cover a narrower workspace set.
   const liveStateActive = manageLiveState && liveStateEnabled;
   useWorkspaceSessionLiveState(workspace.client, {
     enabled: liveStateActive,
+    batchEnabled: liveStateBatchEnabled,
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
     workspaceCwds: liveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
