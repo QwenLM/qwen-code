@@ -5578,39 +5578,61 @@ describe('Approval mode tool exclusion logic', () => {
     expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
   });
 
-  it('should exclude no interactive tools in non-interactive mode with yolo approval mode', async () => {
+  it.each([
+    {
+      yoloArgs: ['--approval-mode', 'yolo'],
+      outputArgs: ['--output-format', 'stream-json'],
+    },
+    { yoloArgs: ['--yolo'], outputArgs: [] },
+  ])(
+    'should exclude only Monitor for one-shot YOLO ($yoloArgs)',
+    async ({ yoloArgs, outputArgs }) => {
+      process.argv = [
+        'node',
+        'script.js',
+        ...yoloArgs,
+        ...outputArgs,
+        '-p',
+        'test',
+      ];
+      const argv = await parseArguments();
+      const config = await loadCliConfig({}, argv, undefined, []);
+
+      const excludedTools = config.getPermissionsDeny();
+      expect(excludedTools).not.toContain(ToolNames.SHELL);
+      expect(excludedTools).toContain(ToolNames.MONITOR);
+      expect(excludedTools).not.toContain(ToolNames.EDIT);
+      expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    },
+  );
+
+  it('should keep Monitor if explicitly allowed in one-shot YOLO', async () => {
+    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig(
+      { permissions: { allow: [ToolNames.MONITOR] } },
+      argv,
+      undefined,
+      [],
+    );
+
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should not exclude Monitor for a persistent stream-JSON input session', async () => {
     process.argv = [
       'node',
       'script.js',
-      '--approval-mode',
-      'yolo',
-      '-p',
-      'test',
+      '--yolo',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
     ];
     const argv = await parseArguments();
-    const settings: Settings = {};
+    const config = await loadCliConfig({}, argv, undefined, []);
 
-    const config = await loadCliConfig(settings, argv, undefined, []);
-
-    const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).not.toContain(ToolNames.EDIT);
-    expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
-  });
-
-  it('should exclude no interactive tools in non-interactive mode with legacy yolo flag', async () => {
-    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
-    const argv = await parseArguments();
-    const settings: Settings = {};
-
-    const config = await loadCliConfig(settings, argv, undefined, []);
-
-    const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).not.toContain(ToolNames.SHELL);
-    expect(excludedTools).not.toContain(ToolNames.MONITOR);
-    expect(excludedTools).not.toContain(ToolNames.EDIT);
-    expect(excludedTools).not.toContain(ToolNames.WRITE_FILE);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
   it('should not exclude interactive tools in interactive mode regardless of approval mode', async () => {

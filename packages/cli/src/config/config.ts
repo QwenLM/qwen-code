@@ -1788,7 +1788,9 @@ export async function loadCliConfig(
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
         break;
       case ApprovalMode.YOLO:
-        // No extra denials for YOLO mode.
+        // One-shot runs do not wait for monitors or send late events to the
+        // model. YOLO skips approval, but does not change that lifecycle.
+        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
         break;
       default:
         break;
