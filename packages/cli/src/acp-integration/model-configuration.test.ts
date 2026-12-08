@@ -1979,9 +1979,6 @@ describe('external reasoning controls', () => {
       extra_body: { reasoning_effort: 'none' },
     } as unknown as ContentGeneratorConfig;
     const resolved = resolveReasoningCapabilities(generation, configured);
-    expect(
-      getGptReasoningOverrideState(generation, resolved, configured),
-    ).toBeUndefined();
     const config = {
       getModel: () => generation.model,
       getContentGeneratorConfig: () => generation,
@@ -1989,6 +1986,9 @@ describe('external reasoning controls', () => {
         capabilities: { reasoning: configured },
       }),
     } as unknown as Config;
+    expect(
+      getGptReasoningOverrideState(generation, resolved, config),
+    ).toBeUndefined();
     expect(getReasoningForDisplay(config, generation)).toEqual({
       effort: 'high',
     });
