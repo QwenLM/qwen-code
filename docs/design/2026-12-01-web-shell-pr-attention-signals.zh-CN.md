@@ -43,12 +43,15 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 
 - `detailObservedAt`：最近一次成功的完整详情观察，区别于 slim 生命周期 listing 的 `observedAt`。
 - `commentsObservedAt`：最近一次成功的评论活动查询时间；评论读取失败时不推进，从而明确区分「没有评论」「从未读取」与「读取失败」。
+- `isDraft`：GitHub 上报的草稿状态（转为 ready for review 后清除；生命周期 `state` 仍保持 `open`）。
 - `mergeableObserved`：最新原始解释，包含 `unknown`。现有保留型 `mergeable` 仍是边沿检测基线；新 head 的 mergeability 还是 `UNKNOWN` 时，不把旧值展示成新值。
+- `mergeStateStatus`：GitHub 服务端权威合并门禁状态（`behind`、`blocked`、`clean`、`dirty`、`draft`、`has_hooks`、`unknown`、`unstable`）；当视图未返回该字段时显式清除，确保旧的 `clean` 绝不跨提交滞留。
 - `failingChecks`（最多 5 条经控制字符清洗的检查名）与 `failingChecksTotal`（超过上限时的去重总失败数）。
 - `reviewDecision`：`approved`、`changes_requested` 或 `review_required`。
 - `latestComment`：最新可见评论摘要（`id`、`createdAt`、可选 `author`）。评论读取失败保留旧摘要与旧 `commentsObservedAt`；成功读取推进 `commentsObservedAt` 并在无可见评论时清空 `latestComment`。
+- `unresolvedReviewThreads` 与可选 `unresolvedReviewThreadsTruncated`：有界窗口（`reviewThreads(last: 100)`）内未解决的已提交行内评审线程数（过滤 `PENDING` 草稿评审线程）；当计数大于 0 且存在更早分页（`pageInfo.hasPreviousPage`）时标记 `unresolvedReviewThreadsTruncated: true`。评论查询成功且全部已解决（0 条）时清除；查询失败时与 `commentsObservedAt` 一并保留旧值。
 
-现有完整详情 view 提供 head SHA、CI 状态、失败检查名/总数、评审结论和 mergeability。有界 GitHub GraphQL 评论查询（`comments(last: 1)`、`reviews(last: 20)`、嵌套 `comments(last: 10)`，最多约 221 节点）覆盖 conversation 评论、已提交 review 正文和属于已提交 review 的行内评论。review 的 `body` 仅在内存中用于忽略空正文 approval，从不返回或持久化。pending review、空 approval、编辑和删除评论造成的时间变化不产生新评论活动。在可见条目中按 `(createdAt, nodeId)` 确定性地选出最新项。
+现有完整详情 view 零额外配额地提供 head SHA、草稿状态、CI 状态、失败检查名/总数、评审结论、mergeability 与 `mergeStateStatus`。同一条有界 GitHub GraphQL 评论查询（`comments(last: 1)`、`reviews(last: 20)`、嵌套 `comments(last: 10)`，以及 `reviewThreads(last: 100)` 配合每条线程的 `comments(first: 1)` 评审状态探测，最多约 421 节点）在单次请求中同时覆盖 conversation 评论、已提交 review 正文、属于已提交 review 的行内评论，以及未解决已提交行内评审线程计数。review 的 `body` 仅在内存中用于忽略空正文 approval，从不返回或持久化。pending review、空 approval、编辑和删除评论造成的时间变化不产生新评论活动或未解决线程数。在可见条目中按 `(createdAt, nodeId)` 确定性地选出最新项。
 
 评论查询失败不丢弃本次成功的 CI/冲突/评审/head 观察；保留之前的评论摘要与 `commentsObservedAt` 并记录日志，前端据此展示评论滞后/不可用提示，而不把缺失数据当成零活动。
 
@@ -59,12 +62,15 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 - `observedAt`
 - 可选 `commentsObservedAt`
 - 可选 `headSha`
+- 可选 `isDraft`
 - 可选 `mergeable`（`mergeable`、`conflicting` 或 `unknown`）
+- 可选 `mergeStateStatus`（`behind`、`blocked`、`clean`、`dirty`、`draft`、`has_hooks`、`unknown` 或 `unstable`）
 - 可选 `checks`（`none`、`passing`、`failing` 或 `pending`）
 - 可选有界 `failingChecks`（最多 5 条经清洗检查名）
 - 可选 `failingChecksTotal`（超过 5 条上限时的去重总失败数）
 - 可选 `reviewDecision`（`approved`、`changes_requested` 或 `review_required`）
 - 可选 `latestComment { id, createdAt, author? }`
+- 可选 `unresolvedReviewThreads`（正整数 `1..10_000`）与可选 `unresolvedReviewThreadsTruncated`（仅在同时存在 `unresolvedReviewThreads` 时可为 `true`）
 
 现有会话刷新把成功落盘的完整 watch 快照复制到匹配的开放会话绑定，并对外部仓库、超列表窗口或仅含 issues 的 PR 双向传播 watch 观测到的生命周期状态（reopen 后恢复 `open` 并附带 `activity`，`merged`/`closed` 不附带 `activity`）。绑定 URL 校验仍是必要条件；watch 条目不得改变绑定 URL 或写入另一个仓库，外部仓库 PR 也不得继承同编号本仓 PR 的生命周期状态（同编号跨仓绑定分别独立提交）。只有 slim 的刷新保留旧 activity，且绝不推进 `activity.observedAt`。merged/closed 徽章不显示历史 activity 的关注信号。
 
@@ -84,10 +90,13 @@ Web Shell 按 `sessionId` 与规范化绑定 URL（自动剥离 `/files`、`.dif
 
 `SessionPrBadge` 接收 session ID，在现有 PR 编号和生命周期图标旁通过共享的 `<PrAttentionSignals>` 只显示需要处理或进行中的信号：
 
+- 草稿态：当 `isDraft` 为真或 `mergeStateStatus` 为 `draft` 时，在 `SessionPrStateIcon` 中以低饱和灰色 `GitPullRequestDraft` 图标替换开放 PR 图标（不增加横向宽度）并附加「草稿」状态标签；
 - 冲突：可见的危险警示三角图标（`TriangleAlert`）与无障碍标签；
 - CI 失败：可见危险叉号图标（`CircleX`）、准确失败总数（超过 5 项使用 `failingChecksTotal`），并在图例详情中列出前 5 项失败检查及省略条数；
 - CI 运行中：当 `checks` 为 `pending` 且无失败检查时，显示静态低饱和的虚线圆点图标（`CircleDotDashed`，不使用旋转动画，以如实反映 5 分钟快照时效并避免与会话或 autofix 运行指示冲突），并在图例详情中配对展示「CI 运行中」；
-- 评审结论：`approved` 显示绿色审阅人勾选图标（`UserCheck`，区别于 CI 通过的勾）、`changes_requested` 显示琥珀色文档 diff 图标（`FileDiff`）（`review_required` 仅出现在图例详情中，避免所有新建 PR 长期占位）；
+- 未解决行内评论：可见琥珀色消息警示图标（`MessageSquareWarning`）加精确未解决数（超 100 条窗口时显示 `N+`）；区别于客户端本地未读的新评论蓝点，该指标反映客观 PR 状态，点开 PR 后不会消失，直到行内线程被 resolve；
+- 可合并：当非草稿、`mergeStateStatus` 为 `clean` 或 `has_hooks`，且不存在冲突、CI 失败/运行中、`changes_requested`、`review_required` 或未解决行内评论时，显示绿色圆圈勾选图标（`CircleCheck`）。在紧凑徽章上，`ready_to_merge` 会收敛替代独立的 `approved` 图标以避免两个绿标拥挤侧栏，而图例详情中仍同时保留「可合并」与「已批准」；
+- 评审结论：`approved` 显示绿色审阅人勾选图标（`UserCheck`，当 PR 尚未满足 `ready_to_merge` 时显示在徽章上，例如还差更多审批或必需检查）、`changes_requested` 显示琥珀色文档 diff 图标（`FileDiff`）（`review_required`、`behind` 以及无其他明确阻断原因时的 `blocked` 合并规则仅出现在图例详情中，避免徽章过载）；
 - 新评论：可见带未读点的消息气泡图标（`MessageSquareDot`），详情中给出最近作者与本地化相对评论时间；
 - 远端更新：可见提交图标（`GitCommitHorizontal`），详情中给出短 head SHA。
 
@@ -141,3 +150,4 @@ mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验
 - **2026-12-03：** 随 #18887（`2e88527e66b`）合入 `main`。为 watch 到 sidecar 的投影与前端远端 head 比较补充观测顺序守卫（采用 `>=` 以确保等时间戳的 head 变更仍能提醒，而严格更旧的投影保持静默），将切换抑制集合绑定到目标 watch 目录，桌面端左键确认改为经外部链接 opener 完成回调（`onOpened`）门控，并在 512 UTF-16 码元上限内按完整码点边界截断清洗后的检查名。非阻塞评审建议、延后硬化项以及 GitLab / Aone Code 适配器由 #19065 跟踪。
 - **2026-12-04：** 针对合入后反馈优化图示可读性：替换易歧义图标（冲突改用 `TriangleAlert`、需要修改改用 `FileDiff`、已批准改用 `UserCheck` 以区别于 CI 通过、新评论改用 `MessageSquareDot`），将 `SessionPrBadge` 上延迟慢的原生 `title` 替换为共享低延迟 Radix `Tooltip` 图文对照清单（`<PrAttentionDetailList>`）并与 `SessionDetailsTooltip` 联动避让，同时在 `SessionDetailsTooltip`（桌面浮卡与移动端 Sheet）的每条 PR 行下方直接展开同一份图文详情清单。
 - **2026-12-08：** 零额外 GitHub API 配额地补齐进行中 CI 状态（`activity.checks === 'pending'`）：在侧栏徽章上以静态低饱和 `CircleDotDashed` 图标呈现，并在徽章图例与 `SessionDetailsTooltip` 中同步展示「CI 运行中」，使开发者无需点开 GitHub 即可区分仍在跑 CI 与已落定/已批准可合的 PR，同时避免在 5 分钟快照上使用旋转动画造成误导。
+- **2026-12-08：** 零额外 GitHub API 请求地补齐未解决行内评审线程计数（在现有 GraphQL 评论查询内并入 `reviewThreads(last: 100)`，跳过 `PENDING` 草稿评审线程并支持 `N+` 截断提示）以及结构化可合并/草稿状态（在现有 `gh pr view` 中并入 `mergeStateStatus` 与 `isDraft`）。刻意不通过扫描评论正文关键词（如 "Merge Ready"）驱动状态灯，以避免过期评论造成虚假绿灯及单仓规则耦合；改由 GitHub 权威 `clean`/`has_hooks` 门禁状态叠加本地阻断项守卫派生 `ready_to_merge`，紧凑徽章上自动收敛替代 `approved`、详情清单保留完整信息，无其他明确阻断原因的 `blocked` 与 `behind` 仅展示于详情清单，草稿 PR 复原为灰色 `GitPullRequestDraft` 状态图标。

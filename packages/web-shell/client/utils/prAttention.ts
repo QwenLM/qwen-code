@@ -8,6 +8,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
 } from '@qwen-code/sdk/daemon';
 
@@ -32,11 +33,18 @@ interface PrAttentionAck {
 }
 
 export interface PrAttentionState {
+  isDraft: boolean;
   hasConflict: boolean;
   hasFailingCi: boolean;
   hasPendingCi: boolean;
   failingChecksCount: number;
   failingChecks: string[];
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  isMergeReady: boolean;
+  isBehind: boolean;
+  isMergeBlocked: boolean;
+  unresolvedReviewThreadsCount: number;
+  unresolvedReviewThreadsTruncated: boolean;
   reviewDecision?: DaemonSessionPrReviewDecision;
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
@@ -528,11 +536,17 @@ export function derivePrAttention(
   const activity = pr.activity;
   if (!activity || pr.state === 'merged' || pr.state === 'closed') {
     return {
+      isDraft: false,
       hasConflict: false,
       hasFailingCi: false,
       hasPendingCi: false,
       failingChecksCount: 0,
       failingChecks: [],
+      isMergeReady: false,
+      isBehind: false,
+      isMergeBlocked: false,
+      unresolvedReviewThreadsCount: 0,
+      unresolvedReviewThreadsTruncated: false,
       hasNewComment: false,
       hasRemoteUpdate: false,
       commentsStale: false,
@@ -589,12 +603,58 @@ export function derivePrAttention(
     failingChecks.length,
   );
   const commentsStale = !isCommentActivityFresh(activity);
+  const isDraft =
+    activity.isDraft === true || activity.mergeStateStatus === 'draft';
+  const hasConflict = activity.mergeable === 'conflicting';
+  const hasFailingCi = activity.checks === 'failing';
+  const hasPendingCi = activity.checks === 'pending';
+  const unresolvedReviewThreadsCount =
+    activity.unresolvedReviewThreads !== undefined &&
+    activity.unresolvedReviewThreads > 0
+      ? activity.unresolvedReviewThreads
+      : 0;
+  const unresolvedReviewThreadsTruncated =
+    unresolvedReviewThreadsCount > 0 &&
+    activity.unresolvedReviewThreadsTruncated === true;
+  const isMergeReady = Boolean(
+    !isDraft &&
+      (activity.mergeStateStatus === 'clean' ||
+        activity.mergeStateStatus === 'has_hooks') &&
+      !hasConflict &&
+      !hasFailingCi &&
+      !hasPendingCi &&
+      activity.reviewDecision !== 'changes_requested' &&
+      activity.reviewDecision !== 'review_required' &&
+      unresolvedReviewThreadsCount === 0,
+  );
+  const isBehind = Boolean(
+    !isDraft && activity.mergeStateStatus === 'behind' && !hasConflict,
+  );
+  const isMergeBlocked = Boolean(
+    !isDraft &&
+      activity.mergeStateStatus === 'blocked' &&
+      !hasConflict &&
+      !hasFailingCi &&
+      !hasPendingCi &&
+      activity.reviewDecision !== 'changes_requested' &&
+      activity.reviewDecision !== 'review_required' &&
+      unresolvedReviewThreadsCount === 0,
+  );
   return {
-    hasConflict: activity.mergeable === 'conflicting',
-    hasFailingCi: activity.checks === 'failing',
-    hasPendingCi: activity.checks === 'pending',
+    isDraft,
+    hasConflict,
+    hasFailingCi,
+    hasPendingCi,
     failingChecksCount,
     failingChecks,
+    ...(activity.mergeStateStatus
+      ? { mergeStateStatus: activity.mergeStateStatus }
+      : {}),
+    isMergeReady,
+    isBehind,
+    isMergeBlocked,
+    unresolvedReviewThreadsCount,
+    unresolvedReviewThreadsTruncated,
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),

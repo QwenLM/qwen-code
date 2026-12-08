@@ -1292,7 +1292,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup',
+        'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -1331,7 +1331,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup',
+      'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
     ]);
   });
 
@@ -2998,12 +2998,16 @@ describe('GitHub PR comment activity', () => {
       '--hostname',
       'ghe.example.com',
     ]);
-    // Pin bounded GraphQL page sizes so the query cannot regress to 100x100.
+    // Pin bounded GraphQL page sizes so reviews/comments cannot regress to 100x100
+    // while reviewThreads stays bounded at last: 100 with first: 1 review-state probe.
     const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
     expect(queryArg).toContain('comments(last: 1)');
     expect(queryArg).toContain('reviews(last: 20)');
     expect(queryArg).toContain('comments(last: 10)');
-    expect(queryArg).not.toContain('last: 100');
+    expect(queryArg).toContain('reviewThreads(last: 100)');
+    expect(queryArg).toContain('comments(first: 1)');
+    expect(queryArg).not.toContain('reviews(last: 100)');
+    expect(queryArg).not.toContain('comments(last: 100)');
     const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;
     expect(overlongParseableTs.length).toBeGreaterThan(64);
     expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
@@ -3087,5 +3091,113 @@ describe('GitHub PR comment activity', () => {
     );
     expect(view.failingChecks).toHaveLength(20);
     expect(view.failingChecksTotal).toBe(25);
+  });
+
+  it('maps mergeStateStatus variants and isDraft on gh pr view', () => {
+    const cases: Array<[string, string]> = [
+      ['BEHIND', 'behind'],
+      ['BLOCKED', 'blocked'],
+      ['CLEAN', 'clean'],
+      ['DIRTY', 'dirty'],
+      ['DRAFT', 'draft'],
+      ['HAS_HOOKS', 'has_hooks'],
+      ['UNKNOWN', 'unknown'],
+      ['UNSTABLE', 'unstable'],
+      ['clean', 'clean'],
+    ];
+    for (const [raw, expected] of cases) {
+      const parsed = parseGhPrView(
+        JSON.stringify({
+          url: 'https://github.com/o/r/pull/1',
+          title: 't',
+          headRefOid: 'a'.repeat(40),
+          state: 'OPEN',
+          isDraft: raw === 'DRAFT',
+          mergeStateStatus: raw,
+          statusCheckRollup: [],
+        }),
+      );
+      expect(parsed.mergeStateStatus).toBe(expected);
+      expect(parsed.isDraft).toBe(raw === 'DRAFT');
+    }
+    const unrecognized = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        isDraft: 'yes',
+        mergeStateStatus: 'FUTURE_STATE',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(unrecognized.mergeStateStatus).toBeUndefined();
+    expect(unrecognized.isDraft).toBeUndefined();
+  });
+
+  it('counts unresolved submitted reviewThreads, skips PENDING/resolved threads, and flags truncation', () => {
+    const withThreads = (nodes: unknown[], hasPreviousPage = false): string =>
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              comments: { nodes: [] },
+              reviews: { nodes: [] },
+              reviewThreads: {
+                pageInfo: { hasPreviousPage },
+                nodes,
+              },
+            },
+          },
+        },
+      });
+
+    // Mixed resolved, submitted unresolved, pending unresolved, null review, and malformed rows.
+    expect(
+      parseGhPrCommentActivity(
+        withThreads([
+          {
+            isResolved: true,
+            comments: {
+              nodes: [{ pullRequestReview: { state: 'COMMENTED' } }],
+            },
+          },
+          {
+            isResolved: false,
+            comments: {
+              nodes: [{ pullRequestReview: { state: 'COMMENTED' } }],
+            },
+          },
+          {
+            isResolved: false,
+            comments: { nodes: [{ pullRequestReview: { state: 'PENDING' } }] },
+          },
+          {
+            isResolved: false,
+            comments: { nodes: [{ pullRequestReview: null }] },
+          },
+          { isResolved: false },
+          null,
+          'bad',
+        ]),
+      ),
+    ).toEqual({ unresolvedReviewThreads: 3 });
+
+    // All resolved explicitly reports 0 (clears persisted counts upstream).
+    expect(
+      parseGhPrCommentActivity(
+        withThreads([{ isResolved: true }, { isResolved: true }], true),
+      ),
+    ).toEqual({ unresolvedReviewThreads: 0 });
+
+    // Truncation flag is set only when unresolved > 0 and earlier pages exist.
+    expect(
+      parseGhPrCommentActivity(
+        withThreads([{ isResolved: false }, { isResolved: true }], true),
+      ),
+    ).toEqual({
+      unresolvedReviewThreads: 1,
+      unresolvedReviewThreadsTruncated: true,
+    });
   });
 });

@@ -1227,6 +1227,119 @@ describe('observeWorkspacePrBindings', () => {
     }
   });
 
+  it('persists isDraft, mergeStateStatus, and unresolvedReviewThreads, preserves threads on comment failure, and clears them when resolved or un-drafted', async () => {
+    const view = vi
+      .fn()
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          isDraft: true,
+          mergeStateStatus: 'draft',
+        }),
+      )
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          isDraft: false,
+          mergeStateStatus: 'clean',
+        }),
+      )
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          isDraft: false,
+          mergeStateStatus: undefined,
+        }),
+      );
+    const comments = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        unresolvedReviewThreads: 4,
+        unresolvedReviewThreadsTruncated: true,
+      })
+      .mockResolvedValueOnce({
+        kind: 'failed' as const,
+        message: 'rate limited',
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        unresolvedReviewThreads: 0,
+      });
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T0),
+      }),
+    );
+    const first = await readPrWatchState(dir, id);
+    expect(first.kind).toBe('state');
+    if (first.kind === 'state') {
+      expect(first.state).toMatchObject({
+        isDraft: true,
+        mergeStateStatus: 'draft',
+        unresolvedReviewThreads: 4,
+        unresolvedReviewThreadsTruncated: true,
+        commentsObservedAt: T0,
+      });
+    }
+
+    // Comment read fails: previous unresolvedReviewThreads & commentsObservedAt stay preserved
+    // while view-sourced isDraft/mergeStateStatus advance.
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T1),
+      }),
+    );
+    const second = await readPrWatchState(dir, id);
+    expect(second.kind).toBe('state');
+    if (second.kind === 'state') {
+      expect(second.state.isDraft).toBeUndefined();
+      expect(second.state.mergeStateStatus).toBe('clean');
+      expect(second.state.unresolvedReviewThreads).toBe(4);
+      expect(second.state.unresolvedReviewThreadsTruncated).toBe(true);
+      expect(second.state.commentsObservedAt).toBe(T0);
+    }
+
+    // Subsequent view omits mergeStateStatus (clears stale clean) and comment query
+    // reports 0 unresolved threads (clears persisted count and truncation).
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T2),
+      }),
+    );
+    const third = await readPrWatchState(dir, id);
+    expect(third.kind).toBe('state');
+    if (third.kind === 'state') {
+      expect(third.state.mergeStateStatus).toBeUndefined();
+      expect(third.state.unresolvedReviewThreads).toBeUndefined();
+      expect(third.state.unresolvedReviewThreadsTruncated).toBeUndefined();
+      expect(third.state.commentsObservedAt).toBe(T2);
+    }
+
+    // Non-finite unresolvedReviewThreads alone must not advance commentsObservedAt.
+    const nanDetection = detectPrTransitions(
+      id,
+      third.kind === 'state' ? third.state : undefined,
+      {
+        state: 'open',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        unresolvedReviewThreads: Number.NaN,
+      },
+      '2026-12-01T10:30:00Z',
+    );
+    expect(nanDetection.state.commentsObservedAt).toBe(T2);
+    expect(nanDetection.state.unresolvedReviewThreads).toBeUndefined();
+  });
+
   it('skips a binding on a non-allowed host without any view call', async () => {
     const view = vi.fn(async (url: string) => okResult(url));
     const result = await observeWorkspacePrBindings(

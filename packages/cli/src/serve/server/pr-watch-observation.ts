@@ -15,6 +15,7 @@ import {
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
+  type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
@@ -49,13 +50,21 @@ export interface PrWatchObservation {
   state: 'open' | 'merged' | 'closed';
   title?: string;
   headSha: string;
+  /** Undefined means no view field; null/false clears draft status. */
+  isDraft?: boolean | null;
   checks: 'passing' | 'failing' | 'pending' | 'none';
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  /** Undefined means no view field; null clears stale merge-gate status. */
+  mergeStateStatus?: SessionPrMergeStateStatus | null;
   /** Undefined means no view field; null means GitHub returned no decision. */
   reviewDecision?: SessionPrReviewDecision | null;
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
+  /** Undefined means the thread query did not run or failed; 0 clears the count. */
+  unresolvedReviewThreads?: number;
+  /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
+  unresolvedReviewThreadsTruncated?: boolean;
   /** Untrusted failing rollup names, in rollup order. */
   failingChecks?: string[];
   /** Total distinct failing entries when greater than the capped list. */
@@ -353,6 +362,29 @@ export function detectPrTransitions(
       ? Math.min(rawFailingTotal, 10_000)
       : undefined;
 
+  const normalizedUnresolvedThreads =
+    observation.unresolvedReviewThreads !== undefined &&
+    Number.isFinite(observation.unresolvedReviewThreads)
+      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
+      : undefined;
+  const persistedUnresolvedThreads =
+    normalizedUnresolvedThreads !== undefined
+      ? normalizedUnresolvedThreads > 0
+        ? normalizedUnresolvedThreads
+        : undefined
+      : previous?.unresolvedReviewThreads;
+  const persistedUnresolvedThreadsTruncated =
+    persistedUnresolvedThreads !== undefined
+      ? normalizedUnresolvedThreads !== undefined
+        ? observation.unresolvedReviewThreadsTruncated === true
+          ? true
+          : undefined
+        : previous?.unresolvedReviewThreadsTruncated
+      : undefined;
+  const hasCommentObservation =
+    observation.latestComment !== undefined ||
+    normalizedUnresolvedThreads !== undefined;
+
   const state: PrWatchState = {
     pr: {
       host: identity.host,
@@ -364,7 +396,7 @@ export function detectPrTransitions(
       : {}),
     observedAt: detectedAt,
     detailObservedAt: detectedAt,
-    ...(observation.latestComment !== undefined
+    ...(hasCommentObservation
       ? { commentsObservedAt: detectedAt }
       : previous?.commentsObservedAt !== undefined
         ? { commentsObservedAt: previous.commentsObservedAt }
@@ -372,6 +404,13 @@ export function detectPrTransitions(
     state: observation.state,
     ...(observation.title !== undefined ? { title: observation.title } : {}),
     headSha: observation.headSha,
+    ...(observation.isDraft === true
+      ? { isDraft: true }
+      : observation.isDraft === false || observation.isDraft === null
+        ? {}
+        : previous?.isDraft === true
+          ? { isDraft: true }
+          : {}),
     checks: observation.checks,
     ...(persistedFailingChecks && persistedFailingChecks.length > 0
       ? { failingChecks: persistedFailingChecks }
@@ -394,6 +433,13 @@ export function detectPrTransitions(
             observation.mergeableObserved ?? previous?.mergeableObserved,
         }
       : {}),
+    ...(observation.mergeStateStatus === null
+      ? {}
+      : observation.mergeStateStatus !== undefined
+        ? { mergeStateStatus: observation.mergeStateStatus }
+        : previous?.mergeStateStatus !== undefined
+          ? { mergeStateStatus: previous.mergeStateStatus }
+          : {}),
     ...(observation.latestComment === null
       ? {}
       : observation.latestComment !== undefined
@@ -401,6 +447,12 @@ export function detectPrTransitions(
         : previous?.latestComment !== undefined
           ? { latestComment: { ...previous.latestComment } }
           : {}),
+    ...(persistedUnresolvedThreads !== undefined
+      ? { unresolvedReviewThreads: persistedUnresolvedThreads }
+      : {}),
+    ...(persistedUnresolvedThreadsTruncated === true
+      ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
     ...(ciFired.length > 0 ? { ciFired } : {}),
     ...(previous?.delivered !== undefined
       ? { delivered: [...previous.delivered] }
@@ -520,19 +572,40 @@ interface ViewTarget {
   events?: ReadonlySet<PrTransitionType>;
 }
 
+interface ObservedCommentActivity {
+  latestComment: SessionPrCommentActivity | null;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: boolean;
+}
+
 function observationFromView(
   view: GitHubPullRequestView,
-  latestComment?: SessionPrCommentActivity | null,
+  commentActivity?: ObservedCommentActivity,
 ): PrWatchObservation {
   return {
     state: view.state,
     title: view.title,
     headSha: view.headSha,
+    isDraft: view.isDraft ?? null,
     checks: view.checks,
     ...(view.mergeable !== undefined ? { mergeable: view.mergeable } : {}),
     mergeableObserved: view.mergeable ?? 'unknown',
+    mergeStateStatus: view.mergeStateStatus ?? null,
     reviewDecision: view.reviewDecision ?? null,
-    ...(latestComment !== undefined ? { latestComment } : {}),
+    ...(commentActivity !== undefined
+      ? {
+          latestComment: commentActivity.latestComment,
+          ...(commentActivity.unresolvedReviewThreads !== undefined
+            ? {
+                unresolvedReviewThreads:
+                  commentActivity.unresolvedReviewThreads,
+              }
+            : {}),
+          ...(commentActivity.unresolvedReviewThreadsTruncated
+            ? { unresolvedReviewThreadsTruncated: true }
+            : {}),
+        }
+      : {}),
     failingChecks: view.failingChecks,
     ...(view.failingChecksTotal !== undefined
       ? { failingChecksTotal: view.failingChecksTotal }
@@ -686,7 +759,7 @@ export async function observeWorkspacePrBindings(
         `PR watch: ${target.identity.repo}#${target.identity.number} resolved to renamed repository ${viewIdentity.repo}; keeping the binding's own watch file`,
       );
     }
-    let latestComment: SessionPrCommentActivity | null | undefined;
+    let commentActivity: ObservedCommentActivity | undefined;
     if (
       deps.viewCommentActivity &&
       result.view.state === 'open' &&
@@ -705,7 +778,18 @@ export async function observeWorkspacePrBindings(
           : await deps.viewCommentActivity(target.url, deps.watchDir, deps.env);
         if (options.signal?.aborted) break;
         if (commentResult.kind === 'ok') {
-          latestComment = commentResult.latestComment ?? null;
+          commentActivity = {
+            latestComment: commentResult.latestComment ?? null,
+            ...(commentResult.unresolvedReviewThreads !== undefined
+              ? {
+                  unresolvedReviewThreads:
+                    commentResult.unresolvedReviewThreads,
+                }
+              : {}),
+            ...(commentResult.unresolvedReviewThreadsTruncated
+              ? { unresolvedReviewThreadsTruncated: true }
+              : {}),
+          };
         } else {
           log(
             `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}`,
@@ -758,7 +842,7 @@ export async function observeWorkspacePrBindings(
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(result.view, latestComment),
+          observationFromView(result.view, commentActivity),
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,

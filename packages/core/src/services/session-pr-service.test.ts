@@ -1320,6 +1320,95 @@ describe('updateSessionPrStates', () => {
     expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
   });
 
+  it('round-trips and validates isDraft, mergeStateStatus, and unresolvedReviewThreads', async () => {
+    const base = {
+      observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      isDraft: true,
+      mergeable: 'mergeable' as const,
+      mergeStateStatus: 'clean' as const,
+      checks: 'passing' as const,
+      unresolvedReviewThreads: 3,
+      unresolvedReviewThreadsTruncated: true,
+    };
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: base },
+      ]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(base);
+
+    // Repeating the same extended activity is a no-op.
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...base } },
+        ]),
+      ).toBe(0);
+    });
+
+    // Changing only unresolvedReviewThreads or mergeStateStatus triggers a write.
+    expect(
+      await update([
+        100,
+        {
+          url: entry(100).url,
+          state: 'open',
+          activity: { ...base, unresolvedReviewThreads: 2 },
+        },
+      ]),
+    ).toBe(1);
+    expect(
+      await update([
+        100,
+        {
+          url: entry(100).url,
+          state: 'open',
+          activity: {
+            ...base,
+            unresolvedReviewThreads: 2,
+            mergeStateStatus: 'blocked',
+          },
+        },
+      ]),
+    ).toBe(1);
+
+    // Malformed values for new fields are rejected without overwriting valid data.
+    const invalidVariants = [
+      { ...base, isDraft: 'true' as unknown as boolean },
+      { ...base, mergeStateStatus: 'ready' as unknown as 'clean' },
+      { ...base, unresolvedReviewThreads: 0 },
+      { ...base, unresolvedReviewThreads: -1 },
+      { ...base, unresolvedReviewThreads: 1.5 },
+      { ...base, unresolvedReviewThreads: 10_001 },
+      {
+        observedAt: base.observedAt,
+        unresolvedReviewThreadsTruncated: true,
+      },
+      {
+        ...base,
+        unresolvedReviewThreadsTruncated: false,
+      },
+    ];
+    for (const bad of invalidVariants) {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: bad },
+        ]),
+      ).toBe(0);
+    }
+    expect((await read())?.[0]?.activity).toEqual({
+      ...base,
+      unresolvedReviewThreads: 2,
+      mergeStateStatus: 'blocked',
+    });
+  });
+
   it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {
     const activity = {
       observedAt: '2026-12-01T10:00:00Z',

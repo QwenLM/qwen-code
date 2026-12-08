@@ -1599,16 +1599,30 @@ export type DaemonSessionPrReviewDecision =
   | 'changes_requested'
   | 'review_required';
 
+export type DaemonSessionPrMergeStateStatus =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
 export interface DaemonSessionPrActivity {
   observedAt: string;
   commentsObservedAt?: string;
   headSha?: string;
+  isDraft?: boolean;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
   reviewDecision?: DaemonSessionPrReviewDecision;
   latestComment?: DaemonSessionPrCommentActivity;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: boolean;
 }
 
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */

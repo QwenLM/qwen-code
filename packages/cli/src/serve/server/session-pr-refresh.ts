@@ -459,8 +459,12 @@ function activityFromWatchState(
       ? { commentsObservedAt: state.commentsObservedAt }
       : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.isDraft === true ? { isDraft: true } : {}),
     ...(state.mergeableObserved !== undefined
       ? { mergeable: state.mergeableObserved }
+      : {}),
+    ...(state.mergeStateStatus !== undefined
+      ? { mergeStateStatus: state.mergeStateStatus }
       : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
@@ -474,6 +478,12 @@ function activityFromWatchState(
       : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
+      : {}),
+    ...(state.unresolvedReviewThreads !== undefined
+      ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
+      : {}),
+    ...(state.unresolvedReviewThreadsTruncated === true
+      ? { unresolvedReviewThreadsTruncated: true }
       : {}),
   };
 }

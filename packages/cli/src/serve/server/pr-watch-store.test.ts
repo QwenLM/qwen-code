@@ -801,4 +801,41 @@ describe('pr-watch-store', () => {
       }
     },
   );
+
+  it('validates and round-trips isDraft, mergeStateStatus, and unresolvedReviewThreads', () => {
+    const valid = minimalState({
+      isDraft: true,
+      mergeStateStatus: 'blocked',
+      unresolvedReviewThreads: 5,
+      unresolvedReviewThreadsTruncated: true,
+    });
+    expect(parsePrWatchState(valid)).toEqual(valid);
+
+    expect(
+      parsePrWatchState(minimalState({ isDraft: 'yes' as unknown as boolean })),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({ mergeStateStatus: 'ready' as unknown as 'clean' }),
+      ),
+    ).toBeNull();
+    for (const badCount of [0, -1, 1.5, 10_001]) {
+      expect(
+        parsePrWatchState(minimalState({ unresolvedReviewThreads: badCount })),
+      ).toBeNull();
+    }
+    expect(
+      parsePrWatchState(
+        minimalState({ unresolvedReviewThreadsTruncated: true }),
+      ),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({
+          unresolvedReviewThreads: 2,
+          unresolvedReviewThreadsTruncated: false,
+        }),
+      ),
+    ).toBeNull();
+  });
 });
