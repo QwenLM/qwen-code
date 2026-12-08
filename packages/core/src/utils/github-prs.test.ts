@@ -52,9 +52,11 @@ import {
   fetchGitHubPullRequests,
   fetchGitHubPullRequestView,
   fetchGitHubPullRequestFiles,
+  canonicalGhRepoArg,
   fetchGitHubPullRequestCommentActivity,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
+  isSafeGhRepoArg,
   normalizeRemoteToWebUrl,
   parseGhPrList,
   parseGhPrView,
@@ -1609,6 +1611,43 @@ describe('fetchGitHubPullRequestFiles', () => {
     expect(result).toEqual({ kind: 'not_a_repo' });
   });
 
+  it('reads a named repository outside any git repository, as its siblings do', async () => {
+    // The changed-files pane of a workspace that is not a checkout must not
+    // stay empty while the list and issues wrappers with the same repo answer.
+    mockGhSuccess(
+      {
+        files: [{ path: 'a.ts', additions: 3, deletions: 1 }],
+        additions: 3,
+        deletions: 1,
+        headRefOid: 'deadbee',
+      },
+      [
+        'pr',
+        'view',
+        '7',
+        '--json',
+        'files,additions,deletions,headRefOid,changedFiles',
+        '--repo',
+        'o/r',
+      ],
+    );
+
+    const result = await fetchGitHubPullRequestFiles(
+      tmp.dir,
+      7,
+      undefined,
+      'o/r',
+    );
+
+    expect(result).toMatchObject({ kind: 'ok' });
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.arrayContaining(['--repo', 'o/r']),
+      expect.objectContaining({ cwd: tmp.dir }),
+      expect.any(Function),
+    );
+  });
+
   it('rejects a non-positive or non-integer number before spawning', async () => {
     const repo = tmp.repo();
     for (const bad of [0, -1, 1.5, Number.NaN]) {
@@ -2586,6 +2625,150 @@ describe('fetchAttributionRepoKeys', () => {
 
     mockStdout('not json');
     expect(await fetchAttributionRepoKeys(dir)).toEqual({});
+  });
+});
+
+describe('canonicalGhRepoArg', () => {
+  it('elides the default port, which gh would otherwise answer with 422', () => {
+    expect(canonicalGhRepoArg('ghe.corp.example:443/o/r')).toBe(
+      'ghe.corp.example/o/r',
+    );
+    expect(canonicalGhRepoArg('github.com:443/o/r')).toBe('github.com/o/r');
+  });
+
+  it('keeps a non-default port, which is a different endpoint', () => {
+    expect(canonicalGhRepoArg('ghe.corp.example:8443/o/r')).toBe(
+      'ghe.corp.example:8443/o/r',
+    );
+  });
+
+  it('keeps www. on an enterprise host: the apex is not the same endpoint', () => {
+    // gh holds a credential for the host the caller named. Folding www. here
+    // would dial the apex, and with GH_ENTERPRISE_TOKEN set it would present
+    // that token to a host nobody named.
+    expect(canonicalGhRepoArg('www.ghe.corp.example/o/r')).toBe(
+      'www.ghe.corp.example/o/r',
+    );
+    expect(canonicalGhRepoArg('WWW.GHE.Corp.Example:8443/o/r')).toBe(
+      'www.ghe.corp.example:8443/o/r',
+    );
+  });
+
+  it('still folds www.github.com, which is the same site as the apex', () => {
+    expect(canonicalGhRepoArg('WWW.GitHub.com:443/o/r')).toBe('github.com/o/r');
+    expect(canonicalGhRepoArg('www.github.com/o/r')).toBe('github.com/o/r');
+  });
+
+  it('returns undefined for a hostless or malformed slug', () => {
+    expect(canonicalGhRepoArg('o/r')).toBeUndefined();
+    expect(canonicalGhRepoArg('o/r/extra/more')).toBeUndefined();
+  });
+});
+
+describe('isSafeGhRepoArg', () => {
+  it('accepts the documented gh forms and refuses everything else', () => {
+    for (const repo of [
+      'o/r',
+      'github.com/o/r',
+      'ghe.example.com/o/r',
+      'ghe.example.com:8443/o/r',
+      'o/r.js',
+    ]) {
+      expect(isSafeGhRepoArg(repo)).toBe(true);
+    }
+    for (const repo of [
+      '--repo=evil/repo',
+      '-o/r',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+      'o/r\n--hostname=evil',
+      'o',
+      '',
+      // A bare (undotted, portless) first segment is an owner, not a host:
+      // `owner/repo/extra` must never pass as host-qualified.
+      'owner/repo/extra',
+    ]) {
+      expect(isSafeGhRepoArg(repo)).toBe(false);
+    }
+  });
+});
+
+describe('fetchGitHubPullRequests with an explicit repository', () => {
+  const tmp = useTmpDir('github-prs-repo-');
+
+  it('lists a repository outside any git repository', async () => {
+    // A workspace that is not a checkout resolves no repository; gh resolves
+    // --repo itself, so the child runs in the workspace directory.
+    mockGhSuccess([ghPrEntry()]);
+
+    const result = await fetchGitHubPullRequests(tmp.dir, undefined, {
+      state: 'all',
+      limit: 500,
+      slim: true,
+      repo: 'o/r',
+    });
+
+    expect(result.kind).toBe('ok');
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      [
+        'pr',
+        'list',
+        '--state',
+        'all',
+        '--limit',
+        '500',
+        '--json',
+        expect.any(String),
+        '--repo',
+        'o/r',
+      ],
+      expect.objectContaining({ cwd: tmp.dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('still runs at the git root when the workspace has one', async () => {
+    const dir = tmp.repo();
+    const nested = path.join(dir, 'sub');
+    fs.mkdirSync(nested);
+    mockGhSuccess([ghPrEntry()]);
+
+    await fetchGitHubPullRequests(nested, undefined, { repo: 'o/r' });
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.arrayContaining(['--repo', 'o/r']),
+      expect.objectContaining({ cwd: dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('refuses a repository that could introduce flags or name another path', async () => {
+    for (const repo of [
+      '--repo=evil/repo',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+    ]) {
+      mockExecFile.mockClear();
+      expect(
+        await fetchGitHubPullRequests(tmp.dir, undefined, { repo }),
+      ).toEqual({
+        kind: 'failed',
+        message: 'invalid pull request repository',
+        gitRoot: tmp.dir,
+      });
+      expect(mockExecFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps not_a_repo when no repository is named and none is found', async () => {
+    expect(await fetchGitHubPullRequests(tmp.dir)).toEqual({
+      kind: 'not_a_repo',
+    });
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });
 
