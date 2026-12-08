@@ -515,7 +515,7 @@ describe('SessionDetailsTooltip', () => {
       );
       expect(
         details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
-      ).toContain('CI running');
+      ).toContain('Checks pending');
       expect(
         details
           .querySelector('[data-pr-signal="ci_pending"] svg')

@@ -183,7 +183,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   ];
   await page.reload();
   await expect(badge).toHaveAttribute('aria-label', /Approved/);
-  await expect(badge).not.toHaveAttribute('aria-label', /CI running/);
+  await expect(badge).not.toHaveAttribute('aria-label', /Checks pending/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
@@ -273,7 +273,10 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(pendingOnlyBadge).toBeVisible();
 
   // Pending-only PR lights up the static muted icon even without other badge signals.
-  await expect(pendingOnlyBadge).toHaveAttribute('aria-label', /CI running/);
+  await expect(pendingOnlyBadge).toHaveAttribute(
+    'aria-label',
+    /Checks pending/,
+  );
   await expect(
     pendingOnlyBadge.locator('[data-pr-signal="ci_pending"]'),
   ).toBeVisible();
@@ -281,18 +284,22 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
     pendingOnlyBadge.locator('[data-pr-signal="approved"]'),
   ).toHaveCount(0);
 
-  // Approved + pending PR displays both icons and accessible labels, with zero CSS animation.
-  await expect(badge).toHaveAttribute('aria-label', /CI running/);
+  // Approved + pending PR displays both icons and accessible labels, with zero CSS animation
+  // on both the signal wrapper and the leaf SVG.
+  await expect(badge).toHaveAttribute('aria-label', /Checks pending/);
   await expect(badge).toHaveAttribute('aria-label', /Approved/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
-  expect(
-    await badge
-      .locator('[data-pr-signal="ci_pending"] svg')
-      .evaluate((el) => getComputedStyle(el).animationName),
-  ).toBe('none');
+  for (const target of [pendingOnlyBadge, badge]) {
+    expect(
+      await target.locator('[data-pr-signal="ci_pending"]').evaluate((el) => ({
+        wrapper: getComputedStyle(el).animationName,
+        svg: getComputedStyle(el.querySelector('svg')!).animationName,
+      })),
+    ).toEqual({ wrapper: 'none', svg: 'none' });
+  }
 
   const badgeTooltip = page
     .locator('[data-web-shell-pr-badge-tooltip]')
@@ -304,7 +311,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   ).toBeVisible();
   await expect(
     badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
-  ).toContainText('CI running');
+  ).toContainText('Checks pending');
   await expect(
     badgeTooltip.locator('[data-pr-signal="approved"]'),
   ).toBeVisible();
@@ -312,7 +319,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
     badgeTooltip.locator('[data-pr-signal="approved"]'),
   ).toContainText('Approved');
 
-  // Session details popover expands the same non-aria-hidden CI running row inline.
+  // Session details popover expands the same non-aria-hidden Checks pending row inline.
   await page
     .getByText('Pending CI approved fixture', { exact: true })
     .first()
@@ -329,7 +336,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   ).toBeVisible();
   await expect(
     detailsList.locator('[data-pr-signal="ci_pending"]'),
-  ).toContainText('CI running');
+  ).toContainText('Checks pending');
 
   // Clicking the badge does not clear pending CI (absolute PR state).
   await page.evaluate(() => {
@@ -340,7 +347,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   });
   await badge.click();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toBeVisible();
-  await expect(badge).toHaveAttribute('aria-label', /CI running/);
+  await expect(badge).toHaveAttribute('aria-label', /Checks pending/);
 
   // Once CI finishes passing, ci_pending clears while approved stays visible.
   scenario.sessions[0]!.prs = [
@@ -360,7 +367,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   ];
   await page.reload();
   await expect(badge).toHaveAttribute('aria-label', /Approved/);
-  await expect(badge).not.toHaveAttribute('aria-label', /CI running/);
+  await expect(badge).not.toHaveAttribute('aria-label', /Checks pending/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
 });
