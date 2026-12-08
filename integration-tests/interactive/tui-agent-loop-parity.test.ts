@@ -28,7 +28,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { globSync } from 'glob';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import {
   fakeToolCall,
@@ -653,311 +653,311 @@ const describeTui = IS_CONTAINER_SANDBOX ? describe.skip : describe;
 const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop parity (experimental.unifiedAgentLoop)`;
 
 describeTui(SUITE, () => {
-  let server: FakeOpenAIServer | undefined;
-  let session: InteractiveSession | undefined;
-  let scratch: string | undefined;
-
-  afterEach(async () => {
-    await session?.close();
-    session = undefined;
-    await server?.close();
-    server = undefined;
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
-    scratch = undefined;
-  });
-
   async function run(
     scenario: Scenario,
     shared: boolean,
     kernel = false,
   ): Promise<Run> {
-    await session?.close();
-    await server?.close();
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
-    scratch = mkdtempSync(join(tmpdir(), 'qwen-tui-agent-loop-parity-'));
+    const scratch = mkdtempSync(join(tmpdir(), 'qwen-tui-agent-loop-parity-'));
+    let server: FakeOpenAIServer | undefined;
+    let session: InteractiveSession | undefined;
     const workspace = join(scratch, 'workspace');
     const home = join(scratch, 'home');
     const runtimeDir = join(scratch, 'runtime');
-    for (const directory of [workspace, home, runtimeDir])
-      mkdirSync(directory, { recursive: true });
-    for (const [file, content] of Object.entries(scenario.files ?? {}))
-      writeFileSync(join(workspace, file), content);
-    const json = (file: string, value: unknown) =>
-      writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
-    json(join(home, 'settings.json'), {
-      $version: 4,
-      ...scenario.settings,
-      security: {
-        auth: { selectedType: 'openai' },
-        folderTrust: { enabled: false },
-      },
-      general: {
-        enableAutoUpdate: false,
-        showSessionRecap: false,
-        chatRecording: true,
-      },
-      ui: { enableFollowupSuggestions: false },
-      memory: E2E_MEMORY_SETTINGS_DEFAULTS,
-      experimental: { mods: false },
-    });
-    for (const file of ['system.json', 'defaults.json'])
-      json(join(scratch, file), { $version: 4 });
+    try {
+      for (const directory of [workspace, home, runtimeDir])
+        mkdirSync(directory, { recursive: true });
+      for (const [file, content] of Object.entries(scenario.files ?? {}))
+        writeFileSync(join(workspace, file), content);
+      const json = (file: string, value: unknown) =>
+        writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+      json(join(home, 'settings.json'), {
+        $version: 4,
+        ...scenario.settings,
+        security: {
+          auth: { selectedType: 'openai' },
+          folderTrust: { enabled: false },
+        },
+        general: {
+          enableAutoUpdate: false,
+          showSessionRecap: false,
+          chatRecording: true,
+        },
+        ui: { enableFollowupSuggestions: false },
+        memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+        experimental: { mods: false },
+      });
+      for (const file of ['system.json', 'defaults.json'])
+        json(join(scratch, file), { $version: 4 });
 
-    const { disconnectOn } = scenario;
-    const firstChunkRead = deferred();
-    let streamingIndex = 0;
-    server = await startFakeOpenAIServer(async ({ body }) => {
-      if (body['stream'] !== true) {
-        return (
-          scenario.sideReply?.(body) ?? {
-            content: '{"selected_memories":[]}',
-          }
+      const { disconnectOn } = scenario;
+      const firstChunkRead = deferred();
+      let streamingIndex = 0;
+      server = await startFakeOpenAIServer(async ({ body }) => {
+        if (body['stream'] !== true) {
+          return (
+            scenario.sideReply?.(body) ?? {
+              content: '{"selected_memories":[]}',
+            }
+          );
+        }
+        const index = streamingIndex++;
+        const response = await scenario.reply(
+          (body['messages'] ?? []) as JsonObject[],
+          workspace,
+          index,
         );
-      }
-      const index = streamingIndex++;
-      const response = await scenario.reply(
-        (body['messages'] ?? []) as JsonObject[],
-        workspace,
-        index,
+        if (index === 0 && disconnectOn) {
+          return {
+            ...response,
+            holdAfterChunks: 1,
+            holdUntil: firstChunkRead.promise,
+            disconnectAfterContentChunks: 2,
+          };
+        }
+        return response;
+      });
+      session = await InteractiveSession.start({
+        cwd: workspace,
+        cols: 100,
+        rows: 50,
+        inheritEnv: false,
+        env: {
+          PATH: process.env['PATH'],
+          HOME: scratch,
+          QWEN_HOME: home,
+          QWEN_RUNTIME_DIR: runtimeDir,
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: join(scratch, 'system.json'),
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(scratch, 'defaults.json'),
+          TERM: 'xterm-256color',
+          LANG: 'en_US.UTF-8',
+          QWEN_CODE_LANG: 'en',
+          QWEN_SANDBOX: 'false',
+          QWEN_CODE_DISABLE_CRON: '1',
+          QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true',
+          QWEN_CODE_MODELS_DEV_REFRESH: 'off',
+          QWEN_DEBUG_LOG_FILE: '1',
+          NO_PROXY: 'localhost,127.0.0.1',
+          no_proxy: 'localhost,127.0.0.1',
+          ...scenario.env,
+          // Force every arm explicitly: the nightly legs export these switches
+          // and InteractiveSession forwards them into the isolated env, so the
+          // control arm must pin them off rather than rely on an empty env.
+          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
+          QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: kernel ? '1' : '0',
+        },
+        args: [
+          '--auth-type',
+          'openai',
+          '--openai-api-key',
+          'fake-key',
+          '--openai-base-url',
+          server.baseUrl,
+          '--model',
+          'fake-model',
+          '--approval-mode',
+          scenario.approvalMode ?? 'yolo',
+        ],
+      });
+      await until(
+        async () => !(await session!.viewport()).includes('Initializing...'),
+        'initialization completes',
       );
-      if (index === 0 && disconnectOn) {
-        return {
-          ...response,
-          holdAfterChunks: 1,
-          holdUntil: firstChunkRead.promise,
-          disconnectAfterContentChunks: 2,
-        };
-      }
-      return response;
-    });
-    session = await InteractiveSession.start({
-      cwd: workspace,
-      cols: 100,
-      rows: 50,
-      inheritEnv: false,
-      env: {
-        PATH: process.env['PATH'],
-        HOME: scratch,
-        QWEN_HOME: home,
-        QWEN_RUNTIME_DIR: runtimeDir,
-        QWEN_CODE_SYSTEM_SETTINGS_PATH: join(scratch, 'system.json'),
-        QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(scratch, 'defaults.json'),
-        TERM: 'xterm-256color',
-        LANG: 'en_US.UTF-8',
-        QWEN_CODE_LANG: 'en',
-        QWEN_SANDBOX: 'false',
-        QWEN_CODE_DISABLE_CRON: '1',
-        QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: 'true',
-        QWEN_CODE_MODELS_DEV_REFRESH: 'off',
-        QWEN_DEBUG_LOG_FILE: '1',
-        NO_PROXY: 'localhost,127.0.0.1',
-        no_proxy: 'localhost,127.0.0.1',
-        ...scenario.env,
-        // Force every arm explicitly: the nightly legs export these switches
-        // and InteractiveSession forwards them into the isolated env, so the
-        // control arm must pin them off rather than rely on an empty env.
-        QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
-        QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: kernel ? '1' : '0',
-      },
-      args: [
-        '--auth-type',
-        'openai',
-        '--openai-api-key',
-        'fake-key',
-        '--openai-base-url',
-        server.baseUrl,
-        '--model',
-        'fake-model',
-        '--approval-mode',
-        scenario.approvalMode ?? 'yolo',
-      ],
-    });
-    await until(
-      async () => !(await session!.viewport()).includes('Initializing...'),
-      'initialization completes',
-    );
-    // Both renderers load slash commands and skills asynchronously after the
-    // prompt renders; probing `/` ensures both CommandService and input focus
-    // are ready before the first prompt is typed (#16787, #17131). The signal
-    // is the completion list's own `(<n>/<total>)` counter, which cannot show
-    // early: the command list starts empty and is filled only once
-    // CommandService.create resolves, and the counter is printed only while
-    // that list holds more than MAX_SUGGESTIONS_TO_SHOW entries. Suggestion
-    // labels carry no leading `/` (they read `status (about)`), so a command
-    // name cannot be awaited as a literal.
-    session.pressKey('/');
-    await until(
-      async () =>
-        (await session!.viewport())
-          .split('\n')
-          .some((line) => /^\(\d+\/\d+\)$/.test(line.trim())),
-      'slash commands load',
-      30_000,
-      () => session!.viewport(),
-    );
-    session.pressKey('\x7f');
-    await until(
-      async () => (await session!.viewport()).includes('Type your message'),
-      'input clears',
-      30_000,
-      () => session!.viewport(),
-    );
-    await session.idle(300, 5_000);
+      // Both renderers load slash commands and skills asynchronously after the
+      // prompt renders; probing `/` ensures both CommandService and input focus
+      // are ready before the first prompt is typed (#16787, #17131). The signal
+      // is the completion list's own `(<n>/<total>)` counter, which cannot show
+      // early: the command list starts empty and is filled only once
+      // CommandService.create resolves, and the counter is printed only while
+      // that list holds more than MAX_SUGGESTIONS_TO_SHOW entries. Suggestion
+      // labels carry no leading `/` (they read `status (about)`), so a command
+      // name cannot be awaited as a literal.
+      session.pressKey('/');
+      await until(
+        async () =>
+          (await session!.viewport())
+            .split('\n')
+            .some((line) => /^\(\d+\/\d+\)$/.test(line.trim())),
+        'slash commands load',
+        30_000,
+        () => session!.viewport(),
+      );
+      session.pressKey('\x7f');
+      await until(
+        async () => (await session!.viewport()).includes('Type your message'),
+        'input clears',
+        30_000,
+        () => session!.viewport(),
+      );
+      await session.idle(300, 5_000);
 
-    const streamingCount = () =>
-      server!.requests.filter((request) => request.body['stream'] === true)
-        .length;
-    const sideCount = () =>
-      server!.requests.filter((request) => request.body['stream'] !== true)
-        .length;
+      const streamingCount = () =>
+        server!.requests.filter((request) => request.body['stream'] === true)
+          .length;
+      const sideCount = () =>
+        server!.requests.filter((request) => request.body['stream'] !== true)
+          .length;
 
-    // A turn is over once its expected requests have completed and the
-    // spinner stops (#16787, #16947, #17131).
-    const turnEnds = async (minStreamingRequests: number) => {
-      await sleep(500);
-      if (scenario.shows) {
+      // A turn is over once its expected requests have completed and the
+      // spinner stops (#16787, #16947, #17131).
+      const turnEnds = async (minStreamingRequests: number) => {
+        await sleep(500);
+        if (scenario.shows) {
+          await until(
+            async () => (await session!.screen()).includes(scenario.shows!),
+            'expected screen text',
+            30_000,
+            () => session!.viewport(),
+          );
+        }
         await until(
-          async () => (await session!.screen()).includes(scenario.shows!),
-          'expected screen text',
-          30_000,
+          () =>
+            streamingCount() >= minStreamingRequests &&
+            server!.requests.every(
+              (request) => request.transport.closedAt !== undefined,
+            ),
+          'model requests complete',
+          TURN_BUDGET,
           () => session!.viewport(),
         );
-      }
-      await until(
-        () =>
-          streamingCount() >= minStreamingRequests &&
-          server!.requests.every(
-            (request) => request.transport.closedAt !== undefined,
-          ),
-        'model requests complete',
-        TURN_BUDGET,
-        () => session!.viewport(),
-      );
-      await session!.idle(2_000, 90_000);
-      await until(
-        () =>
-          server!.requests.every(
-            (request) => request.transport.closedAt !== undefined,
-          ),
-        'model requests settle',
-        TURN_BUDGET,
-        () => session!.viewport(),
-      );
-      await session!.idle(1_000, 30_000);
-    };
+        await session!.idle(2_000, 90_000);
+        await until(
+          () =>
+            server!.requests.every(
+              (request) => request.transport.closedAt !== undefined,
+            ),
+          'model requests settle',
+          TURN_BUDGET,
+          () => session!.viewport(),
+        );
+        await session!.idle(1_000, 30_000);
+      };
 
-    for (const [index, prompt] of scenario.prompts.entries()) {
-      await session.send(prompt);
-      if (index === 0 && disconnectOn) {
-        try {
+      for (const [index, prompt] of scenario.prompts.entries()) {
+        await session.send(prompt);
+        if (index === 0 && disconnectOn) {
+          try {
+            await until(
+              async () => (await session!.viewport()).includes(disconnectOn),
+              'the first response chunk is visible',
+            );
+          } finally {
+            firstChunkRead.resolve();
+          }
+        }
+        for (const { answer, settled } of scenario.approvals ?? []) {
+          // The viewport, not the whole output, which still holds the
+          // previous approval.
           await until(
-            async () => (await session!.viewport()).includes(disconnectOn),
-            'the first response chunk is visible',
+            async () => (await session!.viewport()).includes(APPROVAL_PROMPT),
+            'the approval opens',
+            30_000,
+            () => session!.viewport(),
           );
-        } finally {
-          firstChunkRead.resolve();
+          await session.idle(500, 10_000);
+          session.pressKey(answer === 'allow' ? '\r' : '\x1b');
+          await until(
+            settled
+              ? () => settled(workspace)
+              : async () =>
+                  !(await session!.viewport()).includes(APPROVAL_PROMPT),
+            'the approval closes',
+            30_000,
+            () => session!.viewport(),
+          );
+        }
+        if (scenario.cancelOn) {
+          await until(
+            async () =>
+              (await session!.viewport()).includes(scenario.cancelOn!),
+            'the tool starts',
+          );
+          // Let the tool start before Esc reaches it.
+          await sleep(1_500);
+          session.pressKey('\x1b');
+        }
+        if (scenario.queue) {
+          await until(
+            async () =>
+              (await session!.viewport()).includes(scenario.queue!.on),
+            'the tool starts',
+          );
+          await sleep(1_000);
+          await session.send(scenario.queue.input);
+        }
+        const expectedAfterPrompt =
+          scenario.requests === 0
+            ? 0
+            : scenario.laterTurns || scenario.retries
+              ? index + 1
+              : index === scenario.prompts.length - 1
+                ? scenario.requests
+                : index + 1;
+        await turnEnds(expectedAfterPrompt);
+        for (let retry = 0; retry < (scenario.retries ?? 0); retry++) {
+          await until(
+            async () =>
+              (await session!.viewport()).includes('Press Ctrl+Y to retry'),
+            'the failed turn is ready to retry',
+            30_000,
+            () => session!.viewport(),
+          );
+          const before = streamingCount();
+          session.pressKey('\x19');
+          const expectedAfterRetry =
+            retry === (scenario.retries ?? 0) - 1
+              ? scenario.requests
+              : before + 1;
+          await turnEnds(expectedAfterRetry);
         }
       }
-      for (const { answer, settled } of scenario.approvals ?? []) {
-        // The viewport, not the whole output, which still holds the
-        // previous approval.
+      if (scenario.laterTurns) {
         await until(
-          async () => (await session!.viewport()).includes(APPROVAL_PROMPT),
-          'the approval opens',
-          30_000,
+          () =>
+            streamingCount() >= scenario.requests &&
+            (scenario.sideRequests === undefined ||
+              sideCount() >= scenario.sideRequests),
+          'the session starts its later turns',
+          LATER_TURN_BUDGET,
           () => session!.viewport(),
         );
-        await session.idle(500, 10_000);
-        session.pressKey(answer === 'allow' ? '\r' : '\x1b');
-        await until(
-          settled
-            ? () => settled(workspace)
-            : async () =>
-                !(await session!.viewport()).includes(APPROVAL_PROMPT),
-          'the approval closes',
-          30_000,
-          () => session!.viewport(),
-        );
+        await turnEnds(scenario.requests);
       }
-      if (scenario.cancelOn) {
-        await until(
-          async () => (await session!.viewport()).includes(scenario.cancelOn!),
-          'the tool starts',
-        );
-        // Let the tool start before Esc reaches it.
-        await sleep(1_500);
-        session.pressKey('\x1b');
-      }
-      if (scenario.queue) {
-        await until(
-          async () => (await session!.viewport()).includes(scenario.queue!.on),
-          'the tool starts',
-        );
-        await sleep(1_000);
-        await session.send(scenario.queue.input);
-      }
-      const expectedAfterPrompt =
-        scenario.requests === 0
-          ? 0
-          : scenario.laterTurns || scenario.retries
-            ? index + 1
-            : index === scenario.prompts.length - 1
-              ? scenario.requests
-              : index + 1;
-      await turnEnds(expectedAfterPrompt);
-      for (let retry = 0; retry < (scenario.retries ?? 0); retry++) {
-        await until(
-          async () =>
-            (await session!.viewport()).includes('Press Ctrl+Y to retry'),
-          'the failed turn is ready to retry',
-          30_000,
-          () => session!.viewport(),
-        );
-        const before = streamingCount();
-        session.pressKey('\x19');
-        const expectedAfterRetry =
-          retry === (scenario.retries ?? 0) - 1
-            ? scenario.requests
-            : before + 1;
-        await turnEnds(expectedAfterRetry);
-      }
-    }
-    if (scenario.laterTurns) {
-      await until(
-        () =>
-          streamingCount() >= scenario.requests &&
-          (scenario.sideRequests === undefined ||
-            sideCount() >= scenario.sideRequests),
-        'the session starts its later turns',
-        LATER_TURN_BUDGET,
-        () => session!.viewport(),
-      );
-      await turnEnds(scenario.requests);
-    }
 
-    const screen = await session.screen();
-    await session.send('/quit');
-    await until(
-      () => session!.exitResult() !== undefined,
-      '/quit exits the TUI',
-    );
-    const debugLog = readDebugLogs(runtimeDir);
-    return {
-      requests: modelRequests(server, workspace, scratch, scenario),
-      sideRequests: modelRequests(server, workspace, scratch, scenario, false),
-      records: sessionRecords(
-        runtimeDir,
-        workspace,
-        scratch,
-        scenario.volatile,
-      ),
-      screen,
-      sharedRounds: debugLog.split(SHARED_ROUND_LOG).length - 1,
-      sharedBatches: debugLog.split(SHARED_BATCH_LOG).length - 1,
-      sharedSubagentBatches:
-        debugLog.match(SHARED_SUBAGENT_BATCH_LOG)?.length ?? 0,
-      kernelRounds: countKernelRounds(debugLog),
-    };
+      const screen = await session.screen();
+      await session.send('/quit');
+      await until(
+        () => session!.exitResult() !== undefined,
+        '/quit exits the TUI',
+      );
+      const debugLog = readDebugLogs(runtimeDir);
+      return {
+        requests: modelRequests(server, workspace, scratch, scenario),
+        sideRequests: modelRequests(
+          server,
+          workspace,
+          scratch,
+          scenario,
+          false,
+        ),
+        records: sessionRecords(
+          runtimeDir,
+          workspace,
+          scratch,
+          scenario.volatile,
+        ),
+        screen,
+        sharedRounds: debugLog.split(SHARED_ROUND_LOG).length - 1,
+        sharedBatches: debugLog.split(SHARED_BATCH_LOG).length - 1,
+        sharedSubagentBatches:
+          debugLog.match(SHARED_SUBAGENT_BATCH_LOG)?.length ?? 0,
+        kernelRounds: countKernelRounds(debugLog),
+      };
+    } finally {
+      await session?.close();
+      await server?.close();
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 
   const read = (file: string, id: string) =>
@@ -984,7 +984,15 @@ describeTui(SUITE, () => {
     const promise = new Promise<void>((done) => (resolve = done));
     return { promise, resolve };
   };
-  let leaderWaiting = deferred();
+  const leaderWaitingByDir = new Map<string, ReturnType<typeof deferred>>();
+  const leaderWaitingFor = (dir: string) => {
+    let gate = leaderWaitingByDir.get(dir);
+    if (!gate) {
+      gate = deferred();
+      leaderWaitingByDir.set(dir, gate);
+    }
+    return gate;
+  };
   const retryPrefix = 'A clockwork fox ';
 
   const allScenarios: Scenario[] = [
@@ -1437,7 +1445,7 @@ describeTui(SUITE, () => {
           // Sending the leader's last request does not order the two replies.
           // Wait for its recorded answer before releasing the helper so the
           // strict transcript comparison has a deterministic causal order.
-          return leaderWaiting.promise.then(async () => {
+          return leaderWaitingFor(dir).promise.then(async () => {
             // Recorder lock directories can disappear between directory
             // reads. Select the transcripts without recursing into locks.
             await until(
@@ -1463,7 +1471,7 @@ describeTui(SUITE, () => {
             : { content: 'The helper says it is sunny.' };
         switch (toolResults(messages)) {
           case 0:
-            leaderWaiting = deferred();
+            leaderWaitingByDir.set(dir, deferred());
             return {
               toolCalls: [
                 fakeToolCall('team_create', { team_name: 'crew' }, 'call_team'),
@@ -1485,7 +1493,7 @@ describeTui(SUITE, () => {
               ],
             };
           default:
-            leaderWaiting.resolve();
+            leaderWaitingFor(dir).resolve();
             return { content: 'Waiting for the helper.' };
         }
       },
@@ -1572,14 +1580,15 @@ describeTui(SUITE, () => {
     const transcript = join(chats, 'session.jsonl');
     mkdirSync(chats, { recursive: true });
     writeFileSync(transcript, '{}\n');
-    const previousWaiting = leaderWaiting;
-    leaderWaiting = deferred();
-    leaderWaiting.resolve();
+    const gateWorkspace = join(gateScratch, 'workspace');
+    const gate = deferred();
+    gate.resolve();
+    leaderWaitingByDir.set(gateWorkspace, gate);
     const helperReply = () =>
       Promise.resolve(
         scenario.reply(
           [{ role: 'user', content: `${HELPER_TASK} Check the weather.` }],
-          join(gateScratch, 'workspace'),
+          gateWorkspace,
           0,
         ),
       );
@@ -1608,15 +1617,17 @@ describeTui(SUITE, () => {
       });
     } finally {
       vi.useRealTimers();
-      leaderWaiting = previousWaiting;
+      leaderWaitingByDir.delete(gateWorkspace);
       rmSync(gateScratch, { recursive: true, force: true });
     }
   });
 
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
-    const current = await run(scenario, false);
-    const shared = await run(scenario, true);
-    const kernel = await run(scenario, true, true);
+    const [current, shared, kernel] = await Promise.all([
+      run(scenario, false),
+      run(scenario, true),
+      run(scenario, true, true),
+    ]);
     // Only the run with the setting on sends its rounds on the shared loop.
     expect(current.sharedRounds).toBe(0);
     expect(shared.sharedRounds).toBe(scenario.rounds);

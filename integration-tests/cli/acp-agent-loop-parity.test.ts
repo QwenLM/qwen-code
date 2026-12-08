@@ -25,7 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CONTAINER_SANDBOX_NO_PROXY,
   fakeServerHostOptions,
@@ -318,320 +318,333 @@ const allowOnce = () => ({
 (IS_CONTAINER_SANDBOX ? describe.skip : describe)(
   'ACP agent loop parity (experimental.unifiedAgentLoop)',
   () => {
-    let rig: TestRig | undefined;
-    let server: FakeOpenAIServer | undefined;
-
-    afterEach(async () => {
-      await server?.close();
-      server = undefined;
-      await rig?.cleanup();
-      rig = undefined;
-    });
-
     async function run(
       scenario: Scenario,
       shared: boolean,
       kernel = false,
     ): Promise<Run> {
-      await server?.close();
-      await rig?.cleanup();
-      rig = new TestRig();
-      await rig.setup(`acp-agent-loop-parity ${scenario.name}`, {
-        // The follow-up suggestion request runs after the prompt returns and
-        // may or may not land before the agent stops, so leave it out.
-        settings: {
-          ...scenario.settings,
-          ui: { enableFollowupSuggestions: false },
-        },
-      });
-      const dir = rig.testDir!;
-      scenario.prepare?.(rig);
-      // Snapshot the fixture's home writes before the child can touch it.
-      const homeBefore = readdirSync(join(dir, '.qwen-home')).sort();
-      let streamingIndex = 0;
-      server = await startFakeOpenAIServer(
-        ({ body }) =>
-          body['stream'] === true
-            ? scenario.reply(
-                (body['messages'] ?? []) as JsonObject[],
-                dir,
-                streamingIndex++,
-              )
-            : (scenario.sideReply?.(body) ?? {
-                content: '{"selected_memories":[]}',
-              }),
-        fakeServerHostOptions(),
-      );
-      const noProxy = IS_CONTAINER_SANDBOX
-        ? CONTAINER_SANDBOX_NO_PROXY
-        : '127.0.0.1,localhost';
-      const qwenHome = mkdtempSync(join(tmpdir(), ACP_HOME_PREFIX));
-      // Project hooks need both authorities available: enable the trust
-      // feature (the inherited rig trust store grants the workspace; no
-      // trust-store file here because the request snapshot encodes this
-      // directory's tree) and record the approval an interactive user
-      // would give for scenarios that declare hooks.
-      writeFileSync(
-        join(qwenHome, 'settings.json'),
-        JSON.stringify({ security: { folderTrust: { enabled: true } } }),
-      );
-      if (scenario.settings?.['hooks']) approveProjectHooks(qwenHome, dir);
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        OPENAI_API_KEY: 'fake-key',
-        OPENAI_BASE_URL: server.baseUrl,
-        OPENAI_MODEL: 'fake-model',
-        QWEN_MODEL: 'fake-model',
-        NO_PROXY: noProxy,
-        no_proxy: noProxy,
-        QWEN_HOME: qwenHome,
-        // TestRig keeps QWEN_RUNTIME_DIR inside the workspace; leaving it
-        // there lets the session runtime write `tmp/<hash>` into the directory
-        // each run's request snapshot encodes, so give each run its own
-        // scratch runtime outside the workspace.
-        QWEN_RUNTIME_DIR: qwenHome,
-        // The debug log records the rounds each loop ran.
-        QWEN_DEBUG_LOG_FILE: '1',
-      };
-      // Force both directions explicitly so an off arm stays off even after a
-      // future surface-default flip, and each arm forces every surface together
-      // (whole-value env) so the process-wide round count is a valid identity.
-      env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'] = shared ? '1' : '0';
-      env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = kernel ? '1' : '0';
-      delete env[PRIVATE_ACP_CAPABILITY_ENV];
-      if (scenario.trustedParent) {
-        env[PRIVATE_ACP_CAPABILITY_ENV] = PARENT_CAPABILITY;
-      }
-      const agent = spawn(
-        'node',
-        [
-          rig.bundlePath,
-          '--acp',
-          ...(scenario.goalTurns ? [] : ['--no-chat-recording']),
-        ],
-        {
-          cwd: dir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env,
-        },
-      );
-      let stderr = '';
-      agent.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
-
-      const updates: unknown[] = [];
-      const goalTurnEnds: unknown[] = [];
-      const backgroundTurnEnds: unknown[] = [];
-      const permissions: unknown[] = [];
-      const permissionsAt: number[] = [];
-      const pending = new Map<
-        number,
-        { resolve: (value: unknown) => void; reject: (error: Error) => void }
-      >();
-      let nextId = 1;
-      const send = (message: JsonObject) =>
-        agent.stdin.write(
-          `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`,
-        );
-      const request = (method: string, params: unknown) =>
-        new Promise<unknown>((resolve, reject) => {
-          const id = nextId++;
-          const timer = setTimeout(() => {
-            pending.delete(id);
-            reject(
-              new Error(`${method} timed out\n${stderr.trimEnd().slice(-800)}`),
-            );
-          }, PROMPT_TIMEOUT_MS);
-          pending.set(id, {
-            resolve: (value) => {
-              clearTimeout(timer);
-              resolve(value);
-            },
-            reject: (error) => {
-              clearTimeout(timer);
-              reject(error);
-            },
-          });
-          send({ id, method, params });
+      const rig = new TestRig();
+      let server: FakeOpenAIServer | undefined;
+      const armLabel = kernel ? 'kernel' : shared ? 'shared' : 'current';
+      try {
+        await rig.setup(`acp-agent-loop-parity ${scenario.name} ${armLabel}`, {
+          // The follow-up suggestion request runs after the prompt returns and
+          // may or may not land before the agent stops, so leave it out.
+          settings: {
+            ...scenario.settings,
+            ui: { enableFollowupSuggestions: false },
+          },
         });
-      agent.once('close', (code) => {
-        for (const waiter of pending.values()) {
-          waiter.reject(
-            new Error(
-              `agent exited with ${code}\n${stderr.trimEnd().slice(-800)}`,
-            ),
+        const dir = rig.testDir!;
+        scenario.prepare?.(rig);
+        // Snapshot the fixture's home writes before the child can touch it.
+        const homeBefore = readdirSync(join(dir, '.qwen-home')).sort();
+        let streamingIndex = 0;
+        server = await startFakeOpenAIServer(
+          ({ body }) =>
+            body['stream'] === true
+              ? scenario.reply(
+                  (body['messages'] ?? []) as JsonObject[],
+                  dir,
+                  streamingIndex++,
+                )
+              : (scenario.sideReply?.(body) ?? {
+                  content: '{"selected_memories":[]}',
+                }),
+          fakeServerHostOptions(),
+        );
+        const noProxy = IS_CONTAINER_SANDBOX
+          ? CONTAINER_SANDBOX_NO_PROXY
+          : '127.0.0.1,localhost';
+        const qwenHome = mkdtempSync(join(tmpdir(), ACP_HOME_PREFIX));
+        // Project hooks need both authorities available: enable the trust
+        // feature (the inherited rig trust store grants the workspace; no
+        // trust-store file here because the request snapshot encodes this
+        // directory's tree) and record the approval an interactive user
+        // would give for scenarios that declare hooks.
+        writeFileSync(
+          join(qwenHome, 'settings.json'),
+          JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+        );
+        if (scenario.settings?.['hooks']) approveProjectHooks(qwenHome, dir);
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          OPENAI_API_KEY: 'fake-key',
+          OPENAI_BASE_URL: server.baseUrl,
+          OPENAI_MODEL: 'fake-model',
+          QWEN_MODEL: 'fake-model',
+          NO_PROXY: noProxy,
+          no_proxy: noProxy,
+          QWEN_HOME: qwenHome,
+          // TestRig keeps QWEN_RUNTIME_DIR inside the workspace; leaving it
+          // there lets the session runtime write `tmp/<hash>` into the directory
+          // each run's request snapshot encodes, so give each run its own
+          // scratch runtime outside the workspace.
+          QWEN_RUNTIME_DIR: qwenHome,
+          // The debug log records the rounds each loop ran.
+          QWEN_DEBUG_LOG_FILE: '1',
+        };
+        // Force both directions explicitly so an off arm stays off even after a
+        // future surface-default flip, and each arm forces every surface together
+        // (whole-value env) so the process-wide round count is a valid identity.
+        env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'] = shared ? '1' : '0';
+        env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = kernel ? '1' : '0';
+        delete env[PRIVATE_ACP_CAPABILITY_ENV];
+        if (scenario.trustedParent) {
+          env[PRIVATE_ACP_CAPABILITY_ENV] = PARENT_CAPABILITY;
+        }
+        const agent = spawn(
+          'node',
+          [
+            rig.bundlePath,
+            '--acp',
+            ...(scenario.goalTurns ? [] : ['--no-chat-recording']),
+          ],
+          {
+            cwd: dir,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env,
+          },
+        );
+        let stderr = '';
+        agent.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
+
+        const updates: unknown[] = [];
+        const goalTurnEnds: unknown[] = [];
+        const backgroundTurnEnds: unknown[] = [];
+        const permissions: unknown[] = [];
+        const permissionsAt: number[] = [];
+        const pending = new Map<
+          number,
+          { resolve: (value: unknown) => void; reject: (error: Error) => void }
+        >();
+        let nextId = 1;
+        const send = (message: JsonObject) =>
+          agent.stdin.write(
+            `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`,
           );
-        }
-        pending.clear();
-      });
-      createInterface({ input: agent.stdout }).on('line', (line) => {
-        if (!line.trim().startsWith('{')) return;
-        const message = JSON.parse(line) as JsonObject;
-        const id = message['id'];
-        const method = message['method'];
-        const params = message['params'] as JsonObject | undefined;
-        if (typeof id === 'number' && method === undefined) {
-          const waiter = pending.get(id);
-          pending.delete(id);
-          if (message['error']) {
-            waiter?.reject(new Error(JSON.stringify(message['error'])));
-          } else {
-            waiter?.resolve(message['result']);
-          }
-          return;
-        }
-        if (method === 'session/update') {
-          updates.push(params?.['update']);
-          return;
-        }
-        if (method === '_qwencode/end_turn' && params?.['source'] === 'goal') {
-          goalTurnEnds.push(params['reason']);
-          return;
-        }
-        if (
-          method === '_qwencode/end_turn' &&
-          params?.['source'] === 'background_notification'
-        ) {
-          backgroundTurnEnds.push(params['reason']);
-          return;
-        }
-        if (typeof id !== 'number' || typeof method !== 'string') return;
-        if (method === 'session/request_permission') {
-          permissions.push(params?.['toolCall']);
-          permissionsAt.push(updates.filter(isPromptUpdate).length);
-          send({
-            id,
-            result: (scenario.permission ?? allowOnce)(params ?? {}),
-          });
-        } else if (method === 'fs/read_text_file') {
-          try {
-            send({
-              id,
-              result: {
-                content: readFileSync(String(params?.['path']), 'utf8'),
+        const request = (method: string, params: unknown) =>
+          new Promise<unknown>((resolve, reject) => {
+            const id = nextId++;
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              reject(
+                new Error(
+                  `${method} timed out\n${stderr.trimEnd().slice(-800)}`,
+                ),
+              );
+            }, PROMPT_TIMEOUT_MS);
+            pending.set(id, {
+              resolve: (value) => {
+                clearTimeout(timer);
+                resolve(value);
+              },
+              reject: (error) => {
+                clearTimeout(timer);
+                reject(error);
               },
             });
-          } catch (error) {
-            send({ id, error: { code: -32000, message: String(error) } });
+            send({ id, method, params });
+          });
+        agent.once('close', (code) => {
+          for (const waiter of pending.values()) {
+            waiter.reject(
+              new Error(
+                `agent exited with ${code}\n${stderr.trimEnd().slice(-800)}`,
+              ),
+            );
           }
-        } else if (method === 'craft/claimTodoStopGuardContinuation') {
-          send({ id, result: { claimed: true, hasQueuedPrompt: false } });
-        } else if (method === 'craft/drainMidTurnQueue') {
-          send({ id, result: { messages: [], hasQueuedPrompt: false } });
-        } else if (method === 'fs/write_text_file') {
-          writeFileSync(
-            String(params?.['path']),
-            String(params?.['content'] ?? ''),
-            'utf8',
-          );
-          send({ id, result: null });
-        } else {
-          send({ id, error: { code: -32601, message: 'Method not found' } });
-        }
-      });
+          pending.clear();
+        });
+        createInterface({ input: agent.stdout }).on('line', (line) => {
+          if (!line.trim().startsWith('{')) return;
+          const message = JSON.parse(line) as JsonObject;
+          const id = message['id'];
+          const method = message['method'];
+          const params = message['params'] as JsonObject | undefined;
+          if (typeof id === 'number' && method === undefined) {
+            const waiter = pending.get(id);
+            pending.delete(id);
+            if (message['error']) {
+              waiter?.reject(new Error(JSON.stringify(message['error'])));
+            } else {
+              waiter?.resolve(message['result']);
+            }
+            return;
+          }
+          if (method === 'session/update') {
+            updates.push(params?.['update']);
+            return;
+          }
+          if (
+            method === '_qwencode/end_turn' &&
+            params?.['source'] === 'goal'
+          ) {
+            goalTurnEnds.push(params['reason']);
+            return;
+          }
+          if (
+            method === '_qwencode/end_turn' &&
+            params?.['source'] === 'background_notification'
+          ) {
+            backgroundTurnEnds.push(params['reason']);
+            return;
+          }
+          if (typeof id !== 'number' || typeof method !== 'string') return;
+          if (method === 'session/request_permission') {
+            permissions.push(params?.['toolCall']);
+            permissionsAt.push(updates.filter(isPromptUpdate).length);
+            send({
+              id,
+              result: (scenario.permission ?? allowOnce)(params ?? {}),
+            });
+          } else if (method === 'fs/read_text_file') {
+            try {
+              send({
+                id,
+                result: {
+                  content: readFileSync(String(params?.['path']), 'utf8'),
+                },
+              });
+            } catch (error) {
+              send({ id, error: { code: -32000, message: String(error) } });
+            }
+          } else if (method === 'craft/claimTodoStopGuardContinuation') {
+            send({ id, result: { claimed: true, hasQueuedPrompt: false } });
+          } else if (method === 'craft/drainMidTurnQueue') {
+            send({ id, result: { messages: [], hasQueuedPrompt: false } });
+          } else if (method === 'fs/write_text_file') {
+            writeFileSync(
+              String(params?.['path']),
+              String(params?.['content'] ?? ''),
+              'utf8',
+            );
+            send({ id, result: null });
+          } else {
+            send({ id, error: { code: -32601, message: 'Method not found' } });
+          }
+        });
 
-      const stopReasons: unknown[] = [];
-      let sessionId = '';
-      let debugLog = '';
-      try {
-        await request('initialize', {
-          protocolVersion: 1,
-          clientCapabilities: {
-            fs: { readTextFile: true, writeTextFile: true },
-          },
-          ...(scenario.trustedParent && {
-            _meta: {
-              'qwen-code/private-parent-capability': PARENT_CAPABILITY,
+        const stopReasons: unknown[] = [];
+        let sessionId = '';
+        let debugLog = '';
+        try {
+          await request('initialize', {
+            protocolVersion: 1,
+            clientCapabilities: {
+              fs: { readTextFile: true, writeTextFile: true },
             },
-          }),
-        });
-        await request('authenticate', { methodId: 'openai' });
-        ({ sessionId } = (await request('session/new', {
-          cwd: dir,
-          mcpServers: [],
-        })) as { sessionId: string });
-        for (const [promptIndex, text] of scenario.prompts.entries()) {
-          let settled = false;
-          const cancelFile = scenario.cancelOnFile;
-          if (cancelFile) {
-            void (async () => {
-              while (!settled && !existsSync(join(dir, cancelFile))) {
-                await new Promise((resolve) => setTimeout(resolve, 50));
-              }
-              if (!settled)
-                send({ method: 'session/cancel', params: { sessionId } });
-            })();
+            ...(scenario.trustedParent && {
+              _meta: {
+                'qwen-code/private-parent-capability': PARENT_CAPABILITY,
+              },
+            }),
+          });
+          await request('authenticate', { methodId: 'openai' });
+          ({ sessionId } = (await request('session/new', {
+            cwd: dir,
+            mcpServers: [],
+          })) as { sessionId: string });
+          for (const [promptIndex, text] of scenario.prompts.entries()) {
+            let settled = false;
+            const cancelFile = scenario.cancelOnFile;
+            if (cancelFile) {
+              void (async () => {
+                while (!settled && !existsSync(join(dir, cancelFile))) {
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                if (!settled)
+                  send({ method: 'session/cancel', params: { sessionId } });
+              })();
+            }
+            try {
+              const result = (await request('session/prompt', {
+                sessionId,
+                prompt: [{ type: 'text', text }],
+                ...(scenario.promptMeta?.[promptIndex] && {
+                  _meta: scenario.promptMeta[promptIndex],
+                }),
+              })) as JsonObject;
+              stopReasons.push(result['stopReason']);
+            } catch (error) {
+              stopReasons.push({ error: (error as Error).message });
+            } finally {
+              settled = true;
+            }
           }
-          try {
-            const result = (await request('session/prompt', {
-              sessionId,
-              prompt: [{ type: 'text', text }],
-              ...(scenario.promptMeta?.[promptIndex] && {
-                _meta: scenario.promptMeta[promptIndex],
-              }),
-            })) as JsonObject;
-            stopReasons.push(result['stopReason']);
-          } catch (error) {
-            stopReasons.push({ error: (error as Error).message });
-          } finally {
-            settled = true;
+          const goalDeadline = Date.now() + PROMPT_TIMEOUT_MS;
+          while (
+            (goalTurnEnds.length < (scenario.goalTurns ?? 0) ||
+              backgroundTurnEnds.length < (scenario.backgroundTurns ?? 0)) &&
+            Date.now() < goalDeadline
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          // Every round has logged its marker; let those writes land first.
+          debugLog = await readSettledDebugLog(qwenHome);
+        } finally {
+          agent.kill();
+          await new Promise((resolve) => {
+            if (agent.exitCode !== null || agent.signalCode) resolve(undefined);
+            else agent.once('exit', resolve);
+          });
+          // Keep the runtime state for post-mortem whenever TestRig.cleanup()
+          // keeps the test directory, which it decides by truthiness.
+          if (!process.env['KEEP_OUTPUT']) {
+            await removeScratchDir(qwenHome);
           }
         }
-        const goalDeadline = Date.now() + PROMPT_TIMEOUT_MS;
-        while (
-          (goalTurnEnds.length < (scenario.goalTurns ?? 0) ||
-            backgroundTurnEnds.length < (scenario.backgroundTurns ?? 0)) &&
-          Date.now() < goalDeadline
-        ) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        // Every round has logged its marker; let those writes land first.
-        debugLog = await readSettledDebugLog(qwenHome);
-      } finally {
-        agent.kill();
-        await new Promise((resolve) => {
-          if (agent.exitCode !== null || agent.signalCode) resolve(undefined);
-          else agent.once('exit', resolve);
-        });
-        // Keep the runtime state for post-mortem whenever TestRig.cleanup()
-        // keeps the test directory, which it decides by truthiness.
-        if (!process.env['KEEP_OUTPUT']) {
-          await removeScratchDir(qwenHome);
-        }
-      }
-      // The scratch runtime keeps the session runtime's `tmp/<hash>` and
-      // `usage/` out of the workspace. Comparing against the pre-run listing
-      // avoids copying TestRig's seeded names, and a leak fails here directly
-      // rather than only when the request equality loses a race.
-      expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
-      return {
-        requests: modelRequests(server, dir),
-        dateReminders: streamingMessages(server).filter((messages) =>
-          messages.some(
-            (message) =>
-              Array.isArray(message['content']) &&
-              message['content'].some(isStandaloneDateReminder),
+        // The scratch runtime keeps the session runtime's `tmp/<hash>` and
+        // `usage/` out of the workspace. Comparing against the pre-run listing
+        // avoids copying TestRig's seeded names, and a leak fails here directly
+        // rather than only when the request equality loses a race.
+        expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
+        return {
+          requests: modelRequests(server, dir),
+          dateReminders: streamingMessages(server).filter((messages) =>
+            messages.some(
+              (message) =>
+                Array.isArray(message['content']) &&
+                message['content'].some(isStandaloneDateReminder),
+            ),
+          ).length,
+          updates: updates
+            .filter(isPromptUpdate)
+            .map((update) => normalize(update, dir, sessionId)),
+          stopReasons: stopReasons.map((reason) =>
+            normalize(reason, dir, sessionId),
           ),
-        ).length,
-        updates: updates
-          .filter(isPromptUpdate)
-          .map((update) => normalize(update, dir, sessionId)),
-        stopReasons: stopReasons.map((reason) =>
-          normalize(reason, dir, sessionId),
-        ),
-        permissions: permissions.map((call) => normalize(call, dir, sessionId)),
-        permissionsAt,
-        goalTurnEnds,
-        backgroundTurnEnds,
-        sharedRounds: (debugLog.match(SHARED_ROUND_LOG) ?? []).length,
-        kernelRounds: countKernelRounds(debugLog),
-      };
+          permissions: permissions.map((call) =>
+            normalize(call, dir, sessionId),
+          ),
+          permissionsAt,
+          goalTurnEnds,
+          backgroundTurnEnds,
+          sharedRounds: (debugLog.match(SHARED_ROUND_LOG) ?? []).length,
+          kernelRounds: countKernelRounds(debugLog),
+        };
+      } finally {
+        await server?.close();
+        await rig.cleanup();
+      }
     }
 
     /** The current loop, the shared loop, and the shared loop on the kernel. */
-    async function arms(scenario: Scenario) {
-      const current = await run(scenario, false);
-      const shared = await run(scenario, true);
-      const kernel = await run(scenario, true, true);
+    async function arms(
+      scenario: Scenario,
+      options: { sequential?: boolean } = {},
+    ) {
+      const [current, shared, kernel] = options.sequential
+        ? [
+            await run(scenario, false),
+            await run(scenario, true),
+            await run(scenario, true, true),
+          ]
+        : await Promise.all([
+            run(scenario, false),
+            run(scenario, true),
+            run(scenario, true, true),
+          ]);
       const dump = process.env['ACP_PARITY_DUMP'];
       if (dump) {
         const slug = scenario.name.replace(/[^a-z0-9]+/gi, '-');
@@ -1068,7 +1081,9 @@ const allowOnce = () => ({
         },
       };
 
-      const { current, shared, kernel } = await arms(scenario);
+      const { current, shared, kernel } = await arms(scenario, {
+        sequential: true,
+      });
 
       expect(shared.updates).toEqual(current.updates);
       expect(kernel.updates).toEqual(current.updates);

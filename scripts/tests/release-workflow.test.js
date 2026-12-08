@@ -5991,8 +5991,22 @@ describe('release lane runner routing', () => {
     const testStep = job.steps.find((step) =>
       String(step.run ?? '').includes('test:integration:'),
     );
-    expect(testStep?.run).toBe(
-      'npm run test:integration:${{ matrix.suite }}:sandbox:none',
+    expect(testStep?.env?.VITEST_MAX_FORKS).toBe(
+      "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}",
+    );
+    expect(testStep?.run).toContain(
+      'npm run test:integration:cli:sandbox:none --',
+    );
+    expect(testStep?.run).toContain(
+      'npm run test:integration:interactive:sandbox:none',
+    );
+    expect(testStep?.run).toContain('cli/qwen-serve-routes.test.ts');
+    expect(testStep?.run).toContain('cli/qwen-serve-liveness-grace.test.ts');
+    const dockerTestStep = releaseYaml.jobs.integration_docker.steps.find(
+      (step) => step.name === 'Run Docker Integration Tests',
+    );
+    expect(dockerTestStep?.env?.VITEST_MAX_FORKS).toBe(
+      "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}",
     );
   });
 
