@@ -29,10 +29,27 @@ import { expect, it } from 'vitest';
 // to this file. The checkout intersection is load-bearing: authorize and
 // publish-tmux are pool-routed but never check out, so they have no reset
 // step to pin. Same derivation shape as e2e-workflow.test.js's pool gate.
+// Which labels mean "persistent pool" is DERIVED from the actionlint config:
+// every custom self-hosted label must be declared there for actionlint to
+// accept a literal runs-on, so a new pool cannot arrive without joining this
+// set. Filtering on one pool's name instead dropped `verify` from the matrix
+// the moment it moved to the dedicated ecs-verify-pr pool — the guard stopped
+// covering the job that executes the most untrusted code, and the floor below
+// is what caught it.
+const poolLabels = parse(readFileSync('.github/actionlint.yaml', 'utf8'))[
+  'self-hosted-runner'
+].labels;
+const isPoolRouted = (runsOn) => {
+  const text = String(runsOn ?? '');
+  return (
+    text.includes('self-hosted') ||
+    poolLabels.some((label) => text.includes(label))
+  );
+};
 const triagePoolCheckoutJobs = Object.entries(
   parse(readFileSync('.github/workflows/qwen-triage.yml', 'utf8')).jobs,
 )
-  .filter(([, job]) => String(job['runs-on'] ?? '').includes('ecs-qwen'))
+  .filter(([, job]) => isPoolRouted(job['runs-on']))
   .filter(([, job]) =>
     (job.steps ?? []).some((step) =>
       /^actions\/checkout@/.test(String(step.uses ?? '')),
@@ -73,20 +90,43 @@ const jobs = [
   // aborts with "not uptodate; will not remove from working tree" and leaves
   // no .github/ behind. Run 43010833061 lost the sandbox:docker leg at the very
   // next step, which could not resolve .github/actions/self-hosted-node.
-  ...['build', 'e2e-test-linux'].map((name) => ['e2e', name]),
-  ...['test', 'flyway-migrations', 'mysql-integration', 'daemon-e2e'].map(
-    (name) => ['sdk-java', name],
-  ),
+  ...['build', 'e2e-test-linux', 'e2e-interactive-opentui'].map((name) => [
+    'e2e',
+    name,
+  ]),
+  ['qwen-pr-safety-precheck', 'precheck', true],
+  ...[
+    'test',
+    'flyway-migrations',
+    'mysql-integration',
+    'hosted-harness-mysql',
+    'hosted-failover-e2e',
+  ].map((name) => ['sdk-java', name]),
   ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
     'qwen-autofix',
     name,
   ]),
   ...['classify', 'act'].map((name) => ['qwen-ci-flaky-rerun', name]),
+  // The managed lanes joined the persistent fleet with the trusted-PR
+  // routing split (#17279). The fleet reuses workspaces between jobs, so
+  // they inherit the same leftovers as the lanes above: the kernel leg's
+  // first fleet run (43621213542) died in checkout's recreate path on
+  // root-owned files.
+  ['managed-agent-loop', 'managed-loop', true],
+  ['web-shell-managed-host', 'build', true],
+  // The visuals capture took the same trusted-PR split, so its fleet arm
+  // inherits the reused workspace and needs the heal directly above the reset.
+  ['web-shell-visuals', 'capture', true],
+  // tui-parity was already fleet-routed but only healed ownership: a
+  // leftover sparse index from qwen-triage's non-cone publisher checkout
+  // still broke its checkout (runs 43621213523 and 43621721648 lost the
+  // parity job with no .github/actions/self-hosted-node on disk).
+  ...['parity', 'noflicker'].map((name) => ['tui-parity', name, true]),
 ];
 
 it.each(jobs)(
   '%s / %s replaces runner Git metadata before checkout without following links',
-  (workflow, name) => {
+  (workflow, name, healAbove) => {
     const { steps } = parse(
       readFileSync(`.github/workflows/${workflow}.yml`, 'utf8'),
     ).jobs[name];
@@ -96,6 +136,26 @@ it.each(jobs)(
     expect(index).toBeGreaterThanOrEqual(0);
     expect(steps[index].if).toBe("${{ runner.environment == 'self-hosted' }}");
     expect(steps[index + 1].uses).toMatch(/^actions\/checkout@/);
+    // The reset covers index state; the heal covers permissions, and only the
+    // pair clears both leftovers. The managed rows therefore ask for the heal
+    // directly above the reset as well — deleting it keeps the reset green and
+    // lets run 43621213542's failure return, because root-owned files fail
+    // `git clean` before the reset can help. Opt-in per row: qwen-triage heals
+    // after its reset, and desktop-release and the flaky-rerun rows carry no
+    // heal step at all, so a global assertion would red them.
+    if (healAbove) {
+      expect(
+        steps[index - 1].name,
+        `${workflow} / ${name} must heal ownership directly above the metadata reset`,
+      ).toBe('Restore workspace ownership');
+      // The name alone is not the heal: gated on github-hosted it never runs on
+      // the fleet whose leftovers it exists for, while the reset below keeps
+      // this row green. Pin the same gate the reset carries.
+      expect(
+        steps[index - 1].if,
+        `${workflow} / ${name} must heal on the self-hosted arm, not hosted`,
+      ).toBe("${{ runner.environment == 'self-hosted' }}");
+    }
 
     const root = mkdtempSync(join(tmpdir(), 'qwen-checkout-'));
     try {

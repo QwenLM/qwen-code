@@ -279,8 +279,17 @@ export const DEFAULT_COMMAND_OPTIONS = {
   },
   channel: {
     type: 'string' as const,
-    choices: ['VSCode', 'ACP', 'SDK', 'CI', 'desktop', 'daemon'] as const,
-    description: 'Channel identifier (VSCode, ACP, SDK, CI, desktop, daemon)',
+    choices: [
+      'VSCode',
+      'ACP',
+      'SDK',
+      'CI',
+      'desktop',
+      'daemon',
+      'managed',
+    ] as const,
+    description:
+      'Channel identifier (VSCode, ACP, SDK, CI, desktop, daemon, managed)',
   },
   'allowed-mcp-server-names': {
     type: 'array' as const,
@@ -411,7 +420,8 @@ export const DEFAULT_COMMAND_OPTIONS = {
   worktree: {
     type: 'string' as const,
     description:
-      'Start the session inside a git worktree at <repoRoot>/.qwen/worktrees/<slug>/. ' +
+      'Start the session inside a git worktree under the configured `worktree.root` ' +
+      'directory (default `<repoRoot>/.qwen/worktrees/<slug>/`). ' +
       'Pass a slug (`--worktree my-feature`), a PR reference (`--worktree=#123` or a full ' +
       'GitHub pull-request URL), or use bare `--worktree` to auto-generate a slug. ' +
       'On exit, the WorktreeExitDialog prompts to keep or remove the worktree.',

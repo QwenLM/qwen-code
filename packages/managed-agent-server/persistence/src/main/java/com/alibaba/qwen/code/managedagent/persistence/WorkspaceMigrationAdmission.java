@@ -1,10 +1,15 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 final class WorkspaceMigrationAdmission {
     private WorkspaceMigrationAdmission() {
@@ -28,23 +33,21 @@ final class WorkspaceMigrationAdmission {
         return owner(jdbc, tenant, storage, lockClause(jdbc, false));
     }
 
-    // With a lock clause, locks the storage row through alias_key, which locks
-    // the alias record and then the primary record, as Runtime binding
-    // creation, execution membership and journal commits do. Locking it
-    // through (tenant_key, storage_key) took the primary record first, and
-    // requireOpen asked for the alias record afterwards, in
-    // requirePhysicalOpen, which deadlocked with them (#16320).
+    // With a lock clause, locks the storage row through (tenant_id, storage_id),
+    // which locks the alias record and then the primary record, as Runtime
+    // binding creation, execution membership and journal commits do. Taking
+    // the primary record first deadlocked with them (#16320).
     private static String owner(JdbcTemplate jdbc, String tenant, String storage, String lock) {
         var rows = jdbc.query("SELECT tenant_id, storage_id, fence_operation_id FROM ma_storage"
-                + " WHERE alias_key = ?" + lock, (row, index) -> WorkspaceOperations.values(
+                + " WHERE tenant_id = ? AND storage_id = ?" + lock, (row, index) -> WorkspaceOperations.values(
                         "tenant_id", row.getString("tenant_id"), "storage_id", row.getString("storage_id"),
                         "fence_operation_id", row.getString("fence_operation_id")),
-                RuntimeAdmissionFences.storageAliasKey(tenant, storage));
+                tenant, storage);
         if (rows.isEmpty()) {
             return null;
         }
         var row = rows.getFirst();
-        com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol.check(tenant.equals(row.get("tenant_id")) && storage.equals(row.get("storage_id")),
+        WorkspaceRecoveryProtocol.check(tenant.equals(row.get("tenant_id")) && storage.equals(row.get("storage_id")),
                 "migration_identity_conflict");
         return (String) row.get("fence_operation_id");
     }
@@ -62,38 +65,47 @@ final class WorkspaceMigrationAdmission {
     }
 
     private static void requireOpen(JdbcTemplate jdbc, String tenant, String storage, String lock) {
-        if (storage != null && owner(jdbc, tenant, storage, lock) != null) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
-        requirePhysicalOpen(jdbc, tenant, storage, lock);
+        requirePhysicalOpen(jdbc, tenant, storage, lock, true);
     }
 
     static void requirePhysicalOpen(JdbcTemplate jdbc, String tenant, String storage) {
-        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, false));
+        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, false), false);
     }
 
     static void requirePhysicalOpenForAdmission(JdbcTemplate jdbc, String tenant, String storage) {
-        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, true));
+        requirePhysicalOpen(jdbc, tenant, storage, lockClause(jdbc, true), false);
     }
 
     static void requirePhysicalOpenForRead(JdbcTemplate jdbc, String tenant, String storage) {
-        requirePhysicalOpen(jdbc, tenant, storage, "");
+        requirePhysicalOpen(jdbc, tenant, storage, "", false);
     }
 
-    private static void requirePhysicalOpen(JdbcTemplate jdbc, String tenant, String storage, String lock) {
+    private static void requirePhysicalOpen(JdbcTemplate jdbc, String tenant, String storage,
+            String lock, boolean checkFence) {
         if (storage == null) {
             return;
         }
-        var aliases = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, storage_id, physical_key, storage_kind, registration_state, fence_operation_id FROM ma_storage WHERE alias_key = ?"
-                + lock, RuntimeAdmissionFences.storageAliasKey(tenant, storage));
+        var aliases = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, storage_id, physical_id, storage_kind, registration_state, fence_operation_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
+                + lock, tenant, storage);
         if (aliases.isEmpty()) {
             return;
         }
         var alias = aliases.getFirst();
-        if (!tenant.equals(alias.get("tenant_id")) || !storage.equals(alias.get("storage_id"))) {
+        if (checkFence) {
+            WorkspaceRecoveryProtocol.check(
+                    tenant.equals(alias.get("tenant_id")) && storage.equals(alias.get("storage_id")),
+                    "migration_identity_conflict");
+            if (alias.get("fence_operation_id") != null) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
+        } else if (!tenant.equals(alias.get("tenant_id")) || !storage.equals(alias.get("storage_id"))) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        if (alias.get("physical_key") == null || "CSI".equals(alias.get("storage_kind"))) {
+        if (java.util.Set.of("EXTERNAL", "EPHEMERAL").contains(alias.get("storage_kind"))) {
+            requireExternalPhysicalOpen(jdbc, tenant, storage, lock);
+            return;
+        }
+        if (alias.get("physical_id") == null || "CSI".equals(alias.get("storage_kind"))) {
             return;
         }
         var owner = "SSH_LOCAL".equals(alias.get("storage_kind"))
@@ -103,17 +115,52 @@ final class WorkspaceMigrationAdmission {
         }
     }
 
+    private static void requireExternalPhysicalOpen(JdbcTemplate jdbc, String tenant, String storage, String lock) {
+        var registrations = jdbc.query("SELECT registration_json, registration_revision, physical_id, storage_kind FROM ma_storage"
+                + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind IN ('EXTERNAL', 'EPHEMERAL') AND registration_state = 'REGISTERED'"
+                + lock, (row, index) -> {
+                    ExternalStorageRegistry.RegisteredExternalStorage registered;
+                    try {
+                        registered = ExternalStorageRegistry
+                                .decodeRegistration(row.getString("registration_json"));
+                    } catch (RuntimeException unreadable) {
+                        // A registration this build cannot decode cannot prove that
+                        // the mount is safe. Refuse the admission with the stable
+                        // Workspace verdict instead of leaking a mapper 400/500.
+                        throw WorkspaceExecutionStore.unavailable();
+                    }
+                    if (!registered.storageKind().equals(row.getString("storage_kind"))
+                            || registered.ephemeral() && !tenant.equals(registered.ephemeralTenantId())
+                            || !storage.equals(registered.tenantWorkspaceId())
+                            || !registered.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
+                            || registered.registrationRevision() != row.getLong("registration_revision")) {
+                        throw WorkspaceExecutionStore.unavailable();
+                    }
+                    return registered;
+                }, tenant, storage);
+        if (registrations.size() != 1) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        var registered = registrations.getFirst();
+        var owners = jdbc.query("SELECT * FROM ma_storage_owner WHERE physical_id = ?" + lock,
+                (row, index) -> registered.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
+                        && registered.storageKind().equals(row.getString("storage_kind"))
+                        && tenant.equals(row.getString("tenant_id")) && storage.equals(row.getString("storage_id"))
+                        && registered.mountRoot().equals(row.getString("mount_root"))
+                        && registered.registrationRevision() == row.getLong("mount_revision")
+                        && "UNVERIFIED".equals(row.getString("mount_state"))
+                        && row.getObject("maintenance_id") == null && row.getObject("maintenance_generation") == null,
+                registered.ownerKey());
+        if (owners.size() != 1 || !owners.getFirst()) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
     private static String lockClause(JdbcTemplate jdbc, boolean shared) {
-        if (!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             return "";
         }
-        if (!shared) {
-            return " FOR UPDATE";
-        }
-        // H2 has no shared-lock syntax; MySQL admissions must retain a current read.
-        Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
-                "H2".equals(connection.getMetaData().getDatabaseProductName()));
-        return Boolean.TRUE.equals(h2) ? " FOR UPDATE" : " FOR SHARE";
+        return JdbcLockClauses.clause(jdbc, shared ? LockMode.SHARE : LockMode.UPDATE);
     }
 
     static void requireSessionOpen(JdbcTemplate jdbc, String tenant, String session) {
@@ -126,7 +173,11 @@ final class WorkspaceMigrationAdmission {
 
     /** Read-only admission of a Session's storage: shared on MySQL; never followed by a write to these rows. */
     static void requireSessionOpenForAdmission(JdbcTemplate jdbc, String tenant, String session) {
-        requireOpenForAdmission(jdbc, tenant, sessionStorage(jdbc, tenant, session, null));
+        requireSessionOpenForAdmission(jdbc, tenant, session, null);
+    }
+
+    static void requireSessionOpenForAdmission(JdbcTemplate jdbc, String tenant, String session, String workspace) {
+        requireOpenForAdmission(jdbc, tenant, sessionStorage(jdbc, tenant, session, workspace));
     }
 
     static String sessionStorage(JdbcTemplate jdbc, String tenant, String session, String workspace) {
@@ -135,34 +186,34 @@ final class WorkspaceMigrationAdmission {
                         row.getString("tenant_id"), row.getString("session_id"), row.getString("workspace_storage_id")}, tenant, session);
         if (!sessions.isEmpty()) {
             var saved = sessions.getFirst();
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol.check(tenant.equals(saved[0]) && session.equals(saved[1]), "migration_identity_conflict");
+            WorkspaceRecoveryProtocol.check(tenant.equals(saved[0]) && session.equals(saved[1]), "migration_identity_conflict");
             if (saved[2] != null) {
                 return saved[2];
             }
         }
         if (workspace == null) {
             var heads = jdbc.query("SELECT tenant_id, session_id, workspace_id FROM ma_session_head"
-                    + " WHERE tenant_key = ? AND harness_key = ? AND head_kind = 'MANAGED_SESSION'",
+                    + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'",
                     (row, index) -> new String[] {row.getString("tenant_id"), row.getString("session_id"), row.getString("workspace_id")},
-                    RuntimeAdmissionFences.harnessDrainKey(tenant), RuntimeAdmissionFences.harnessDrainKey(session));
+                    tenant, session);
             if (heads.isEmpty()) {
                 return null;
             }
             var head = heads.getFirst();
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol.check(tenant.equals(head[0]) && session.equals(head[1]), "migration_identity_conflict");
+            WorkspaceRecoveryProtocol.check(tenant.equals(head[0]) && session.equals(head[1]), "migration_identity_conflict");
             workspace = head[2];
         }
-        if (workspace == null) {
-            return null;
-        }
-        String expectedWorkspace = workspace;
+        return workspace == null ? null : workspaceStorage(jdbc, tenant, workspace);
+    }
+
+    static String workspaceStorage(JdbcTemplate jdbc, String tenant, String workspace) {
         var registry = jdbc.query("SELECT tenant_id, workspace_id, storage_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ?",
                 (row, index) -> new String[] {row.getString("tenant_id"), row.getString("workspace_id"), row.getString("storage_id")}, tenant, workspace);
         if (registry.isEmpty()) {
             return null;
         }
         var row = registry.getFirst();
-        com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryProtocol.check(tenant.equals(row[0]) && expectedWorkspace.equals(row[1]), "migration_identity_conflict");
+        WorkspaceRecoveryProtocol.check(tenant.equals(row[0]) && workspace.equals(row[1]), "migration_identity_conflict");
         return row[2];
     }
 }

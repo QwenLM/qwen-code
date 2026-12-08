@@ -1,3 +1,4 @@
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type {
   WebShellAtItem,
   WebShellAtProvider,
@@ -73,6 +74,7 @@ type McpResources = Awaited<ReturnType<LoadMcpResourcesFn>>;
 export interface BuiltinProviderCache {
   directories: Map<string, Promise<DirectoryListing>>;
   globResults: Map<string, Promise<GlobWorkspaceResult>>;
+  sessionReferences?: Promise<DaemonSessionSummary[]>;
   extensionsStatus?: Promise<ExtensionsStatus>;
   mcpStatus?: Promise<McpStatus>;
   mcpResources: Map<string, Promise<McpResources>>;
@@ -90,14 +92,27 @@ export function getCached<K, V>(
   cache: Map<K, Promise<V>>,
   key: K,
   load: () => Promise<V>,
+  signal: AbortSignal,
 ) {
   let promise = cache.get(key);
   if (!promise) {
-    promise = load().catch((error) => {
-      cache.delete(key);
-      throw error;
-    });
+    const discard = () => {
+      if (cache.get(key) === promise) cache.delete(key);
+    };
+    promise = load().then(
+      (value) => {
+        signal.removeEventListener('abort', discard);
+        return value;
+      },
+      (error) => {
+        signal.removeEventListener('abort', discard);
+        discard();
+        throw error;
+      },
+    );
     cache.set(key, promise);
+    if (signal.aborted) discard();
+    else signal.addEventListener('abort', discard, { once: true });
   }
   return promise;
 }
@@ -114,6 +129,8 @@ export interface AtMentionWorkspaceActions {
   onFileReferenceDiscarded?: () => void;
   scopeKey?: string;
   filesOnly?: boolean;
+  listSessionReferences?: () => Promise<DaemonSessionSummary[]>;
+  currentSessionId?: string;
   loadExtensionsStatus?: LoadExtensionsStatusFn;
   listDirectory?: ListDirectoryFn;
   loadMcpStatus?: LoadMcpStatusFn;
@@ -132,6 +149,8 @@ export const ITEM_LIMIT = 50;
 // when upload is available, the upload item ahead of the file entries.
 export const FILE_ROOT_ITEM_LIMIT = ITEM_LIMIT + 2;
 export const FILE_PROVIDER_ID = 'files';
+export const SESSION_PROVIDER_ID = 'sessions';
+export const SESSION_REFERENCE_PREFIX = 'session:';
 export const EXTENSIONS_PROVIDER_ID = 'extensions';
 export const MCP_RESOURCES_PROVIDER_ID = 'mcp-resources';
 export const BUILTIN_PROVIDER_IDS: readonly WebShellBuiltinAtProviderId[] = [
@@ -408,8 +427,11 @@ export function createFileProvider(
         try {
           const { dirPath, entryQuery } = splitFileQuery(query, currentDir);
           const lowerQuery = entryQuery.toLowerCase();
-          const listing = await getCached(getCache().directories, dirPath, () =>
-            listDirectory(dirPath, { signal }),
+          const listing = await getCached(
+            getCache().directories,
+            dirPath,
+            () => listDirectory(dirPath, { signal }),
+            signal,
           );
           if (signal.aborted) return [];
           const entries = listing.entries
@@ -474,8 +496,11 @@ export function createFileProvider(
       }
       try {
         const pattern = fileSearchGlobPattern(query);
-        const result = await getCached(getCache().globResults, pattern, () =>
-          globWorkspace(pattern, { maxResults: ITEM_LIMIT, signal }),
+        const result = await getCached(
+          getCache().globResults,
+          pattern,
+          () => globWorkspace(pattern, { maxResults: ITEM_LIMIT, signal }),
+          signal,
         );
         if (signal.aborted) return [];
         return result.matches
@@ -493,6 +518,61 @@ export function createFileProvider(
         }
         throw error;
       }
+    },
+  };
+}
+
+export function createSessionProvider(
+  getActions: () => AtMentionWorkspaceActions | undefined,
+  getCache: () => BuiltinProviderCache,
+  label: string,
+  description: string,
+): WebShellAtProvider {
+  return {
+    id: SESSION_PROVIDER_ID,
+    label,
+    description,
+    order: 1.5,
+    async search({ query, signal }) {
+      const listSessionReferences = getActions()?.listSessionReferences;
+      if (!listSessionReferences) return [];
+      const cache = getCache();
+      cache.sessionReferences ??= listSessionReferences().catch((error) => {
+        cache.sessionReferences = undefined;
+        throw error;
+      });
+      const sessions = await cache.sessionReferences;
+      if (signal.aborted) return [];
+      const currentSessionId = getActions()?.currentSessionId;
+      const needle = query === 'session' ? '' : unescapeAtReferenceText(query);
+      return sessions
+        .filter(
+          (session) =>
+            session.sessionId !== currentSessionId &&
+            session.lastUserPromptAt !== undefined &&
+            session.sourceType !== 'standalone' &&
+            !(
+              session.sourceType === 'default' &&
+              session.sourceId?.startsWith('realtime_voice:')
+            ),
+        )
+        .map(({ sessionId, displayName }) => {
+          const title = sanitizeDisplayText(displayName ?? '') ?? sessionId;
+          const serialized = `@${SESSION_REFERENCE_PREFIX}${sessionId}`;
+          return {
+            id: sessionId,
+            label: title,
+            detail: sessionId,
+            insertText: `${serialized} `,
+            composerTag: {
+              id: serialized,
+              kind: 'session',
+              value: title,
+              serialized,
+            },
+          };
+        })
+        .filter((item) => matchesQuery(needle, item.label, item.id));
     },
   };
 }

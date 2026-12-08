@@ -31,10 +31,14 @@ import {
 } from './responses-pipeline.js';
 import type { Config } from '../../config/config.js';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
-import type { ResponsesApiRequest } from './types.js';
+import type {
+  ResponsesApiFunctionCallOutputItem,
+  ResponsesApiRequest,
+} from './types.js';
 import { preloadRuntimeFetchModule } from '../../utils/runtimeFetchOptions.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import { retryContext } from '../../utils/retryContext.js';
+import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { appendAutoMemoryContext } from '../../memory/request-context.js';
 import {
   collect,
@@ -351,6 +355,126 @@ describe('ResponsesPipeline', () => {
     },
   );
 
+  it.each([undefined, true, false])(
+    'applies splitToolMedia=%s to tool images in the request body',
+    async (splitToolMedia) => {
+      const body = await sendBody(pipe({ splitToolMedia }), {
+        model: 'gpt-5',
+        contents: [
+          content('model', fnCall('Read', { path: 'image.png' }, 'c1')),
+          content('user', {
+            functionResponse: {
+              id: 'c1',
+              name: 'Read',
+              response: { output: 'Loaded image' },
+              parts: [
+                {
+                  inlineData: { mimeType: 'image/png', data: 'YWJj' },
+                },
+              ],
+            },
+          }),
+        ],
+      });
+      const toolOutput = body.input.at(-1) as
+        | ResponsesApiFunctionCallOutputItem
+        | undefined;
+      if (splitToolMedia === false) {
+        expect(toolOutput).toMatchObject({
+          type: 'function_call_output',
+          call_id: 'c1',
+        });
+        expect(toolOutput?.output).toEqual([
+          { type: 'input_text', text: 'Loaded image' },
+          {
+            type: 'input_image',
+            image_url: 'data:image/png;base64,YWJj',
+          },
+        ]);
+      } else {
+        const splitOutput = body.input.at(-2) as
+          | ResponsesApiFunctionCallOutputItem
+          | undefined;
+        expect(splitOutput).toMatchObject({
+          type: 'function_call_output',
+          call_id: 'c1',
+        });
+        expect(splitOutput?.output).toBe(
+          'Loaded image\n[Attached image media in following user message]',
+        );
+      }
+      expect(
+        body.input.some(
+          (item) =>
+            item.type === 'message' &&
+            item.role === 'user' &&
+            JSON.stringify(item).includes('data:image/png;base64,YWJj'),
+        ),
+      ).toBe(splitToolMedia !== false);
+    },
+  );
+
+  it('keeps the wire dialect bound to the endpoint it POSTs to under a DashScope proxy env', async () => {
+    const proxy = 'https://proxy.example/v1';
+    const original = process.env['DASHSCOPE_PROXY_BASE_URL'];
+    process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
+    try {
+      // A plaintext reasoning thought: only the DashScope dialect replays it
+      // as a `reasoning` item, so a body without one proves the strict shape.
+      const plaintextReasoningRequest = () =>
+        ({
+          model: 'gpt-5',
+          contents: [
+            content(
+              'model',
+              {
+                thought: true,
+                text: 'summary of the thought',
+                thoughtSignature: '{"id":"rs_1","plaintext":true}',
+              },
+              fnCall('Read', { path: 'a' }, 'c1'),
+            ),
+            content('user', fnResponse('Read', { output: 'ok' }, 'c1')),
+          ],
+        }) as GenerateContentParameters;
+
+      // An unset baseUrl is dialled onto the configured proxy, so the POST
+      // and the DashScope dialect (plaintext reasoning replayed) must agree.
+      const body = await sendBody(
+        pipe({ baseUrl: undefined }),
+        plaintextReasoningRequest(),
+      );
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${proxy}/responses`);
+      expect(body.input).toContainEqual(
+        expect.objectContaining({ type: 'reasoning' }),
+      );
+
+      // Without the proxy env the same unset baseUrl stays on the OpenAI
+      // default and gets the strict shape: plaintext reasoning degrades.
+      delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+      fetchMock.mockClear();
+      const openAiBody = await sendBody(
+        pipe({ baseUrl: undefined }),
+        plaintextReasoningRequest(),
+      );
+      expect(fetchMock.mock.calls[0]![0]).toBe(
+        'https://api.openai.com/v1/responses',
+      );
+      expect(openAiBody.input.some((item) => item.type === 'reasoning')).toBe(
+        false,
+      );
+      expect(openAiBody.input).toContainEqual({
+        type: 'message',
+        role: 'assistant',
+        content: 'summary of the thought',
+      });
+    } finally {
+      if (original === undefined)
+        delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+      else process.env['DASHSCOPE_PROXY_BASE_URL'] = original;
+    }
+  });
+
   it('POSTs to <baseUrl>/v1/responses with the converted request body', async () => {
     mockResponse([...deltaEvent('hi'), ...DONE_R1]);
     const chunks = await streamed(pipe(), textRequest('hello'), 'prompt-1');
@@ -383,6 +507,22 @@ describe('ResponsesPipeline', () => {
     ]);
 
     expect(partsOf(chunks)).toEqual([[{ text: 'hi' }], []]);
+  });
+
+  it('reports the request dispatch before fetch', async () => {
+    mockResponse([...deltaEvent('hi'), ...DONE_R1]);
+    const onDispatch = vi.fn();
+
+    await observeRequestDispatch(onDispatch, async () => {
+      await collect(
+        await pipe().connectStream(textRequest('hello'), 'prompt-1'),
+      );
+    });
+
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+    expect(onDispatch.mock.invocationCallOrder[0]).toBeLessThan(
+      fetchMock.mock.invocationCallOrder[0],
+    );
   });
 
   it('logs only request metadata, never raw request-body bytes (issue #11667)', async () => {
@@ -552,6 +692,55 @@ describe('ResponsesPipeline', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe(
       'https://api.openai.com/v1/responses',
     );
+  });
+
+  it('routes an unset baseUrl to DASHSCOPE_PROXY_BASE_URL and keeps the DashScope dialect aligned with the endpoint', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    // The request target follows the proxy env, not the OpenAI default.
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://proxy.example/v1/responses',
+    );
+    // The payload is shaped with the DashScope dialect (input_video retained),
+    // matching the proxy endpoint rather than the strict OpenAI descriptor.
+    expect(JSON.stringify(body.input)).toContain('input_video');
+  });
+
+  it('keeps the OpenAI default endpoint and dialect when no proxy env is configured', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', undefined);
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(JSON.stringify(body.input)).not.toContain('input_video');
   });
 
   describe('reasoning request shape', () => {
@@ -2341,5 +2530,420 @@ describe('ResponsesPipeline', () => {
         budget(),
       ],
     ])('%s', expectBody);
+  });
+
+  describe('Responses API path-prefix routing, capability-driven effort clamping, OSS header, and SSE comments', () => {
+    const captureNext = (events = DONE) => {
+      const calls: Array<{
+        url: string;
+        body: Record<string, unknown>;
+        headers: Record<string, string>;
+      }> = [];
+      const mockFetch = vi.fn().mockImplementation((url, init) => {
+        calls.push({
+          url: String(url),
+          body: JSON.parse(String(init.body)) as Record<string, unknown>,
+          headers: init.headers as Record<string, string>,
+        });
+        return Promise.resolve(
+          new Response(sseStream(events), {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        );
+      });
+      buildRuntimeFetchOptionsMock.mockReturnValue({ fetch: mockFetch });
+      return calls;
+    };
+
+    const requiredToolReq = (model: string) => ({
+      model,
+      contents: [userText('use a tool')],
+      config: {
+        tools: [
+          {
+            functionDeclarations: [{ name: 'read_file', description: 'read' }],
+          },
+        ],
+        toolConfig: {
+          functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
+        },
+      },
+    });
+
+    it('preserves /compatible-mode prefix when constructing /v1/responses URL', async () => {
+      expect(
+        normalizeOpenAiWireBaseUrl(
+          'https://proxy.example.com/gateway/compatible-mode/v1',
+        ),
+      ).toBe('https://proxy.example.com/gateway/compatible-mode');
+
+      const calls = captureNext([...deltaEvent('ok'), ...DONE]);
+      const pipeline = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'company-alias',
+          baseUrl: 'https://proxy.example.com/gateway/compatible-mode/v1',
+        }),
+        makeCliConfig(),
+      );
+      await drain(pipeline.executeStream(textRequest('hi'), 'p1'));
+      expect(calls[0]?.url).toBe(
+        'https://proxy.example.com/gateway/compatible-mode/v1/responses',
+      );
+    });
+
+    it.each([
+      ['high', 'xhigh'],
+      ['max', 'xhigh'],
+      ['medium', 'medium'],
+      ['low', 'low'],
+    ] as const)(
+      'clamps reasoning.effort %s -> %s via declared capabilities, strips thinking_budget, and downgrades tool_choice for Qwen on DashScope',
+      async (requested, expected) => {
+        const calls = captureNext();
+        const cliConfig = makeCliConfig();
+        cliConfig.getResolvedModelConfig = vi.fn().mockReturnValue({
+          capabilities: {
+            reasoning: {
+              profile: 'openai-reasoning',
+              efforts: ['low', 'medium', 'xhigh'],
+              defaultEffort: 'medium',
+            },
+          },
+        });
+        const pipeline = new ResponsesPipeline(
+          makeGeneratorConfig({
+            model: 'qwen3.8-omni-flash',
+            authType: 'openai-responses' as ContentGeneratorConfig['authType'],
+            baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            reasoning: { effort: requested },
+            extra_body: { thinking_budget: 4096 },
+          }),
+          cliConfig,
+        );
+        await drain(
+          pipeline.executeStream(requiredToolReq('qwen3.8-omni-flash'), 'p1'),
+        );
+        expect(calls[0]?.body).toMatchObject({
+          reasoning: { effort: expected, summary: 'auto' },
+          tool_choice: 'auto',
+          store: false,
+        });
+        expect(calls[0]?.body['thinking_budget']).toBeUndefined();
+      },
+    );
+
+    it('does not re-tier reasoning.effort for profile-less declared capabilities', async () => {
+      const calls = captureNext();
+      const cliConfig = makeCliConfig();
+      cliConfig.getResolvedModelConfig = vi.fn().mockReturnValue({
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            disableField: 'reasoning_effort',
+            efforts: ['low', 'medium', 'xhigh'],
+            defaultEffort: 'medium',
+          },
+        },
+      });
+      const pipeline = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'custom-declared-model',
+          authType: 'openai-responses' as ContentGeneratorConfig['authType'],
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          reasoning: { effort: 'high' },
+        }),
+        cliConfig,
+      );
+      await drain(pipeline.executeStream(textRequest('hi'), 'p1'));
+      expect(calls[0]?.body['reasoning']).toEqual({
+        effort: 'high',
+        summary: 'auto',
+      });
+    });
+
+    it('keeps tool_choice required for non-Qwen models on DashScope gateways and strips thinking_budget even with reasoning off', async () => {
+      const calls = captureNext();
+      const nonQwen = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'gpt-5',
+          authType: 'openai-responses' as ContentGeneratorConfig['authType'],
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          reasoning: { effort: 'high' },
+          extra_body: { thinking_budget: 2048 },
+        }),
+        makeCliConfig(),
+      );
+      await drain(nonQwen.executeStream(requiredToolReq('gpt-5'), 'p1'));
+      expect(calls[0]?.body['tool_choice']).toBe('required');
+      expect(calls[0]?.body['thinking_budget']).toBeUndefined();
+
+      const noReasoning = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'qwen3.8-omni-flash',
+          reasoning: false,
+          extra_body: { thinking_budget: 2048 },
+        }),
+        makeCliConfig(),
+      );
+      await drain(noReasoning.executeStream(textRequest('hi'), 'p2'));
+      expect(calls[1]?.body['reasoning']).toBeUndefined();
+      expect(calls[1]?.body['thinking_budget']).toBeUndefined();
+    });
+
+    it('downgrades tool_choice=required only when toggle-only reasoning is enabled or thinking is mandatory', async () => {
+      const calls = captureNext();
+      const toggleCli = makeCliConfig();
+      toggleCli.getResolvedModelConfig = vi.fn().mockReturnValue({
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            toggleOnly: true,
+            disableField: 'enable_thinking',
+          },
+        },
+      });
+      const baseToggleCfg = {
+        model: 'qwen3-vl-plus',
+        authType: 'openai-responses' as ContentGeneratorConfig['authType'],
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      };
+
+      // No reasoning signal on the wire -> keep tool_choice='required'.
+      const toggleUnsetPipeline = new ResponsesPipeline(
+        makeGeneratorConfig(baseToggleCfg),
+        toggleCli,
+      );
+      await drain(
+        toggleUnsetPipeline.executeStream(
+          requiredToolReq('qwen3-vl-plus'),
+          'p1',
+        ),
+      );
+      expect(calls[0]?.body['reasoning']).toBeUndefined();
+      expect(calls[0]?.body['tool_choice']).toBe('required');
+
+      // Explicit toggle-on (`reasoning: {}`) -> downgrade even though reasoning
+      // has no effort field on the wire.
+      const toggleOnPipeline = new ResponsesPipeline(
+        makeGeneratorConfig({ ...baseToggleCfg, reasoning: {} }),
+        toggleCli,
+      );
+      await drain(
+        toggleOnPipeline.executeStream(requiredToolReq('qwen3-vl-plus'), 'p2'),
+      );
+      expect(calls[1]?.body['reasoning']).toBeUndefined();
+      expect(calls[1]?.body['tool_choice']).toBe('auto');
+
+      // Legacy extra_body.enable_thinking=true -> translates to reasoning.effort
+      // and downgrades tool_choice.
+      const toggleLegacyPipeline = new ResponsesPipeline(
+        makeGeneratorConfig({
+          ...baseToggleCfg,
+          extra_body: { enable_thinking: true },
+        }),
+        toggleCli,
+      );
+      await drain(
+        toggleLegacyPipeline.executeStream(
+          requiredToolReq('qwen3-vl-plus'),
+          'p3',
+        ),
+      );
+      expect(calls[2]?.body['reasoning']).toEqual({
+        effort: 'medium',
+        summary: 'auto',
+      });
+      expect(calls[2]?.body['tool_choice']).toBe('auto');
+
+      // Explicit opt-out (`reasoning: false`) -> keep tool_choice='required'.
+      const toggleOffPipeline = new ResponsesPipeline(
+        makeGeneratorConfig({ ...baseToggleCfg, reasoning: false }),
+        toggleCli,
+      );
+      await drain(
+        toggleOffPipeline.executeStream(requiredToolReq('qwen3-vl-plus'), 'p4'),
+      );
+      expect(calls[3]?.body['tool_choice']).toBe('required');
+
+      // Mandatory-thinking model (`canDisable: false`) -> always downgrades
+      // even when reasoning=false and reasoning field is omitted.
+      const mandatoryCli = makeCliConfig();
+      mandatoryCli.getResolvedModelConfig = vi.fn().mockReturnValue({
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            toggleOnly: true,
+            canDisable: false,
+            disableField: 'enable_thinking',
+          },
+        },
+      });
+      const mandatoryPipeline = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'qwq-plus',
+          authType: 'openai-responses' as ContentGeneratorConfig['authType'],
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          reasoning: false,
+        }),
+        mandatoryCli,
+      );
+      await drain(
+        mandatoryPipeline.executeStream(requiredToolReq('qwq-plus'), 'p5'),
+      );
+      expect(calls[4]?.body['reasoning']).toBeUndefined();
+      expect(calls[4]?.body['tool_choice']).toBe('auto');
+    });
+
+    it.each([
+      [
+        'DashScope + omni',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        true,
+        undefined,
+        'enable',
+      ],
+      [
+        'DashScope + oss://',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        false,
+        'oss://bucket/clip.mp4',
+        'enable',
+      ],
+      [
+        'OpenAI + oss://',
+        'https://api.openai.com/v1',
+        false,
+        'oss://bucket/frame.jpg',
+        undefined,
+      ],
+    ] as const)(
+      'gates lowercase x-dashscope-ossresourceresolve for %s',
+      async (_label, baseUrl, omniEnabled, ossUri, expectedHeader) => {
+        const calls = captureNext();
+        const cliConfig = omniEnabled
+          ? ({
+              ...makeCliConfig(),
+              isOmniEnabled: () => true,
+            } as unknown as Config)
+          : makeCliConfig();
+        const model = baseUrl.includes('openai')
+          ? 'gpt-5'
+          : 'qwen3.8-omni-flash';
+        const req = ossUri
+          ? {
+              model,
+              contents: [
+                content('user', {
+                  fileData: {
+                    mimeType: ossUri.endsWith('.mp4')
+                      ? 'video/mp4'
+                      : 'image/jpeg',
+                    fileUri: ossUri,
+                  },
+                }),
+              ],
+            }
+          : textRequest('hi');
+        const pipeline = new ResponsesPipeline(
+          makeGeneratorConfig({
+            model,
+            baseUrl,
+            modalities: { image: true, audio: true, video: true },
+          }),
+          cliConfig,
+        );
+        await drain(pipeline.executeStream(req, 'p1'));
+        expect(calls[0]?.headers['x-dashscope-ossresourceresolve']).toBe(
+          expectedHeader,
+        );
+      },
+    );
+
+    it('detects oss:// URIs inside function_call_output and preserves explicit customHeaders OSS override', async () => {
+      const calls = captureNext();
+      const toolOssReq = {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('model', fnCall('read_file', { path: 'a.jpg' }, 'call_oss')),
+          content('user', {
+            functionResponse: {
+              id: 'call_oss',
+              name: 'read_file',
+              response: { output: 'Loaded' },
+              parts: [
+                {
+                  fileData: {
+                    mimeType: 'image/jpeg',
+                    fileUri: 'oss://bucket/tool-frame.jpg',
+                  },
+                },
+              ],
+            },
+          }),
+        ],
+      };
+
+      const defaultOssPipeline = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'qwen3.8-omni-flash',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          modalities: { image: true },
+        }),
+        makeCliConfig(),
+      );
+      await drain(defaultOssPipeline.executeStream(toolOssReq, 'p1'));
+      expect(calls[0]?.headers['x-dashscope-ossresourceresolve']).toBe(
+        'enable',
+      );
+
+      const customOverridePipeline = new ResponsesPipeline(
+        makeGeneratorConfig({
+          model: 'qwen3.8-omni-flash',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          modalities: { image: true },
+          customHeaders: { 'X-DashScope-OssResourceResolve': 'disable' },
+        }),
+        makeCliConfig(),
+      );
+      await drain(customOverridePipeline.executeStream(toolOssReq, 'p2'));
+      expect(calls[1]?.headers['x-dashscope-ossresourceresolve']).toBe(
+        'disable',
+      );
+    });
+
+    it('ignores SSE :HTTP_STATUS/200 comment lines and handles CRLF framing', async () => {
+      const rawSse = [
+        ':HTTP_STATUS/200',
+        'event: response.reasoning_text.delta',
+        'data: {"type":"response.reasoning_text.delta","output_index":0,"delta":"plan"}',
+        '',
+        ':HTTP_STATUS/200',
+        'event: response.output_text.delta',
+        'data: {"type":"response.output_text.delta","output_index":1,"delta":"answer"}',
+        '',
+        'event: response.completed',
+        'data: {"type":"response.completed","response":{"id":"r_plain","status":"completed"}}',
+        '',
+      ].join('\r\n');
+      buildRuntimeFetchOptionsMock.mockReturnValue({
+        fetch: vi.fn().mockResolvedValue(
+          new Response(byteStream(rawSse), {
+            status: 200,
+            headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+          }),
+        ),
+      });
+      const pipeline = new ResponsesPipeline(
+        makeGeneratorConfig({ model: 'qwen3.8-omni-flash' }),
+        makeCliConfig(),
+      );
+      const chunks = await collect(
+        pipeline.executeStream(textRequest('hi'), 'p1'),
+      );
+      expect(
+        chunks.flatMap((c) => c.candidates?.[0]?.content?.parts ?? []),
+      ).toEqual([{ text: 'plan', thought: true }, { text: 'answer' }]);
+    });
   });
 });

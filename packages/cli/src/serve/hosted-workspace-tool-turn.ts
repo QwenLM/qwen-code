@@ -25,8 +25,18 @@ import {
 } from './hosted-question-wait.js';
 import { probeNeverStarted } from './hosted-never-started-reconcile.js';
 import {
-  MEASURED_WORKSPACE_CAPABILITY_DIGEST,
+  childAgentAdmissionsEnabled,
+  childRunAdmissionsEnabled,
+  childWorkflowAdmissionsEnabled,
+  monitorRunAdmissionsEnabled,
+  sessionCommandAdmissionsEnabled,
+  sessionMessageAdmissionsEnabled,
+  teamAdmissionsEnabled,
+  teamPlanAdmissionsEnabled,
+} from './hosted-tool-admissions.js';
+import {
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  isMeasuredWorkspaceCapability,
 } from './managed-workspace-activation.js';
 import {
   MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
@@ -43,7 +53,10 @@ import {
 } from './hosted-file-history.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PDF_MAX_PAGES_PER_READ } from '@qwen-code/qwen-code-core/utils/pdf.js';
+import {
+  HOSTED_PAGED_READ_FILE_TOOL,
+  HOSTED_WORKSPACE_FILE_TOOLS,
+} from './hosted-workspace-file-tools.js';
 import {
   checkHostedGlobPattern,
   HOSTED_GLOB_TOO_COMPLEX,
@@ -68,18 +81,45 @@ import {
   HOSTED_TODO_MAX_ITEMS,
 } from './hosted-workspace-tool-input.js';
 import {
+  CONFINED_SHELL_PROFILE,
+  CONFINEMENT_DENIED,
+  CONFINEMENT_UNAVAILABLE,
+  PRIVATE_ROOT_CAPABILITY_DIGEST,
+} from './managed-private-root.js';
+import {
+  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
   HOSTED_WORKSPACE_FILE_PROFILE,
   HOSTED_WORKSPACE_SHELL_PROFILE,
+  HOSTED_WORKSPACE_SHELL_PROFILE_V3,
   HOSTED_WORKSPACE_FILE_PROFILE_V2,
   HOSTED_WORKSPACE_FILE_PROFILE_V3,
+  HOSTED_WORKSPACE_FILE_PROFILE_V4,
+  HOSTED_WORKSPACE_SHELL_PROFILE_V4,
+  HOSTED_WORKSPACE_TEAM_LEAD_PROFILE_V2,
   HOSTED_WORKSPACE_READ_PROFILE,
   isHostedWorkspaceProfile,
   isHostedWorkspaceShellProfile,
+  isHostedWorkspaceExternalShellProfile,
+  isHostedWorkspacePublicShellProfile,
   isHostedWorkspaceSearchProfile,
   isHostedWorkspaceGlobProfile,
   isHostedWorkspaceReadProfile,
   type HostedWorkspaceToolProfile,
 } from './hosted-workspace-profiles.js';
+import {
+  LoopWakeupError,
+  type HostedLoopSession,
+} from './hosted-loop-session.js';
+import {
+  byteTruncate,
+  HostedCronError,
+  type HostedCronSession,
+} from './hosted-cron-session.js';
+import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
+  HTTP_MANAGED_SESSION_STORE_CONTRACT,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { FunctionDeclaration, Part } from '@google/genai';
 import {
   HOSTED_PUBLIC_PLAN_TOOL,
@@ -90,7 +130,6 @@ import {
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
-import { evaluateHostedPermissionRules } from './hosted-permission-policy.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import { hostedSkillDiagnostic } from './hosted-skill-diagnostics.js';
@@ -122,8 +161,6 @@ import {
   type ToolResultEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import {
-  assertManagedSessionChildRunKindEnabled,
-  assertManagedSessionDomainEnabled,
   assertManagedSessionDurableRef,
   assertManagedSessionStableId,
   ManagedSessionAppendUnsettledError,
@@ -139,16 +176,17 @@ import {
   type HarnessAgentWaitRun,
   type HarnessCommandWaitRun,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-checkpoint.js';
-import {
-  HTTP_MANAGED_SESSION_STORE_CONTRACT,
-  ManagedSessionStoreHttpError,
-  ManagedSessionStoreTransportError,
-} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import type {
   HostedApprovalContinuation,
+  HostedSavedHookResult,
   RestoredHostedApprovalContinuation,
 } from './hosted-approval-continuation.js';
+import {
+  type HostedContinuationCaptureRefusal,
+  hostedNativeOwnerRefusal,
+  registerHostedActionPark,
+} from './hosted-action-parking.js';
 import {
   InvalidWorkspaceRelativePathError,
   normalizeWorkspaceRelativePath,
@@ -167,6 +205,8 @@ import {
 } from './hosted-shell-input.js';
 import { MANAGED_WORKSPACE_CONTEXT_FILES } from './managed-runtime-provider-protocol.js';
 import type { HostedMcpSession } from './hosted-mcp-session.js';
+import type { HostedClientFilesSession } from './hosted-client-files-session.js';
+import { clientFilesResultParts } from './hosted-client-files-result.js';
 import type {
   HostedHookSession,
   HostedPromptHookRunner,
@@ -262,10 +302,13 @@ import {
   HOSTED_TOOL_INPUT_ORDER,
   HostedHookInputConflictError,
   hostedHookOccurrenceId,
+  readHostedHookInput,
+  readHostedHookPlanInput,
   recordedToolHookFields,
   semanticInputDigest,
 } from './hosted-hook-session.js';
 import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
+import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { waitForTurn } from './hosted-turn-wait.js';
 import { rewriteGitHubBlobUrl } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
@@ -274,6 +317,12 @@ import {
   HOSTED_SKILL_BATCH_REFUSAL,
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
+import {
+  activateHostedSkillResponse,
+  evaluateHostedPermissionWithSkillGrants,
+  evaluateHostedPreparedRequestPermission,
+  type HostedSkillGrantRuntime,
+} from './hosted-skill-grants.js';
 import {
   expandHostedExtensionCommand,
   HostedCommandExpansionRefusedError,
@@ -311,6 +360,7 @@ export {
   isHostedWorkspaceReadProfile,
   type HostedWorkspaceToolProfile,
 };
+export { HOSTED_WORKSPACE_FILE_TOOLS } from './hosted-workspace-file-tools.js';
 
 const ACQUIRE_BUSY_POLL_MS = 250;
 export function isRetryableWorkspaceAcquisition(
@@ -324,6 +374,12 @@ export function isRetryableWorkspaceAcquisition(
     (cause.code === 'workspace_busy' || cause.code === 'workspace_unavailable')
   );
 }
+function withoutMcpGrant(input: object): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(input).filter(([key]) => key !== 'grant'),
+  );
+}
+
 function isBusyWorkspaceAcquisition(cause: unknown): boolean {
   return (
     isRetryableWorkspaceAcquisition(cause) && cause.code === 'workspace_busy'
@@ -333,6 +389,7 @@ function isBusyWorkspaceAcquisition(cause: unknown): boolean {
 export interface HostedShellTurnOptions {
   resources: DurableToolResultResourceStore;
   assertWritable(): Promise<void>;
+  writerOwner?: HttpToolPublicationOwner['owner'];
   // The Session-scoped publisher instance: one server owns every Shell
   // capture of the Session across turns, so background traffic keeps its
   // endpoint after the registering turn ends (H3 fifth slice drains it at
@@ -345,6 +402,13 @@ export interface HostedShellTurnOptions {
   // The embedded wake scheduler's tip: a notification input committed
   // under its observation revision asks the pump to deliver it.
   monitorWakeKick?: () => void;
+  /**
+   * Bindings whose worker took over the background capture, keyed
+   * `bindingId@generation`. A suspension may only exempt a run whose
+   * binding is here: an older worker cannot answer the pull, so its Session
+   * stays resident rather than fail a detach at teardown.
+   */
+  observationBindings?: Set<string>;
 }
 
 /**
@@ -434,104 +498,12 @@ function unreservableBatchFit(
     : undefined;
 }
 
-// H3: background admissions exist only while the child_run domain's shell
-// kind is enabled for commits; otherwise the turn keeps its foreground
-// refusals. The domain itself never joins the plain enabled list — its
-// admission is per kind — so this reads the kind gate (#13856).
-function childRunAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('shell');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H3: Monitor admissions exist only while the monitor_run domain is
-// enabled for commits; otherwise the turn keeps its monitor refusals.
-function monitorRunAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('monitor_run');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4b: child-agent admissions exist only while the child_run domain's
-// child_agent kind is enabled for commits; H3's shell keeps its own gate,
-// so this never reads the plain domain list.
-function childAgentAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('child_agent');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4d-b: session message admissions exist only while the session_message
-// domain is enabled for commits.
-function sessionMessageAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('session_message');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// #13803 (K1/K4): workflow-child admissions exist only while the
-// child_run domain's workflow kind is enabled for commits — its own
-// reader beside the child agent's, so the two kinds' enablement stays
-// decoupled in code even while the gate lists both.
-function childWorkflowAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionChildRunKindEnabled('workflow');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4e-b3: the member board tools exist only while the session_command
-// domain is enabled for commits.
-function sessionCommandAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('session_command');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * H4e-b3 decision 4: a command's wait bound, measured from the outbound
  * entry's own commit — well inside the Turn deadline and the relay's
  * inactivity bound.
  */
 export const COMMAND_WAIT_MS = 120_000;
-
-function teamPlanAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('team_plan');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// H4e-b1: the team tools, and the agent tool's `name`, exist only while
-// both lead-side team domains are enabled for commits.
-function teamAdmissionsEnabled(): boolean {
-  try {
-    assertManagedSessionDomainEnabled('team_state');
-    assertManagedSessionDomainEnabled('team_task');
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Walk one `args` value for nesting the launch could not commit. The
@@ -603,71 +575,6 @@ export const HOSTED_CHILD_MOUNT_REFUSALS = {
   turn: 'this Turn holds the Workspace mount',
 } as const;
 
-const pathProperty = {
-  type: 'string',
-  description:
-    'Path relative to the saved Session working directory in its remote Workspace. Never use the Harness host path.',
-};
-const HOSTED_READ_FILE_TOOL = {
-  name: 'read_file',
-  description:
-    'Read a file in the remote Workspace. Read before editing an existing file.',
-  parametersJsonSchema: {
-    type: 'object',
-    properties: {
-      file_path: pathProperty,
-      offset: { type: 'integer', minimum: 0 },
-      limit: { type: 'integer', minimum: 1 },
-    },
-    required: ['file_path'],
-    additionalProperties: false,
-  },
-};
-const HOSTED_PAGED_READ_FILE_TOOL: FunctionDeclaration = {
-  ...HOSTED_READ_FILE_TOOL,
-  parametersJsonSchema: {
-    ...HOSTED_READ_FILE_TOOL.parametersJsonSchema,
-    properties: {
-      ...HOSTED_READ_FILE_TOOL.parametersJsonSchema.properties,
-      pages: {
-        type: ['string', 'null'],
-        description: `Optional PDF page range to extract as text, such as '3' or '1-5'. Pages start at 1; at most ${PDF_MAX_PAGES_PER_READ} pages per request. Open-ended ranges are unsupported. Omit or set to null for other files.`,
-      },
-    },
-  },
-};
-// Resident/CSI keeps this restricted schema; ordinary reads use the paged one.
-export const HOSTED_WORKSPACE_FILE_TOOLS: FunctionDeclaration[] = [
-  HOSTED_READ_FILE_TOOL,
-  {
-    name: 'write_file',
-    description:
-      'Write a file in the remote Workspace. Read before overwriting an existing file.',
-    parametersJsonSchema: {
-      type: 'object',
-      properties: { file_path: pathProperty, content: { type: 'string' } },
-      required: ['file_path', 'content'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'edit',
-    description:
-      'Replace exact text in a remote Workspace file that you have read.',
-    parametersJsonSchema: {
-      type: 'object',
-      properties: {
-        file_path: pathProperty,
-        old_string: { type: 'string' },
-        new_string: { type: 'string' },
-        replace_all: { type: 'boolean' },
-      },
-      required: ['file_path', 'old_string', 'new_string'],
-      additionalProperties: false,
-    },
-  },
-];
-
 const HOSTED_WEB_FETCH_TOOL: FunctionDeclaration = {
   name: 'web_fetch',
   description:
@@ -722,6 +629,40 @@ export const HOSTED_WORKSPACE_SHELL_TOOLS: FunctionDeclaration[] = [
       additionalProperties: false,
     },
   },
+];
+
+const HOSTED_FOREGROUND_SHELL_DESCRIPTION =
+  'Run one foreground shell command in the saved Session working directory. Timeout is 1..600000 ms. Shell file mutations are not backed up. Changing tracked file content or permissions can cause subsequent Write/Edit and undo conflicts.';
+
+/**
+ * The one foreground Shell declaration: the shared declaration without
+ * `is_background`, so both lanes tell the model the same thing about the same
+ * schema.
+ */
+function hostedForegroundShellTool(): FunctionDeclaration {
+  const shell = HOSTED_WORKSPACE_SHELL_TOOLS.find(
+    (tool) => tool.name === 'run_shell_command',
+  )!;
+  const schema = structuredClone(shell.parametersJsonSchema) as {
+    properties?: Record<string, unknown>;
+  };
+  delete schema.properties?.['is_background'];
+  return {
+    ...shell,
+    description: HOSTED_FOREGROUND_SHELL_DESCRIPTION,
+    parametersJsonSchema: schema,
+  };
+}
+
+/**
+ * The external placement's whole tool set (#15512 slice C). Foreground Shell
+ * only — no `is_background`, no `monitor` and no `web_fetch`, because this
+ * placement's drain can only prove one worker's foreground captures, and
+ * `web_fetch` would need an egress lane it does not have.
+ */
+export const HOSTED_WORKSPACE_EXTERNAL_SHELL_TOOLS: FunctionDeclaration[] = [
+  ...HOSTED_WORKSPACE_FILE_TOOLS,
+  hostedForegroundShellTool(),
 ];
 
 const HOSTED_GLOB_TOOL: FunctionDeclaration = {
@@ -789,6 +730,171 @@ export const HOSTED_TODO_WRITE_TOOL: FunctionDeclaration = {
     additionalProperties: false,
   },
 };
+// Self-paced /loop: schedule the next wakeup of a self-paced loop. The
+// continuation is future model input, so the arm is vetted by the turn's
+// permission classifier and gated by qwen.managed-agent.loop.enabled.
+export const HOSTED_LOOP_WAKEUP_TOOL: FunctionDeclaration = {
+  name: 'loop_wakeup',
+  description:
+    'Schedule when to resume work in a self-paced loop iteration (always pass the `prompt` arg). Call this before ending the turn to keep the loop alive; omit the call to end the loop. One-shot and durable — it survives a Harness restart. A self-paced wakeup chain may run for at most 24h. When a background task you started will wake you on its own, keep this wakeup as a long fallback heartbeat rather than a poll.',
+  parametersJsonSchema: {
+    type: 'object',
+    properties: {
+      delaySeconds: {
+        type: 'number',
+        description:
+          'Seconds from now to wake up. Clamped to [60, 3600]. Use 60-270s only when actively polling external state that nothing else reports; when a background task will wake you via a notification, use 1200-1800s as a fallback. With no specific signal to watch, default to 1200s+.',
+      },
+      prompt: {
+        type: 'string',
+        maxLength: 10000,
+        description:
+          'Continuation prompt to enqueue when the wakeup fires. Prefix with `/loop` so the next firing re-invokes the loop skill.',
+      },
+      reason: {
+        type: 'string',
+        description:
+          'One short sentence explaining the chosen delay. Shown to the user. Be specific.',
+      },
+    },
+    required: ['delaySeconds', 'prompt'],
+    additionalProperties: false,
+  },
+};
+// The inline cron_list tool_result must stay under maxInlineResourceBytes
+// (64 KiB) at full capacity: 32 live definitions plus the pending wakeup,
+// each label carried in both the text and the payload. A 256-byte slice per
+// label keeps the union bounded while same-cron schedules stay tellable apart.
+const CRON_LIST_LABEL_MAX_BYTES = 256;
+// Fixed-interval /loop: create a recurring Managed schedule (an H6
+// automation definition) bound to this Session. The schedule runs until
+// cancelled; there is no auto-expiry. One-shot and session-only schedules
+// are refused — use loop_wakeup for a single future wakeup.
+const CRON_CREATE_DESCRIPTION =
+  'Create a recurring schedule that runs a prompt in this Session on a fixed interval (a five-field cron expression). The schedule is durable and runs until cancelled with cron_delete; it does not expire. Always pass recurring:true.';
+// Only profiles that declare loop_wakeup may be pointed at it; the files-only
+// and team-lead revisions carry the cron trio without the wakeup tool.
+const CRON_CREATE_LOOP_FALLBACK =
+  ' For a single future wakeup use loop_wakeup instead.';
+export const HOSTED_CRON_CREATE_TOOL: FunctionDeclaration = {
+  name: 'cron_create',
+  description: CRON_CREATE_DESCRIPTION + CRON_CREATE_LOOP_FALLBACK,
+  parametersJsonSchema: {
+    type: 'object',
+    properties: {
+      cron: {
+        type: 'string',
+        description:
+          'A five-field cron expression (minute hour day-of-month month day-of-week), e.g. "*/5 * * * *" for every 5 minutes.',
+      },
+      prompt: {
+        type: 'string',
+        description:
+          'The prompt to run on each firing. Prefix with `/loop` so the schedule keeps re-invoking the loop skill.',
+      },
+      recurring: {
+        type: 'boolean',
+        description: 'Must be true. One-shot schedules are not supported.',
+      },
+      durable: {
+        type: 'boolean',
+        description:
+          'Omit or pass true. A Managed schedule is always durable; durable:false is refused.',
+      },
+      timezone: {
+        type: 'string',
+        description: 'An IANA timezone name (default UTC).',
+      },
+      gate: {
+        type: 'string',
+        description:
+          'An optional shell command probed before each firing; the schedule fires only while the gate succeeds. Requires a Session profile with a Shell lane; refused on files-only profiles.',
+      },
+    },
+    required: ['cron', 'prompt'],
+    additionalProperties: false,
+  },
+};
+// The union cron list/cancel surface (decision 6): the bound Session's
+// recurring schedules plus the pending unfired loop wakeup. Each id is
+// rendered exactly as cron_delete accepts it.
+export const HOSTED_CRON_LIST_TOOL: FunctionDeclaration = {
+  name: 'cron_list',
+  description: cronListDescription(true, true),
+  parametersJsonSchema: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+};
+export const HOSTED_CRON_DELETE_TOOL: FunctionDeclaration = {
+  name: 'cron_delete',
+  description: cronDeleteDescription(true),
+  parametersJsonSchema: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: cronDeleteIdDescription(true, true),
+      },
+    },
+    required: ['id'],
+    additionalProperties: false,
+  },
+};
+// The cron union surface ships on profiles that lack one of the two creators:
+// files/4 and team-lead/2 carry the trio without loop_wakeup, shell/3 keeps the
+// wakeup slice's list/delete without cron_create. The declarations must never
+// name a tool the Session does not declare — naming one steers the model into
+// emitting it, which the admission chain refuses and fails the whole turn.
+//
+// The handlers are not narrowed by profile: cron_list always spreads the
+// Session's definitions and wakeups, and cron_delete retires any non-loop id.
+// Recurring schedules can exist on ANY profile because the public actor-scoped
+// automation route creates them without consulting the CLI tool profile, so the
+// schedule half is always described; wakeups only exist where loop_wakeup is
+// declared. Each creator is named only when the profile declares it. The
+// sentences are composed from those clauses (no per-state literal copies), and
+// the exported HOSTED_CRON_* constants above are the (true, true) composition,
+// so the served wording has a single producer. The (false, false) corner names
+// neither tool.
+export function cronListDescription(
+  hasCronCreate: boolean,
+  hasLoopWakeup: boolean,
+): string {
+  const schedules = hasCronCreate
+    ? 'live recurring cron schedules (created via cron_create)'
+    : 'live recurring cron schedules';
+  const scheduleFields =
+    'Shows each schedule’s id, cron, timezone, state and a short goal label';
+  if (!hasLoopWakeup) {
+    return `List this Session’s ${schedules}. ${scheduleFields}.`;
+  }
+  return `List this Session’s ${schedules} and any pending loop wakeup scheduled via loop_wakeup. ${scheduleFields}, and each wakeup’s id, fire time and a short prompt preview.`;
+}
+
+export function cronDeleteDescription(hasLoopWakeup: boolean): string {
+  const target = hasLoopWakeup
+    ? 'a recurring cron schedule or a pending loop wakeup'
+    : 'a recurring cron schedule';
+  const wakeupNote = hasLoopWakeup
+    ? ' A wakeup whose turn already started cannot be cancelled.'
+    : '';
+  return `Cancel ${target} by its id (as returned by cron_list).${wakeupNote}`;
+}
+
+export function cronDeleteIdDescription(
+  hasCronCreate: boolean,
+  hasLoopWakeup: boolean,
+): string {
+  const scheduleId = hasCronCreate
+    ? 'A schedule id from cron_create'
+    : 'A schedule id';
+  if (!hasLoopWakeup) {
+    return `${scheduleId}.`;
+  }
+  return `${scheduleId}, or a wakeup id (loop:<wakeupId>) from loop_wakeup.`;
+}
 // #13753 I3: the read profile of a snapshot child, which reads a frozen copy
 // of its parent's Workspace. Nothing here writes, and the turn refuses any
 // call it does not declare.
@@ -815,6 +921,10 @@ export const HOSTED_INPUT_PREVIEW_TOOLS: readonly string[] = [
   'edit',
   'run_shell_command',
   'todo_write',
+  'loop_wakeup',
+  'cron_create',
+  'cron_list',
+  'cron_delete',
   ...HOSTED_MEMORY_TOOLS,
   'agent',
   'send_message',
@@ -1837,6 +1947,7 @@ interface HostedPreparedRequest {
   isShell: boolean;
   inputDigest?: string;
   mcp: boolean;
+  clientFiles?: boolean;
   payloadJson: string;
   inputBytes: Buffer;
   digest: string;
@@ -1857,6 +1968,10 @@ interface HostedPreparedRequest {
   planExit?: boolean;
   question?: boolean;
   todo?: boolean;
+  loop?: boolean;
+  cronCreate?: boolean;
+  cronList?: boolean;
+  cronDelete?: boolean;
   memory?: boolean;
 }
 
@@ -1870,9 +1985,43 @@ function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
       request.question ||
       request.skill ||
       request.todo ||
+      request.loop ||
+      request.cronCreate ||
+      request.cronList ||
+      request.cronDelete ||
       request.memory ||
-      request.workflow,
+      request.workflow ||
+      request.clientFiles,
   );
+}
+
+// Decision 9: a definitive refusal (a typed tool error or a definitive store
+// 4xx) is terminal; an outcome-unknown failure leaves the execution pending so
+// its re-drive derives the same Idempotency-Key and meets the claim or replay.
+// The uncertain set mirrors the store channel's isUncertainStoreFailure: 429,
+// every 5xx, and transport/abort faults may have reached the store, so treating
+// them as terminal would settle a lost create answer and let a retry mint a
+// second durable schedule.
+function isTerminalCronError(cause: unknown): boolean {
+  if (cause instanceof HostedCronError) return true;
+  if (cause instanceof ManagedSessionStoreHttpError)
+    return cause.status !== 429 && cause.status < 500;
+  return false;
+}
+
+// The model's call id is only deduped within one Session's history (and can
+// restart at call_qwen_1), while the control plane's idempotency scope is
+// tenant + key. Derive the cron key from the Session, turn and call identity
+// so two Sessions in a tenant cannot collide on the same key, and a re-drive
+// of the same call reuses it. The sha256 hex keeps the derived key bounded.
+export function cronExecutionId(
+  sessionId: string,
+  promptId: string,
+  callId: string,
+): string {
+  return createHash('sha256')
+    .update(`${sessionId}\u0000${promptId}\u0000${callId}`, 'utf8')
+    .digest('hex');
 }
 
 const diagnosticResults = new WeakMap<object, 'success'>();
@@ -1910,7 +2059,7 @@ export class HostedWorkspaceToolTurn {
     definitionRefs: Map<number, ManagedSessionDurableRef>;
     actionIds: Map<number, string>;
     releaseQuestionMount: boolean;
-    uncaptured?: boolean;
+    uncaptured?: HostedContinuationCaptureRefusal;
   };
   hookStopReason?: string;
   private readonly runtimeBroker?: HostedWorkspaceBroker;
@@ -1953,6 +2102,9 @@ export class HostedWorkspaceToolTurn {
   private readonly agentDispatched = new Set<string>();
   private publisher?: HostedShellPublisher;
   private bindingGeneration?: string;
+  /** Phase 3b: the worker owns the background capture and Monitor policy, so
+   * this turn must not start its own observation loop. */
+  private workerOwnsObservation = false;
   private advertised?: FunctionDeclaration[];
   private readonly publication?: {
     owner: HttpToolPublicationOwner;
@@ -1969,14 +2121,23 @@ export class HostedWorkspaceToolTurn {
   // Calls a PermissionRequest Hook allowed, which the mode then never asks.
   private readonly hookAllowed = new Set<string>();
   private readonly mcp?: HostedMcpSession;
+  private readonly clientFiles?: HostedClientFilesSession;
+  // Client-files tool names captured when declarations were built, so a call
+  // to a since-revoked registration is refused even though resolve() now
+  // returns nothing (the declarations snapshot still advertises the name).
+  private clientFilesDeclaredNames: ReadonlySet<string> = new Set();
   private readonly hooks?: HostedHookSession;
   private readonly profile?: string;
   private readonly context?: HostedWorkspaceContextSlot;
   private readonly foregroundOnly: boolean;
   private readonly childRuns?: HostedChildRunSession;
   private readonly monitors?: HostedMonitorSession;
+  private readonly loops?: HostedLoopSession;
+  private readonly crons?: HostedCronSession;
+  private readonly wakeKick?: () => void;
   private readonly backgroundLane?: HostedShellTurnOptions;
   private readonly childAgents?: HostedChildAgentSession;
+  private readonly childWait: () => () => void;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
   private readonly childLaunchEnabled: () => boolean;
@@ -1985,6 +2146,7 @@ export class HostedWorkspaceToolTurn {
     model: string,
     route: PublicChildModelRoute,
     extensionAgent?: PublicChildExtensionAgent,
+    extensionApprovalMode?: string,
   ) => Promise<PublicChildLaunchSnapshot>;
   private childModelResolver?: (
     model: string,
@@ -1992,6 +2154,7 @@ export class HostedWorkspaceToolTurn {
   private readonly extensionAgents: ReadonlyArray<{
     name: string;
     model?: string;
+    approvalMode?: string;
     tools?: readonly string[];
     disallowedTools?: readonly string[];
     descriptor: PublicChildExtensionAgent;
@@ -2006,6 +2169,7 @@ export class HostedWorkspaceToolTurn {
   /** H4e-b3: the member's command funnel to its parent, beside its messages. */
   private readonly commands?: HostedSessionCommandSession;
   private readonly skills?: HostedSkillCatalog;
+  private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
@@ -2033,7 +2197,7 @@ export class HostedWorkspaceToolTurn {
       model: string,
       identity?: Pick<
         ChatRecord,
-        'uuid' | 'timestamp' | 'clientInitiatedSkills'
+        'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
       >,
       diagnostics?: readonly ManagedInvocationObservation[],
     ) => Promise<string>,
@@ -2055,6 +2219,7 @@ export class HostedWorkspaceToolTurn {
       memory?: HostedMemorySession;
       memoryOnly?: boolean;
       mcp?: HostedMcpSession;
+      clientFiles?: HostedClientFilesSession;
       hooks?: HostedHookSession;
       profile?: string;
       context?: HostedWorkspaceContextSlot;
@@ -2062,6 +2227,9 @@ export class HostedWorkspaceToolTurn {
       childDepth?: number;
       childRuns?: HostedChildRunSession;
       monitors?: HostedMonitorSession;
+      loops?: HostedLoopSession;
+      crons?: HostedCronSession;
+      wakeKick?: () => void;
       backgroundLane?: HostedShellTurnOptions;
       childAgents?: {
         readonly funnel: HostedChildAgentSession;
@@ -2072,6 +2240,7 @@ export class HostedWorkspaceToolTurn {
           model: string,
           route: PublicChildModelRoute,
           extensionAgent?: PublicChildExtensionAgent,
+          extensionApprovalMode?: string,
         ) => Promise<PublicChildLaunchSnapshot>;
         readonly depth: number;
         /** #13753 I2: the host serves child Workspaces. */
@@ -2079,15 +2248,19 @@ export class HostedWorkspaceToolTurn {
         /** #13753 I3: the host serves read-only snapshots too. */
         readonly childSnapshots?: boolean;
         readonly queueConsumption: (childRunId: string) => void;
+        /** Marks the Turn as waiting for a child; returns the end of the wait. */
+        readonly childWait?: () => () => void;
       };
       messages?: HostedSessionMessageSession;
       teams?: HostedTeamSession;
       commands?: HostedSessionCommandSession;
       skills?: HostedSkillCatalog;
+      skillGrants?: HostedSkillGrantRuntime;
       extensionConfig?: HostedExtensionToolConfig;
       extensionAgents?: ReadonlyArray<{
         name: string;
         model?: string;
+        approvalMode?: string;
         tools?: readonly string[];
         disallowedTools?: readonly string[];
         descriptor: PublicChildExtensionAgent;
@@ -2102,6 +2275,47 @@ export class HostedWorkspaceToolTurn {
       recoveryBroker?: HostedWorkspaceBroker;
     },
   ) {
+    const externalShellLane = isHostedWorkspaceExternalShellProfile(
+      extras?.profile,
+    );
+    const externalLane =
+      externalShellLane ||
+      extras?.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE;
+    // The Shell lane's publication is the capture its drain proves, so it is
+    // required there and forbidden on files; every other lane is closed on
+    // both. The skill catalog is the one exception: it is turn content served
+    // from the Session's pinned definition, so both external lanes declare it.
+    const closedLane =
+      externalLane &&
+      ((externalShellLane
+        ? publicationOrShell === undefined
+        : publicationOrShell !== undefined) ||
+        shell !== undefined ||
+        [
+          extras!.mcp,
+          extras!.hooks,
+          extras!.memory,
+          extras!.childRuns,
+          extras!.monitors,
+          extras!.backgroundLane,
+          extras!.childAgents,
+          extras!.messages,
+          extras!.teams,
+          extras!.commands,
+          extras!.extensionConfig,
+          extras!.skillGrants,
+          extras!.allowedToolNames,
+        ].some((lane) => lane !== undefined) ||
+        (extras!.extensionAgents?.length ?? 0) > 0 ||
+        extras!.memoryOnly === true ||
+        extras!.publicPlanMode === true ||
+        extras!.memberPlanMode === true);
+    if (closedLane)
+      throw new Error(
+        externalShellLane
+          ? 'External Shell profile requires a publication and no other lanes.'
+          : 'External files profile does not support optional lanes.',
+      );
     this.configuredOptions = options;
     this.memory = extras?.memory;
     this.memoryOnly = extras?.memoryOnly === true;
@@ -2110,11 +2324,15 @@ export class HostedWorkspaceToolTurn {
     this.extensionConfig = extras?.extensionConfig;
     this.foregroundOnly = extras?.foregroundOnly === true;
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
+    this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
     this.profile = extras?.profile;
     this.context = extras?.context;
     this.childRuns = this.foregroundOnly ? undefined : extras?.childRuns;
     this.monitors = this.foregroundOnly ? undefined : extras?.monitors;
+    this.loops = this.foregroundOnly ? undefined : extras?.loops;
+    this.crons = this.foregroundOnly ? undefined : extras?.crons;
+    this.wakeKick = this.foregroundOnly ? undefined : extras?.wakeKick;
     this.backgroundLane = this.foregroundOnly
       ? undefined
       : extras?.backgroundLane;
@@ -2134,10 +2352,12 @@ export class HostedWorkspaceToolTurn {
       this.childWorkspaces && extras?.childAgents?.childSnapshots === true;
     this.childConsumption =
       extras?.childAgents?.queueConsumption ?? (() => undefined);
+    this.childWait = extras?.childAgents?.childWait ?? (() => () => undefined);
     this.messages = this.foregroundOnly ? undefined : extras?.messages;
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
     this.extensionAgents = extras?.extensionAgents ?? [];
     this.allowedToolNames = extras?.allowedToolNames;
     this.memberPlanMode = extras?.memberPlanMode === true;
@@ -2149,9 +2369,12 @@ export class HostedWorkspaceToolTurn {
         this.mcp ||
         this.memberPlanMode ||
         this.childDepth !== 0 ||
-        !['hosted-workspace-files/1', 'hosted-workspace-shell/1'].includes(
-          this.profile ?? '',
-        ))
+        ![
+          'hosted-workspace-files/1',
+          'hosted-workspace-shell/1',
+          'hosted-workspace-shell/3',
+          'hosted-workspace-shell/4',
+        ].includes(this.profile ?? ''))
     )
       throw new Error('Public Plan mode is unavailable for this Session.');
     this.publication =
@@ -2187,7 +2410,16 @@ export class HostedWorkspaceToolTurn {
         ? Promise.resolve()
         : this.mcp
           ? this.mcp.ensureReady()
-          : this.broker.warm();
+          : this.confined
+            ? this.broker.resolveCapabilities().then(() => {
+                if (
+                  this.broker.capabilityDigest !==
+                  PRIVATE_ROOT_CAPABILITY_DIGEST
+                )
+                  throw new Error(CONFINEMENT_UNAVAILABLE);
+                return this.broker.warm();
+              })
+            : this.broker.warm();
     // Warmup runs alongside inference; a text-only answer need not wait for it.
     void this.warmed.catch(() => undefined);
   }
@@ -2197,14 +2429,53 @@ export class HostedWorkspaceToolTurn {
     return isHostedWorkspaceGlobProfile(this.profile);
   }
 
+  private get confined(): boolean {
+    return this.profile === CONFINED_SHELL_PROFILE;
+  }
+
   private get fileBackupsEnabled(): boolean {
-    return !this.mcp || this.profile === 'hosted-workspace-shell/1';
+    return (
+      !this.confined &&
+      (!this.mcp ||
+        this.profile === HOSTED_WORKSPACE_SHELL_PROFILE ||
+        this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
+        this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4)
+    );
   }
 
   private declaresTodoTool(): boolean {
     return (
       this.profile === HOSTED_WORKSPACE_FILE_PROFILE_V3 ||
-      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE
+      this.profile === HOSTED_WORKSPACE_FILE_PROFILE_V4 ||
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE ||
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4
+    );
+  }
+
+  private declaresLoopTool(): boolean {
+    return (
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4
+    );
+  }
+
+  private declaresCronTools(): boolean {
+    return (
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
+      this.profile === HOSTED_WORKSPACE_FILE_PROFILE_V4 ||
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4 ||
+      this.profile === HOSTED_WORKSPACE_TEAM_LEAD_PROFILE_V2
+    );
+  }
+
+  // Fixed-interval /loop: cron_create ships on the schedule revisions only.
+  // shell/3 keeps the wakeup slice's list/delete surface without create.
+  private declaresCronCreate(): boolean {
+    return (
+      this.profile === HOSTED_WORKSPACE_FILE_PROFILE_V4 ||
+      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4 ||
+      this.profile === HOSTED_WORKSPACE_TEAM_LEAD_PROFILE_V2
     );
   }
 
@@ -2224,7 +2495,10 @@ export class HostedWorkspaceToolTurn {
         HOSTED_WORKSPACE_FILE_PROFILE,
         HOSTED_WORKSPACE_FILE_PROFILE_V2,
         HOSTED_WORKSPACE_FILE_PROFILE_V3,
+        HOSTED_WORKSPACE_FILE_PROFILE_V4,
         HOSTED_WORKSPACE_SHELL_PROFILE,
+        HOSTED_WORKSPACE_SHELL_PROFILE_V3,
+        HOSTED_WORKSPACE_SHELL_PROFILE_V4,
       ].includes(this.profile ?? HOSTED_WORKSPACE_FILE_PROFILE)
     );
   }
@@ -2252,7 +2526,7 @@ export class HostedWorkspaceToolTurn {
 
   diagnosticMcpToolNames(): ReadonlySet<string> {
     return new Set(
-      (this.mcp?.tools() ?? [])
+      [...(this.mcp?.tools() ?? []), ...(this.clientFiles?.tools() ?? [])]
         .map((tool) => tool.name)
         .filter((name): name is string => Boolean(name)),
     );
@@ -2305,8 +2579,32 @@ export class HostedWorkspaceToolTurn {
     );
   }
 
+  // The client-files declarations plus the revoked-name bookkeeping, decided in
+  // one place so every profile branch that advertises tools stays consistent
+  // with a registration the harness already admitted.
+  private clientFilesDeclarations(): FunctionDeclaration[] {
+    const tools = this.clientFiles?.tools() ?? [];
+    this.clientFilesDeclaredNames = new Set(
+      tools
+        .map((tool) => tool.name)
+        .filter((name): name is string => Boolean(name)),
+    );
+    return tools;
+  }
+
   async declarations(signal: AbortSignal): Promise<FunctionDeclaration[]> {
     signal.throwIfAborted();
+    if (this.confined) {
+      await waitForTurn(this.warmed, signal);
+      this.advertised = [
+        {
+          ...hostedForegroundShellTool(),
+          description:
+            'Run one foreground command from /workspace in the private Runtime. Network access is closed. Output is bounded.',
+        },
+      ];
+      return this.advertised;
+    }
     await this.memory?.ready();
     if (this.memoryOnly) {
       this.planning =
@@ -2322,6 +2620,28 @@ export class HostedWorkspaceToolTurn {
     if (this.childDepth === 1) {
       this.questionChild = await this.questionWaitAdmitted();
       if (this.questionChild) await waitForTurn(this.warmed, signal);
+    }
+    if (this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE) {
+      const skill = this.skills?.declaration();
+      this.advertised = [
+        ...hostedWorkspaceDeclarations(
+          [...HOSTED_WORKSPACE_FILE_TOOLS, HOSTED_GLOB_TOOL],
+          !this.fileBackupsEnabled,
+        ),
+        ...(skill ? [skill] : []),
+      ];
+      return this.advertised;
+    }
+    if (isHostedWorkspaceExternalShellProfile(this.profile)) {
+      const skill = this.skills?.declaration();
+      this.advertised = [
+        ...hostedWorkspaceDeclarations(
+          [...HOSTED_WORKSPACE_EXTERNAL_SHELL_TOOLS, HOSTED_GLOB_TOOL],
+          !this.fileBackupsEnabled,
+        ),
+        ...(skill ? [skill] : []),
+      ];
+      return this.advertised;
     }
     if (
       this.profile === HOSTED_WORKSPACE_FILE_PROFILE ||
@@ -2354,6 +2674,9 @@ export class HostedWorkspaceToolTurn {
       );
       if (this.memory) this.advertised.push(...hostedMemoryDeclarations());
       if (this.publicPlanMode) this.advertised.push(HOSTED_PUBLIC_PLAN_TOOL);
+      // A registration the harness admitted must reach the model on this
+      // profile too, or the panel reports connected for tools never handed out.
+      this.advertised.push(...this.clientFilesDeclarations());
       return this.planning
         ? this.advertised.filter(
             (tool) =>
@@ -2368,6 +2691,7 @@ export class HostedWorkspaceToolTurn {
     // Session has; the refusal of every other call rests on this alone.
     if (isHostedWorkspaceReadProfile(this.profile)) {
       this.advertised = [...HOSTED_WORKSPACE_READ_TOOLS];
+      this.advertised.push(...this.clientFilesDeclarations());
       return this.advertised;
     }
     if (this.mcp) await waitForTurn(this.mcp.refresh(signal), signal);
@@ -2377,6 +2701,10 @@ export class HostedWorkspaceToolTurn {
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
     const todoTool = this.declaresTodoTool();
+    const clientFilesTools = this.clientFilesDeclarations();
+    const loopTool = this.declaresLoopTool();
+    const cronTools = this.declaresCronTools();
+    const cronCreate = this.declaresCronCreate();
     this.advertised = [
       ...[
         ...(this.publication || this.shell
@@ -2384,6 +2712,9 @@ export class HostedWorkspaceToolTurn {
           : [...HOSTED_WORKSPACE_FILE_TOOLS, HOSTED_WEB_FETCH_TOOL]),
         ...(search ? [HOSTED_GLOB_TOOL] : []),
         ...(todoTool ? [HOSTED_TODO_WRITE_TOOL] : []),
+        ...(loopTool ? [HOSTED_LOOP_WAKEUP_TOOL] : []),
+        ...(cronCreate ? [HOSTED_CRON_CREATE_TOOL] : []),
+        ...(cronTools ? [HOSTED_CRON_LIST_TOOL, HOSTED_CRON_DELETE_TOOL] : []),
       ]
         .filter((tool) => tool.name !== 'monitor' || this.monitorsAdmitted())
         .map((declaration) => {
@@ -2395,14 +2726,31 @@ export class HostedWorkspaceToolTurn {
             tool.name === 'run_shell_command' &&
             !this.backgroundShellAdmitted()
           ) {
-            const schema = structuredClone(tool.parametersJsonSchema) as {
-              properties?: Record<string, unknown>;
-            };
-            delete schema.properties?.['is_background'];
+            tool = hostedForegroundShellTool();
+          }
+          if (tool.name === 'cron_create' && !loopTool) {
+            // The profile has no loop_wakeup to fall back to; do not name it.
+            tool = { ...tool, description: CRON_CREATE_DESCRIPTION };
+          }
+          if (tool.name === 'cron_list') {
             tool = {
               ...tool,
-              description:
-                'Run one foreground shell command in the saved Session working directory. Timeout is 1..600000 ms. Shell file mutations are not backed up. Changing tracked file content or permissions can cause subsequent Write/Edit and undo conflicts.',
+              description: cronListDescription(cronCreate, loopTool),
+            };
+          }
+          if (tool.name === 'cron_delete') {
+            const schema = structuredClone(tool.parametersJsonSchema) as {
+              properties?: Record<string, { description?: string }>;
+            };
+            if (schema.properties?.['id']) {
+              schema.properties['id'].description = cronDeleteIdDescription(
+                cronCreate,
+                loopTool,
+              );
+            }
+            tool = {
+              ...tool,
+              description: cronDeleteDescription(loopTool),
               parametersJsonSchema: schema,
             };
           }
@@ -2413,6 +2761,7 @@ export class HostedWorkspaceToolTurn {
         }),
       ...(this.memory ? hostedMemoryDeclarations() : []),
       ...(this.mcp?.tools() ?? []),
+      ...clientFilesTools,
       ...(skill ? [skill] : []),
       // H4b: the Agent tool joins the declaration set only on a
       // Shell-laned Session whose own child orchestrator exists (never in
@@ -2744,7 +3093,9 @@ export class HostedWorkspaceToolTurn {
         return;
     }
     await this.warmed;
-    const saved = await readHostedFileHistory(this.session);
+    const saved = this.confined
+      ? null
+      : await readHostedFileHistory(this.session);
     if (saved?.pendingTurn) {
       this.uncertain = true;
       try {
@@ -2815,7 +3166,8 @@ export class HostedWorkspaceToolTurn {
           original === this.broker &&
           !this.hooks &&
           !this.mcp &&
-          !isHostedWorkspaceShellProfile(this.profile)
+          !isHostedWorkspaceShellProfile(this.profile) &&
+          !isHostedWorkspaceExternalShellProfile(this.profile)
         ) {
           await oweHostedTurnCleanup(this.session, this.promptId, original);
           this.cleanupOwed = original.runtime !== undefined;
@@ -2860,6 +3212,7 @@ export class HostedWorkspaceToolTurn {
       !this.hooks &&
       !this.mcp &&
       (this.profile === HOSTED_WORKSPACE_FILE_PROFILE ||
+        this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE ||
         isHostedWorkspaceReadProfile(this.profile))
     ) {
       this.uncertain = true;
@@ -2879,16 +3232,23 @@ export class HostedWorkspaceToolTurn {
           items.every(
             (item) =>
               item.state === 'settled' &&
-              ['read_file', 'write_file', 'edit', 'glob', 'web_fetch'].includes(
-                item.toolName,
-              ),
+              [
+                'read_file',
+                'write_file',
+                'edit',
+                'glob',
+                ...(this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE
+                  ? []
+                  : ['web_fetch']),
+              ].includes(item.toolName),
           ) &&
           (saved ||
             items.every((item) =>
               [
                 'read_file',
                 'glob',
-                ...(isHostedWorkspaceReadProfile(this.profile)
+                ...(isHostedWorkspaceReadProfile(this.profile) ||
+                this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE
                   ? []
                   : ['web_fetch']),
               ].includes(item.toolName),
@@ -2944,7 +3304,8 @@ export class HostedWorkspaceToolTurn {
             if (
               !this.cleanupOwed &&
               !this.mcp &&
-              !isHostedWorkspaceShellProfile(this.profile)
+              !isHostedWorkspaceShellProfile(this.profile) &&
+              !isHostedWorkspaceExternalShellProfile(this.profile)
             )
               await oweHostedTurnCleanup(
                 this.session,
@@ -2955,6 +3316,7 @@ export class HostedWorkspaceToolTurn {
               !this.mcp &&
               !this.hooks &&
               !isHostedWorkspaceShellProfile(this.profile) &&
+              !isHostedWorkspaceExternalShellProfile(this.profile) &&
               this.broker.runtime
             )
               this.cleanupOwed = true;
@@ -3055,7 +3417,7 @@ export class HostedWorkspaceToolTurn {
    */
   private async fetchWorkspaceContext(signal: AbortSignal): Promise<void> {
     const slot = this.context;
-    if (!slot) return;
+    if (this.confined || !slot) return;
     try {
       const files = await waitForTurn(this.broker.workspaceContext(), signal);
       // `''` means "the Workspace has none", so an aborted turn must not
@@ -3133,17 +3495,16 @@ export class HostedWorkspaceToolTurn {
               );
               if (!marker) return undefined;
               const record = parseHookExecution(marker.record);
-              const [inputBytes, resultBytes] = await Promise.all([
-                this.session.resources.read(record.inputRef),
+              const [original, resultBytes] = await Promise.all([
+                readHostedHookInput<{
+                  tool_input?: Record<string, unknown>;
+                  tool_use_id?: string;
+                  tool_name?: string;
+                }>(this.session.resources, record.inputRef),
                 record.resultRef
                   ? this.session.resources.read(record.resultRef)
                   : undefined,
               ]);
-              const original = JSON.parse(inputBytes.toString()) as {
-                tool_input?: Record<string, unknown>;
-                tool_use_id?: string;
-                tool_name?: string;
-              };
               const saved = resultBytes
                 ? (JSON.parse(resultBytes.toString()) as {
                     output?: HookOutput;
@@ -3331,10 +3692,23 @@ export class HostedWorkspaceToolTurn {
             callId: call.callId,
           })) ||
         intents.some((entry) => entry.payload['ordinal'] === ordinal) ||
+        // A client-files call commits its own durable tool_result on the
+        // harness-local accept path (no broker dispatch). The accept path
+        // stamps executionStatus on that result, so its presence — not the
+        // declared name alone — is the dispatch evidence: a call denied at
+        // approval never reaches the accept path and carries no
+        // executionStatus, so it must not fire an outcome hook. Not gated on
+        // success, so an executed-but-failed call fires PostToolUseFailure.
+        (this.clientFilesDeclaredNames.has(call.name) &&
+          response?.['executionStatus'] !== undefined) ||
         // A team tool commits only to the journal and answers a refusal as
         // its error, so its committed answer is its own dispatch evidence.
         (((call.name === 'skill' && this.skills !== undefined) ||
           (call.name === 'todo_write' && this.declaresTodoTool()) ||
+          (call.name === 'loop_wakeup' && this.declaresLoopTool()) ||
+          (call.name === 'cron_create' && this.declaresCronCreate()) ||
+          (call.name === 'cron_list' && this.declaresCronTools()) ||
+          (call.name === 'cron_delete' && this.declaresCronTools()) ||
           (this.memory !== undefined && isHostedMemoryTool(call.name)) ||
           HOSTED_TEAM_TOOL_NAMES.includes(call.name) ||
           (call.name === 'exit_plan_mode' &&
@@ -3540,21 +3914,77 @@ export class HostedWorkspaceToolTurn {
     const plan = JSON.parse(
       (await this.session.resources.read(record.planRef)).toString(),
     ) as {
-      input: Record<string, unknown>;
+      input?: Record<string, unknown>;
+      inputRef?: ManagedSessionDurableRef;
       refusedInputDigest?: string;
       toolInputOrder?: unknown;
     };
+    const input = await readHostedHookPlanInput<Record<string, unknown>>(
+      this.session.resources,
+      plan,
+    );
     const saved = record.resultRef
       ? (JSON.parse(
           (await this.session.resources.read(record.resultRef)).toString(),
         ) as { output?: HookOutput })
       : undefined;
     return {
-      input: plan.input,
+      input,
       refusedInputDigest: plan.refusedInputDigest,
       toolInputOrder: plan.toolInputOrder,
       output: saved?.output,
     };
+  }
+
+  /**
+   * The PreToolUse and PermissionRequest occurrences a call has recorded, each
+   * with its result's digest. Undefined when one has no settled result: its
+   * outcome is uncertain, so nothing may resume past it.
+   */
+  private savedToolHookResults(
+    callId: string,
+  ): HostedSavedHookResult[] | undefined {
+    const results: HostedSavedHookResult[] = [];
+    for (const event of [
+      HookEventName.PreToolUse,
+      HookEventName.PermissionRequest,
+    ] as const) {
+      const marker = this.session.authority.extensionRecord(
+        'hook_execution',
+        hostedHookOccurrenceId(event, `${this.promptId}:${callId}`),
+      );
+      if (!marker) continue;
+      const record = parseHookExecution(marker.record);
+      if (!record.resultRef || record.run.state === 'recovery_blocked')
+        return undefined;
+      results.push({ event, resultDigest: record.resultRef.digest });
+    }
+    return results;
+  }
+
+  /**
+   * What a restored batch's saved Hook results decided beyond the refusals its
+   * plan already holds: each PreToolUse ask still owed to the owner, and each
+   * PermissionRequest allow. Read back, never rerun.
+   */
+  private async restoreHookDecisions(
+    requests: readonly HostedPreparedRequest[],
+    refusals: ReadonlyArray<string | undefined>,
+    asks: Set<number>,
+  ): Promise<void> {
+    for (const [index, request] of requests.entries()) {
+      if (refusals[index] !== undefined) continue;
+      const occurrence = `${this.promptId}:${request.call.callId}`;
+      const pre = await this.recordedHook(HookEventName.PreToolUse, occurrence);
+      if (pre?.output && new PreToolUseHookOutput(pre.output).isAsk())
+        asks.add(index);
+      const permission = await this.recordedHook(
+        HookEventName.PermissionRequest,
+        occurrence,
+      );
+      if (permissionRequestDecision(permission?.output).allowed)
+        this.hookAllowed.add(request.call.callId);
+    }
   }
 
   private async toolHookFields(
@@ -3780,7 +4210,20 @@ export class HostedWorkspaceToolTurn {
             return [fact];
           })
         : undefined;
-    return this.commitRecord(type, parts, model, identity, facts);
+    return this.commitRecord(
+      type,
+      parts,
+      model,
+      identity ??
+        (type === 'assistant'
+          ? {
+              uuid: randomUUID(),
+              timestamp: new Date().toISOString(),
+              hostedModelRound: this.logicalRound,
+            }
+          : undefined),
+      facts,
+    );
   }
 
   private async refuseBatch(
@@ -3850,8 +4293,16 @@ export class HostedWorkspaceToolTurn {
         item.actionId &&
         this.session.authority.action(item.actionId)?.state === 'expired',
     );
+    // A Hooks Session's native plan carries the results its Hooks left, and
+    // only such a plan may resume on one.
+    const hooksPlan = plan.calls.some((item) => item.hookResults !== undefined);
     if (
-      (!plan.commandStep && (this.hooks || this.mcp)) ||
+      (!plan.commandStep &&
+        ((this.hooks !== undefined) !== hooksPlan ||
+          hostedNativeOwnerRefusal({
+            mcp: this.mcp?.broker.runtimeSessionId,
+            hooks: this.hooks?.broker.runtimeSessionId,
+          }) !== undefined)) ||
       (plan.commandStep &&
         plan.commandStep.configRevision !== this.extensionConfig?.revision) ||
       this.promptId !== plan.promptId ||
@@ -3865,6 +4316,19 @@ export class HostedWorkspaceToolTurn {
       );
     this.uncertain = true;
     try {
+      // An occurrence with a record but no result, or one that ran after the
+      // capture, makes the saved decisions uncertain.
+      if (
+        hooksPlan &&
+        plan.calls.some(
+          (item) =>
+            !isDeepStrictEqual(
+              this.savedToolHookResults(item.call.callId),
+              item.hookResults,
+            ),
+        )
+      )
+        throw new Error('Original Hook results changed.');
       const needsRuntime =
         plan.runtime !== null &&
         plan.calls.some(
@@ -3957,6 +4421,27 @@ export class HostedWorkspaceToolTurn {
           !item.publicationId
         )
           throw new Error('Original Shell publication identity is missing.');
+        // An MCP call derived again from the reloaded catalog must name the
+        // saved server, revisions and connection. Only its grant differs, and
+        // the execution loop renews that before the prepare.
+        const mcp =
+          (JSON.parse(input.payloadJson) as { toolName?: unknown }).toolName ===
+          MANAGED_MCP_TOOL;
+        if (mcp) {
+          const derived = this.mcp?.toolInput(
+            item.call.name,
+            item.call.args,
+            item.runtimeCallId,
+          );
+          if (
+            !derived ||
+            !isDeepStrictEqual(
+              withoutMcpGrant(derived.input),
+              withoutMcpGrant(input.input),
+            )
+          )
+            throw new Error('Original MCP call changed.');
+        }
         requests.push({
           call: item.call,
           validationAdmission: 'invalid',
@@ -3967,11 +4452,11 @@ export class HostedWorkspaceToolTurn {
           digest: item.requestDigest,
           argsDigest: item.argsDigest,
           inputDigest:
-            item.call.name === 'run_shell_command'
+            item.call.name === 'run_shell_command' && !this.confined
               ? managedToolDigest(input.input)
               : undefined,
           isShell: item.call.name === 'run_shell_command',
-          mcp: false,
+          mcp,
           publicationId: item.publicationId ?? null,
           background:
             item.call.name === 'run_shell_command' &&
@@ -4027,7 +4512,7 @@ export class HostedWorkspaceToolTurn {
     actionId: string | null,
     approvalOrdinal: number,
     commandStep?: HostedApprovalContinuation['commandStep'],
-  ): Promise<ManagedSessionDurableRef | undefined> {
+  ): Promise<ManagedSessionDurableRef | HostedContinuationCaptureRefusal> {
     const batch = this.nativeBatch;
     const memoryBatch =
       this.memory !== undefined &&
@@ -4041,27 +4526,43 @@ export class HostedWorkspaceToolTurn {
       batch.requests[0].planExit === true;
     const singleQuestion =
       batch?.requests.length === 1 && batch.requests[0].question === true;
+    if (!batch) return 'not_native_batch';
+    if (batch.uncaptured) return batch.uncaptured;
+    if (batch.requests.some((request) => request.todo)) return 'todo_batch';
+    if (!runtime && !memoryBatch) return 'no_runtime';
     if (
-      !batch ||
-      batch.uncaptured ||
-      batch.requests.some((request) => request.todo) ||
-      (!runtime && !memoryBatch) ||
-      (!commandStep &&
-        isHostedWorkspaceShellProfile(this.profile) &&
-        !singlePlanExit &&
-        !singleQuestion &&
-        !memoryBatch &&
-        !this.publicChildren) ||
-      (!commandStep && (this.hooks || this.mcp)) ||
+      !commandStep &&
+      isHostedWorkspaceShellProfile(this.profile) &&
+      !isHostedWorkspacePublicShellProfile(this.profile) &&
+      !singlePlanExit &&
+      !singleQuestion &&
+      !memoryBatch
+    )
+      return 'team_lead_profile';
+    if (!commandStep) {
+      const owner = hostedNativeOwnerRefusal({
+        mcp: this.mcp?.broker.runtimeSessionId,
+        hooks: this.hooks?.broker.runtimeSessionId,
+      });
+      if (owner) return owner;
+    }
+    // A memory plan names no Runtime session, so it cannot name the Hook
+    // owner its calls ran on.
+    if (!commandStep && this.hooks && memoryBatch) return 'hooks_memory_batch';
+    if (
       batch.requests.some(
         (request) =>
+          (this.confined && request.call.name !== 'run_shell_command') ||
           !(
             singlePlanExit ||
             singleQuestion ||
             request.memory ||
+            (this.confined && request.call.name === 'run_shell_command') ||
+            request.mcp ||
             (commandStep && request.call.name === 'skill') ||
-            (this.publicChildren &&
-              ['agent', 'run_shell_command'].includes(request.call.name)) ||
+            (this.publicChildren && request.call.name === 'agent') ||
+            (isHostedWorkspacePublicShellProfile(this.profile) &&
+              request.call.name === 'run_shell_command') ||
             [
               'read_file',
               'write_file',
@@ -4070,15 +4571,27 @@ export class HostedWorkspaceToolTurn {
               'todo_write',
               'web_fetch',
             ].includes(request.call.name)
-          ) ||
+          ),
+      )
+    )
+      return 'unsupported_tool';
+    if (
+      batch.requests.some(
+        (request) =>
           // A call refused at the canonical-digest ceiling (#13803 D1) has
           // no argument digest a restore could re-verify, and one refused
           // past the inline limit has no encoding to publish.
-          request.argsDigest === undefined ||
-          request.inputBytes.length === 0,
+          request.argsDigest === undefined || request.inputBytes.length === 0,
       )
     )
-      return undefined;
+      return 'undigested_call';
+    const hookResults =
+      !commandStep && this.hooks
+        ? batch.requests.map((request) =>
+            this.savedToolHookResults(request.call.callId),
+          )
+        : undefined;
+    if (hookResults?.includes(undefined)) return 'hook_unsettled';
     const authority = this.session.authority;
     const header = authority.sessionHeader;
     const assistant = authority
@@ -4131,9 +4644,10 @@ export class HostedWorkspaceToolTurn {
         ),
         refusal: batch.refusals[ordinal] ?? null,
         actionId: batch.actionIds.get(ordinal) ?? null,
-        ...(this.publicChildren && request.isShell
+        ...(request.isShell && !this.confined
           ? { publicationId: request.publicationId }
           : {}),
+        ...(hookResults ? { hookResults: hookResults[ordinal] } : {}),
       });
     }
     const plan: HostedApprovalContinuation = {
@@ -4174,7 +4688,7 @@ export class HostedWorkspaceToolTurn {
       planBytes.byteLength >
       HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes
     )
-      return undefined;
+      return 'plan_oversize';
     const planRef = await this.session.resources.publish(
       'hosted-approval-continuation',
       planBytes,
@@ -4247,11 +4761,17 @@ export class HostedWorkspaceToolTurn {
       const ids = new Set<string>();
       return source.map((call) => {
         const runtimeCallId = randomUUID();
+        if (this.confined && call.name !== 'run_shell_command')
+          throw new Error(CONFINEMENT_DENIED);
         const mcpInput = this.mcp?.toolInput(
           call.name,
           call.args,
           runtimeCallId,
         );
+        const clientFilesTool =
+          mcpInput === undefined
+            ? this.clientFiles?.resolve(call.name)
+            : undefined;
         const isShell = call.name === 'run_shell_command';
         const skill =
           mcpInput === undefined &&
@@ -4358,6 +4878,18 @@ export class HostedWorkspaceToolTurn {
           input = { ...call.args };
         } else if (mcpInput) {
           input = { ...mcpInput.input };
+        } else if (clientFilesTool) {
+          input = { ...call.args };
+        } else if (this.clientFilesDeclaredNames.has(call.name)) {
+          // The declarations snapshot still advertises this client-files tool,
+          // but the registration was revoked before the call ran. Refuse it
+          // here instead of letting it fall through to the Workspace file-tool
+          // arm (which would tell the model to retry with file_path and then
+          // dispatch it through the broker).
+          validationError = denied(
+            'The client filesystem registration is no longer active.',
+          );
+          input = { ...call.args };
         } else if (skill) {
           validationError = source.some((other) => other.name !== 'skill')
             ? HOSTED_SKILL_BATCH_REFUSAL
@@ -4381,6 +4913,13 @@ export class HostedWorkspaceToolTurn {
           // H3: a background request is admitted exactly when this Session
           // owns its child_run orchestrator and the domain is enabled — the
           // deliberate refusals below keep their texts otherwise.
+          if (
+            this.confined &&
+            ((Object.hasOwn(args, 'is_background') &&
+              args['is_background'] !== false) ||
+              args['extension_context'] !== undefined)
+          )
+            validationError = denied(CONFINEMENT_DENIED);
           const backgroundRequested =
             args['is_background'] === true ||
             (typeof args['is_background'] === 'string' &&
@@ -4428,7 +4967,10 @@ export class HostedWorkspaceToolTurn {
           if (
             !this.backgroundShellAdmitted() &&
             this.publication &&
-            args['is_background'] !== undefined
+            // The marker is judged by its VALUE, not by its presence: the
+            // admission below admits a foreground command that spells the
+            // default out, and only a genuine background request is refused.
+            backgroundRequested
           ) {
             validationError = 'Hosted Shell requires one foreground command.';
           }
@@ -4526,6 +5068,68 @@ export class HostedWorkspaceToolTurn {
           const check = checkHostedTodoWriteInput(call.args);
           input = check.input;
           if (check.error) validationError = check.error;
+        } else if (call.name === 'loop_wakeup') {
+          const args = call.args;
+          const delaySeconds = args['delaySeconds'];
+          const prompt = args['prompt'];
+          const reason = args['reason'];
+          if (typeof delaySeconds !== 'number') {
+            validationError = 'loop_wakeup requires a numeric delaySeconds.';
+          } else if (typeof prompt !== 'string' || !prompt.trim()) {
+            validationError = 'loop_wakeup requires a nonempty prompt.';
+          } else if (reason !== undefined && typeof reason !== 'string') {
+            validationError = 'loop_wakeup reason must be a string.';
+          }
+          // canonicalJson refuses undefined values, so an absent reason must
+          // be omitted, not carried as `reason: undefined`.
+          input = {
+            delaySeconds,
+            prompt,
+            ...(reason === undefined ? {} : { reason }),
+          };
+        } else if (call.name === 'cron_create') {
+          const args = call.args;
+          const cron = args['cron'];
+          const prompt = args['prompt'];
+          const recurring = args['recurring'];
+          const durable = args['durable'];
+          const timezone = args['timezone'];
+          const gate = args['gate'];
+          if (typeof cron !== 'string' || !cron.trim()) {
+            validationError =
+              'cron_create requires a nonempty cron expression.';
+          } else if (typeof prompt !== 'string' || !prompt.trim()) {
+            validationError = 'cron_create requires a nonempty prompt.';
+          } else if (
+            recurring !== undefined &&
+            typeof recurring !== 'boolean'
+          ) {
+            validationError = 'cron_create recurring must be a boolean.';
+          } else if (durable !== undefined && typeof durable !== 'boolean') {
+            validationError = 'cron_create durable must be a boolean.';
+          } else if (timezone !== undefined && typeof timezone !== 'string') {
+            validationError = 'cron_create timezone must be a string.';
+          } else if (gate !== undefined && typeof gate !== 'string') {
+            validationError = 'cron_create gate must be a string.';
+          }
+          input = {
+            cron,
+            prompt,
+            ...(recurring === undefined ? {} : { recurring }),
+            ...(durable === undefined ? {} : { durable }),
+            ...(timezone === undefined ? {} : { timezone }),
+            ...(gate === undefined ? {} : { gate }),
+          };
+        } else if (call.name === 'cron_list') {
+          input = {};
+        } else if (call.name === 'cron_delete') {
+          const id = call.args['id'];
+          if (typeof id !== 'string' || !id.trim()) {
+            validationError = 'cron_delete requires a nonempty id.';
+          }
+          // The funnel cancels by exact id, so dispatch the trimmed id the
+          // nonempty check validated — a padded id must not silently no-op.
+          input = { id: typeof id === 'string' ? id.trim() : id };
         } else if (call.name === 'monitor') {
           const args = call.args;
           const unsupportedKey = Object.keys(args).find(
@@ -5032,6 +5636,7 @@ export class HostedWorkspaceToolTurn {
           isShell,
           inputDigest,
           mcp: mcpInput !== undefined,
+          clientFiles: clientFilesTool !== undefined,
           ...encoded,
           argsDigest,
           publicationId:
@@ -5053,6 +5658,10 @@ export class HostedWorkspaceToolTurn {
           planExit,
           question: call.name === 'ask_user_question',
           todo: call.name === 'todo_write',
+          loop: mcpInput === undefined && call.name === 'loop_wakeup',
+          cronCreate: mcpInput === undefined && call.name === 'cron_create',
+          cronList: mcpInput === undefined && call.name === 'cron_list',
+          cronDelete: mcpInput === undefined && call.name === 'cron_delete',
           memory: this.memory !== undefined && isHostedMemoryTool(call.name),
         };
       });
@@ -5078,7 +5687,8 @@ export class HostedWorkspaceToolTurn {
             (tool) => tool.name === call.name,
           ) &&
           !(this.memory && isHostedMemoryTool(call.name)) &&
-          !(this.publicPlanMode && call.name === 'exit_plan_mode'),
+          !(this.publicPlanMode && call.name === 'exit_plan_mode') &&
+          !this.clientFiles?.resolve(call.name),
       )
     ) {
       return this.refuseBatch(
@@ -5086,9 +5696,12 @@ export class HostedWorkspaceToolTurn {
         calls.map((call) =>
           HOSTED_WORKSPACE_FILE_TOOLS.some((tool) => tool.name === call.name) ||
           (this.memory && isHostedMemoryTool(call.name)) ||
-          (this.publicPlanMode && call.name === 'exit_plan_mode')
+          (this.publicPlanMode && call.name === 'exit_plan_mode') ||
+          this.clientFiles?.resolve(call.name)
             ? undefined
-            : 'Resident Workspace supports only read_file, write_file and edit.',
+            : this.clientFilesDeclaredNames.has(call.name)
+              ? 'The client filesystem registration is no longer active.'
+              : 'Resident Workspace supports only read_file, write_file and edit.',
         ),
         calls.map(() => 'denied'),
         parts,
@@ -5154,7 +5767,15 @@ export class HostedWorkspaceToolTurn {
       this.hooks ||
       this.mcp ||
       requests.some(
-        (request) => !request.skill && !request.todo && !request.memory,
+        (request) =>
+          !request.skill &&
+          !request.todo &&
+          !request.memory &&
+          !request.clientFiles &&
+          !request.loop &&
+          !request.cronCreate &&
+          !request.cronList &&
+          !request.cronDelete,
       )
     )
       await waitForTurn(this.warmed, signal);
@@ -5178,7 +5799,12 @@ export class HostedWorkspaceToolTurn {
           request.command !== true &&
           !request.skill &&
           !request.todo &&
-          !request.memory,
+          !request.memory &&
+          request.clientFiles !== true &&
+          !request.loop &&
+          !request.cronCreate &&
+          !request.cronList &&
+          !request.cronDelete,
       )
     ) {
       // Acquisition may have taken effect even when its reply is lost.
@@ -5208,6 +5834,7 @@ export class HostedWorkspaceToolTurn {
     let renewTimer: NodeJS.Timeout | undefined;
     let renewInFlight: Promise<void> | null = null;
     let renewGrants: (() => Promise<void>) | undefined;
+    let lastGrantRenewedAt = 0;
     let messageId: string;
     let refusals: Array<string | undefined>;
     const inputRefs = new Map<number, ManagedSessionDurableRef>(
@@ -5240,9 +5867,12 @@ export class HostedWorkspaceToolTurn {
             this.monitors,
             () => this.shell!.monitorWakeKick?.(),
           );
+          const writer = await this.shell.writerOwner?.();
           this.bindingGeneration = await this.broker.registerPublisher(
             await this.publisher.start(),
+            writer?.writerGeneration,
           );
+          this.workerOwnsObservation = this.broker.observationOwned;
         } else if (
           this.publication &&
           this.backgroundLane &&
@@ -5263,9 +5893,12 @@ export class HostedWorkspaceToolTurn {
               this.monitors,
               () => this.backgroundLane!.monitorWakeKick?.(),
             );
+          const writer = await this.publication.owner.owner();
           this.bindingGeneration = await this.broker.registerPublisher(
             await this.publisher.start(),
+            writer.writerGeneration,
           );
+          this.workerOwnsObservation = this.broker.observationOwned;
         }
       };
       // A Hook can move a call to a background lane, so a Hook turn picks
@@ -5298,7 +5931,16 @@ export class HostedWorkspaceToolTurn {
             (await this.questionWaitAdmitted()),
       };
       const asks = new Set<number>();
-      if (this.hooks) {
+      // A restored batch's Hooks decided its inputs before the wait, and
+      // deciding again would find the Hook-modified input conflicting with the
+      // saved Hook plans.
+      if (this.hooks && restored) {
+        const decided = this.nativeBatch.refusals;
+        await this.restoreHookDecisions(requests, decided, asks);
+        await startPublisher(
+          requests.filter((_, index) => decided[index] === undefined),
+        );
+      } else if (this.hooks) {
         const decided = this.nativeBatch.refusals;
         const decidedInputs = await this.decideHookInputs(
           requests,
@@ -5450,6 +6092,7 @@ export class HostedWorkspaceToolTurn {
     // Set once the batch's first call may run; every reservation is made
     // before that.
     let executing = false;
+    let firstPublicationRefusal: HostedWorkspaceBrokerRejection | undefined;
     try {
       const bindings = [];
       for (const [ordinal, request] of requests.entries()) {
@@ -5505,7 +6148,7 @@ export class HostedWorkspaceToolTurn {
             (await this.broker.prepare(
               request.runtimeCallId,
               request.digest,
-              request.inputDigest,
+              this.confined ? undefined : request.inputDigest,
               this.promptId,
             ));
         } catch (cause) {
@@ -5765,6 +6408,12 @@ export class HostedWorkspaceToolTurn {
           runtimeBindingId: saved.runtimeBindingId,
           generation: saved.bindingGeneration,
         };
+        const observationLane = this.backgroundLane ?? this.shell;
+        if (this.workerOwnsObservation && observationLane) {
+          (observationLane.observationBindings ??= new Set()).add(
+            `${saved.runtimeBindingId}@${saved.bindingGeneration}`,
+          );
+        }
         if (request.background)
           await this.childRuns!.dispatchStarted(executionCallId, runtime);
         if (request.monitoring)
@@ -5847,9 +6496,9 @@ export class HostedWorkspaceToolTurn {
             throw new Error('Tool publication reservation was not confirmed.');
           saved.originalBinding = parseToolPublicationBinding(binding);
         }
-        renewGrants = () => {
-          if (renewInFlight) return renewInFlight;
-          const pending = (async () => {
+        if (!restored) lastGrantRenewedAt = Date.now();
+        renewGrants = () =>
+          (renewInFlight ??= (async () => {
             const writer = await this.publication!.owner.owner();
             for (const saved of shellBindings.values()) {
               await this.publication!.owner.request(
@@ -5864,12 +6513,10 @@ export class HostedWorkspaceToolTurn {
                 saved.publicationToken,
               );
             }
-          })();
-          renewInFlight = pending.finally(() => {
+            lastGrantRenewedAt = Date.now();
+          })().finally(() => {
             renewInFlight = null;
-          });
-          return renewInFlight;
-        };
+          }));
         renewTimer = setInterval(() => {
           void renewGrants!().catch((cause: unknown) => {
             writeStderrLineSafe(
@@ -6144,6 +6791,241 @@ export class HostedWorkspaceToolTurn {
           responses.push(...converted);
           continue;
         }
+        if (request.loop) {
+          let converted: Part[];
+          try {
+            const arm = await this.loops!.arm({
+              delaySeconds: request.input['delaySeconds'] as number,
+              prompt: request.input['prompt'] as string,
+              reason: request.input['reason'] as string | undefined,
+            });
+            this.wakeKick?.();
+            converted = convertToFunctionResponse(
+              request.call.name,
+              request.call.callId,
+              [
+                {
+                  text: `Loop wakeup ${arm.id} scheduled for ${new Date(arm.fireAt).toISOString()} (in ${arm.clampedDelaySeconds}s).`,
+                },
+              ],
+            );
+            const response = converted[0]?.functionResponse;
+            if (!response)
+              throw new Error('Hosted loop wakeup result is missing.');
+            response.response = {
+              ...response.response,
+              ...arm,
+              executionStatus: 'success',
+            };
+          } catch (cause) {
+            if (!(cause instanceof LoopWakeupError)) throw cause;
+            converted = convertToFunctionErrorResponse(
+              request.call.name,
+              request.call.callId,
+              [],
+              cause.message,
+            );
+          }
+          if (!this.messageFitsInline('tool_result', converted, model))
+            throw new Error(
+              'Hosted loop wakeup result exceeds the inline Session Store limit.',
+            );
+          await this.commit('tool_result', converted, model);
+          responses.push(...converted);
+          continue;
+        }
+        if (request.cronCreate) {
+          let converted: Part[];
+          try {
+            if (!this.crons)
+              throw new HostedCronError(
+                'Cron schedules are unavailable in this Session.',
+              );
+            const result = await this.crons.create(
+              {
+                cron: request.input['cron'] as string,
+                prompt: request.input['prompt'] as string,
+                recurring: request.input['recurring'] as boolean | undefined,
+                durable: request.input['durable'] as boolean | undefined,
+                timezone: request.input['timezone'] as string | undefined,
+                gate: request.input['gate'] as string | undefined,
+              },
+              cronExecutionId(
+                this.session.authority.sessionHeader.sessionKey.sessionId,
+                this.promptId,
+                request.call.callId,
+              ),
+            );
+            converted = convertToFunctionResponse(
+              request.call.name,
+              request.call.callId,
+              [
+                {
+                  text: `Cron schedule ${result.automation.id} created (${result.automation.cron}, ${result.automation.timezone}). It runs until cancelled with cron_delete.`,
+                },
+              ],
+            );
+            const response = converted[0]?.functionResponse;
+            if (!response)
+              throw new Error('Hosted cron_create result is missing.');
+            response.response = {
+              ...response.response,
+              automation: result.automation,
+              replayed: result.replayed,
+              executionStatus: 'success',
+            };
+          } catch (cause) {
+            if (!isTerminalCronError(cause)) throw cause;
+            converted = convertToFunctionErrorResponse(
+              request.call.name,
+              request.call.callId,
+              [],
+              (cause as Error).message,
+            );
+          }
+          if (!this.messageFitsInline('tool_result', converted, model))
+            throw new Error(
+              'Hosted cron_create result exceeds the inline Session Store limit.',
+            );
+          await this.commit('tool_result', converted, model);
+          responses.push(...converted);
+          continue;
+        }
+        if (request.cronList) {
+          let converted: Part[];
+          try {
+            const union = this.crons
+              ? await this.crons.list()
+              : { definitions: [], wakeups: await this.loops!.list() };
+            // Labels travel as byte-bounded slices in both the text and the
+            // payload: a goal is up to 4 KiB per definition (32 live) and a
+            // wakeup prompt up to 10,000 characters, so carrying either whole
+            // would push the committed tool_result past the inline bound and
+            // leave the Session unable to list (and thus delete) its own
+            // schedules. The slice keeps same-cron schedules distinguishable.
+            const lines = [
+              ...union.definitions.map(
+                (definition) =>
+                  `${definition.id} — cron "${definition.cron}" (${definition.timezone}) [${definition.state}]${
+                    definition.goal
+                      ? `: ${byteTruncate(definition.goal, CRON_LIST_LABEL_MAX_BYTES)}`
+                      : ''
+                  }`,
+              ),
+              ...union.wakeups.map(
+                (wakeup) =>
+                  `${wakeup.id} — wakeup at ${
+                    wakeup.fireAt === null
+                      ? 'now'
+                      : new Date(wakeup.fireAt).toISOString()
+                  } (one-shot) [durable]: ${byteTruncate(wakeup.prompt, CRON_LIST_LABEL_MAX_BYTES)}`,
+              ),
+            ];
+            const text =
+              lines.length === 0
+                ? 'No active cron jobs or loop wakeups.'
+                : lines.join('\n');
+            converted = convertToFunctionResponse(
+              request.call.name,
+              request.call.callId,
+              [{ text }],
+            );
+            const response = converted[0]?.functionResponse;
+            if (!response)
+              throw new Error('Hosted cron_list result is missing.');
+            response.response = {
+              ...response.response,
+              definitions: union.definitions.map((definition) => ({
+                id: definition.id,
+                sessionId: definition.sessionId,
+                cron: definition.cron,
+                timezone: definition.timezone,
+                state: definition.state,
+                enabled: definition.enabled,
+                goal: definition.goal
+                  ? byteTruncate(definition.goal, CRON_LIST_LABEL_MAX_BYTES)
+                  : definition.goal,
+              })),
+              wakeups: union.wakeups.map((wakeup) => ({
+                id: wakeup.id,
+                fireAt: wakeup.fireAt,
+                prompt: byteTruncate(wakeup.prompt, CRON_LIST_LABEL_MAX_BYTES),
+              })),
+              executionStatus: 'success',
+            };
+          } catch (cause) {
+            if (!isTerminalCronError(cause)) throw cause;
+            converted = convertToFunctionErrorResponse(
+              request.call.name,
+              request.call.callId,
+              [],
+              (cause as Error).message,
+            );
+          }
+          if (!this.messageFitsInline('tool_result', converted, model))
+            throw new Error(
+              'Hosted cron_list result exceeds the inline Session Store limit.',
+            );
+          await this.commit('tool_result', converted, model);
+          responses.push(...converted);
+          continue;
+        }
+        if (request.cronDelete) {
+          const id = request.input['id'] as string;
+          let converted: Part[];
+          try {
+            const outcome = this.crons
+              ? await this.crons.delete(
+                  id,
+                  cronExecutionId(
+                    this.session.authority.sessionHeader.sessionKey.sessionId,
+                    this.promptId,
+                    request.call.callId,
+                  ),
+                )
+              : {
+                  kind: 'wakeup' as const,
+                  cancelled: await this.loops!.cancel(id),
+                };
+            this.wakeKick?.();
+            const text =
+              outcome.kind === 'definition'
+                ? `Retired cron schedule ${id}.`
+                : outcome.cancelled
+                  ? `Cancelled ${id}.`
+                  : `No pending wakeup ${id} to cancel.`;
+            converted = convertToFunctionResponse(
+              request.call.name,
+              request.call.callId,
+              [{ text }],
+            );
+            const response = converted[0]?.functionResponse;
+            if (!response)
+              throw new Error('Hosted cron_delete result is missing.');
+            response.response = {
+              ...response.response,
+              ...(outcome.kind === 'definition'
+                ? { retired: true, replayed: outcome.result.replayed }
+                : { cancelled: outcome.cancelled }),
+              executionStatus: 'success',
+            };
+          } catch (cause) {
+            if (!isTerminalCronError(cause)) throw cause;
+            converted = convertToFunctionErrorResponse(
+              request.call.name,
+              request.call.callId,
+              [],
+              (cause as Error).message,
+            );
+          }
+          if (!this.messageFitsInline('tool_result', converted, model))
+            throw new Error(
+              'Hosted cron_delete result exceeds the inline Session Store limit.',
+            );
+          await this.commit('tool_result', converted, model);
+          responses.push(...converted);
+          continue;
+        }
         if (request.skill) {
           const converted = skillBatch![index].responseParts;
           await this.commit('tool_result', converted, model);
@@ -6167,11 +7049,17 @@ export class HostedWorkspaceToolTurn {
           );
           continue;
         }
+        if (request.clientFiles) {
+          responses.push(
+            ...(await this.acceptClientFiles(request, model, signal)),
+          );
+          continue;
+        }
         const executionCallId = reserved.get(index)!;
         if ((request.isShell || request.monitoring) && this.publication) {
           const saved = shellBindings.get(executionCallId);
           if (!saved) throw new Error('Original Shell publication is missing.');
-          await renewGrants!();
+          if (Date.now() - lastGrantRenewedAt >= 5_000) await renewGrants!();
           let result: ToolResultEnvelope;
           try {
             result = await this.broker.executeV3(
@@ -6182,6 +7070,17 @@ export class HostedWorkspaceToolTurn {
               signal,
             );
           } catch (failure) {
+            // Only the first call's publication-open refusal is in scope.
+            // Native tools may commit effects without a Broker record.
+            if (
+              index === 0 &&
+              failure instanceof HostedWorkspaceBrokerRejection &&
+              failure.status === 409 &&
+              failure.code === 'managed_runtime_publication_closed'
+            ) {
+              firstPublicationRefusal = failure;
+              throw failure;
+            }
             if (
               !(failure instanceof HostedWorkspaceBrokerRejection) ||
               failure.status !== 409 ||
@@ -6248,9 +7147,10 @@ export class HostedWorkspaceToolTurn {
               : undefined,
           this.mcp !== undefined,
         );
-        const shellResult = request.isShell
-          ? parseToolResultEnvelope(result)
-          : undefined;
+        const shellResult =
+          request.isShell && !this.confined
+            ? parseToolResultEnvelope(result)
+            : undefined;
         const receipt = shellResult?.capture
           ? await this.publisher!.receipt(executionCallId, shellResult)
           : undefined;
@@ -6400,14 +7300,17 @@ export class HostedWorkspaceToolTurn {
       // never dispatched.
       const limitRefusal =
         !executing && isPublicationLimitRefusal(cause) ? cause : undefined;
+      const startRefusal = signal.aborted ? undefined : firstPublicationRefusal;
       const undispatched = new Set<string>();
-      if (limitRefusal)
+      if (limitRefusal || startRefusal) {
         for (const id of reservedIds)
           if (
+            (limitRefusal || !shellBindings.has(id)) &&
             (await this.broker.status(id).catch(() => undefined))?.state ===
-            'prepared'
+              'prepared'
           )
             undispatched.add(id);
+      }
       const cancellationBarriers = new Set<string>();
       const cancellationResults = await Promise.allSettled(
         reservedIds.map((id) => this.broker.cancel(id)),
@@ -6437,6 +7340,8 @@ export class HostedWorkspaceToolTurn {
       // The ids whose child run or monitor record (when the call has one)
       // settled as never started.
       const recordsSettled = new Set<string>();
+      const closedNotStarted = new Set<string>();
+      const probeProven = new Set<string>();
       const settleNeverStarted = async (
         executionCallId: string,
         request: (typeof requests)[number] | undefined,
@@ -6512,6 +7417,7 @@ export class HostedWorkspaceToolTurn {
             );
         }
         if (grantOwnerState === 'NOT_STARTED') {
+          closedNotStarted.add(executionCallId);
           await settleNeverStarted(executionCallId, request, false);
           continue;
         }
@@ -6545,6 +7451,7 @@ export class HostedWorkspaceToolTurn {
         // The original process ledger proved the background Shell never
         // started. Publication absence alone proves nothing.
         await settleNeverStarted(executionCallId, request, true);
+        probeProven.add(executionCallId);
       }
       if (
         limitRefusal &&
@@ -6601,6 +7508,45 @@ export class HostedWorkspaceToolTurn {
           );
         } catch (answerCause) {
           throw new HostedToolRecoveryRequiredError(answerCause);
+        }
+      }
+      if (
+        startRefusal &&
+        !signal.aborted &&
+        reservedIds.every(
+          (id) =>
+            cancellationBarriers.has(id) &&
+            (shellBindings.has(id)
+              ? recordsSettled.has(id) &&
+                (closedNotStarted.has(id) || probeProven.has(id))
+              : undispatched.has(id)),
+        )
+      ) {
+        const unstartedExecution = await this.settledNeverStarted(
+          reservedIds,
+          new Set(shellBindings.keys()),
+        );
+        if (
+          !signal.aborted &&
+          reservedIds.every((id) => unstartedExecution.has(id))
+        ) {
+          const detail = startRefusal.reason ?? startRefusal.message;
+          writeStderrLineSafe(
+            `qwen serve: Tool execution batch ${messageId} was proven not started after start failure: ${detail}`,
+          );
+          const failureReason = `This call was not started: ${detail}`;
+          try {
+            return await this.answerUnstartedBatch(
+              requests,
+              refusal,
+              reserved,
+              paths,
+              model,
+              () => failureReason,
+            );
+          } catch (answerCause) {
+            throw new HostedToolRecoveryRequiredError(answerCause);
+          }
         }
       }
       // Any other failure leaves some reserved call's outcome unproven: it
@@ -7427,6 +8373,12 @@ export class HostedWorkspaceToolTurn {
       : this.childModelRoute;
     if (extensionAgent?.model && !childModel)
       throw new Error('Extension agent model is unavailable.');
+    // Client-files tool names are generation-scoped and vanish with the
+    // registration (a reconnect, an unregister or a harness restart), so they
+    // are deliberately not admitted into the durable launch pin: they are
+    // re-derived from the live catalog on every drive, and the strict snapshot
+    // comparison must fingerprint only the stable tool set or an ephemeral
+    // name would trigger a false recovery.
     const allowed = (this.advertised ?? [])
       .map((tool) => tool.name!)
       .filter(
@@ -7440,7 +8392,10 @@ export class HostedWorkspaceToolTurn {
           !extensionAgent?.disallowedTools?.includes(name),
       );
     const descriptor = extensionAgent
-      ? { ...extensionAgent.descriptor, toolNames: allowed }
+      ? {
+          ...extensionAgent.descriptor,
+          toolNames: allowed,
+        }
       : undefined;
     const publicLaunch = this.publicChildren
       ? ((await children.publicLaunchSnapshot(childRunId)) ??
@@ -7449,6 +8404,7 @@ export class HostedWorkspaceToolTurn {
           childModel?.modelId ?? model,
           childModel!.route,
           descriptor,
+          extensionAgent?.approvalMode,
         )))
       : undefined;
     if (
@@ -8356,13 +9312,20 @@ export class HostedWorkspaceToolTurn {
     }
   }
 
+  private async awaitChildToolResult(
+    ...wait: Parameters<HostedWorkspaceToolTurn['pollChildToolResult']>
+  ): Promise<Part[]> {
+    const end = this.childWait();
+    return this.pollChildToolResult(...wait).finally(end);
+  }
+
   /**
    * The foreground arm: the call's answer always re-derives from the
    * committed chain — a crashed Session resumes into this same wait and
    * answers from the settled run and its acceptance, never from relay
    * memory. A failed or cancelled child is read and told, never revived.
    */
-  private async awaitChildToolResult(
+  private async pollChildToolResult(
     children: HostedChildAgentSession,
     request: { call: Pick<ToolCallRequestInfo, 'name' | 'callId'> },
     childRunId: string,
@@ -8453,6 +9416,10 @@ export class HostedWorkspaceToolTurn {
     executionCallId: string,
     runtimeCallId: string,
   ): Promise<void> {
+    // Phase 3b: when the worker owns the observation, its policy runs the
+    // windows and the applier commits the observation entries; starting a
+    // Harness loop here would observe the same watch twice.
+    if (this.workerOwnsObservation) return;
     // The lane is Shell-mode or the publication lane, whichever this turn
     // owns — the detached family's loops park on it either way.
     const lane = this.shell ?? this.backgroundLane;
@@ -8716,7 +9683,7 @@ export class HostedWorkspaceToolTurn {
     executionCallId: string,
     outcomeRef: ManagedSessionDurableRef,
   ): Promise<void> {
-    if (this.broker.capabilityDigest !== MEASURED_WORKSPACE_CAPABILITY_DIGEST)
+    if (!isMeasuredWorkspaceCapability(this.broker.capabilityDigest ?? ''))
       return;
     await recordManagedToolMeasurements(
       this.session,
@@ -9221,6 +10188,12 @@ export class HostedWorkspaceToolTurn {
           (request.call.name === 'skill' && this.skills !== undefined) ||
           (request.memory && HOSTED_MEMORY_READS.has(request.call.name)) ||
           this.hookAllowed.has(request.call.callId) ||
+          // The arm's funnel admission review is the single classification
+          // (decision 9 replaces the interactive dialog); classifying here too
+          // would double-gate every tick and lose the durable admission record.
+          // cron_create rides the same arm-time review for its schedule.
+          request.loop ||
+          request.cronCreate ||
           !hostedApprovalAsks(settings, request.call.name, globProfile)
         )
           continue;
@@ -9273,10 +10246,20 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
   ): Promise<Part[]> {
     const command = this.skills!.command(call.args);
-    if (!command)
-      return convertToFunctionResponse(call.name, call.callId, [
-        { text: this.skills!.response(call.args) },
-      ]);
+    if (!command) {
+      try {
+        const text = await activateHostedSkillResponse({
+          skill: this.skills!.skill(call.args),
+          text: this.skills!.response(call.args),
+          skillGrants: this.skillGrants,
+          promptId: this.promptId,
+          callId: call.callId,
+        });
+        return convertToFunctionResponse(call.name, call.callId, [{ text }]);
+      } catch (cause) {
+        throw new HostedToolRecoveryRequiredError(cause);
+      }
+    }
     if (!this.extensionConfig)
       throw new Error('The command has no pinned extension configuration.');
     try {
@@ -9418,9 +10401,10 @@ export class HostedWorkspaceToolTurn {
     if (hostedShellInputError(name, call.args))
       return { ...result, input: call.args };
     const mustAsk = pre !== undefined && new PreToolUseHookOutput(pre).isAsk();
-    let policy = await evaluateHostedPermissionRules(
-      settings.permissionRules,
+    let policy = await evaluateHostedPermissionWithSkillGrants(
+      settings,
       call,
+      this.skillGrants,
     );
     if (policy === 'deny') return { ...result, input: call.args };
     let hookAllowed =
@@ -9450,9 +10434,10 @@ export class HostedWorkspaceToolTurn {
     }
     if (hostedShellInputError(name, call.args))
       return { ...result, input: call.args, permissionHookOccurrence };
-    policy = await evaluateHostedPermissionRules(
-      settings.permissionRules,
+    policy = await evaluateHostedPermissionWithSkillGrants(
+      settings,
       call,
+      this.skillGrants,
     );
     if (policy === 'deny')
       return { ...result, input: call.args, permissionHookOccurrence };
@@ -9516,7 +10501,7 @@ export class HostedWorkspaceToolTurn {
               configRevision: this.extensionConfig!.revision,
             },
           );
-          if (!continuationRef)
+          if (typeof continuationRef === 'string')
             throw new HostedToolRecoveryRequiredError(
               'Command approval continuation is unavailable.',
             );
@@ -9555,25 +10540,39 @@ export class HostedWorkspaceToolTurn {
             { turnId: this.promptId, promptId: this.promptId },
           );
         }
-        await this.approval.waiters.wait(
-          actionRequestId,
-          options.expiresAt,
-          signal,
-          () =>
-            authority.action(actionRequestId!)?.state !== 'requested' ||
-            authority.writesStopped,
-          this.approval.readSettings
-            ? hostedLiveApprovalPoll(
-                this.session,
-                this.approval.waiters,
-                options,
-                () => this.readApprovalSettings(),
-                signal,
-                this.globProfile,
-                this.approval.isBlocked,
-              )
-            : undefined,
-        );
+        const waiters = this.approval.waiters;
+        const requestId = actionRequestId;
+        registerHostedActionPark(this.session, {
+          promptId: this.promptId,
+          options,
+          settings,
+          livePoll: this.approval.readSettings !== undefined,
+          globProfile: this.globProfile,
+          freeze: () => waiters.park(requestId),
+        });
+        try {
+          await this.approval.waiters.wait(
+            actionRequestId,
+            options.expiresAt,
+            signal,
+            () =>
+              authority.action(actionRequestId!)?.state !== 'requested' ||
+              authority.writesStopped,
+            this.approval.readSettings
+              ? hostedLiveApprovalPoll(
+                  this.session,
+                  this.approval.waiters,
+                  options,
+                  () => this.readApprovalSettings(),
+                  signal,
+                  this.globProfile,
+                  this.approval.isBlocked,
+                )
+              : undefined,
+          );
+        } finally {
+          registerHostedActionPark(this.session, undefined);
+        }
         if (authority.action(actionRequestId)?.state === 'requested')
           await endHostedAction(
             this.session,
@@ -9635,11 +10634,13 @@ export class HostedWorkspaceToolTurn {
         (request) => request.call.callId === call.callId,
       ) ?? -1;
     if (ordinal >= 0) this.nativeBatch!.actionIds.set(ordinal, requestId);
-    const continuationRef =
+    const captured =
       ordinal < 0
-        ? undefined
+        ? 'not_native_batch'
         : await this.captureNativeBatch('approval', requestId, ordinal);
-    if (ordinal >= 0 && !continuationRef) this.nativeBatch!.uncaptured = true;
+    const continuationRef = typeof captured === 'string' ? undefined : captured;
+    if (ordinal >= 0 && typeof captured === 'string')
+      this.nativeBatch!.uncaptured = captured;
     if (question && !continuationRef)
       throw new HostedToolRecoveryRequiredError(
         'Question continuation is unavailable.',
@@ -9664,20 +10665,14 @@ export class HostedWorkspaceToolTurn {
           questions: hostedQuestions(call.args),
         }
       : {
-          ...(continuationRef
-            ? {
-                v: 3 as const,
-                continuationRef,
-                ...(HOSTED_INPUT_PREVIEW_TOOLS.includes(call.name)
-                  ? { inputRef }
-                  : {}),
-              }
-            : HOSTED_INPUT_PREVIEW_TOOLS.includes(call.name)
-              ? { v: 2 as const, inputRef }
-              : { v: 1 as const }),
+          v: 3 as const,
           ...identity,
           policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
           options: HOSTED_APPROVAL_OPTIONS,
+          ...(continuationRef ? { continuationRef } : {}),
+          ...(HOSTED_INPUT_PREVIEW_TOOLS.includes(call.name)
+            ? { inputRef }
+            : {}),
           ...(requiresHumanDecision
             ? { requiresHumanDecision: true as const }
             : {}),
@@ -9718,43 +10713,64 @@ export class HostedWorkspaceToolTurn {
         else signal.addEventListener('abort', release, { once: true });
       });
     }
-    if (originalRuntime) {
-      try {
-        await waitForHostedQuestion({
-          session: this.session,
-          broker: this.broker,
-          brokerOptions: this.options,
-          waiters: approval.waiters,
+    // Every durable wait registers; one that can never park carries the
+    // reason, so a suspension attempt counts why the Session stays resident.
+    const refusal =
+      typeof captured === 'string' ? captured : this.nativeBatch?.uncaptured;
+    const parkRegistration = {
+      promptId: this.promptId,
+      options,
+      settings: approval.settings,
+      livePoll: liveApproval && approval.readSettings !== undefined,
+      globProfile: this.globProfile,
+      ...(refusal ? { refusal } : {}),
+      freeze: refusal ? () => false : () => approval.waiters.park(requestId),
+    };
+    registerHostedActionPark(this.session, parkRegistration);
+    try {
+      if (originalRuntime) {
+        try {
+          await waitForHostedQuestion({
+            session: this.session,
+            broker: this.broker,
+            brokerOptions: this.options,
+            waiters: approval.waiters,
+            requestId,
+            expiresAt: options.expiresAt,
+            signal,
+            released: () => {
+              this.acquired = false;
+            },
+            registerFreeze: (freeze) => {
+              if (!parkRegistration.refusal) parkRegistration.freeze = freeze;
+            },
+          });
+        } catch (cause) {
+          throw new HostedToolRecoveryRequiredError(cause);
+        }
+      } else
+        await approval.waiters.wait(
           requestId,
-          expiresAt: options.expiresAt,
+          options.expiresAt,
           signal,
-          released: () => {
-            this.acquired = false;
-          },
-        });
-      } catch (cause) {
-        throw new HostedToolRecoveryRequiredError(cause);
-      }
-    } else
-      await approval.waiters.wait(
-        requestId,
-        options.expiresAt,
-        signal,
-        () =>
-          authority.action(requestId)?.state !== 'requested' ||
-          authority.writesStopped,
-        liveApproval && approval.readSettings
-          ? hostedLiveApprovalPoll(
-              this.session,
-              approval.waiters,
-              options,
-              () => this.readApprovalSettings(),
-              signal,
-              this.globProfile,
-              approval.isBlocked,
-            )
-          : undefined,
-      );
+          () =>
+            authority.action(requestId)?.state !== 'requested' ||
+            authority.writesStopped,
+          liveApproval && approval.readSettings
+            ? hostedLiveApprovalPoll(
+                this.session,
+                approval.waiters,
+                options,
+                () => this.readApprovalSettings(),
+                signal,
+                this.globProfile,
+                approval.isBlocked,
+              )
+            : undefined,
+        );
+    } finally {
+      registerHostedActionPark(this.session, undefined);
+    }
     if (authority.action(requestId)?.state === 'requested')
       await endHostedAction(
         this.session,
@@ -9791,38 +10807,101 @@ export class HostedWorkspaceToolTurn {
     return APPROVAL_REFUSALS.expired;
   }
 
+  /**
+   * Executes one client filesystem tool in the harness (the relay MCP client
+   * is harness-local, never the worker) and commits its result through the
+   * normal durable tool-result path. A dropped registration or a failed call
+   * becomes the call's error response, never a Turn failure.
+   */
+  private async acceptClientFiles(
+    request: HostedPreparedRequest,
+    model: string,
+    signal: AbortSignal,
+  ): Promise<Part[]> {
+    const tool = this.clientFiles?.resolve(request.call.name);
+    let parts: Part[];
+    let executionStatus: 'success' | 'error' = 'error';
+    if (!tool) {
+      parts = convertToFunctionErrorResponse(
+        request.call.name,
+        request.call.callId,
+        [],
+        'The client filesystem registration is no longer active.',
+      );
+    } else {
+      try {
+        signal.throwIfAborted();
+        const result = (await this.clientFiles!.invoke(
+          tool,
+          request.input,
+          signal,
+        )) as {
+          content?: unknown[];
+          isError?: boolean;
+        };
+        // A cancellation that landed while the browser round trip was in flight
+        // must not be journalled as a tool result: re-check after the await and
+        // let the abort propagate instead of committing a bogus failure.
+        signal.throwIfAborted();
+        const converted = clientFilesResultParts(result);
+        if (result.isError) {
+          parts = convertToFunctionErrorResponse(
+            request.call.name,
+            request.call.callId,
+            converted,
+            'The client files tool reported an error.',
+          );
+        } else {
+          parts = convertToFunctionResponse(
+            request.call.name,
+            request.call.callId,
+            converted,
+          );
+          executionStatus = 'success';
+        }
+      } catch (cause) {
+        if (signal.aborted) throw cause;
+        parts = convertToFunctionErrorResponse(
+          request.call.name,
+          request.call.callId,
+          [],
+          cause instanceof Error
+            ? cause.message
+            : 'The client files tool failed.',
+        );
+      }
+    }
+    // Stamp the accept-path outcome like the memory/todo/shell accept paths do.
+    // It is the durable dispatch evidence completeHookResults reads: a call
+    // denied at approval never reaches this accept path, so its refusal
+    // response carries no executionStatus and must not fire an outcome hook.
+    for (const part of parts) {
+      if (part.functionResponse) {
+        part.functionResponse.response = {
+          ...part.functionResponse.response,
+          executionStatus,
+        };
+      }
+    }
+    if (!this.messageFitsInline('tool_result', parts, model))
+      throw new Error(
+        'Hosted client files result exceeds the inline Session Store limit.',
+      );
+    await this.commit('tool_result', parts, model);
+    return parts;
+  }
+
   private async permissionDecision(
     request: HostedPreparedRequest,
     settings?: HostedApprovalSettings,
   ) {
-    const selected = settings ?? (await this.readApprovalSettings());
-    if (!selected.permissionRules) return 'default';
-    const input = request.mcp
-      ? (request.input as unknown as import('@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js').ManagedMcpInvoke)
-      : undefined;
-    const identity =
-      input?.request.kind === 'tool_call'
-        ? { serverName: input.serverId, serverToolName: input.request.name }
-        : undefined;
-    const identities =
-      this.mcp?.getCatalogs().flatMap((catalog) =>
-        catalog.tools.map((tool) => ({
-          serverName: catalog.serverId,
-          serverToolName: tool.name,
-        })),
-      ) ?? [];
-    return evaluateHostedPermissionRules(
-      selected.permissionRules,
-      {
-        ...request.call,
-        args:
-          input?.request.kind === 'tool_call'
-            ? input.request.arguments
-            : request.input,
-      },
-      identity,
-      identities,
-    );
+    return evaluateHostedPreparedRequestPermission({
+      settings: settings ?? (await this.readApprovalSettings()),
+      request,
+      skillGrants: this.skillGrants,
+      mcp: this.mcp,
+      clientFiles: this.clientFiles,
+    });
   }
 
   private async readApprovalSettings(): Promise<HostedApprovalSettings> {

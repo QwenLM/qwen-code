@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ReceiptRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.RegisterChannelRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ResendResponse;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository.ChannelDelivery;
@@ -40,12 +41,14 @@ import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.Pendin
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -95,7 +98,7 @@ public class ManagedChannelService {
     private final Duration claimLease;
     private final Supplier<Long> clock;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public ManagedChannelService(ChannelInstanceStore instances,
             ChannelRouteRepository routes, ChannelDeliveryRepository deliveries,
             ChannelSegmentRepository segments, ManagedAgentService sessions,
@@ -129,10 +132,21 @@ public class ManagedChannelService {
     public ChannelInstanceView register(String tenantId, String channelId,
             RegisterChannelRequest request) {
         requireChannelId(channelId);
+        // The actor column is VARCHAR under a PAD SPACE collation: a
+        // trailing-space variant would fold onto another actor's identity.
+        String actorId = request.actorId();
+        if (actorId == null || actorId.isBlank()
+                || Character.isWhitespace(
+                        actorId.codePointBefore(actorId.length()))) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "The channel actor must be non-blank text without"
+                            + " trailing spaces.");
+        }
+        requireNoTrailingSpace(request.accountId(), "The channel account");
         String policyJson;
         try {
             policyJson = mapper.writeValueAsString(request.policy());
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new ManagedAgentException(400, "invalid_request",
                     "The channel policy is not serializable.");
         }
@@ -189,6 +203,9 @@ public class ManagedChannelService {
         String senderId = event.scope().senderId();
         String chatId = event.scope().chatId();
         String threadId = event.scope().threadId();
+        requireNoTrailingSpace(senderId, "The channel sender");
+        requireNoTrailingSpace(chatId, "The channel chat");
+        requireNoTrailingSpace(threadId, "The channel thread");
         String routeId = routeId(channelId, instance.accountId(), kind,
                 senderId, chatId, threadId);
         String routeKey = ChannelRouteRepository.routeKey(tenantId, channelId,
@@ -209,10 +226,10 @@ public class ManagedChannelService {
             // nothing new in the journal. The Harness answers the committed
             // revision when it can; the row alone answers when it cannot.
             try {
-                Map<String, Object> replay = harness.runChannelOperation(
+                Map<String, Object> replay = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(
                         tenantId, binding.sessionId(), submitBody(instance,
                                 event, inputId, kind, senderId, chatId,
-                                threadId));
+                                threadId)));
                 return admission(replay, inputId, binding.sessionId(),
                         routeId);
             } catch (RuntimeException error) {
@@ -222,10 +239,10 @@ public class ManagedChannelService {
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId,
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId,
                     binding.sessionId(), submitBody(instance, event, inputId,
-                            kind, senderId, chatId, threadId));
-        } catch (HarnessFailure error) {
+                            kind, senderId, chatId, threadId)));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         if (routes.admit(tenantId, routeKey, inputId) == null) {
@@ -296,9 +313,9 @@ public class ManagedChannelService {
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, claim.sessionId(),
-                    body);
-        } catch (HarnessFailure error) {
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
+                    body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         String state = deliveryState(result);
@@ -344,9 +361,9 @@ public class ManagedChannelService {
         body.put("deliveryId", deliveryId);
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, claim.sessionId(),
-                    body);
-        } catch (HarnessFailure error) {
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
+                    body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         Map<?, ?> delivery = (Map<?, ?>) result.get("delivery");
@@ -387,8 +404,8 @@ public class ManagedChannelService {
         }
         // The first-segment guard above only proves the chain's head matches.
         // A stored chain that shares segment 0 but diverges later would slip
-        // through it, and INSERT IGNORE (unique on (delivery_key, segment_id),
-        // not on ordinal) would splice the divergent segment in beside the old
+        // through it, and INSERT IGNORE (unique on (tenant_id, channel_id,
+        // delivery_id, segment_id), not on ordinal) would splice the divergent segment in beside the old
         // one — a mixed chain with two rows at one ordinal. Compare the full
         // (segmentId, ordinal) chain before planning so any divergence is
         // refused rather than spliced (review 5853133846). A stored chain that
@@ -422,7 +439,7 @@ public class ManagedChannelService {
                 tenantId, channelId, resentId,
                 String.valueOf(first.get("segmentId")),
                 ((Number) first.get("ordinal")).intValue(), "planned", null,
-                0, 0));
+                0, 0, plan.size()));
         instances.claim(tenantId, channelId, resentId, claim.sessionId());
         return new ResendResponse(resentId, deliveryId, true,
                 view(row, claim.sessionId()));
@@ -486,26 +503,44 @@ public class ManagedChannelService {
         String deliveryId = claim.deliveryId();
         // Converge the ledger with the committed record first: a receipt
         // the answer was lost for still landed, and a claim_delivery commit
-        // the ledger never saw still moved the record to sending.
-        instances.findDeliveryRecord(tenantId, claim.sessionId(), deliveryId)
-                .ifPresent(record -> {
-                    String json = instances.readResource(tenantId,
-                            claim.sessionId(), record.recordResourceId());
-                    JsonNode tree = json == null ? null
-                            : readJson(json, "channel delivery record");
-                    if (tree != null) {
-                        planSegments(tenantId, channelId, deliveryId, tree);
-                    }
-                    String state = record.deliveryState();
-                    if (!"planned".equals(state)) {
-                        stepLedger(tenantId, channelId, deliveryId, state,
-                                "delivered".equals(state) && tree != null
-                                        ? lastSegmentReceipt(tree) : null,
-                                claim.claimGeneration());
-                    }
-                });
+        // the ledger never saw still moved the record to sending. When the
+        // ledger already holds the entire immutable plan with every segment
+        // receipted, converge it from its own receipts and skip the LONGTEXT
+        // read + parse + re-plan every sweep would otherwise pay (#16818 A). A
+        // truncated plan — even one whose present rows are all receipted, under
+        // a record of any state — keeps the read so planSegments heals the
+        // missing tail (R5-1). The delivery row is loaded once and threaded
+        // through; whenever a step occurs its returned row is adopted so the
+        // state acted on below stays fresh without a second delivery-row
+        // SELECT.
         Optional<ChannelDelivery> ledger = deliveries.find(tenantId,
                 channelId, deliveryId);
+        Optional<ChannelDelivery> converged = convergeFullyReceiptedFromLedger(
+                ledger, tenantId, claim.sessionId(), channelId, deliveryId,
+                claim.claimGeneration());
+        if (converged.isPresent()) {
+            ledger = converged;
+        } else {
+            var record = instances.findDeliveryRecord(tenantId,
+                    claim.sessionId(), deliveryId);
+            if (record.isPresent()) {
+                String json = instances.readResource(tenantId,
+                        claim.sessionId(), record.get().recordResourceId());
+                JsonNode tree = json == null ? null
+                        : readJson(json, "channel delivery record");
+                if (tree != null) {
+                    planSegments(tenantId, channelId, deliveryId, tree);
+                }
+                String state = record.get().deliveryState();
+                if (!"planned".equals(state)) {
+                    ledger = Optional.of(stepLedger(tenantId, channelId,
+                            deliveryId, state,
+                            "delivered".equals(state) && tree != null
+                                    ? lastSegmentReceipt(tree) : null,
+                            claim.claimGeneration()));
+                }
+            }
+        }
         if (ledger.isPresent() && "planned".equals(ledger.get().state())) {
             // The claim row committed but the claimed-delivery commit never
             // landed, and the lease already lapsed — the failed claim is
@@ -536,6 +571,61 @@ public class ManagedChannelService {
                 claim.sessionId(), body);
         stepLedger(tenantId, channelId, deliveryId, deliveryState(result),
                 null, claim.claimGeneration());
+    }
+
+    /**
+     * When the ledger holds the entire immutable segment plan with every
+     * segment receipted, the record body has nothing left to converge: close a
+     * lagging line from the ledger's own receipts and return the fresh row so
+     * the caller skips the LONGTEXT read. This is the crash window where the
+     * last receipt landed but the ledger's step to delivered failed. The
+     * completeness proof is load-bearing (R5-1): plan is not transactional, so
+     * an interrupted write can leave a receipted PREFIX — under a record of any
+     * state, including delivered — and the rows the ledger happens to hold are
+     * not proof the plan is whole. The plan's size is immutable and persisted
+     * with the delivery, so only a ledger holding exactly that many rows may
+     * skip; a short ledger keeps the read, whose planSegments heals the missing
+     * tail instead of closing the line on a truncated chain. A missing ledger
+     * row or any null receipt also returns empty. The caller passes the row it
+     * already loaded; the only extra lookup on the skip path is the record's
+     * state (a point query, not its LONGTEXT body). A terminal refusal
+     * (rejected or cancelled) keeps the read so the ledger mirrors the record
+     * instead of overriding it from the receipts. Convergence stays ahead of
+     * the settle path.
+     */
+    private Optional<ChannelDelivery> convergeFullyReceiptedFromLedger(
+            Optional<ChannelDelivery> ledger, String tenantId, String sessionId,
+            String channelId, String deliveryId, Long claimGeneration) {
+        if (ledger.isEmpty()) {
+            return Optional.empty();
+        }
+        List<SegmentLedger> ledgerSegments = segments.list(tenantId, channelId,
+                deliveryId);
+        if (ledgerSegments.isEmpty() || ledgerSegments.stream()
+                .anyMatch(segment -> segment.providerReceipt() == null)) {
+            return Optional.empty();
+        }
+        if (ledgerSegments.size() != ledger.get().segmentCount()) {
+            return Optional.empty();
+        }
+        if (!"delivered".equals(ledger.get().state())) {
+            // The record still owns a terminal refusal: a rejection or
+            // cancellation that committed after the last receipt but before
+            // the ledger step must not be overwritten from the receipts. Only
+            // the record's state is looked up here; its body stays unread.
+            var record = instances.findDeliveryRecord(tenantId, sessionId,
+                    deliveryId);
+            if (record.isPresent()
+                    && ("rejected".equals(record.get().deliveryState())
+                            || "cancelled".equals(
+                                    record.get().deliveryState()))) {
+                return Optional.empty();
+            }
+            return Optional.of(stepLedger(tenantId, channelId, deliveryId,
+                    "delivered", ledgerSegments.getLast().providerReceipt(),
+                    claimGeneration));
+        }
+        return ledger;
     }
 
     /** The last provider receipt the committed record holds, when any. */
@@ -597,9 +687,12 @@ public class ManagedChannelService {
         }
         DeliveryPage page = deliveries.listByChannel(tenantId, channelId,
                 decoded, limit);
+        Map<String, List<SegmentLedger>> segmentsByDelivery = segments
+                .listByDelivery(tenantId, channelId, page.deliveries().stream()
+                        .map(ChannelDelivery::deliveryId).toList());
         List<PublicChannelDelivery> data = page.deliveries().stream()
-                .map(row -> publicDelivery(row,
-                        segments.list(tenantId, channelId, row.deliveryId())))
+                .map(row -> publicDelivery(row, segmentsByDelivery.getOrDefault(
+                        row.deliveryId(), List.of())))
                 .toList();
         String next = null;
         if (page.hasMore() && !page.deliveries().isEmpty()) {
@@ -675,17 +768,22 @@ public class ManagedChannelService {
         // Identity pre-check before planning: a pending record whose first
         // segment differs from a stored delivery row is a conflicting chain;
         // refuse it before any segment row is written, so no orphan rows
-        // persist under the key for the public projection to publish.
+        // persist under the key for the public projection to publish. Settle
+        // the record here as well: this pre-check fires before the full-chain
+        // block below, so without its own retirement the refused record would
+        // stay planned and be re-imported on every sweep (verify-pr F1).
         Optional<ChannelDelivery> stored = deliveries.find(tenantId, channelId,
                 pending.deliveryId());
         if (stored.isPresent() && (!stored.get().segmentId().equals(firstSegmentId)
                 || stored.get().ordinal() != firstOrdinal)) {
+            settleConflictingChain(tenantId, pending);
             throw new IllegalStateException(
                     "delivery id already belongs to another segment");
         }
         // The head check only proves the chain's head matches. A stored chain
         // that diverges at a later segment would be spliced by planSegments
-        // (INSERT IGNORE, unique on segment_id, not ordinal). Guard the full
+        // (INSERT IGNORE, unique on (tenant_id, channel_id, delivery_id,
+        // segment_id), not ordinal). Guard the full
         // chain at the import site too: a resend refusal alone is not durable,
         // because the funnel already committed this record as planned and the
         // sweep discovers pending work from the journal, not from claim rows.
@@ -702,11 +800,13 @@ public class ManagedChannelService {
         planSegments(tenantId, channelId, pending.deliveryId(), record);
         // The delivery-level identity is the record's first segment, stable
         // across a resumed partial: naming the first unsent segment here
-        // would make findOrCreate reject the row the first claim wrote.
+        // would make findOrCreate reject the row the first claim wrote. The
+        // plan's size is persisted so the reconcile gate can prove the ledger
+        // complete rather than trusting the rows it happens to hold (R5-1).
         ChannelDelivery ledger = deliveries.findOrCreate(new ChannelDelivery(
                 tenantId, channelId, pending.deliveryId(),
                 firstSegmentId, firstOrdinal, "planned", null,
-                0, 0));
+                0, 0, record.required("segments").size()));
         Optional<ChannelClaim> existing = instances.findClaim(tenantId,
                 channelId, pending.deliveryId());
         ChannelClaim observed = existing.isEmpty()
@@ -716,8 +816,8 @@ public class ManagedChannelService {
         body.put("operationId", UUID.randomUUID().toString());
         body.put("kind", "claim_delivery");
         body.put("deliveryId", pending.deliveryId());
-        Map<String, Object> result = harness.runChannelOperation(tenantId,
-                pending.sessionId(), body);
+        Map<String, Object> result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId,
+                pending.sessionId(), body));
         stepLedger(tenantId, channelId, pending.deliveryId(), "sending",
                 null, observed.claimGeneration());
         Map<?, ?> delivery = (Map<?, ?>) result.get("delivery");
@@ -779,8 +879,8 @@ public class ManagedChannelService {
             body.put("kind", "cancel_delivery");
         }
         try {
-            harness.runChannelOperation(tenantId, pending.sessionId(), body);
-        } catch (HarnessFailure error) {
+            HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, pending.sessionId(), body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
     }
@@ -962,7 +1062,22 @@ public class ManagedChannelService {
         }
     }
 
-    private static ManagedAgentException translate(HarnessFailure error) {
+    /**
+     * A platform or repository identity stored in a VARCHAR column under a
+     * PAD SPACE collation: a trailing-space variant would fold onto another
+     * identity. Null/empty pass (nullable route fields); required fields are
+     * separately bounded non-blank by the adapter contract.
+     */
+    static void requireNoTrailingSpace(String value, String name) {
+        if (value != null && !value.isEmpty()
+                && Character.isWhitespace(
+                        value.codePointBefore(value.length()))) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    name + " must be text without trailing spaces.");
+        }
+    }
+
+    static ManagedAgentException translate(RuntimeException error) {
         if (!(error instanceof HarnessHttpFailure http)) {
             // A generation clash or dropped connection is transient for the
             // adapter: the same retryable envelope an HTTP refusal takes.
@@ -999,7 +1114,7 @@ public class ManagedChannelService {
         }
         try {
             return mapper.readTree(text);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new IllegalStateException(context + " is not JSON", error);
         }
     }

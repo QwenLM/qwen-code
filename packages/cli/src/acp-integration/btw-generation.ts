@@ -12,11 +12,14 @@ import type { GenerationEvent, GenerationResult } from './generation.js';
 
 export const BTW_STREAM_TIMEOUT_MS = 305_000;
 
+/** A reset discards text emitted by an earlier attempt. */
+export type BtwGenerationEvent = GenerationEvent | { type: 'reset' };
+
 export async function executeBtwGeneration(
   config: Config,
   question: string,
   signal: AbortSignal,
-  emit: (event: GenerationEvent) => Promise<void>,
+  emit: (event: BtwGenerationEvent) => Promise<void>,
 ): Promise<GenerationResult> {
   const model = config.getModel() ?? '';
   await emit({ type: 'started', model, modelSource: 'main' });

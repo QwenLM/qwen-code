@@ -2,18 +2,12 @@ package com.alibaba.qwen.code.managedagent.preflight;
 
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
-import com.alibaba.qwen.code.managedagent.harness.HarnessNegotiation;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilityFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapacityFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
+import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
 import com.alibaba.qwen.code.managedagent.preflight.ServerEnvironment.Format;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
@@ -48,20 +42,10 @@ import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
 import java.io.StringWriter;
-import java.net.Inet4Address;
-import java.net.Inet6Address;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketException;
 import java.net.SocketTimeoutException;
-import java.net.URI;
-import java.net.UnknownHostException;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -74,7 +58,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -82,7 +65,6 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -113,8 +95,6 @@ public final class ManagedAgentPreflight {
     private static final String WORKER_ARG = "managed-runtime-worker";
     // The kernel appends this to /proc/<pid>/cwd once the directory is removed.
     private static final String DELETED_SUFFIX = " (deleted)";
-    private static final String SHELL_MCP_FEATURE = "workspace-shell-mcp/1";
-    private static final Pattern QWEN_CODE_VERSION = Pattern.compile("[0-9A-Za-z.+-]{1,64}");
     private static final Pattern DIGEST =
             Pattern.compile("sha256:[0-9a-f]{64}");
     private static final int TIMEOUT_MILLIS = 5_000;
@@ -211,7 +191,7 @@ public final class ManagedAgentPreflight {
         checks.add(startupValidationCheck(properties));
         checks.add(keyRingCheck(properties));
         checks.add(row("auth", () -> authCheck(environment, properties)));
-        checks.add(harnessCheck(properties, distributionQwenCodeVersion()));
+        checks.add(harnessCheck(properties));
         checks.add(credentialsFileCheck(properties, access.account(), runner));
         checks.add(sessionStoreCheck(properties));
         checks.add(toolPathCheck(properties));
@@ -224,11 +204,6 @@ public final class ManagedAgentPreflight {
             return online ? listeningCheck("server", serverAddress, serverPort)
                     : portCheck("server", serverAddress, serverPort);
         }));
-        if (properties.getRuntimeBroker().isEnabled()) {
-            ManagedAgentProperties.RuntimeBroker broker = properties.getRuntimeBroker();
-            checks.add(online ? listeningCheck("broker", broker.getHost(), broker.getPort())
-                    : portCheck("broker", broker.getHost(), broker.getPort()));
-        }
         checks.add(workersCheck(properties, () -> ProcessHandle.allProcesses()
                 .collect(Collectors.toList()), online));
         Check database = row("database", () -> databaseCheck(environment));
@@ -1018,7 +993,7 @@ public final class ManagedAgentPreflight {
      * Whether a property holds a secret, as the configuration reference
      * marks them: a password, token or key, or one of a map of keys, such as
      * previous-credential-keys.<id>. A path to a file that holds one, such as
-     * kubernetes-token-file, and credential-key-id hold none.
+     * key-store-file, and credential-key-id hold none.
      */
     static boolean secretProperty(String property) {
         for (String element : property.split("[./\\[\\]]+")) {
@@ -1216,17 +1191,16 @@ public final class ManagedAgentPreflight {
     }
 
     /**
-     * Probes the Harness, then negotiates with it as the first Session does,
-     * and compares its Qwen Code version with the distribution's manifest.
+     * Checks the Hosted Harness configuration; pollers negotiate their feature
+     * contract with the server on the work-poll route after startup.
      */
-    static Check harnessCheck(ManagedAgentProperties properties,
-            String expectedQwenCodeVersion) {
+    static Check harnessCheck(ManagedAgentProperties properties) {
         ManagedAgentProperties.Harness harness = properties.getHarness();
         if (!harness.isEnabled()) {
             return new Check("harness", Status.SKIP, "disabled", null);
         }
         String file = harness.getCredentialsFile();
-        // Probing with whatever startup left bound would test credentials
+        // Checking whatever startup left bound would test credentials
         // it just refused.
         if (StringUtils.isNotBlank(file)
                 && !properties.harnessCredentialsApplied()) {
@@ -1257,222 +1231,14 @@ public final class ManagedAgentPreflight {
                     "capability digest is not sha256:<64 lowercase hex>",
                     "set " + digestSetting);
         }
-        if (harness.getPool().isEnabled()) {
-            if (!properties.getSessionStore().isEnabled() || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
-                return new Check("harness", Status.FAIL, "pool Session Store or binding key is missing", "enable session-store with a binding key");
-            }
-            return new Check("harness", Status.SKIP, "pool endpoints negotiate identity and TLS through the configured discovery source",
-                    "verify individual Harness pool readiness after startup");
-        }
-        String baseUrl = harness.getBaseUrl();
-        if (StringUtils.isBlank(baseUrl)) {
-            return new Check("harness", Status.FAIL, "base URL is empty",
-                    "set QWEN_MANAGED_AGENT_HARNESS_BASE_URL");
-        }
-        // A URL the probe cannot use fails on its setting alone: the parser's
-        // own message quotes the value, credentials included. The server parses
-        // this property untrimmed, so a padded value has to fail here too.
-        URI origin = harnessOrigin(baseUrl);
-        if (origin == null) {
-            return unusableHarnessUrl();
-        }
-        String url = trimTrailingSlash(baseUrl) + "/capabilities";
-        try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofMillis(TIMEOUT_MILLIS))
-                    .build();
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofMillis(TIMEOUT_MILLIS))
-                    .header("Accept", "application/json")
-                    .header("Authorization", "Bearer " + harness.getToken())
-                    .GET()
-                    .build();
-            HttpResponse<String> response = client.send(request,
-                    HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 401 || response.statusCode() == 403) {
-                return new Check("harness", Status.FAIL,
-                        url + " rejected the configured token ("
-                                + response.statusCode() + ")",
-                        "set " + tokenSetting + " to the token the"
-                                + " Harness accepts");
-            }
-            if (response.statusCode() != 200) {
-                return new Check("harness", Status.FAIL,
-                        url + " answered " + response.statusCode(),
-                        "start a compatible Hosted Harness");
-            }
-            return compatibilityCheck(url, origin, response.body(), properties,
-                    tokenSetting, StringUtils.isBlank(file), digestSetting,
-                    expectedQwenCodeVersion);
-        } catch (IOException | RuntimeException error) {
+        if (!properties.getSessionStore().isEnabled()
+                || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
             return new Check("harness", Status.FAIL,
-                    url + " is unreachable: " + printable(rootMessage(error)),
-                    "start `qwen serve --profile hosted-harness`");
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            return new Check("harness", Status.FAIL,
-                    url + " probe was interrupted", null);
+                    "Session Store or binding key is missing",
+                    "enable session-store and set QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY");
         }
-    }
-
-    private static Check compatibilityCheck(String url, URI origin, String body,
-            ManagedAgentProperties properties, String tokenSetting,
-            boolean environmentDigest, String digestSetting,
-            String expectedQwenCodeVersion) {
-        ManagedAgentProperties.Harness harness = properties.getHarness();
-        String install = expectedQwenCodeVersion == null
-                ? "install the Qwen Code version the distribution manifest names"
-                : "install Qwen Code " + expectedQwenCodeVersion;
-        String retry = "check that the Harness is reachable, then run --check again";
-        HarnessCapabilities capabilities;
-        // The same client and rules the first Session uses.
-        try (HarnessNegotiation negotiation = new HarnessNegotiation(origin, harness.getToken(),
-                harness.getCapabilityDigest(), Duration.ofMillis(TIMEOUT_MILLIS))) {
-            capabilities = negotiation.capabilities();
-        } catch (HarnessCapabilityFailure mismatch) {
-            // Without the credentials file, each process has its own variable.
-            return new Check("harness", Status.FAIL,
-                    url + " advertises another capability digest",
-                    environmentDigest
-                            ? "give the Harness's QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST"
-                                    + " and the control plane's " + digestSetting
-                                    + " the same value"
-                            : "give the Harness and the control plane the same "
-                                    + digestSetting);
-        } catch (HarnessTransportFailure | HarnessCapacityFailure unanswered) {
-            return new Check("harness", Status.FAIL,
-                    url + " did not answer the compatibility request: "
-                            + printable(rootMessage(unanswered)), retry);
-        } catch (HarnessHttpFailure refused) {
-            int status = refused.getStatusCode();
-            // The status alone: the response body is the Harness's text.
-            return status == 401 || status == 403
-                    ? new Check("harness", Status.FAIL,
-                            url + " rejected the configured token on the"
-                                    + " compatibility request (" + status + ")",
-                            "set " + tokenSetting + " to the token the Harness accepts")
-                    : new Check("harness", Status.FAIL,
-                            url + " answered the compatibility request with HTTP " + status,
-                            retry);
-        } catch (HarnessFailure incompatible) {
-            return new Check("harness", Status.FAIL,
-                    url + " is not a compatible Hosted Harness: "
-                            + printable(rootMessage(incompatible)), install);
-        } catch (IllegalArgumentException unusable) {
-            return new Check("harness", Status.FAIL,
-                    "the Harness base URL is not usable: "
-                            + printable(rootMessage(unusable)),
-                    "set QWEN_MANAGED_AGENT_HARNESS_BASE_URL to the Harness http(s)"
-                            + " origin, without credentials, a query or a fragment");
-        }
-        Check lifecycle = lifecycleCheck(url, properties, capabilities, install);
-        if (lifecycle != null) {
-            return lifecycle;
-        }
-        String version = qwenCodeVersion(body);
-        String detail = url + " compatible: Hosted Harness protocol "
-                + capabilities.getCurrentProtocolVersion()
-                + ", capability digest matches"
-                + (version == null ? "" : ", Qwen Code " + version);
-        List<String> warnings = new ArrayList<>();
-        List<String> fixes = new ArrayList<>();
-        if (expectedQwenCodeVersion != null && version == null) {
-            warnings.add("it does not advertise a readable Qwen Code version, so"
-                    + " it was not compared with " + expectedQwenCodeVersion);
-            fixes.add(install);
-        } else if (expectedQwenCodeVersion != null
-                && !version.equals(expectedQwenCodeVersion)) {
-            warnings.add("this distribution was built for " + expectedQwenCodeVersion);
-            fixes.add(install);
-        }
-        // The connector refuses a Shell Session that pins MCP servers without it.
-        if (harness.isWorkspaceShellEnabled()
-                && !capabilities.getFeatures().contains(SHELL_MCP_FEATURE)) {
-            warnings.add("it does not offer " + SHELL_MCP_FEATURE
-                    + ", so Shell Sessions whose agent pins MCP servers fail");
-            fixes.add("upgrade the Harness to a build that offers " + SHELL_MCP_FEATURE
-                    + ", or disable Shell for agents that pin MCP servers");
-        }
-        return warnings.isEmpty()
-                ? new Check("harness", Status.PASS, detail, null)
-                : new Check("harness", Status.WARN,
-                        detail + ", but " + String.join("; ", warnings),
-                        String.join("; ", fixes));
-    }
-
-    // Each Workspace profile the deployment may admit needs its lifecycle, by
-    // the rule the connector applies (WorkspaceToolProfiles.lifecycleProtocol).
-    private static Check lifecycleCheck(String url, ManagedAgentProperties properties,
-            HarnessCapabilities capabilities, String install) {
-        ManagedAgentProperties.Harness harness = properties.getHarness();
-        Set<String> profiles = new LinkedHashSet<>();
-        if (harness.isWorkspaceFilesEnabled()) {
-            profiles.add(WorkspaceToolProfiles.FILES);
-            profiles.addAll(properties.getDefinitionToolProfiles());
-        }
-        if (harness.isWorkspaceShellEnabled()) {
-            profiles.add(WorkspaceToolProfiles.SHELL);
-        }
-        // The Harness takes its list whole, so name every profile to keep.
-        Set<String> v2Profiles = new LinkedHashSet<>();
-        for (String advertised : capabilities.getLifecycleV2Profiles()) {
-            if (WorkspaceToolProfiles.lifecycleProtocol(advertised) == 2) {
-                v2Profiles.add(advertised);
-            }
-        }
-        for (String profile : profiles) {
-            if (WorkspaceToolProfiles.lifecycleProtocol(profile) == 2) {
-                v2Profiles.add(profile);
-            }
-        }
-        for (String profile : profiles) {
-            int protocol = WorkspaceToolProfiles.lifecycleProtocol(profile);
-            if (protocol == 1 && capabilities.getLifecycleProtocolVersion() != 1) {
-                return new Check("harness", Status.FAIL,
-                        url + " does not support Workspace files", install);
-            }
-            if (protocol == 2 && !capabilities.getLifecycleV2Profiles().contains(profile)) {
-                return new Check("harness", Status.FAIL,
-                        url + " does not offer " + profile,
-                        "add " + profile + " to QWEN_HOSTED_LIFECYCLE_V2_PROFILES in the"
-                                + " Harness environment; an explicit value replaces the"
-                                + " whole list, so set it to "
-                                + String.join(",", v2Profiles));
-            }
-        }
-        return null;
-    }
-
-    // A Harness string reaches a root-run report, so only a version's shape.
-    private static String qwenCodeVersion(String body) {
-        try {
-            JsonNode version = JSON.readTree(body)
-                    .path("qwenCodeVersion");
-            return version.isTextual()
-                    && QWEN_CODE_VERSION.matcher(version.asText()).matches()
-                    ? version.asText() : null;
-        } catch (IOException | RuntimeException error) {
-            return null;
-        }
-    }
-
-    /**
-     * The Qwen Code version the reference distribution was built for, from the
-     * manifest.json the database row also reads.
-     */
-    static String distributionQwenCodeVersion() {
-        Path manifest = manifestPath();
-        return manifest == null ? null : manifestQwenCodeVersion(manifest);
-    }
-
-    static String manifestQwenCodeVersion(Path manifest) {
-        try {
-            JsonNode version = JSON.readTree(manifest.toFile())
-                    .path("compatibility").path("qwenCodeVersion");
-            return version.isTextual() ? version.asText() : null;
-        } catch (IOException | RuntimeException error) {
-            return null;
-        }
+        return new Check("harness", Status.PASS,
+                "pull-only Harness configured; pollers negotiate contract on startup", null);
     }
 
     // KillMode=process leaves Runtime workers running after the server stops,
@@ -1690,12 +1456,32 @@ public final class ManagedAgentPreflight {
                 properties.getRuntimeBroker();
         boolean files = harness.isWorkspaceFilesEnabled();
         boolean shell = harness.isWorkspaceShellEnabled();
-        if (ExternalRuntimeKinds.isExternal(broker.getProvisioner()) && (files || shell)) {
+        boolean externalShell = harness.isExternalWorkspaceShellEnabled();
+        if (externalShell && !ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())) {
+            return new Check("tool-path", Status.FAIL,
+                    "External Workspace Shell requires the external-workspace Runtime provisioner",
+                    "set qwen.managed-agent.runtime-broker.provisioner=external-workspace,"
+                            + " or disable external-workspace-shell-enabled");
+        }
+        if (ExternalRuntimeKinds.isExternal(broker.getProvisioner()) && (files || shell || externalShell)) {
+            if (properties.isExternalWorkspaceFilesConfigured()) {
+                if (externalShell && !properties.isExternalWorkspaceShellConfigured()) {
+                    return new Check("tool-path", Status.FAIL,
+                            "External Workspace Shell requires tool publication, session-isolated bound"
+                                    + " Sessions and approval mode default or auto-edit",
+                            "enable qwen.managed-agent.tool-publication.enabled and use default or auto-edit");
+                }
+                return new Check("tool-path", Status.PASS,
+                        externalShell
+                                ? "External Workspace files and foreground Shell configuration is supported;"
+                                        + " negotiated readiness, publication drain and original-worker close proof remain required"
+                                : "External Workspace files configuration is supported; negotiated readiness and original-worker close proof remain required", null);
+            }
             return new Check("tool-path", Status.FAIL,
                     ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())
                                     ? "External Workspace Runtime is a storage provisioning prerequisite"
                                     : "External Runtime supports scratch Sessions only",
-                    "disable managed Workspace files and Shell");
+                    "disable managed Workspace files, Shell and external Workspace Shell");
         }
         if (broker.getSsh().isEnabled()
                 && (!files || broker.getSsh().getNodes().isEmpty())) {
@@ -1751,7 +1537,7 @@ public final class ManagedAgentPreflight {
         }
         if ("ssh-process".equals(broker.getProvisioner())) {
             try {
-                new com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry().validateSelected(properties);
+                new RuntimeProviderRegistry().validateSelected(properties);
                 return new Check("tool-path", Status.PASS, "SSH Workspace files configuration accepted", null);
             } catch (RuntimeException error) {
                 return new Check("tool-path", Status.FAIL, rootMessage(error), "correct the SSH Runtime configuration");
@@ -1817,13 +1603,9 @@ public final class ManagedAgentPreflight {
             checks.add(new Check("broker", Status.FAIL, "token is empty",
                     fix));
         }
-        Check listen = brokerListenCheck(broker);
-        if (listen != null) {
-            checks.add(listen);
-        }
         if (readsFile && properties.harnessCredentialsApplied()) {
-            checks.add(harnessBrokerUrlCheck(
-                    properties.harnessBrokerUrl(), broker, file));
+            checks.add(harnessBrokerUrlCheck(properties.harnessBrokerUrl(),
+                    properties.getSessionStore().getBaseUrl(), file));
         }
         if (StringUtils.isBlank(broker.getCredentialKeyId())
                 || StringUtils.isBlank(broker.getCredentialKey())) {
@@ -1845,9 +1627,9 @@ public final class ManagedAgentPreflight {
             }
         }
         try {
-            var registry = new com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry();
+            var registry = new RuntimeProviderRegistry();
             registry.validateSelected(properties);
-            for (String kind : com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection.from(properties)
+            for (String kind : RuntimeBackendSelection.from(properties)
                     .kinds().stream().sorted().toList()) {
                 for (var check : registry.require(kind).preflight(properties)) {
                     checks.add(new Check(check.name(), Status.valueOf(check.status().name()),
@@ -1861,18 +1643,11 @@ public final class ManagedAgentPreflight {
         return checks;
     }
 
-    // The Harness takes its Broker URL from its own environment file, which
-    // nothing else reconciles with the address the Broker binds. The URL is
-    // first read the way the Harness reads it when it starts
-    // (HarnessBrokerUrl); then only a URL that names the Broker's own
-    // plain-HTTP listener can be checked, and one that names another address
-    // may reach it through a proxy.
+    // The Harness takes its Broker URL from its own environment file. Read it
+    // the way the Harness does, then compare it with the resolved Managed Agent
+    // internal origin that serves both the Broker and the Session Store.
     static Check harnessBrokerUrlCheck(String url,
-            ManagedAgentProperties.RuntimeBroker broker, String file) {
-        String host = broker.getHost();
-        // An IPv6 literal needs brackets before the port.
-        String address = (host.contains(":") && !host.startsWith("[")
-                ? "[" + host + "]" : host) + ":" + broker.getPort();
+            String managedAgentOrigin, String file) {
         if (StringUtils.isBlank(url)) {
             return new Check("broker-url", Status.WARN,
                     file + " gives the Hosted Harness no Broker URL",
@@ -1881,11 +1656,9 @@ public final class ManagedAgentPreflight {
                             + ", unless the Harness environment or command"
                             + " line sets them");
         }
-        String direct = directBrokerUrl(broker);
         String fix = "point QWEN_MANAGED_RUNTIME_BROKER_URL in " + file
-                + " at " + (direct != null ? direct
-                        : "the https URL of the TLS-terminating proxy in front"
-                                + " of " + address);
+                + " at " + (StringUtils.isBlank(managedAgentOrigin)
+                        ? "the Managed Agent internal origin" : managedAgentOrigin);
         HarnessBrokerUrl.Result read = HarnessBrokerUrl.read(url);
         String refusal = switch (read.verdict()) {
             case INVALID -> ", which is not a valid URL";
@@ -1904,130 +1677,28 @@ public final class ManagedAgentPreflight {
             return new Check("broker-url", Status.WARN, "preflight cannot read "
                     + url + " the way the Hosted Harness does",
                     "check that the Hosted Harness starts and reaches "
-                            + address);
+                            + (StringUtils.isBlank(managedAgentOrigin)
+                                    ? "the Managed Agent internal origin"
+                                    : managedAgentOrigin));
         }
-        // The URL names the Broker's own socket, which speaks plain HTTP.
-        Check tls = new Check("broker-url", Status.FAIL, "the Hosted Harness"
-                + " dials " + url + ", but the Broker serves plain HTTP there,"
-                + " so TLS cannot connect", fix);
-        if (read.port() == broker.getPort()
-                && served(read.hostname(), broker.getHost())) {
-            return read.https() ? tls
-                    : new Check("broker-url", Status.PASS, url, null);
-        }
-        if (read.port() == broker.getPort()
-                && servedOnlyDualStack(read.hostname(), broker.getHost())) {
-            // Whether the Broker's socket takes this address depends on a JVM
-            // option preflight cannot see; when it does not, another listener,
-            // such as a TLS proxy, may hold it.
-            if (read.https()) {
-                return new Check("broker-url", Status.WARN, "the Hosted Harness"
-                        + " dials " + url + " over IPv6: a Broker JVM that"
-                        + " listens on both families takes it on the plain-HTTP"
-                        + " socket at " + address + ", where TLS cannot"
-                        + " connect, while under -Djava.net.preferIPv4Stack=true"
-                        + " another listener, such as a TLS proxy, may hold it",
-                        fix + ", unless a proxy forwards " + url + " there");
-            }
+        if (StringUtils.isBlank(managedAgentOrigin)) {
             return new Check("broker-url", Status.WARN,
-                    "the Hosted Harness dials " + url + " over IPv6, but the"
-                            + " Broker binds " + broker.getHost() + ", which"
-                            + " takes IPv6 only when its JVM listens on both"
-                            + " families, unlike under"
-                            + " -Djava.net.preferIPv4Stack=true", fix);
+                    "the Managed Agent internal origin is not resolved;"
+                            + " see the session-store row",
+                    "resolve the Session Store base URL, then run --check again");
+        }
+        HarnessBrokerUrl.Result expected = HarnessBrokerUrl.read(managedAgentOrigin);
+        if (expected.verdict() == HarnessBrokerUrl.Verdict.ACCEPTED
+                && read.https() == expected.https()
+                && read.port() == expected.port()
+                && read.hostname().equals(expected.hostname())) {
+            return new Check("broker-url", Status.PASS, url, null);
         }
         return new Check("broker-url", Status.WARN, "the Hosted Harness dials "
-                + url + ", not the Broker's listener at " + address
+                + url + ", not the Managed Agent's internal origin at "
+                + managedAgentOrigin
                 + "; a proxy may forward it, which preflight cannot verify",
-                direct != null
-                        ? fix + ", unless a proxy forwards " + url + " there"
-                        : "check that a proxy forwards " + url + " to "
-                                + address);
-    }
-
-    // The URL that reaches the Broker's listener directly, which the Harness
-    // accepts only on the loopback interface; null for a non-loopback bind,
-    // which the Harness reaches through a TLS-terminating proxy. It is built
-    // from the bound address, which the Harness reads the same way whatever
-    // the configured spelling.
-    private static String directBrokerUrl(
-            ManagedAgentProperties.RuntimeBroker broker) {
-        InetAddress bind = new InetSocketAddress(broker.getHost(), 0)
-                .getAddress();
-        if (bind == null
-                || (!bind.isAnyLocalAddress() && !bind.isLoopbackAddress())) {
-            return null;
-        }
-        String host;
-        if (bind instanceof Inet6Address) {
-            // ::1 is the only IPv6 loopback address.
-            host = "[::1]";
-        } else {
-            host = bind.isAnyLocalAddress() ? "127.0.0.1"
-                    : bind.getHostAddress();
-        }
-        return "http://" + host + ":" + broker.getPort();
-    }
-
-    // The Broker refuses a non-loopback listen address unless told it sits
-    // behind a TLS-terminating layer (RuntimeBrokerHttpServer).
-    static Check brokerListenCheck(ManagedAgentProperties.RuntimeBroker broker) {
-        InetAddress bind = new InetSocketAddress(broker.getHost(), 0)
-                .getAddress();
-        if (broker.isAllowNonLoopback()
-                || (bind != null && bind.isLoopbackAddress())) {
-            return null;
-        }
-        return new Check("broker", Status.FAIL, "the Broker refuses to listen"
-                + " on " + broker.getHost() + " without"
-                + " runtime-broker.allow-non-loopback",
-                "bind 127.0.0.1, or set"
-                        + " QWEN_MANAGED_AGENT_RUNTIME_BROKER_ALLOW_NON_LOOPBACK=true"
-                        + " behind a TLS-terminating proxy");
-    }
-
-    // Whether the Broker's socket accepts connections to this host: a
-    // specific bind serves only its own address, and a wildcard bind every
-    // address of this machine in its family. The JDK binds :: only on a
-    // dual-stack socket, which takes IPv4 as well, but binds 0.0.0.0 to IPv4
-    // alone under -Djava.net.preferIPv4Stack=true, a JVM option the server
-    // may get from an environment preflight does not share.
-    private static boolean served(String host, String bindHost) {
-        return servedBy(host, bindHost, false);
-    }
-
-    // Whether only a dual-stack listener would serve this host: an IPv6
-    // address of this machine against the IPv4 wildcard.
-    private static boolean servedOnlyDualStack(String host, String bindHost) {
-        return !served(host, bindHost) && servedBy(host, bindHost, true);
-    }
-
-    private static boolean servedBy(String host, String bindHost,
-            boolean dualStack) {
-        try {
-            InetAddress bind = InetAddress.getByName(bindHost);
-            for (InetAddress address : InetAddress.getAllByName(host)) {
-                if (bind.isAnyLocalAddress()
-                        ? isLocal(address) && (dualStack
-                                || bind instanceof Inet6Address
-                                || address instanceof Inet4Address)
-                        : address.equals(bind)) {
-                    return true;
-                }
-            }
-        } catch (UnknownHostException | SecurityException unresolved) {
-            return false;
-        }
-        return false;
-    }
-
-    private static boolean isLocal(InetAddress address) {
-        try {
-            return address.isLoopbackAddress() || address.isAnyLocalAddress()
-                    || NetworkInterface.getByInetAddress(address) != null;
-        } catch (SocketException error) {
-            return false;
-        }
+                fix + ", unless a proxy forwards " + url + " there");
     }
 
     private static Check workspaceCheck(ManagedAgentProperties properties) {
@@ -2036,7 +1707,7 @@ public final class ManagedAgentPreflight {
         }
         String kind = properties.getRuntimeBroker().getProvisioner();
         try {
-            if (!new com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry()
+            if (!new RuntimeProviderRegistry()
                     .require(kind).usesLocalWorkspace()) {
                 return new Check("workspace", Status.SKIP,
                         "the remote worker owns the mount root; no local directory required", null);
@@ -2084,9 +1755,9 @@ public final class ManagedAgentPreflight {
                     "cannot resolve " + address,
                     "fix the bind address");
         }
-        // Keeps the JDK's SO_REUSEADDR, as Tomcat and the Broker's
-        // HttpServer do: a port the stopped server left in TIME_WAIT is free
-        // to them, while a live listener still refuses the bind.
+        // Keeps the JDK's SO_REUSEADDR, as Tomcat does: a port the stopped
+        // server left in TIME_WAIT is free to it, while a live listener still
+        // refuses the bind.
         try (ServerSocket socket = new ServerSocket()) {
             socket.bind(endpoint);
             return new Check(name + "-port", Status.PASS,
@@ -2399,59 +2070,6 @@ public final class ManagedAgentPreflight {
         } catch (IllegalArgumentException error) {
             return false;
         }
-    }
-
-    private static String trimTrailingSlash(String value) {
-        String trimmed = value;
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed;
-    }
-
-    /**
-     * The verdict the upgrade command takes on the Harness base URL: "skip"
-     * with the Harness disabled, where the server never reads it, as
-     * {@link #harnessCheck} returns before it reads the value; otherwise
-     * whether {@link #harnessOrigin} takes it. The single Harness's connector
-     * refuses to start on any other, even when that row skips or fails for
-     * another reason first. Pooled, the row skips before it reads the value,
-     * but each member's connector checks it by the same rule, and the pool's
-     * refresh drops a member whose connector refuses it, so such a pool
-     * accepts no Session.
-     */
-    static String harnessUrlVerdict(ManagedAgentProperties.Harness harness) {
-        if (!harness.isEnabled()) {
-            return "skip";
-        }
-        String base = harness.getBaseUrl();
-        return String.valueOf(base != null && harnessOrigin(base) != null);
-    }
-
-    // Nothing the URL contains reaches the report, so a typo cannot print
-    // credentials. Null unless it is an HTTP origin without user information,
-    // a query or a fragment; the getUserInfo check is what keeps credentials
-    // out, since every URL that carries them is rejected here.
-    static URI harnessOrigin(String base) {
-        try {
-            URI origin = URI.create(base);
-            String scheme = origin.getScheme();
-            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    && origin.getHost() != null
-                    && origin.getUserInfo() == null
-                    && origin.getQuery() == null
-                    && origin.getFragment() == null
-                    ? origin : null;
-        } catch (IllegalArgumentException unusable) {
-            return null;
-        }
-    }
-
-    private static Check unusableHarnessUrl() {
-        return new Check("harness", Status.FAIL,
-                "the Harness base URL is not usable",
-                "set QWEN_MANAGED_AGENT_HARNESS_BASE_URL to the Harness http(s)"
-                        + " origin, without credentials, a query or a fragment");
     }
 
     // Text another process controls, kept to one bounded line.

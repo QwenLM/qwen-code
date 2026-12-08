@@ -105,6 +105,10 @@ public final class StoreModels {
             long version) {
     }
 
+    /** A Turn and whether its dispatch lease was live by database time when it was read. */
+    public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
+    }
+
     public record EventRecord(String tenantId, String sessionId,
             long sequence, String eventId, String turnId, String type,
             Map<String, Object> data, boolean terminal, String sourceKey,
@@ -161,20 +165,18 @@ public final class StoreModels {
     }
 
     public record SessionMutationCommand(String sessionId, String status,
-            boolean replayed, long renameRevision) {
-        public SessionMutationCommand(String sessionId, String status, boolean replayed) {
-            this(sessionId, status, replayed, 0);
-        }
-    }
-
-    public record RenameDelivery(String tenantId, String sessionId,
-            String idempotencyKey, String title, long revision, int attemptCount, long claimGeneration) {
-        public RenameDelivery(String tenantId, String sessionId, String idempotencyKey, String title, long revision, int attemptCount) {
-            this(tenantId, sessionId, idempotencyKey, title, revision, attemptCount, 0);
-        }
+            boolean replayed) {
     }
 
     public record SessionMutation(SessionRecord session, boolean replayed) {
+    }
+
+    /**
+     * A synchronously settled rename: the public SQL row is the display
+     * authority. The revision orders the best-effort journal notification the
+     * caller sends after the settlement transaction commits.
+     */
+    public record SyncRename(SessionRecord session, long revision, boolean replayed) {
     }
 
     public enum OperationKind {
@@ -353,6 +355,10 @@ public final class StoreModels {
 
     /** A Session whose Snapshot covers more than its replay floor. */
     public record ReplayFloorTarget(String tenantId, String sessionId) {
+    }
+
+    /** A Session named across tenants. */
+    public record SessionKey(String tenantId, String sessionId) {
     }
 
     public record DispatchTarget(String tenantId, String sessionId,

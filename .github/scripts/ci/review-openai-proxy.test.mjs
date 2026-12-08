@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const proxy = fileURLToPath(
+  new URL('./review-openai-proxy.cjs', import.meta.url),
+);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Boot the proxy against `upstream`; resolves to its loopback port. */
+async function startProxy(upstream, timeoutMs) {
+  const dir = mkdtempSync(join(tmpdir(), 'review-openai-proxy-'));
+  const portFile = join(dir, 'port');
+  const keyFile = join(dir, 'key');
+  writeFileSync(keyFile, 'file-upstream-key');
+  const child = spawn(process.execPath, [proxy], {
+    env: {
+      ...process.env,
+      NO_PROXY: '127.0.0.1,localhost',
+      no_proxy: '127.0.0.1,localhost',
+      HTTPS_PROXY: '',
+      HTTP_PROXY: '',
+      https_proxy: '',
+      http_proxy: '',
+      PATH: process.env.PATH,
+      PROXY_TOKEN: 'short-run-token',
+      UPSTREAM_API_KEY_FILE: keyFile,
+      UPSTREAM_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+      OPENAI_PROXY_PORT: '0',
+      OPENAI_PROXY_PORT_FILE: portFile,
+      OPENAI_PROXY_TIMEOUT_MS: String(timeoutMs),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stderr.on('data', (data) => console.error(String(data)));
+  for (
+    let attempt = 0;
+    attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+    attempt++
+  ) {
+    await sleep(20);
+  }
+  return {
+    dir,
+    child,
+    port: Number(readFileSync(portFile, 'utf8')),
+    stop: async () => {
+      child.kill();
+      if (child.exitCode === null) await once(child, 'exit');
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('moves the model key behind the bearer and path boundary', async () => {
+  let proxied;
+  let upstream;
+  try {
+    const requests = [];
+    upstream = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      if (body === '{"stall":true}') {
+        res.writeHead(200);
+        res.flushHeaders();
+        return;
+      }
+      requests.push({
+        url: req.url,
+        authorization: req.headers.authorization,
+        customHeader: req.headers['x-test-header'],
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    proxied = await startProxy(upstream, 250);
+    const { port } = proxied;
+    assert.ok(port > 0);
+    assert.equal(statSync(join(proxied.dir, 'port')).mode & 0o077, 0);
+    const request = (path, token, body = false) =>
+      fetch(`http://127.0.0.1:${port}${path}`, {
+        method: body ? 'POST' : 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-test-header': 'client',
+        },
+        body: body ? '{}' : undefined,
+      });
+    assert.equal(
+      (await request('/v1/chat/completions', 'wrong', true)).status,
+      401,
+    );
+    // Same length as the fixture token, so the length gate admits it and
+    // only the timing-safe content comparison can reject it (R3-4).
+    assert.equal(
+      (await request('/v1/chat/completions', 'short-run-tokeN', true)).status,
+      401,
+    );
+    // The fork lane exports a bare origin, so this is the production path.
+    assert.equal(
+      (await request('/chat/completions', 'short-run-token', true)).status,
+      200,
+    );
+    assert.equal(
+      (await request('/v1/other', 'short-run-token', true)).status,
+      403,
+    );
+    assert.equal((await request('/__health', '')).status, 200);
+    assert.equal(
+      (await request('/v1/chat/completions', 'short-run-token', true)).status,
+      200,
+    );
+    // The proxy's own budget must be what rejects this, not the client's
+    // signal: the caller's abort is far longer than OPENAI_PROXY_TIMEOUT_MS
+    // (R3-6).
+    const started = Date.now();
+    await assert.rejects(
+      fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer short-run-token' },
+        body: '{"stall":true}',
+        signal: AbortSignal.timeout(20_000),
+      }),
+    );
+    assert.ok(Date.now() - started < 5_000);
+    assert.deepEqual(requests, [
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+    ]);
+  } finally {
+    await proxied?.stop();
+    upstream?.close();
+  }
+});
+
+test('aborts the upstream when the client drops before its headers', async () => {
+  let proxied;
+  let upstream;
+  try {
+    let upstreamGone;
+    const gone = new Promise((resolve) => {
+      upstreamGone = resolve;
+    });
+    upstream = createServer(async (req, res) => {
+      for await (const chunk of req) {
+        // Drain the body so the disconnect is observable on the response.
+        void chunk;
+      }
+      req.socket.on('close', upstreamGone);
+      res.socket?.on('close', upstreamGone);
+      // Headers never arrive inside the test's window. Unref'd: an armed
+      // timer keeps the process alive to its 10 s deadline after the test
+      // ends, and this file runs in both helper lanes.
+      setTimeout(() => res.end('{}'), 10_000).unref();
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    proxied = await startProxy(upstream, 600_000);
+    const body = '{}';
+    const socket = connect(proxied.port, '127.0.0.1');
+    await once(socket, 'connect');
+    socket.write(
+      'POST /v1/chat/completions HTTP/1.1\r\n' +
+        'host: 127.0.0.1\r\n' +
+        'authorization: Bearer short-run-token\r\n' +
+        'content-type: application/json\r\n' +
+        `content-length: ${body.length}\r\n\r\n${body}`,
+    );
+    await sleep(300);
+    socket.destroy();
+    const outcome = await Promise.race([
+      gone.then(() => 'closed'),
+      sleep(3_000).then(() => 'open'),
+    ]);
+    assert.equal(outcome, 'closed');
+  } finally {
+    await proxied?.stop();
+    upstream?.close();
+  }
+});

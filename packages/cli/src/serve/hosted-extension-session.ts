@@ -117,6 +117,15 @@ export class HostedExtensionSession {
   get enabled(): boolean {
     return this.history.length > 0;
   }
+  /**
+   * Every configRevision the durable chain names. A resident whose bootstrap
+   * never completed builds no Hooks/MCP object, yet a hold row may still sit
+   * under one of these revisions' owner ids (R5-1).
+   */
+  get configRevisions(): readonly number[] {
+    return [...new Set(this.history.map((entry) => entry.configRevision))];
+  }
+
   get activeBundleRef(): ManagedSessionDurableRef | undefined {
     return (
       this.history.findLast((entry) => entry.phase === 'active')?.bundleRef ??
@@ -302,9 +311,11 @@ export class HostedExtensionSession {
       return;
     if (latest.phase === 'failed') throw new HostedExtensionRecoveryRequired();
     const broker = await this.runtime(operationId, latest.rootSnapshotRef);
+    let preparedInPass = false;
     if (latest.phase === 'preparing') {
       try {
         latest = await this.prepare(latest, broker);
+        preparedInPass = true;
       } catch (cause) {
         if (latest.mode === 'apply')
           await this.commit({
@@ -330,7 +341,18 @@ export class HostedExtensionSession {
         operationId: phaseOperationId,
       });
       if (status['state'] === 'prepared') {
-        await this.prepareRuntime(current, broker);
+        if (preparedInPass) {
+          if (
+            status['revision'] !== current.configRevision ||
+            status['executionMode'] !== this.executionMode(broker)
+          ) {
+            throw new HostedExtensionRecoveryRequired();
+          }
+        } else {
+          // Recovery continuations may meet a Worker whose on-disk receipt
+          // survived without in-memory settings/staged state or valid assets.
+          await this.prepareRuntime(current, broker);
+        }
         await this.callbacks.drain(
           await this.bundle(current.bundleRef!),
           current.mode === 'apply' &&
@@ -628,6 +650,9 @@ export class HostedExtensionSession {
           this.session.resources,
           entry.contributions,
         ),
+        ...(entry.degradedComponents?.length
+          ? { degradedComponents: entry.degradedComponents }
+          : {}),
       })),
     );
     this.callbacks.validate(

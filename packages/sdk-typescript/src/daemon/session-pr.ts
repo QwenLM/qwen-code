@@ -4,13 +4,21 @@
  * Licensed under the Apache License, Version 2.0
  */
 
-import type { DaemonSessionIssueInfo, DaemonSessionPrInfo } from './types.js';
+import type {
+  DaemonSessionIssueInfo,
+  DaemonSessionPrActivity,
+  DaemonSessionPrCommentActivity,
+  DaemonSessionPrInfo,
+} from './types.js';
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
 export const MAX_SESSION_PR_URL_LENGTH = 2048;
 
 /** Issues kept per PR — mirrors the daemon sidecar's per-PR cap. */
 export const MAX_SESSION_PR_ISSUES = 10;
+
+/** Failing check names kept per PR activity snapshot. */
+export const MAX_SESSION_PR_FAILING_CHECKS = 5;
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char
 // regexes).
@@ -52,6 +60,78 @@ function isDaemonSessionIssueInfo(
   );
 }
 
+function isTimestamp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 64 &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function isDaemonSessionPrCommentActivity(
+  value: unknown,
+): value is DaemonSessionPrCommentActivity {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v['id'] === 'string' &&
+    v['id'].length > 0 &&
+    v['id'].length <= 256 &&
+    !hasControlCharacter(v['id']) &&
+    isTimestamp(v['createdAt']) &&
+    (v['author'] === undefined ||
+      (typeof v['author'] === 'string' &&
+        v['author'].length > 0 &&
+        v['author'].length <= 100 &&
+        !hasControlCharacter(v['author'])))
+  );
+}
+
+function isDaemonSessionPrActivity(
+  value: unknown,
+): value is DaemonSessionPrActivity {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    isTimestamp(v['observedAt']) &&
+    (v['commentsObservedAt'] === undefined ||
+      isTimestamp(v['commentsObservedAt'])) &&
+    (v['headSha'] === undefined ||
+      (typeof v['headSha'] === 'string' &&
+        /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['mergeable'] === undefined ||
+      v['mergeable'] === 'mergeable' ||
+      v['mergeable'] === 'conflicting' ||
+      v['mergeable'] === 'unknown') &&
+    (v['checks'] === undefined ||
+      v['checks'] === 'none' ||
+      v['checks'] === 'passing' ||
+      v['checks'] === 'failing' ||
+      v['checks'] === 'pending') &&
+    (v['reviewDecision'] === undefined ||
+      v['reviewDecision'] === 'approved' ||
+      v['reviewDecision'] === 'changes_requested' ||
+      v['reviewDecision'] === 'review_required') &&
+    (v['failingChecks'] === undefined ||
+      (Array.isArray(v['failingChecks']) &&
+        v['failingChecks'].length <= MAX_SESSION_PR_FAILING_CHECKS &&
+        v['failingChecks'].every(
+          (name) =>
+            typeof name === 'string' &&
+            name.length > 0 &&
+            name.length <= 512 &&
+            !hasControlCharacter(name),
+        ))) &&
+    (v['failingChecksTotal'] === undefined ||
+      (typeof v['failingChecksTotal'] === 'number' &&
+        Number.isInteger(v['failingChecksTotal']) &&
+        v['failingChecksTotal'] > 0 &&
+        v['failingChecksTotal'] <= 10_000)) &&
+    (v['latestComment'] === undefined ||
+      isDaemonSessionPrCommentActivity(v['latestComment']))
+  );
+}
+
 /** Runtime guard for a session PR binding received from the daemon. */
 export function isDaemonSessionPrInfo(
   value: unknown,
@@ -67,6 +147,7 @@ export function isDaemonSessionPrInfo(
       v['state'] === 'open' ||
       v['state'] === 'merged' ||
       v['state'] === 'closed') &&
+    (v['activity'] === undefined || isDaemonSessionPrActivity(v['activity'])) &&
     (v['issues'] === undefined ||
       (Array.isArray(v['issues']) &&
         v['issues'].length <= MAX_SESSION_PR_ISSUES &&

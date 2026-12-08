@@ -247,6 +247,7 @@ const newDraft = (): Draft => ({
 });
 
 export interface InputPromptProps {
+  screenReader?: boolean;
   onSubmit: (
     text: string,
     imagePaths?: readonly string[],
@@ -347,6 +348,17 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const shellModeRef = useRef(shellModeActive);
   shellModeRef.current = shellModeActive;
   const editorRef = useRef<TextareaRenderable | null>(null);
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (focus) {
+      editor.focusable = true;
+      editor.focus();
+    } else {
+      editor.blur();
+      editor.focusable = false;
+    }
+  }, [focus]);
   const scrollCursorBefore = useRef<number | null>(null);
   const vimModeEnabled = props.vim?.enabled ?? false;
   const userMessagesRef = useRef(userMessages);
@@ -1503,7 +1515,9 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         key.preventDefault();
         bufferRef.current.newline();
         setTextVersion((v) => v + 1);
-      } else if (handleEditorKey(el, bufferRef.current, key, true)) {
+      } else if (
+        handleEditorKey(el, bufferRef.current, key, true, props.screenReader)
+      ) {
         setTextVersion((v) => v + 1);
       } else if (isPrintableKeyInput(key)) {
         insertText(key.sequence);
@@ -1715,7 +1729,9 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         return;
       }
     }
-    if (handleEditorKey(el, bufferRef.current, key)) {
+    if (
+      handleEditorKey(el, bufferRef.current, key, false, props.screenReader)
+    ) {
       setTextVersion((v) => v + 1);
       return;
     }
@@ -2114,7 +2130,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       }
       return;
     }
-    if (handleEditorKey(el, bufferRef.current, key, true)) {
+    if (handleEditorKey(el, bufferRef.current, key, true, props.screenReader)) {
       setTextVersion((v) => v + 1);
     } else if (
       !key.ctrl &&
@@ -2235,6 +2251,11 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
           {attachments.map((a, index) => (
             <text
               key={a.id}
+              id={
+                index === selectedAttachment
+                  ? 'screen-reader-selected-attachment'
+                  : 'screen-reader-unselected-attachment'
+              }
               fg={index === selectedAttachment ? C.accent : C.purple}
             >{`${index === selectedAttachment ? '>' : '📎'} ${a.filename}`}</text>
           ))}
@@ -2244,8 +2265,11 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         status={voiceInput.status}
         interimText={voiceInput.interimText}
         audioLevel={voiceInput.audioLevel}
+        screenReader={props.screenReader}
       />
-      <text fg={borderColor}>{topBorderLine}</text>
+      <text fg={borderColor}>
+        {props.screenReader ? renderedLabel : topBorderLine}
+      </text>
       <box
         flexDirection="row"
         border={['bottom']}
@@ -2267,6 +2291,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
       >
         <text fg={chrome.color ?? C.accent}>{chrome.prefix} </text>
         <textarea
+          id="screen-reader-prompt"
           ref={(el) => {
             editorRef.current = el as TextareaRenderable | null;
           }}
@@ -2318,6 +2343,11 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
                 return (
                   <box key={cat} marginLeft={i === 0 ? 0 : 1}>
                     <text
+                      id={
+                        active
+                          ? 'screen-reader-selected-category'
+                          : 'screen-reader-unselected-category'
+                      }
                       fg={active ? C.hover : C.dim}
                       bg={active ? C.accent : undefined}
                     >
@@ -2348,6 +2378,11 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
               return (
                 <box
                   key={`${suggestion.value}-${originalIndex}`}
+                  id={
+                    isActive
+                      ? 'screen-reader-selected-suggestion'
+                      : 'screen-reader-unselected-suggestion'
+                  }
                   flexDirection="row"
                 >
                   <box width={2} flexShrink={0}>
@@ -2435,6 +2470,11 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
             return (
               <box
                 key={`${suggestion.value}-${originalIndex}`}
+                id={
+                  isActive
+                    ? 'screen-reader-selected-suggestion'
+                    : 'screen-reader-unselected-suggestion'
+                }
                 flexDirection="row"
               >
                 <box width={2} flexShrink={0}>

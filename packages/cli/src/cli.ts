@@ -27,6 +27,7 @@ import {
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
 import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
+import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
 import {
@@ -122,9 +123,10 @@ const VALUE_FLAGS = new Set(
   ),
 );
 // Value-taking options registered outside TOP_LEVEL_HELP_OPTIONS: hidden options
-// are inline-registered in config.ts and never appear in the help-display
-// list. The scanner must still consume their values, otherwise the value
-// becomes the first positional and defeats a later --help/--version fast path.
+// are inline-registered in parse-arguments.ts and never appear in the
+// help-display list. The scanner must still consume their values, otherwise the
+// value becomes the first positional and defeats a later --help/--version fast
+// path.
 VALUE_FLAGS.add('--sandbox-session-id');
 
 // The exact value-taking-flag spellings the pre-PR hasFlag scan hardcoded.
@@ -153,8 +155,8 @@ const BASE_VALUE_FLAGS = new Set([
 // full option/alias surface from the shared top-level definitions (same
 // derivation pattern as VALUE_FLAGS) plus the help/version flags registered
 // inline in the parser builder and the hidden options registered inline in
-// config.ts. Anything outside this set can carry flag state the scanner
-// cannot model.
+// parse-arguments.ts. Anything outside this set can carry flag state the
+// scanner cannot model.
 const KNOWN_FAST_PATH_FLAGS = new Set(
   TOP_LEVEL_HELP_OPTIONS.flatMap(([option, config]) =>
     optionFlagNames(option, config),
@@ -164,8 +166,8 @@ for (const flag of ['--help', '-h', '--version', '-v']) {
   KNOWN_FAST_PATH_FLAGS.add(flag);
 }
 KNOWN_FAST_PATH_FLAGS.add('--sandbox-session-id');
-// Hidden boolean options registered inline in config.ts; like the sandbox
-// option above they are valid top-level flags the scanner should admit
+// Hidden boolean options registered inline in parse-arguments.ts; like the
+// sandbox option above they are valid top-level flags the scanner should admit
 // instead of demoting (e.g. `qwen --experimental-acp --help`).
 KNOWN_FAST_PATH_FLAGS.add('--experimental-acp');
 KNOWN_FAST_PATH_FLAGS.add('--experimental-skills');
@@ -316,8 +318,8 @@ async function buildTopLevelHelpParser() {
     parser.command(command, description);
   }
 
-  // Mirror config.ts, which wraps the rendered help at the terminal width;
-  // without it yargs falls back to 80 columns.
+  // Mirror parse-arguments.ts, which wraps the rendered help at the terminal
+  // width; without it yargs falls back to 80 columns.
   parser.wrap(parser.terminalWidth());
 
   return parser;
@@ -662,6 +664,7 @@ export async function runCliEntry(
   }
 
   if (route === 'serve') {
+    installBundledChunkResolver(import.meta.url);
     const { tryRunServeFastPath } = await import('./serve/fast-path.js');
     if (await tryRunServeFastPath(argv)) {
       return;
@@ -707,9 +710,13 @@ export async function runCliEntry(
     return;
   }
 
-  const acpStartupProfiler = rawArgv.some(
+  const isAcpStartup = rawArgv.some(
     (arg) => arg === '--acp' || arg === '--experimental-acp',
-  )
+  );
+  if (isAcpStartup && route !== 'serve') {
+    installBundledChunkResolver(import.meta.url);
+  }
+  const acpStartupProfiler = isAcpStartup
     ? await import('./utils/acp-startup-profiler.js')
     : undefined;
   acpStartupProfiler?.initializeAcpStartupProfiler();

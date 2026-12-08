@@ -5,22 +5,26 @@
  */
 
 import {
-  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionService,
   type SessionArchiveState,
 } from '@qwen-code/qwen-code-core';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import {
   collectSessionData,
+  collectSessionMetadata,
   generateExportFilename,
   normalizeSessionData,
-  toHtml,
+  toHtmlAsync,
   toJson,
   toJsonl,
   toMarkdown,
   type ExportConfig,
   type ExportSessionData,
 } from '../../ui/utils/export/index.js';
+
+// Archived export materializes the full transcript in memory, so it stays
+// bounded at 256 MiB rather than inheriting the 1 GiB streaming index ceiling.
+export const ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 
 const SESSION_EXPORT_FORMATS = ['html', 'md', 'json', 'jsonl'] as const;
 
@@ -34,13 +38,16 @@ interface ExportFormatDefinition {
   // other formatters take `ExportSessionData` alone and simply ignore the
   // second argument, which structural typing allows. Keep the signature shared
   // so a caller cannot pick a format and then forget to pass records.
-  render: (data: ExportSessionData, records: readonly unknown[]) => string;
+  render: (
+    data: ExportSessionData,
+    records: readonly unknown[],
+  ) => string | Promise<string>;
 }
 
 const EXPORT_FORMATS: Record<SessionExportFormat, ExportFormatDefinition> = {
   html: {
     mimeType: 'text/html; charset=utf-8',
-    render: toHtml,
+    render: toHtmlAsync,
   },
   md: {
     mimeType: 'text/markdown; charset=utf-8',
@@ -84,17 +91,21 @@ export async function exportSessionTranscript(params: {
   archiveState?: SessionArchiveState;
   config?: ExportConfig;
   runtimeBaseDir?: string;
+  worktreeRoot?: string;
 }): Promise<SessionExportResult> {
   const { workspaceCwd, sessionId, format } = params;
   const service = new SessionService(workspaceCwd, {
     ...(params.runtimeBaseDir !== undefined
       ? { runtimeBaseDir: params.runtimeBaseDir }
       : {}),
+    ...(params.worktreeRoot !== undefined
+      ? { worktreeRoot: params.worktreeRoot }
+      : {}),
   });
   const sessionData =
     params.archiveState === 'archived'
       ? await service.loadArchivedSession(sessionId, {
-          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          maxBytes: ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES,
         })
       : await service.loadSession(sessionId);
   if (!sessionData) {
@@ -102,22 +113,32 @@ export async function exportSessionTranscript(params: {
   }
 
   const exportConfig = params.config ?? {};
-  const collected = await collectSessionData(
-    sessionData.conversation,
-    exportConfig,
-  );
-  const normalized = normalizeSessionData(
-    collected,
-    sessionData.conversation.messages,
-    exportConfig,
-  );
   const formatDefinition = EXPORT_FORMATS[format];
+  // HTML projects directly from `sessionData.conversation.messages` and only
+  // reads `startTime` and `metadata`, so skip full HistoryReplayer replay +
+  // normalization on that path.
+  const exportData: ExportSessionData =
+    format === 'html'
+      ? {
+          sessionId: sessionData.conversation.sessionId,
+          startTime: sessionData.conversation.startTime,
+          messages: [],
+          metadata: await collectSessionMetadata(
+            sessionData.conversation,
+            exportConfig,
+          ),
+        }
+      : normalizeSessionData(
+          await collectSessionData(sessionData.conversation, exportConfig),
+          sessionData.conversation.messages,
+          exportConfig,
+        );
   return {
     format,
     filename: generateExportFilename(format),
     mimeType: formatDefinition.mimeType,
-    content: formatDefinition.render(
-      normalized,
+    content: await formatDefinition.render(
+      exportData,
       sessionData.conversation.messages,
     ),
   };

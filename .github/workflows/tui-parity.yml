@@ -18,6 +18,24 @@ on:
       - 'tsconfig.json'
       - '.npmrc'
       - '.nvmrc'
+      - '!**/*.md'
+      - '!packages/managed-agent-server/**'
+      - '!packages/sdk-java/**'
+      - '!packages/sdk-python/**'
+      - '!packages/web-shell/**'
+      - '!packages/desktop/**'
+      - '!packages/mobile-shell/**'
+      - '!packages/live-host/**'
+      - '!packages/vscode-ide-companion/**'
+      - '!packages/chrome-extension/**'
+      - '!packages/cua-driver/**'
+      - '!packages/mobile-mcp/**'
+      - '!packages/**/src/**/*.test.*'
+      - '!packages/**/src/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
+      - '!scripts/tests/**'
+      - '!integration-tests/managed-loop/**'
   workflow_dispatch:
   schedule:
     # 03:17 Asia/Shanghai; avoid the top-of-hour hosted runner burst.
@@ -59,7 +77,7 @@ jobs:
               render: [
                 /^packages\/cli\/src\/ui\/.*(status.?line|footer|header|viewport|transcript|messages|markdown|theme|colors|layout|textUtils|HistoryItemDisplay|useGitBranchName|hooksCommand|contexts\/SessionContext|model\/)/i,
                 /^packages\/core\/src\/telemetry\/uiTelemetry/i,
-                /^integration-tests\/(renderer-matrix|interactive\/(tui-migration|interactive-session-viewport|statusline-parity))/i,
+                /^integration-tests\/(renderer-matrix|interactive\/(tui-migration|tui-dialog-bounds|interactive-session-viewport|statusline-parity))/i,
               ],
               input: [
                 /^packages\/cli\/src\/(ui\/.*(input|keypress|key-map|keyMatchers|kitty|mouse|focus|editor|clipboard|paste|text-buffer|line-edit|vim|completion|atCommandProcessor|useShellHistory)|utils\/.*(clipboard|paste|editor))/i,
@@ -72,9 +90,11 @@ jobs:
                 /^integration-tests\/interactive\/tui-(session-recovery|checkpoint-restore)/i,
               ],
               integration: [
+                /^packages\/cli\/src\/(ui\/(opentui\/(MemoryDialog|dialogs-memory-status|opentui-dialog-mount)\.|components\/MemoryDialog\.|hooks\/useLaunchEditor\.|commands\/memoryCommand\.)|config\/settings\.)/,
+                /^packages\/core\/src\/(memory\/|utils\/(memory-constants|editor)\.)/,
                 /^packages\/cli\/src\/(dualOutput\/|ui\/.*(shell|client-tool-run|dialogs-confirm|extension|useReactToolScheduler|keyToAnsi)|services\/(interactive-mod|mod-session)|config\/extension|commands\/extensions)/i,
                 /^packages\/core\/src\/(extension|confirmation-bus|permissions|tools\/|services\/(shellExecutionService|backgroundShellRegistry|shellContextEnv)|sandbox\/|.*runtime-shell|mods\/tool)/i,
-                /^integration-tests\/interactive\/tui-(foreground-shell|extension-acquisition|dual-output)/i,
+                /^integration-tests\/interactive\/tui-(foreground-shell|extension-acquisition|dual-output|memory-manager)/i,
               ],
             };
             const sharedTurn = /^packages\/cli\/src\/(ui\/(opentui\/(live-turn|live-session|event-adapter|shared-model-round)|hooks\/(use-llm-stream|useReactToolScheduler))|services\/interactive-mod)|^packages\/core\/src\/core\/(client|turn|llm-chat|coreToolScheduler)/;
@@ -106,7 +126,20 @@ jobs:
                   throw new Error('Incomplete PR file paths');
                 }
                 const paths = new Set(files.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean)));
+                // packages/qwen and the Harness packages are workspace leaves
+                // the TUI never imports; a lockfile or .pnpmfile.mjs moved
+                // alongside them is a Harness dependency sync (ci.yml's
+                // harness_only profile), so it does not select the broad lanes.
+                // A subset of that profile, pinned by harness-skip-parity.test.mjs.
+                const harnessTree = /^packages\/(harness|qwen)\//;
+                const harnessDependency = /^(pnpm-lock\.yaml|\.pnpmfile\.mjs)$/;
+                const harnessSync = [...paths].some((path) => harnessTree.test(path)) &&
+                  [...paths].every((path) => harnessTree.test(path) || harnessDependency.test(path));
                 for (const path of paths) {
+                  if (harnessTree.test(path) || (harnessSync && harnessDependency.test(path))) {
+                    reasons.add('Outside the TUI build/test closure');
+                    continue;
+                  }
                   // Outside the TUI build/test closure, plus web-shell: its only CLI
                   // path is the web-templates transcript bundle no TUI suite renders,
                   // and ci.yml owns its build + E2E health. The sdk-java, sdk-python
@@ -160,7 +193,7 @@ jobs:
     # MAINTAINER_ECS_RUNNER_DISABLED.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # Cold setup/build plus three serial product legs can exceed 30 minutes.
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -172,6 +205,20 @@ jobs:
             chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+      # The heal above fixes permissions, not index state. A previous fleet
+      # job's sparse checkout (qwen-triage's publisher scripts check out
+      # non-cone at the base-branch head on this fleet) leaves a sparse
+      # index: checkout's clean/reset skip the excluded paths, and
+      # `sparse-checkout disable` then exits without materialising them, so
+      # the tree ends up without .github/actions/self-hosted-node — runs
+      # 43621213523 and 43621721648 lost the parity job at the next step
+      # exactly that way. Drop .git to
+      # force a fresh clone, as ci.yml and e2e.yml do before every
+      # self-hosted checkout.
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
       # The pool reuses its pre-installed Node and on-disk pnpm store: nodejs.org
       # may be unreachable through its egress proxy (ci.yml does the same).
@@ -201,22 +248,7 @@ jobs:
         run: |-
           corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
       - name: 'Isolate TUI fixture settings'
-        run: |-
-          set -euo pipefail
-          umask 077
-          fixture_root="$(mktemp -d "${RUNNER_TEMP}/qwen-tui-parity.XXXXXX")"
-          mkdir "$fixture_root/home" "$fixture_root/runtime"
-          printf '{"$version":4}\n' > "$fixture_root/system.json"
-          printf '{"$version":4}\n' > "$fixture_root/defaults.json"
-          {
-            echo "COREPACK_HOME=${COREPACK_HOME:-${XDG_CACHE_HOME:-${LOCALAPPDATA:-$HOME/.cache}}/node/corepack}"
-            echo "QWEN_TUI_FIXTURE_ROOT=$fixture_root"
-            echo "HOME=$fixture_root/home"
-            echo "QWEN_HOME=$fixture_root/home"
-            echo "QWEN_RUNTIME_DIR=$fixture_root/runtime"
-            echo "QWEN_CODE_SYSTEM_SETTINGS_PATH=$fixture_root/system.json"
-            echo "QWEN_CODE_SYSTEM_DEFAULTS_PATH=$fixture_root/defaults.json"
-          } >> "$GITHUB_ENV"
+        run: 'bash .github/scripts/tui-parity-acceptance.sh isolate-fixture'
       - name: 'Build cli'
         run: 'npm run build -- --cli-only'
       - name: 'Component parity snapshots (ink vs opentui)'
@@ -230,20 +262,7 @@ jobs:
         env:
           QWEN_SANDBOX: 'false'
           QWEN_TUI_ACCEPTANCE_OUT: '${{ runner.temp }}/tui-migration-${{ github.run_id }}-${{ github.run_attempt }}'
-        run: |-
-          set -euo pipefail
-          QWEN_HOME="$(mktemp -d "${RUNNER_TEMP}/tui-migration-home.XXXXXX")"
-          export QWEN_HOME
-          trap 'rm -rf "$QWEN_HOME"' EXIT
-          cd integration-tests
-          npx vitest run renderer-matrix.test.ts interactive/interactive-session-viewport.test.ts --retry=0 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false
-          failed=0
-          for leg in node:ink bun:ink bun:opentui; do
-            export QWEN_E2E_RUNTIME="${leg%%:*}"
-            export QWEN_E2E_RENDERER="${leg#*:}"
-            npx vitest run interactive/tui-migration.test.ts interactive/tui-input-ownership.test.ts interactive/tui-foreground-shell.test.ts interactive/tui-clipboard-source.test.ts interactive/tui-extension-acquisition.test.ts interactive/tui-session-recovery.test.ts interactive/tui-editor-parity.test.ts interactive/statusline-parity.test.ts interactive/tui-dual-output.test.ts --retry=0 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false || failed=1
-          done
-          exit "$failed"
+        run: 'bash .github/scripts/tui-parity-acceptance.sh full'
       - name: 'Targeted product acceptance (Node+Ink, Bun+Ink, Bun+OpenTUI)'
         if: "${{ needs.changes.result == 'success' && needs.changes.outputs.full == 'false' && (needs.changes.outputs.render == 'true' || needs.changes.outputs.input == 'true' || needs.changes.outputs.recovery == 'true' || needs.changes.outputs.integration == 'true') }}"
         env:
@@ -253,34 +272,7 @@ jobs:
           TUI_INPUT: '${{ needs.changes.outputs.input }}'
           TUI_RECOVERY: '${{ needs.changes.outputs.recovery }}'
           TUI_INTEGRATION: '${{ needs.changes.outputs.integration }}'
-        run: |-
-          set -euo pipefail
-          QWEN_HOME="$(mktemp -d "${RUNNER_TEMP}/tui-migration-home.XXXXXX")"
-          export QWEN_HOME
-          trap 'rm -rf "$QWEN_HOME"' EXIT
-          cd integration-tests
-          tests=()
-          if [ "$TUI_RENDER" = true ]; then
-            npx vitest run renderer-matrix.test.ts interactive/interactive-session-viewport.test.ts --retry=0 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false
-            tests+=(interactive/tui-migration.test.ts interactive/statusline-parity.test.ts)
-          fi
-          if [ "$TUI_INPUT" = true ]; then
-            tests+=(interactive/tui-input-ownership.test.ts interactive/tui-editor-parity.test.ts interactive/tui-clipboard-source.test.ts)
-          fi
-          if [ "$TUI_RECOVERY" = true ]; then
-            tests+=(interactive/tui-session-recovery.test.ts)
-          fi
-          if [ "$TUI_INTEGRATION" = true ]; then
-            tests+=(interactive/tui-foreground-shell.test.ts interactive/tui-extension-acquisition.test.ts interactive/tui-dual-output.test.ts)
-          fi
-          [ "${#tests[@]}" -gt 0 ]
-          failed=0
-          for leg in node:ink bun:ink bun:opentui; do
-            export QWEN_E2E_RUNTIME="${leg%%:*}"
-            export QWEN_E2E_RENDERER="${leg#*:}"
-            npx vitest run "${tests[@]}" --retry=0 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false || failed=1
-          done
-          exit "$failed"
+        run: 'bash .github/scripts/tui-parity-acceptance.sh targeted'
       - name: 'Upload product acceptance evidence'
         if: '${{ always() }}'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
@@ -315,6 +307,20 @@ jobs:
             chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+      # The heal above fixes permissions, not index state. A previous fleet
+      # job's sparse checkout (qwen-triage's publisher scripts check out
+      # non-cone at the base-branch head on this fleet) leaves a sparse
+      # index: checkout's clean/reset skip the excluded paths, and
+      # `sparse-checkout disable` then exits without materialising them, so
+      # the tree ends up without .github/actions/self-hosted-node — runs
+      # 43621213523 and 43621721648 lost the parity job at the next step
+      # exactly that way. Drop .git to
+      # force a fresh clone, as ci.yml and e2e.yml do before every
+      # self-hosted checkout.
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
       # The pool reuses its pre-installed Node and on-disk pnpm store: nodejs.org
       # may be unreachable through its egress proxy (ci.yml does the same).
@@ -360,16 +366,7 @@ jobs:
         env:
           QWEN_SANDBOX: 'false'
           QWEN_TUI_ACCEPTANCE_OUT: '${{ runner.temp }}/tui-checkpoint-${{ github.run_id }}-${{ github.run_attempt }}'
-        run: |-
-          set -euo pipefail
-          cd integration-tests
-          failed=0
-          for leg in node:ink bun:ink bun:opentui; do
-            export QWEN_E2E_RUNTIME="${leg%%:*}"
-            export QWEN_E2E_RENDERER="${leg#*:}"
-            npx vitest run interactive/tui-checkpoint-restore.test.ts --retry=0 --maxWorkers=1 --minWorkers=1 --dangerouslyIgnoreUnhandledErrors=false || failed=1
-          done
-          exit "$failed"
+        run: 'bash .github/scripts/tui-parity-acceptance.sh checkpoint'
       - name: 'Upload cold checkpoint recovery evidence'
         if: '${{ always() }}'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1

@@ -5,8 +5,14 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
+import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
 import { CircleDotIcon, GitBranchIcon, GitForkIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import {
+  deriveStatus,
+  GitBranchChipContent,
+  gitStatusPhrases,
+} from './GitBranchIndicator';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import styles from './GitModePopover.module.css';
 import {
@@ -56,27 +62,88 @@ export function validateBranchName(name: string): boolean {
   );
 }
 
+export interface GitModePopoverDraft {
+  selectedMode: SessionGitIntent['mode'];
+  branchName: string;
+}
+
 interface GitModePopoverProps {
   branch: string;
+  status?: DaemonWorkspaceGitStatus;
   compact?: boolean;
+  showDetails?: boolean;
   intent: SessionGitIntent;
   onIntentChange: (intent: SessionGitIntent) => void;
+  /** Effective repository-relative worktree root directory (default `.qwen/worktrees`). */
+  worktreeRoot?: string;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  draft?: GitModePopoverDraft;
+  onDraftChange?: (
+    update: (current: GitModePopoverDraft) => GitModePopoverDraft,
+  ) => void;
+}
+
+/**
+ * Formats `<worktreeRoot>/<slug>` for the copyable command preview. Ordinary
+ * shell-safe relative paths (such as `.qwen/worktrees` or `.worktrees`) render
+ * unquoted; any root containing whitespace or shell metacharacters is
+ * single-quoted with embedded quotes escaped so copying the line cannot inject
+ * extra commands.
+ */
+function formatWorktreePreviewTarget(worktreeRoot: string): string {
+  if (/^[A-Za-z0-9._/@+-]+$/.test(worktreeRoot)) {
+    return `${worktreeRoot}/<slug>`;
+  }
+  const escaped = worktreeRoot.replace(/'/g, `'\\''`);
+  return `'${escaped}/<slug>'`;
 }
 
 export function GitModePopover({
   branch,
+  status,
   compact = false,
+  showDetails = true,
   intent,
   onIntentChange,
+  worktreeRoot = '.qwen/worktrees',
+  open: openProp,
+  onOpenChange,
+  draft,
+  onDraftChange,
 }: GitModePopoverProps) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = openProp ?? internalOpen;
+  const setOpen = useCallback(
+    (value: boolean) => {
+      setInternalOpen(value);
+      onOpenChange?.(value);
+    },
+    [onOpenChange],
+  );
   const [tooltipOpen, setTooltipOpen] = useState(false);
-  const [selectedMode, setSelectedMode] = useState<
+  const [internalSelectedMode, setInternalSelectedMode] = useState<
     'current' | 'branch' | 'worktree'
   >(intent.mode);
-  const [branchName, setBranchName] = useState(
+  const [internalBranchName, setInternalBranchName] = useState(
     intent.mode === 'branch' ? intent.name : '',
+  );
+  const selectedMode = draft?.selectedMode ?? internalSelectedMode;
+  const branchName = draft?.branchName ?? internalBranchName;
+  const setSelectedMode = useCallback(
+    (value: SessionGitIntent['mode']) => {
+      setInternalSelectedMode(value);
+      onDraftChange?.((current) => ({ ...current, selectedMode: value }));
+    },
+    [onDraftChange],
+  );
+  const setBranchName = useCallback(
+    (value: string) => {
+      setInternalBranchName(value);
+      onDraftChange?.((current) => ({ ...current, branchName: value }));
+    },
+    [onDraftChange],
   );
 
   const contentRef = useRef<HTMLDivElement>(null);
@@ -95,24 +162,24 @@ export function GitModePopover({
         setBranchName(intent.mode === 'branch' ? intent.name : '');
       }
     },
-    [intent],
+    [intent, setOpen, setSelectedMode, setBranchName],
   );
 
   const handleSelectCurrent = useCallback(() => {
     onIntentChange({ mode: 'current' });
     setOpen(false);
-  }, [onIntentChange]);
+  }, [onIntentChange, setOpen]);
 
   const handleConfirmBranch = useCallback(() => {
     if (!branchName || !branchValid) return;
     onIntentChange({ mode: 'branch', name: branchName });
     setOpen(false);
-  }, [branchName, branchValid, onIntentChange]);
+  }, [branchName, branchValid, onIntentChange, setOpen]);
 
   const handleSelectWorktree = useCallback(() => {
     onIntentChange({ mode: 'worktree' });
     setOpen(false);
-  }, [onIntentChange]);
+  }, [onIntentChange, setOpen]);
 
   const handleClear = useCallback(
     (e: React.MouseEvent) => {
@@ -120,7 +187,7 @@ export function GitModePopover({
       onIntentChange({ mode: 'current' });
       setOpen(false);
     },
-    [onIntentChange],
+    [onIntentChange, setOpen],
   );
 
   const isBranch = intent.mode === 'branch';
@@ -130,6 +197,8 @@ export function GitModePopover({
     : isWorktree
       ? t('gitMode.worktree')
       : branch;
+  const derivedStatus = deriveStatus(status);
+  const statusPhrases = status ? gitStatusPhrases(derivedStatus, t) : [];
 
   return (
     <span className={styles.wrap}>
@@ -142,22 +211,30 @@ export function GitModePopover({
                   type="button"
                   className={`${styles.chip} ${isBranch ? styles.chipBranch : ''} ${isWorktree ? styles.chipWorktree : ''} ${compact ? styles.chipCompact : ''}`}
                   data-web-shell-git-branch
+                  data-compact={compact ? 'true' : undefined}
+                  data-git-mode={intent.mode}
+                  data-detached={
+                    derivedStatus.detached && !isBranch && !isWorktree
+                      ? 'true'
+                      : undefined
+                  }
                   data-testid="git-mode-chip"
-                  aria-label={`${t('gitMode.title')}: ${chipLabel}`}
+                  aria-label={`${t('gitMode.title')}: ${chipLabel}${
+                    statusPhrases.length > 0
+                      ? ` — ${statusPhrases.join(', ')}`
+                      : ''
+                  }`}
                 >
-                  <span className={styles.chipIcon}>
-                    {isWorktree ? (
-                      <GitForkIcon size={14} strokeWidth={1.5} />
-                    ) : (
-                      <GitBranchIcon size={15} strokeWidth={1.5} />
-                    )}
-                  </span>
-                  {!compact && (
-                    <span className={styles.chipText}>{chipLabel}</span>
-                  )}
+                  <GitBranchChipContent
+                    branch={chipLabel}
+                    status={status}
+                    compact={compact}
+                    showDetails={showDetails}
+                    worktree={isWorktree}
+                  />
                   <svg
                     className={`${styles.chevron} ${open ? styles.chevronOpen : ''}`}
-                    viewBox="0 0 16 16"
+                    viewBox="0 1 16 16"
                     fill="currentColor"
                     width={9}
                     height={9}
@@ -168,7 +245,10 @@ export function GitModePopover({
                 </button>
               </PopoverTrigger>
             </TooltipTrigger>
-            <TooltipContent side="top" className="[overflow-wrap:anywhere]">
+            <TooltipContent
+              side="top"
+              className="pointer-events-none [overflow-wrap:anywhere]"
+            >
               {isBranch ? intent.name : branch}
             </TooltipContent>
           </Tooltip>
@@ -327,7 +407,7 @@ export function GitModePopover({
               {selectedMode === 'branch'
                 ? `$ git checkout -b ${branchName || '…'} ← ${branch}`
                 : selectedMode === 'worktree'
-                  ? '$ git worktree add .qwen/worktrees/<slug>'
+                  ? `$ git worktree add --detach ${formatWorktreePreviewTarget(worktreeRoot)}`
                   : `$ git checkout ${branch}`}
             </span>
             {selectedMode === 'branch' && (

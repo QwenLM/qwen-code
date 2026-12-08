@@ -289,12 +289,17 @@ export function mapWorkflowMode(
 
 export function getConfigOptionsUpdate(
   event: DaemonEvent,
-): { configOptions: unknown } | undefined {
+): { configOptions: unknown; reasoningPersisted?: true } | undefined {
   if (event.type !== 'session_update') return undefined;
   const update = getSessionUpdatePayload(event.data);
-  return update?.sessionUpdate === 'config_option_update'
-    ? { configOptions: update.configOptions }
-    : undefined;
+  if (update?.sessionUpdate !== 'config_option_update') return undefined;
+  return {
+    configOptions: update.configOptions,
+    ...(getRecord(update['_meta'])?.['qwenCode/reasoningSelectionPersisted'] ===
+    true
+      ? { reasoningPersisted: true }
+      : {}),
+  };
 }
 
 export function applyConfigOptions(
@@ -600,14 +605,26 @@ export function updateConnectionFromDaemonEvent(
     }
     case 'approval_mode_changed': {
       const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
       const mode = getString(data, 'next') ?? getString(data, 'mode');
       if (mode) {
-        setConnection((current) => ({
-          ...current,
-          currentMode: mode,
-          planExecutionMode:
-            mode === 'plan' ? getString(data, 'planExecutionMode') : undefined,
-        }));
+        setConnection((current) => {
+          if (
+            eventSessionId &&
+            current.sessionId &&
+            eventSessionId !== current.sessionId
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            currentMode: mode,
+            planExecutionMode:
+              mode === 'plan'
+                ? getString(data, 'planExecutionMode')
+                : undefined,
+          };
+        });
       }
       break;
     }

@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  parseQwenAgentMessageMeta,
+  QWEN_AGENT_MESSAGE_META_KEY,
+} from '../session-agents.js';
 import type {
   DaemonPromptCancelledTranscriptBlock,
   DaemonResourceLink,
@@ -233,6 +237,31 @@ export function reduceDaemonTranscriptEvents(
     Object.freeze(result.toolProgress);
   }
   return result;
+}
+
+export function applyOfflineDaemonTranscriptEvents(
+  state: DaemonTranscriptState,
+  events: readonly DaemonUiEvent[],
+  opts: DaemonTranscriptReducerOptions = {},
+): DaemonTranscriptState {
+  if (events.length === 0) return state;
+  // Offline projection owns `state` exclusively and never shares intermediate
+  // snapshots, so mutating in place avoids O(N²) cloning of side indexes.
+  if (opts.now !== undefined) state.now = opts.now;
+  if (opts.maxBlocks !== undefined) state.maxBlocks = opts.maxBlocks;
+  if (opts.maxRetainedBytes !== undefined) {
+    state.maxRetainedBytes = opts.maxRetainedBytes;
+  }
+  if (opts.retainSubagentBlocks !== undefined) {
+    state.retainSubagentBlocks = opts.retainSubagentBlocks;
+  }
+  if (opts.onTruncation !== undefined) {
+    truncationCallbacks.set(state, opts.onTruncation);
+  }
+  ownedBlocks.set(state, state.blocks);
+  ownedBlockIndexes.set(state, state.blockIndexById);
+  for (const event of events) applyDaemonTranscriptEvent(state, event);
+  return trimTranscriptState(state, false);
 }
 
 export function finalizeOfflineDaemonTranscriptState(
@@ -525,6 +554,7 @@ function applyDaemonTranscriptEvent(
     case 'session.metadata.changed':
     case 'session.artifact.changed':
     case 'session.source.changed':
+    case 'session.sub_session_task.changed':
     case 'session.available_commands':
       // Intentional no-op against `blocks[]`.
       break;
@@ -551,7 +581,13 @@ function applyDaemonTranscriptEvent(
       // (no wire round-trip).
       next.lastFollowupSuggestion = {
         suggestion: event.suggestion,
+        ...(event.suggestions && event.suggestions.length > 0
+          ? { suggestions: event.suggestions }
+          : {}),
         promptId: event.promptId,
+        ...(event.daemonPromptId
+          ? { daemonPromptId: event.daemonPromptId }
+          : {}),
       };
       break;
     case 'session.replay_complete':
@@ -1002,6 +1038,13 @@ function canMergeTextDelta(
   if (!sameRecordedUser && existing.segmentId !== event.segmentId) {
     return false;
   }
+  if (
+    event.type === 'assistant.text.delta' &&
+    (existing.meta?.source === 'slash_command') !==
+      (event.meta?.source === 'slash_command')
+  ) {
+    return false;
+  }
   if (!stringArraysEqual(existing.sourceRecordIds, event.sourceRecordIds)) {
     return false;
   }
@@ -1127,7 +1170,11 @@ function upsertToolBlock(
       existing.subagentSessionReady =
         existing.subagentSessionReady === true || event.subagentSessionReady;
     }
-    if (event.title !== undefined) existing.title = event.title;
+    if (event.title !== undefined) {
+      existing.title = event.title;
+      if (event.titleIsMachine === undefined) delete existing.titleIsMachine;
+      else existing.titleIsMachine = event.titleIsMachine;
+    }
     if (event.status !== undefined) existing.status = event.status;
     if (event.rawInput !== undefined) {
       existing.preview = createDaemonToolPreview(event.rawInput, {
@@ -1277,6 +1324,9 @@ function upsertToolBlock(
     ...(event.startedAt !== undefined ? { startedAt: event.startedAt } : {}),
     ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
     title: event.title ?? toolName ?? event.toolKind ?? 'Tool',
+    ...(event.title !== undefined && event.titleIsMachine !== undefined
+      ? { titleIsMachine: event.titleIsMachine }
+      : {}),
     status: event.status ?? 'pending',
     preview: createDaemonToolPreview(event.rawInput, {
       title: event.title,
@@ -2052,19 +2102,44 @@ function trimTranscriptState(
     1,
     Math.floor(Number.isFinite(state.maxBlocks) ? state.maxBlocks : 1),
   );
-  let removeCount = Math.max(0, state.blocks.length - effectiveMaxBlocks);
   let bytes = state.retainedBytes;
+  let remainingCount = state.blocks.length;
+  const droppedModLogs = new Set<string>();
+  // Replayed Mod logs can follow a persisted page. Drop these ephemeral rows
+  // before trimming the record-bearing prefix that anchors older history.
+  for (const block of state.blocks) {
+    if (
+      remainingCount <= 1 ||
+      (remainingCount <= effectiveMaxBlocks && bytes <= state.maxRetainedBytes)
+    ) {
+      break;
+    }
+    if (
+      block.kind === 'status' &&
+      block.source === 'mod_log' &&
+      !block.sourceRecordIds?.length
+    ) {
+      droppedModLogs.add(block.id);
+      remainingCount -= 1;
+      bytes -= estimateBlockBytes(block);
+    }
+  }
+  const retainedBlocks =
+    droppedModLogs.size > 0
+      ? state.blocks.filter((block) => !droppedModLogs.has(block.id))
+      : state.blocks;
+  let removeCount = Math.max(0, retainedBlocks.length - effectiveMaxBlocks);
   for (let i = 0; i < removeCount; i += 1) {
-    bytes -= estimateBlockBytes(state.blocks[i]!);
+    bytes -= estimateBlockBytes(retainedBlocks[i]!);
   }
   // Byte budget: keep evicting oldest blocks until the retained estimate is
   // back under the budget. The last block always survives, so the ceiling is
   // budget + one worst-case block rather than strictly the budget.
   while (
-    removeCount < state.blocks.length - 1 &&
+    removeCount < retainedBlocks.length - 1 &&
     bytes > state.maxRetainedBytes
   ) {
-    bytes -= estimateBlockBytes(state.blocks[removeCount]!);
+    bytes -= estimateBlockBytes(retainedBlocks[removeCount]!);
     removeCount += 1;
   }
   // Snap the cut to record boundaries: one persisted record fans out into
@@ -2077,13 +2152,13 @@ function trimTranscriptState(
   // inside a record, keeping the at-least-one-block floor.
   while (
     removeCount > 0 &&
-    removeCount < state.blocks.length - 1 &&
+    removeCount < retainedBlocks.length - 1 &&
     sharesSourceRecordId(
-      state.blocks[removeCount - 1]!,
-      state.blocks[removeCount]!,
+      retainedBlocks[removeCount - 1]!,
+      retainedBlocks[removeCount]!,
     )
   ) {
-    bytes -= estimateBlockBytes(state.blocks[removeCount]!);
+    bytes -= estimateBlockBytes(retainedBlocks[removeCount]!);
     removeCount += 1;
   }
   // The forward snap can be pinned by the floor: the byte loop evicts down to
@@ -2100,19 +2175,19 @@ function trimTranscriptState(
   while (
     removeCount > 0 &&
     sharesSourceRecordId(
-      state.blocks[removeCount - 1]!,
-      state.blocks[removeCount]!,
+      retainedBlocks[removeCount - 1]!,
+      retainedBlocks[removeCount]!,
     )
   ) {
     removeCount -= 1;
-    bytes += estimateBlockBytes(state.blocks[removeCount]!);
+    bytes += estimateBlockBytes(retainedBlocks[removeCount]!);
   }
   // Nothing evictable (e.g. one oversized block): skip the callback and
-  // rebuild. Firing `kind: 'blocks'` with zero removals records a false
-  // truncation and churns snapshot identity on every dispatch.
-  if (removeCount === 0) return state;
+  // rebuild so the snapshot remains stable.
+  if (removeCount === 0 && droppedModLogs.size === 0) return state;
   state.retainedBytes = Math.max(0, bytes);
-  const blocks = state.blocks.slice(removeCount);
+  const blocks =
+    removeCount > 0 ? retainedBlocks.slice(removeCount) : retainedBlocks;
   const keptIds = new Set(blocks.map((block) => block.id));
   state.blocks = blocks;
   state.blockIndexById = rebuildDaemonTranscriptBlockIndex(blocks);
@@ -2204,7 +2279,7 @@ function trimTranscriptState(
   truncationCallbacks.get(state)?.({
     kind: 'blocks',
     oldestRetainedRecordId: oldestRetainedBlock?.sourceRecordIds?.[0],
-    evictedOldest: true,
+    evictedOldest: removeCount > 0,
     blockCount: state.blocks.length,
     retainedBytes: state.retainedBytes,
     maxBlocks: state.maxBlocks,
@@ -2269,10 +2344,13 @@ export function isDaemonRewindUserBlock(
   block: DaemonTranscriptBlock | undefined,
 ): boolean {
   if (block?.kind !== 'user') return false;
-  const source = block.meta?.['source'];
+  const meta = block.meta;
+  const source = meta?.['source'];
   return (
     source !== 'background_notification' &&
-    source !== 'mid_turn_message_injected'
+    source !== 'mid_turn_message_injected' &&
+    parseQwenAgentMessageMeta(meta?.[QWEN_AGENT_MESSAGE_META_KEY])?.sentTo ===
+      undefined
   );
 }
 
@@ -2782,7 +2860,7 @@ export function selectApprovalMode(
  */
 export function selectLastFollowupSuggestion(
   state: DaemonTranscriptState,
-): { suggestion: string; promptId: string } | undefined {
+): DaemonTranscriptState['lastFollowupSuggestion'] {
   return state.lastFollowupSuggestion;
 }
 

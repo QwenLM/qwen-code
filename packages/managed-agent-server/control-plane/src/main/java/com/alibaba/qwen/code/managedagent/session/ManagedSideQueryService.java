@@ -36,9 +36,13 @@ public class ManagedSideQueryService {
     private record Execution(String tenant, String actor, String session, String query,
             SideQueryTarget target, Claim claim, AtomicBoolean submitted, long deadlineAt) {
         Map<String, Object> wireClaim() {
-            return Map.of("instanceId", claim.instanceId(), "bootId", claim.bootId(),
-                    "generation", claim.generation(), "token", claim.token());
+            return ManagedSideQueryService.wireClaim(claim);
         }
+    }
+
+    private static Map<String, Object> wireClaim(Claim claim) {
+        return Map.of("instanceId", claim.instanceId(), "bootId", claim.bootId(),
+                "generation", claim.generation(), "token", claim.token());
     }
 
     public ManagedSideQueryService(ManagedSideQueries queries, ManagedAgentSettings settings,
@@ -68,7 +72,13 @@ public class ManagedSideQueryService {
     public Query create(String tenant, String actor, String session, Create request) {
         var admitted = queries.admit(tenant, actor, session, request, available());
         if (admitted.dispatch()) {
-            dispatch(tenant, actor, session, admitted.query());
+            Query query = admitted.query();
+            try {
+                // Preparing may wait for a poller to claim the Session, which only a virtual thread does.
+                executor.execute(() -> dispatch(tenant, actor, session, query));
+            } catch (RejectedExecutionException shuttingDown) {
+                interrupt(tenant, session, query.queryId(), "side_query_dispatch_interrupted");
+            }
         }
         return queries.get(tenant, actor, session, admitted.query().queryId());
     }
@@ -77,13 +87,12 @@ public class ManagedSideQueryService {
         SideQueryTarget target = null;
         Execution execution = null;
         try {
-            target = harness.prepareSideQuery();
+            target = harness.prepareSideQuery(tenant, session);
             Claim claim = queries.claim(tenant, session, query.queryId(), target.instanceId(), target.bootId());
             execution = new Execution(tenant, actor, session, query.queryId(), target, claim, new AtomicBoolean(),
                     query.deadlineAt());
             executions.put(query.queryId(), execution);
-            Execution accepted = execution;
-            executor.execute(() -> submit(accepted, query.deadlineAt()));
+            submit(execution, query.deadlineAt());
         } catch (RuntimeException refused) {
             if (execution != null) {
                 release(execution);
@@ -133,13 +142,19 @@ public class ManagedSideQueryService {
         Query cancelled = queries.cancel(tenant, actor, session, query);
         var execution = executions.get(query);
         if (execution != null) {
-            try {
-                executor.execute(() -> abort(execution));
-            } catch (RejectedExecutionException shuttingDown) {
-                abort(execution);
-            }
+            dispatchAbort(() -> abort(execution));
+        } else if ("cancelled".equals(cancelled.status())) {
+            dispatchAbort(() -> abortRemote(tenant, session, query));
         }
         return cancelled;
+    }
+
+    private void dispatchAbort(Runnable action) {
+        try {
+            executor.execute(action);
+        } catch (RejectedExecutionException shuttingDown) {
+            action.run();
+        }
     }
 
     private static void abort(Execution execution) {
@@ -147,6 +162,18 @@ public class ManagedSideQueryService {
             execution.target().cancel(execution.query(), execution.wireClaim());
         } catch (RuntimeException unavailable) {
             // SQL fencing remains authoritative when the process cannot be reached.
+        }
+    }
+
+    private void abortRemote(String tenant, String session, String query) {
+        try {
+            Claim claim = queries.claimOf(tenant, session, query);
+            if (claim != null) {
+                harness.cancelSideQuery(tenant, session, query,
+                        claim.instanceId(), claim.bootId(), wireClaim(claim));
+            }
+        } catch (RuntimeException unavailable) {
+            // SQL fencing remains authoritative when the claim or process cannot be reached.
         }
     }
 

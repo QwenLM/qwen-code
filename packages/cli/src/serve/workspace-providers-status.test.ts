@@ -8,11 +8,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
 } from '../config/settings.js';
-import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
+import {
+  createWorkspaceProvidersStatusProvider,
+  listWorkspacePreferenceModels,
+} from './workspace-providers-status.js';
 import { listModelConfigurations } from './model-configuration.js';
 
 const coreMock = vi.hoisted(() => ({
@@ -108,6 +112,140 @@ describe('createWorkspaceProvidersStatusProvider', () => {
         modelId: 'same(openai-responses)',
       },
     });
+  });
+
+  it.each([
+    ['auth settings', undefined, undefined, 'https://settings.example/v1'],
+    [
+      'environment',
+      'https://proxy.example/v1',
+      undefined,
+      'https://proxy.example/v1',
+    ],
+    [
+      'explicit selection',
+      'https://proxy.example/v1',
+      'https://B.example/v1',
+      'https://B.example/v1',
+    ],
+  ] as const)(
+    'uses the effective preference key from %s',
+    async (_source, proxy, selected, current) => {
+      const endpoints = ['https://a.example/v1', 'https://B.example/v1'];
+      const implicit = proxy ?? 'https://settings.example/v1';
+      await writeUserSettings({
+        $version: 4,
+        security: {
+          auth: {
+            selectedType: 'openai',
+            baseUrl: 'https://settings.example/v1',
+          },
+        },
+        model: { name: 'shared', baseUrl: selected },
+        modelProviders: {
+          openai: [
+            { id: 'shared', generationConfig: { contextWindowSize: 200000 } },
+            ...endpoints.map((baseUrl) => ({ id: 'shared', baseUrl })),
+            { id: 'another' },
+          ],
+        },
+      });
+      const rows = listWorkspacePreferenceModels(
+        workspace,
+        loadSettings(workspace, { skipLoadEnvironment: true }),
+        { OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: proxy },
+      ).filter(({ authType }) => authType === 'openai');
+      expect(
+        rows.filter(({ isCurrent }) => isCurrent).map(({ key }) => key),
+      ).toEqual([getModelPreferenceKey('openai', 'shared', current)]);
+      expect(new Set(rows.map(({ key }) => key))).toEqual(
+        new Set([
+          ...[implicit, ...endpoints].map((url) =>
+            getModelPreferenceKey('openai', 'shared', url),
+          ),
+          getModelPreferenceKey('openai', 'another', implicit),
+        ]),
+      );
+      expect(
+        rows.find(
+          ({ key }) =>
+            key === getModelPreferenceKey('openai', 'shared', implicit),
+        )?.contextLimit,
+      ).toBe(200000);
+    },
+  );
+
+  it('filters preference rows to the enforced authentication type', async () => {
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai', enforcedType: 'openai' } },
+      model: { name: 'primary' },
+      modelProviders: {
+        openai: [{ id: 'primary' }],
+        anthropic: [{ id: 'blocked', baseUrl: 'https://anthropic.example/v1' }],
+      },
+    });
+    const rows = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_API_KEY: 'test-key' },
+    );
+    expect(rows.map(({ authType, modelId }) => [authType, modelId])).toEqual([
+      ['openai', 'primary'],
+    ]);
+  });
+
+  it('keeps current route metadata when an implicit endpoint matches an explicit one', async () => {
+    const baseUrl = 'https://proxy.example/v1';
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'shared', baseUrl },
+      modelProviders: {
+        openai: [
+          { id: 'shared', generationConfig: { contextWindowSize: 200000 } },
+          {
+            id: 'shared',
+            name: 'Selected route',
+            baseUrl,
+            generationConfig: { contextWindowSize: 128000 },
+          },
+        ],
+      },
+    });
+    const rows = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_BASE_URL: baseUrl },
+    ).filter(({ authType }) => authType === 'openai');
+    expect(rows).toEqual([
+      expect.objectContaining({
+        key: getModelPreferenceKey('openai', 'shared', baseUrl),
+        name: 'Selected route',
+        isCurrent: true,
+        contextLimit: 128000,
+      }),
+    ]);
+  });
+
+  it('keys an unregistered current model by its effective endpoint', async () => {
+    const baseUrl = 'https://proxy.example/v1';
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'unregistered', baseUrl: 'https://old.example/v1' },
+    });
+    const rows = listWorkspacePreferenceModels(
+      workspace,
+      loadSettings(workspace, { skipLoadEnvironment: true }),
+      { OPENAI_API_KEY: 'test-key', OPENAI_BASE_URL: baseUrl },
+    );
+    expect(rows.filter(({ isCurrent }) => isCurrent)).toEqual([
+      expect.objectContaining({
+        key: getModelPreferenceKey('openai', 'unregistered', baseUrl),
+        modelId: 'unregistered',
+      }),
+    ]);
   });
 
   it('aligns configuration keys for implicit and explicit default endpoints', async () => {
@@ -420,25 +558,24 @@ describe('createWorkspaceProvidersStatusProvider', () => {
 
     const result = await provider(workspace, false);
     const models = result.providers.flatMap((entry) => entry.models);
-    for (const name of [
-      'Qwen4 A',
-      'Qwen4 B',
-      'Invite A',
-      'Invite B',
-      'Stable A',
-      'Stable B',
-    ]) {
+    // Only qwen4-max takes the qwen4-max ladder; other qwen4* routes (the
+    // qwen4-plus fixtures here), the invitation-only previews, and the stable
+    // family all keep the qwen3.8-max ladder (low/medium/xhigh).
+    const expectedLadders: Record<string, string[]> = {
+      'Qwen4 A': ['none', 'low', 'medium', 'xhigh'],
+      'Qwen4 B': ['none', 'low', 'medium', 'xhigh'],
+      'Invite A': ['none', 'low', 'medium', 'xhigh'],
+      'Invite B': ['none', 'low', 'medium', 'xhigh'],
+      'Stable A': ['none', 'low', 'medium', 'xhigh'],
+      'Stable B': ['none', 'low', 'medium', 'xhigh'],
+    };
+    for (const [name, ladder] of Object.entries(expectedLadders)) {
       const entry = models.find((model) => model.name === name);
       expect(entry?.modelId).toMatch(/^qwen-route:v1:/);
       expect(entry?.configOptions).toMatchObject([
         {
           currentValue: 'low',
-          options: [
-            { value: 'none' },
-            { value: 'low' },
-            { value: 'medium' },
-            { value: 'xhigh' },
-          ],
+          options: ladder.map((value) => ({ value })),
         },
       ]);
     }
@@ -818,6 +955,156 @@ describe('createWorkspaceProvidersStatusProvider', () => {
         .filter((model) => model !== stable)
         .every((model) => model.configOptions === undefined),
     ).toBe(true);
+  });
+
+  it('projects Kimi K3 reasoning for a custom OpenAI-compatible route', async () => {
+    const provider = createWorkspaceProvidersStatusProvider({ env: {} });
+    await writeUserSettings({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'kimi-k3.1-pro' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'kimi-k3.1-pro',
+            baseUrl: 'https://gateway.example.test/v1',
+          },
+        ],
+      },
+    });
+
+    const result = await provider(workspace, false);
+    const model = result.providers
+      .flatMap((entry) => entry.models)
+      .find((entry) => entry.baseModelId === 'kimi-k3.1-pro');
+
+    expect(model?.configOptions).toMatchObject([
+      {
+        id: 'reasoning_effort',
+        currentValue: 'max',
+        options: [{ value: 'low' }, { value: 'high' }, { value: 'max' }],
+        _meta: {
+          'qwenCode/reasoning': {
+            defaultEffort: 'max',
+            thinkingMandatory: true,
+          },
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'inferred K3 with a samplingParams effort',
+      modelId: 'kimi-k3',
+      capabilities: undefined,
+      generationConfig: { samplingParams: { reasoning_effort: 'low' } },
+      currentValue: 'low',
+      defaultEffort: 'max',
+    },
+    {
+      name: 'partial K3 with a winning extra_body effort',
+      modelId: 'kimi-k3.1-pro',
+      capabilities: { reasoning: { defaultEffort: 'high' } },
+      generationConfig: {
+        samplingParams: { reasoning_effort: 'high' },
+        extra_body: { reasoning_effort: 'low' },
+      },
+      currentValue: 'low',
+      defaultEffort: 'high',
+    },
+    {
+      name: 'inferred K3 with a final null placeholder',
+      modelId: 'kimi-k3',
+      capabilities: undefined,
+      generationConfig: {
+        samplingParams: { reasoning_effort: 'low' },
+        extra_body: { reasoning_effort: null },
+      },
+      currentValue: 'max',
+      defaultEffort: 'max',
+    },
+    {
+      name: 'inferred K3 with a final empty placeholder',
+      modelId: 'kimi-k3',
+      capabilities: undefined,
+      generationConfig: {
+        samplingParams: { reasoning_effort: 'low' },
+        extra_body: { reasoning_effort: '' },
+      },
+      currentValue: 'max',
+      defaultEffort: 'max',
+    },
+    {
+      name: 'inferred K3 with an explicit nested effort',
+      modelId: 'kimi-k3',
+      capabilities: undefined,
+      generationConfig: {
+        samplingParams: {
+          reasoning: { effort: 'high' },
+          reasoning_effort: 'low',
+        },
+      },
+      currentValue: 'high',
+      defaultEffort: 'max',
+    },
+    {
+      name: 'mandatory K3 with a raw off value',
+      modelId: 'kimi-k3',
+      capabilities: undefined,
+      generationConfig: { extra_body: { reasoning_effort: 'none' } },
+      currentValue: 'max',
+      defaultEffort: 'max',
+    },
+    {
+      name: 'K3 with a complete explicit profile',
+      modelId: 'kimi-k3',
+      capabilities: {
+        reasoning: {
+          profile: 'openai-reasoning',
+          efforts: ['low', 'high'],
+          defaultEffort: 'high',
+        },
+      },
+      generationConfig: { extra_body: { reasoning_effort: 'low' } },
+      currentValue: 'high',
+      defaultEffort: 'high',
+      completeProfile: true,
+    },
+  ])('projects the OpenRouter raw effort for $name', async (testCase) => {
+    const provider = createWorkspaceProvidersStatusProvider({ env: {} });
+    await writeUserSettings({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: testCase.modelId },
+      modelProviders: {
+        openai: [
+          {
+            id: testCase.modelId,
+            baseUrl: 'https://openrouter.ai/api/v1',
+            capabilities: testCase.capabilities,
+            generationConfig: testCase.generationConfig,
+          },
+        ],
+      },
+    });
+
+    const result = await provider(workspace, false);
+    const model = result.providers
+      .flatMap((entry) => entry.models)
+      .find((entry) => entry.baseModelId === testCase.modelId);
+    expect(model?.configOptions).toMatchObject([
+      {
+        id: 'reasoning_effort',
+        currentValue: testCase.currentValue,
+        _meta: {
+          'qwenCode/reasoning': {
+            defaultEffort: testCase.defaultEffort,
+            ...('completeProfile' in testCase
+              ? {}
+              : { thinkingMandatory: true }),
+          },
+        },
+      },
+    ]);
   });
 
   it.each([
@@ -1355,6 +1642,15 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     expect(JSON.stringify(result)).toContain('https://broken.example/v1');
     expect(JSON.stringify(result)).not.toContain('sec ret');
     expect(result.initialized).toBe(false);
+    expect(() =>
+      listWorkspacePreferenceModels(
+        workspace,
+        loadSettings(workspace, { skipLoadEnvironment: true }),
+        {},
+      ),
+    ).toThrow(
+      'Unable to resolve model catalog: Failed loading provider https://broken.example/v1',
+    );
   });
 
   async function writeUserSettings(settings: Record<string, unknown>) {

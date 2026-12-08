@@ -4,19 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { startHookLifecycle } from '../telemetry/hook-lifecycle.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
 import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
+import { blockOnFailure, blocksOnFailure } from './hook-on-failure.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
-import { HookEventName } from './types.js';
+import { getSkillHookConfigKey } from './registerSkillHooks.js';
+import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
   HookInput,
   HookExecutionResult,
+  HookOutput,
   UserPromptSubmitInput,
+  UserPromptSource,
   UserPromptExpansionInput,
   StopInput,
   MessageDisplayInput,
@@ -65,12 +70,14 @@ import {
   HookPhase,
   isBlockingHookOutput,
   PermissionMode,
+  PermissionRequestHookOutput,
   PreToolUseHookOutput,
 } from './types.js';
 import {
   MessageBusType,
   type HookProgress,
   type HookProgressOutcome,
+  type RegisterHookTimeoutOutput,
 } from '../confirmation-bus/types.js';
 import { approvalModeToPermissionMode } from './permission-mode.js';
 import { randomUUID } from 'node:crypto';
@@ -167,7 +174,7 @@ function getHookDisplayName(config: HookConfig): string {
   }
   switch (config.type) {
     case 'command':
-      return config.command || 'command hook';
+      return config.command ? formatCommandHook(config) : 'command hook';
     case 'http':
       return config.url || 'http hook';
     case 'function':
@@ -321,6 +328,7 @@ export class HookEventHandler {
     prompt: string,
     signal?: AbortSignal,
     submittedPrompt?: string,
+    source?: UserPromptSource,
   ): Promise<AggregatedHookResult> {
     const input: UserPromptSubmitInput = {
       ...this.createBaseInput(HookEventName.UserPromptSubmit),
@@ -329,6 +337,7 @@ export class HookEventHandler {
       submittedPrompt.trim().length > 0
         ? { submitted_prompt: submittedPrompt }
         : {}),
+      ...(source ? { source } : {}),
     };
 
     return this.executeHooks(
@@ -532,6 +541,7 @@ export class HookEventHandler {
     permissionMode: PermissionMode,
     signal?: AbortSignal,
     tool_call_id?: string,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
     const input: PreToolUseInput = {
       ...this.createBaseInput(HookEventName.PreToolUse),
@@ -550,6 +560,7 @@ export class HookEventHandler {
         toolName,
       },
       signal,
+      registerTimeoutOutput,
     );
   }
 
@@ -728,6 +739,7 @@ export class HookEventHandler {
     permissionMode: PermissionMode,
     permissionSuggestions?: PermissionSuggestion[],
     signal?: AbortSignal,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
     const input: PermissionRequestInput = {
       ...this.createBaseInput(HookEventName.PermissionRequest),
@@ -745,6 +757,7 @@ export class HookEventHandler {
         toolName,
       },
       signal,
+      registerTimeoutOutput,
     );
   }
 
@@ -920,7 +933,7 @@ export class HookEventHandler {
     return this.executeHooks(
       HookEventName.TodoCreated,
       input,
-      undefined,
+      { phase },
       signal,
     );
   }
@@ -964,6 +977,7 @@ export class HookEventHandler {
     input: HookInput,
     context?: HookEventContext,
     signal?: AbortSignal,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
     if (this.managedDispatcher) {
       if (!this.managedDispatcher.hasHooksForEvent(eventName)) {
@@ -1047,7 +1061,37 @@ export class HookEventHandler {
 
       // Merge hook configs from registry plan and session hooks
       const registryHookConfigs = plan?.hookConfigs || [];
-      const sessionHookConfigs = sessionHooks.map((entry) => entry.config);
+      const sessionHookConfigs: HookConfig[] = [];
+      const skillFailureModes =
+        eventName === HookEventName.TodoCreated &&
+        context?.phase === HookPhase.PostWrite
+          ? new Map<string, boolean>()
+          : undefined;
+      for (const entry of sessionHooks) {
+        const { config } = entry;
+        if (
+          skillFailureModes &&
+          entry.skillRoot !== undefined &&
+          (config.type === HookType.Command || config.type === HookType.Http)
+        ) {
+          const key = JSON.stringify([
+            entry.skillRoot,
+            entry.matcher,
+            entry.sequential,
+            getSkillHookConfigKey(config, eventName, HookPhase.PostWrite),
+          ]);
+          const blocksDuringValidation = blocksOnFailure(config, eventName);
+          const previousMode = skillFailureModes.get(key);
+          if (
+            previousMode !== undefined &&
+            previousMode !== blocksDuringValidation
+          ) {
+            continue;
+          }
+          skillFailureModes.set(key, blocksDuringValidation);
+        }
+        sessionHookConfigs.push(config);
+      }
       const allHookConfigs = [...registryHookConfigs, ...sessionHookConfigs];
 
       if (allHookConfigs.length === 0) {
@@ -1058,6 +1102,15 @@ export class HookEventHandler {
           totalDuration: 0,
         };
       }
+
+      const timeoutTracking = registerTimeoutOutput
+        ? this.trackHooksForTimeout(
+            eventName,
+            allHookConfigs,
+            signal,
+            registerTimeoutOutput,
+          )
+        : undefined;
 
       // Determine execution strategy: sequential if any hook requires it
       const sequential =
@@ -1084,13 +1137,32 @@ export class HookEventHandler {
       // construction rather than by relying on async context propagation.
       // Same source as the hook input's `agent_id`.
       const agentId = owner.agentId ?? undefined;
+      const lifecycles = new Map<
+        number,
+        ReturnType<typeof startHookLifecycle>
+      >();
       const onHookStart = (config: HookConfig, index: number) => {
+        timeoutTracking?.started.add(index);
+        const lifecycle = signal?.aborted
+          ? undefined
+          : startHookLifecycle(
+              this.config,
+              owner,
+              eventName,
+              config,
+              index,
+              index < registryHookConfigs.length
+                ? (plan?.hookSources?.[index] ?? 'unknown')
+                : 'session',
+            );
+        lifecycles.set(index, lifecycle);
         const hookName = this.getHookName(config);
         debugLogger.debug(
           `Hook ${hookName} started for event ${eventName} (${index + 1}/${totalHooks})`,
         );
         this.publishHookProgress({
           phase: 'start',
+          ...(lifecycle ? { hookLifecycle: lifecycle.started } : {}),
           eventName,
           hookName: getHookDisplayName(config),
           hookType: config.type,
@@ -1109,14 +1181,17 @@ export class HookEventHandler {
         result: HookExecutionResult,
         index: number,
       ) => {
+        timeoutTracking?.completed.set(index, result);
         const hookName = this.getHookName(config);
         debugLogger.debug(
           `Hook ${hookName} ended for event ${eventName}: ${result.success ? 'success' : 'failed'}`,
         );
         const { outcome, blockedReason } = toProgressOutcome(eventName, result);
         const systemMessage = result.output?.systemMessage;
+        const hookLifecycle = lifecycles.get(index)?.finish(result, outcome);
         this.publishHookProgress({
           phase: 'end',
+          ...(hookLifecycle ? { hookLifecycle } : {}),
           eventName,
           hookName: getHookDisplayName(config),
           hookType: config.type,
@@ -1186,6 +1261,61 @@ export class HookEventHandler {
       }
       return failClosedResult;
     }
+  }
+
+  private trackHooksForTimeout(
+    eventName: HookEventName,
+    configs: HookConfig[],
+    signal: AbortSignal | undefined,
+    registerTimeoutOutput: RegisterHookTimeoutOutput,
+  ) {
+    const blockingHooks = configs.flatMap((config, index) =>
+      blocksOnFailure(config, eventName) ? [{ config, index }] : [],
+    );
+    if (blockingHooks.length === 0) return undefined;
+
+    const started = new Set<number>();
+    const completed = new Map<number, HookExecutionResult>();
+    registerTimeoutOutput((): HookOutput | undefined => {
+      if (signal?.aborted) return undefined;
+
+      for (const { index } of blockingHooks) {
+        const result = completed.get(index);
+        if (
+          !result?.output ||
+          (!result.success && result.outcome !== 'blocking')
+        ) {
+          continue;
+        }
+        const { hookSpecificOutput } = result.output;
+        const output =
+          typeof hookSpecificOutput === 'object'
+            ? result.output
+            : { ...result.output, hookSpecificOutput: undefined };
+        const denied =
+          eventName === HookEventName.PreToolUse
+            ? new PreToolUseHookOutput(output).isDenied()
+            : new PermissionRequestHookOutput(output).isPermissionDenied();
+        if (denied) return output;
+      }
+
+      // A running once hook has already claimed its key. Check only queued hooks.
+      const pending = blockingHooks.find(
+        ({ config, index }) =>
+          !completed.has(index) &&
+          (started.has(index) ||
+            !this.hookRunner.hasExecutedOnce(config, eventName)),
+      );
+      if (!pending) return undefined;
+      return blockOnFailure({
+        hookConfig: pending.config,
+        eventName,
+        success: false,
+        outcome: 'timeout',
+        duration: 0,
+      }).output;
+    });
+    return { started, completed };
   }
 
   /**

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
@@ -42,6 +43,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -384,7 +386,6 @@ class ManagedSessionStoreIntegrationTest {
                         .put("expectedJournalRevision", stage.equals("create") ? 0 : 1).put("expectedCommittedSequence", 0);
                 MvcResult result = mvc.perform(post(base + "/transactions:commit-v2").header(TenantContextFilter.HEADER, TENANT)
                         .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
-                        .header("X-Qwen-Managed-Max-Readable-Storage-Version", "2")
                         .contentType(MediaType.APPLICATION_JSON).content(commit.toString())).andReturn();
                 assertThat(result.getResponse().getStatus()).as(result.getResponse().getContentAsString()).isEqualTo(200);
             }
@@ -418,10 +419,9 @@ class ManagedSessionStoreIntegrationTest {
     }
 
     @Test
-    void promotesAtomicallyAndRefusesOlderHttpReadersIncludingReplay() throws Exception {
+    void nonActivityCommitReplaysAndRestoresWithoutTheDiagnosticsFlag() throws Exception {
         String session = "g3-reader-" + UUID.randomUUID();
         String base = "/internal/managed-session-store/v1/sessions/" + session;
-        String ceiling = "X-Qwen-Managed-Max-Readable-Storage-Version";
         var writer = writerRequest(WRITER_A);
         mvc.perform(post(base + "/writers:acquire").header(TenantContextFilter.HEADER, TENANT)
                 .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
@@ -433,57 +433,18 @@ class ManagedSessionStoreIntegrationTest {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         ObjectNode commit = genesisRequest("{\"subtype\":\"session_execution_engine\"}\n{\"subtype\":\"managed_session_header_v1\"}\n", bytes);
         ((ObjectNode) commit.withArray("resources").get(0)).put("kind", "hosted-turn-cleanup");
+        assertThat(jdbc.queryForObject("SELECT has_activity_diagnostics FROM ma_session_head WHERE session_id = ?", Boolean.class, session)).isFalse();
+        mvc.perform(post(base + "/transactions:commit").header(TenantContextFilter.HEADER, TENANT)
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
+                .contentType(MediaType.APPLICATION_JSON).content(commit.toString())).andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT has_activity_diagnostics FROM ma_session_head WHERE session_id = ?", Boolean.class, session)).isFalse();
         mvc.perform(post(base + "/transactions:commit").header(TenantContextFilter.HEADER, TENANT)
                 .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
                 .contentType(MediaType.APPLICATION_JSON).content(commit.toString()))
-                .andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("managed_session_reader_version_unsupported"));
-        assertThat(jdbc.queryForObject("SELECT storage_version FROM ma_session_head WHERE session_id = ?", Integer.class, session)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = ?", Integer.class, session)).isZero();
-        mvc.perform(post(base + "/transactions:commit").header(TenantContextFilter.HEADER, TENANT)
-                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).header(ceiling, "2")
-                .contentType(MediaType.APPLICATION_JSON).content(commit.toString())).andExpect(status().isOk());
-        for (String header : List.of("", "1")) {
-            for (String path : List.of("/restore", "/transactions", "/resources/resource-context")) {
-                var read = get(base + path).header(TenantContextFilter.HEADER, TENANT)
-                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).param("workspaceId", WORKSPACE);
-                if (!header.isEmpty()) {
-                    read.header(ceiling, header);
-                }
-                mvc.perform(read).andExpect(status().isConflict())
-                        .andExpect(jsonPath("$.error.code").value("managed_session_reader_version_unsupported"));
-            }
-            var replay = post(base + "/transactions:commit").header(TenantContextFilter.HEADER, TENANT)
-                    .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
-                    .contentType(MediaType.APPLICATION_JSON).content(commit.toString());
-            if (!header.isEmpty()) {
-                replay.header(ceiling, header);
-            }
-            mvc.perform(replay).andExpect(status().isConflict())
-                    .andExpect(jsonPath("$.error.code").value("managed_session_reader_version_unsupported"));
-            var before = jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE session_id = ?", session);
-            var acquire = post(base + "/writers:acquire").header(TenantContextFilter.HEADER, TENANT)
-                    .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
-                    .contentType(MediaType.APPLICATION_JSON).content(writer.toString());
-            if (!header.isEmpty()) {
-                acquire.header(ceiling, header);
-            }
-            mvc.perform(acquire).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("managed_session_reader_version_unsupported"));
-            var renewBody = objectMapper.createObjectNode().put("workspaceId", WORKSPACE).put("writerId", WRITER_A).put("writerGeneration", 1).put("leaseMillis", 60_000);
-            var renew = post(base + "/writers:renew").header(TenantContextFilter.HEADER, TENANT)
-                    .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).contentType(MediaType.APPLICATION_JSON).content(renewBody.toString());
-            if (!header.isEmpty()) {
-                renew.header(ceiling, header);
-            }
-            mvc.perform(renew).andExpect(status().isConflict()).andExpect(jsonPath("$.error.code").value("managed_session_reader_version_unsupported"));
-            assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE session_id = ?", session)).isEqualTo(before);
-        }
-        mvc.perform(post(base + "/transactions:commit").header(TenantContextFilter.HEADER, TENANT)
-                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).header(ceiling, "2")
-                .contentType(MediaType.APPLICATION_JSON).content(commit.toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.replayed").value(true));
         mvc.perform(get(base + "/restore").header(TenantContextFilter.HEADER, TENANT)
-                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).header(ceiling, "2")
-                .param("workspaceId", WORKSPACE)).andExpect(status().isOk()).andExpect(jsonPath("$.storageVersion").value(2));
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A)
+                .param("workspaceId", WORKSPACE)).andExpect(status().isOk()).andExpect(jsonPath("$.activityDiagnostics").value(false));
     }
 
     @Test
@@ -662,6 +623,71 @@ class ManagedSessionStoreIntegrationTest {
     }
 
     @Test
+    void readsInlineMessagesInBatchOrderAndPreservesWriterScope() throws Exception {
+        String session = "message-batch-" + UUID.randomUUID();
+        String base = historySession(session);
+        byte[] body = "{\"message\":\"你好\"}".getBytes(StandardCharsets.UTF_8);
+        for (String id : List.of("message-a", "message-b")) {
+            jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                    + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                    + " VALUES (?, ?, ?, ?, 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                    TENANT, WORKSPACE, session, id, body.length, sha256(body), body);
+        }
+        var request = objectMapper.createObjectNode().put("workspaceId", WORKSPACE);
+        request.putArray("resourceIds").add("message-b").add("message-a");
+        var batch = post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
+                .contentType(MediaType.APPLICATION_JSON);
+        mvc.perform(batch.header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_A).content(request.toString()))
+                .andExpect(status().isOk()).andExpect(header().stringValues(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(jsonPath("$[0].resourceId").value("message-b"))
+                .andExpect(jsonPath("$[0].bytes").value(Base64.getEncoder().encodeToString(body)))
+                .andExpect(jsonPath("$[1].resourceId").value("message-a"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = ?"
+                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NULL",
+                Long.class, session)).isEqualTo(2);
+
+        mvc.perform(post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
+                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER, TOKEN_B)
+                .contentType(MediaType.APPLICATION_JSON).content(request.toString()))
+                .andExpect(status().is4xxClientError());
+        mvc.perform(batch.content(request.deepCopy().put("workspaceId", "foreign-workspace").toString()))
+                .andExpect(status().isNotFound());
+        request.putArray("resourceIds").add("message-a").add("message-a");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isBadRequest());
+        var tooMany = request.putArray("resourceIds");
+        var tooManyIds = new ArrayList<String>(ManagedSessionStoreModels.MAX_MESSAGE_READ_BATCH + 1);
+        for (int i = 0; i <= ManagedSessionStoreModels.MAX_MESSAGE_READ_BATCH; i++) {
+            String id = "message-" + i;
+            tooMany.add(id);
+            tooManyIds.add(id);
+        }
+        mvc.perform(batch.content(request.toString())).andExpect(status().isBadRequest());
+        assertThatThrownBy(() -> sessionStore.readOwnerMessageBatch(TENANT, WORKSPACE, session, tooManyIds, TOKEN_A))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(error -> ((ManagedAgentException) error).getStatus())
+                .isEqualTo(400);
+        request.putArray("resourceIds").add("message-a").add("missing");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_RESOURCE_NOT_FOUND));
+        request.putArray("resourceIds").add("message-a").add("resource-context");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED));
+        byte[] oversize = new byte[ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES + 1];
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                + " VALUES (?, ?, ?, 'message-oversize', 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                TENANT, WORKSPACE, session, oversize.length, sha256(oversize), oversize);
+        request.putArray("resourceIds").add("message-a").add("message-oversize");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value(ManagedSessionStoreModels.ERROR_MESSAGE_READ_BATCH_UNSUPPORTED));
+        jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE session_id = ? AND resource_id = ?",
+                new byte[] {0}, session, "message-a");
+        request.putArray("resourceIds").add("message-b").add("message-a");
+        mvc.perform(batch.content(request.toString())).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error.code").value("managed_session_resource_corrupt"));
+    }
+
+    @Test
     void commitsChunkedMessagesAtomicallyAndKeepsTheAggregateBudget() throws Exception {
         String session = SESSION + "-chunked";
         String base = "/internal/managed-session-store/v1/sessions/" + session;
@@ -713,7 +739,7 @@ class ManagedSessionStoreIntegrationTest {
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id=?",
                 Integer.class, session)).isEqualTo(resourceCount);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id=? AND resource_id=X'7265736f757263652d636f6e74657874'",
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id=? AND resource_id='resource-context'",
                 Integer.class, session)).isEqualTo(1);
         ObjectNode oversized = request.deepCopy();
         ArrayNode oversizedResources = oversized.withArray("resources");
