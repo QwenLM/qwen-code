@@ -625,6 +625,7 @@ describe('prAttention', () => {
       expect(derivePrAttention('s1', terminal)).toEqual({
         hasConflict: false,
         hasFailingCi: false,
+        hasPendingCi: false,
         failingChecksCount: 0,
         failingChecks: [],
         hasNewComment: false,
@@ -1228,6 +1229,42 @@ describe('prAttention', () => {
       expect(derivePrAttention('s81', older).hasRemoteUpdate).toBe(false);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('derives hasPendingCi only for open PRs whose checks rollup is pending', () => {
+    const pending = pr({
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        checks: 'pending',
+      },
+    });
+    const pendingState = derivePrAttention('s-pending', pending);
+    expect(pendingState.hasPendingCi).toBe(true);
+    expect(pendingState.hasFailingCi).toBe(false);
+
+    for (const checks of ['passing', 'failing', 'none'] as const) {
+      expect(
+        derivePrAttention(
+          's-pending',
+          pr({ activity: { observedAt: '2026-12-01T10:00:00Z', checks } }),
+        ).hasPendingCi,
+      ).toBe(false);
+    }
+
+    for (const terminalState of ['merged', 'closed'] as const) {
+      expect(
+        derivePrAttention(
+          's-pending',
+          pr({
+            state: terminalState,
+            activity: {
+              observedAt: '2026-12-01T10:00:00Z',
+              checks: 'pending',
+            },
+          }),
+        ).hasPendingCi,
+      ).toBe(false);
     }
   });
 });

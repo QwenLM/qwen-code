@@ -160,7 +160,40 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
     badge.locator('[data-pr-signal="changes_requested"]'),
   ).toBeVisible();
 
-  // Acknowledgement persists across page reload; approved state shows green check.
+  // Acknowledgement persists across page reload; approved + pending CI shows both icons and legend rows.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        headSha: 'b'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'pending',
+        reviewDecision: 'approved',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: fiveMinAgoIso,
+          author: 'octocat',
+        },
+      },
+    },
+  ];
+  await page.reload();
+  await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci_pending"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+  await badge.hover();
+  await expect(badgeTooltip).toBeVisible();
+  await expect(badgeTooltip).toContainText('CI running');
+  await expect(badgeTooltip).toContainText('Approved');
+
+  // Once CI finishes passing, ci_pending clears while approved stays visible.
   scenario.sessions[0]!.prs = [
     {
       number: 17417,
@@ -183,6 +216,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   ];
   await page.reload();
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci_pending"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);

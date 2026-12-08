@@ -86,11 +86,12 @@ Web Shell 按 `sessionId` 与规范化绑定 URL（自动剥离 `/files`、`.dif
 
 - 冲突：可见的危险警示三角图标（`TriangleAlert`）与无障碍标签；
 - CI 失败：可见危险叉号图标（`CircleX`）、准确失败总数（超过 5 项使用 `failingChecksTotal`），并在图例详情中列出前 5 项失败检查及省略条数；
+- CI 运行中：当 `checks` 为 `pending` 且无失败检查时，显示静态低饱和的虚线圆点图标（`CircleDotDashed`，不使用旋转动画，以如实反映 5 分钟快照时效并避免与会话或 autofix 运行指示冲突），并在图例详情中配对展示「CI 运行中」；
 - 评审结论：`approved` 显示绿色审阅人勾选图标（`UserCheck`，区别于 CI 通过的勾）、`changes_requested` 显示琥珀色文档 diff 图标（`FileDiff`）（`review_required` 仅出现在图例详情中，避免所有新建 PR 长期占位）；
 - 新评论：可见带未读点的消息气泡图标（`MessageSquareDot`），详情中给出最近作者与本地化相对评论时间；
 - 远端更新：可见提交图标（`GitCommitHorizontal`），详情中给出短 head SHA。
 
-为让每个图标无需猜测即可读懂，`SessionPrBadge` 使用共享的 Radix `Tooltip` 原语包裹链接（200ms 延迟、允许指针移入图例滚动、响应 `SidebarHoverSuppressionContext`、不再重复挂原生 `title`），弹出结构化的 `<PrAttentionDetailList>` 图文对照清单：每行以与徽章完全相同的图标和颜色配对本地化含义、失败检查列表、评论作者与相对时间、短 head SHA、本地化相对完整观察时间，以及评论暂不可用或滞后提示。徽章图例与 `SessionDetailsTooltip` 均将内层滚动容器高度约束在 Radix 计算的可用视口高度内，确保超长失败检查名不会将后续信号和同步时间挤出屏幕，且支持滚轮滚动查看全部条目。徽章图例与 `SessionDetailsTooltip` 在指针悬停与键盘聚焦之间双向互斥，任意时刻仅保留一个浮层（包括经 Tab 聚焦徽章后再悬停同行或其他会话标题的场景）。mergeability 为 `unknown`、CI passing/pending、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；紧凑模式仅缩小 `.attentionItem svg`，保持生命周期图标为 12px。
+为让每个图标无需猜测即可读懂，`SessionPrBadge` 使用共享的 Radix `Tooltip` 原语包裹链接（200ms 延迟、允许指针移入图例滚动、响应 `SidebarHoverSuppressionContext`、不再重复挂原生 `title`），弹出结构化的 `<PrAttentionDetailList>` 图文对照清单：每行以与徽章完全相同的图标和颜色配对本地化含义、失败检查列表、评论作者与相对时间、短 head SHA、本地化相对完整观察时间，以及评论暂不可用或滞后提示。徽章图例与 `SessionDetailsTooltip` 均将内层滚动容器高度约束在 Radix 计算的可用视口高度内，确保超长失败检查名不会将后续信号和同步时间挤出屏幕，且支持滚轮滚动查看全部条目。徽章图例与 `SessionDetailsTooltip` 在指针悬停与键盘聚焦之间双向互斥，任意时刻仅保留一个浮层（包括经 Tab 聚焦徽章后再悬停同行或其他会话标题的场景）。mergeability 为 `unknown`、CI passing/none、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；紧凑模式仅缩小 `.attentionItem svg`，保持生命周期图标为 12px。
 
 组件测试覆盖旧 Badge、每种信号、徽章与图例图标一致性、双浮层避让、首次基线、确认、后续活动、评论删除顺序、`merged`/`closed` 抑制和恶意 URL。`SessionDetailsTooltip`（含移动端 Sheet）在每条绑定 PR 行下方直接展开共享的 `<PrAttentionDetailList>`，桌面悬停与触屏详情无需二次悬停即可读懂全部信号，并在打开时同步确认。
 
@@ -139,3 +140,4 @@ mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验
 - **2026-12-02：** 新增 `failingChecksTotal` 在保留悬停前 5 项上限的同时展示精确总失败数（并标注省略项数）；将侧栏关注信号文案隔离进 transcript-stub 避免增加 HTML 导出体积；补齐 live bridge 同 PR 重绑保留 `activity`、修复 `QuotaExceededError` 内存后备读路径，并将 GraphQL `owner`/`repo` CLI 参数从类型推断 `-F` 改为原始字符串 `-f`。
 - **2026-12-03：** 随 #18887（`2e88527e66b`）合入 `main`。为 watch 到 sidecar 的投影与前端远端 head 比较补充观测顺序守卫（采用 `>=` 以确保等时间戳的 head 变更仍能提醒，而严格更旧的投影保持静默），将切换抑制集合绑定到目标 watch 目录，桌面端左键确认改为经外部链接 opener 完成回调（`onOpened`）门控，并在 512 UTF-16 码元上限内按完整码点边界截断清洗后的检查名。非阻塞评审建议、延后硬化项以及 GitLab / Aone Code 适配器由 #19065 跟踪。
 - **2026-12-04：** 针对合入后反馈优化图示可读性：替换易歧义图标（冲突改用 `TriangleAlert`、需要修改改用 `FileDiff`、已批准改用 `UserCheck` 以区别于 CI 通过、新评论改用 `MessageSquareDot`），将 `SessionPrBadge` 上延迟慢的原生 `title` 替换为共享低延迟 Radix `Tooltip` 图文对照清单（`<PrAttentionDetailList>`）并与 `SessionDetailsTooltip` 联动避让，同时在 `SessionDetailsTooltip`（桌面浮卡与移动端 Sheet）的每条 PR 行下方直接展开同一份图文详情清单。
+- **2026-12-08：** 零额外 GitHub API 配额地补齐进行中 CI 状态（`activity.checks === 'pending'`）：在侧栏徽章上以静态低饱和 `CircleDotDashed` 图标呈现，并在徽章图例与 `SessionDetailsTooltip` 中同步展示「CI 运行中」，使开发者无需点开 GitHub 即可区分仍在跑 CI 与已落定/已批准可合的 PR，同时避免在 5 分钟快照上使用旋转动画造成误导。

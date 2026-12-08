@@ -13,6 +13,7 @@ import {
 } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  CircleDotDashedIcon,
   CircleXIcon,
   Clock3Icon,
   FileDiffIcon,
@@ -72,6 +73,7 @@ type Translate = ReturnType<typeof useI18n>['t'];
 export type PrAttentionSignalKind =
   | 'conflict'
   | 'ci'
+  | 'ci_pending'
   | 'changes_requested'
   | 'approved'
   | 'review_required'
@@ -102,6 +104,7 @@ export interface DescribedPrAttention {
 const SIGNAL_ICONS: Record<PrAttentionSignalKind, typeof CircleXIcon> = {
   conflict: TriangleAlertIcon,
   ci: CircleXIcon,
+  ci_pending: CircleDotDashedIcon,
   changes_requested: FileDiffIcon,
   approved: UserCheckIcon,
   review_required: Clock3Icon,
@@ -121,6 +124,7 @@ export function hasVisiblePrAttention(attention: PrAttentionState): boolean {
   return (
     attention.hasConflict ||
     attention.hasFailingCi ||
+    attention.hasPendingCi ||
     attention.reviewDecision === 'changes_requested' ||
     attention.reviewDecision === 'approved' ||
     attention.hasNewComment ||
@@ -173,6 +177,11 @@ export function describePrAttention(
       label: ciTitle,
       ...(checksSummary ? { detail: checksSummary } : {}),
     });
+  } else if (attention.hasPendingCi) {
+    const label = t('sidebar.sessionPrCiPending');
+    ariaLabels.push(label);
+    detailLines.push(label);
+    items.push({ kind: 'ci_pending', tone: 'muted', label });
   }
   if (
     attention.reviewDecision === 'approved' ||
@@ -315,6 +324,7 @@ export function PrAttentionSignals({
   if (!hasVisiblePrAttention(attention)) return null;
   const ConflictIcon = SIGNAL_ICONS.conflict;
   const CiIcon = SIGNAL_ICONS.ci;
+  const CiPendingIcon = SIGNAL_ICONS.ci_pending;
   const ChangesRequestedIcon = SIGNAL_ICONS.changes_requested;
   const ApprovedIcon = SIGNAL_ICONS.approved;
   const CommentIcon = SIGNAL_ICONS.comment;
@@ -342,6 +352,14 @@ export function PrAttentionSignals({
           {attention.failingChecksCount > 0
             ? attention.failingChecksCount
             : null}
+        </span>
+      ) : null}
+      {!attention.hasFailingCi && attention.hasPendingCi ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionMuted}`}
+          data-pr-signal="ci_pending"
+        >
+          <CiPendingIcon />
         </span>
       ) : null}
       {attention.reviewDecision === 'changes_requested' ? (

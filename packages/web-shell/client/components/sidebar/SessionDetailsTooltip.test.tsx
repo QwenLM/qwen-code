@@ -479,6 +479,49 @@ describe('SessionDetailsTooltip', () => {
       expect(
         details.querySelector('[data-pr-signal="changes_requested"]'),
       ).not.toBeNull();
+
+      // Pending CI renders with matching CircleDotDashed icon in the details list.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:30Z',
+                      commentsObservedAt: '2026-12-01T10:06:30Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'mergeable',
+                      checks: 'pending',
+                      reviewDecision: 'approved',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('CI running');
+      expect(
+        details
+          .querySelector('[data-pr-signal="ci_pending"] svg')
+          ?.classList.contains('lucide-circle-dot-dashed'),
+      ).toBe(true);
+      expect(details.querySelector('[data-pr-signal="ci"]')).toBeNull();
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
