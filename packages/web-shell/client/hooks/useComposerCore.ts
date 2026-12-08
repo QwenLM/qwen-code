@@ -1100,7 +1100,7 @@ export interface EditorHandle extends WebShellComposerApi {
    * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
    * once the host admits the prompt, unless the draft changed since the click.
    */
-  selectFollowupChip(text: string, commitAccepted: () => void): void;
+  selectFollowupChip(text: string, commitAccepted: () => void): boolean;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -1844,7 +1844,7 @@ export interface UseComposerCoreReturn {
    * `commitAccepted` runs once the host admits the prompt, and only when the
    * user has not edited the draft since the click; the draft itself survives.
    */
-  selectFollowupChip: (text: string, commitAccepted: () => void) => void;
+  selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   clear: (options?: { text?: boolean; tags?: boolean }) => void;
   retryLast: () => void;
   replaceEditorText: (text: string) => void;
@@ -6784,8 +6784,8 @@ export function useComposerCore(
   );
 
   const selectFollowupChip = useCallback(
-    (text: string, commitAccepted: () => void): void => {
-      if (submitGuardsBlock() || submitPreparingRef.current) return;
+    (text: string, commitAccepted: () => void): boolean => {
+      if (submitGuardsBlock() || submitPreparingRef.current) return false;
       // Only the touch/textarea backend needs the mobile mirror: it never has
       // an EditorView, so reading `viewRef` alone would let a chip clicked
       // after the user typed commit the stale suggestion. The CodeMirror path
@@ -6828,9 +6828,8 @@ export function useComposerCore(
           return;
         commitAccepted();
       });
-      if (accepted !== false) {
-        recordHistory();
-      }
+      if (accepted !== false) recordHistory();
+      return true;
     },
     [isTouchComposer, submitGuardsBlock],
   );
