@@ -26,6 +26,7 @@ import {
   resolveWorkspaceEntryBySelector,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
+  resolveWorkspaceRuntimeFromParamAsync,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
 } from './workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
@@ -1247,5 +1248,39 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
       code: 'conversation_runtime_unavailable',
       retryable: true,
     });
+  });
+
+  it('resolves a non-exact trailing-slash selector asynchronously without sync realpath', async () => {
+    const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-async-selector-')),
+    );
+    try {
+      const rt = {
+        workspaceId: 'ws-async',
+        workspaceCwd: dir,
+        primary: true,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+      const registry = createSingleWorkspaceRegistry(rt);
+      const response = makeResponse();
+      const syncNativeSpy = vi
+        .spyOn(fs.realpathSync, 'native')
+        .mockImplementation(() => {
+          throw new Error('sync realpathSync.native must not be called');
+        });
+      try {
+        const resolved = await resolveWorkspaceRuntimeFromParamAsync(
+          registry,
+          { params: { workspace: `${dir}${path.sep}` } } as unknown as Request,
+          response,
+        );
+        expect(resolved).toBe(rt);
+        expect(syncNativeSpy).not.toHaveBeenCalled();
+      } finally {
+        syncNativeSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
