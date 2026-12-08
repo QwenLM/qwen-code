@@ -12,6 +12,7 @@ import {
   type ContentGeneratorConfig,
 } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { isSideRequest } from '@qwen-code/qwen-code-core/utils/side-request-context.js';
 import type { GenerateContentParameters } from '@google/genai';
 import { executeGeneration } from './generation.js';
 
@@ -109,6 +110,26 @@ describe('executeGeneration', () => {
       inputTokens: 4,
       outputTokens: 2,
     });
+  });
+
+  it('marks the request as a side request', async () => {
+    const { config, generateContentStream } = createConfig('fast-model');
+    const marks: boolean[] = [];
+    const stream = generateContentStream.getMockImplementation()!;
+    generateContentStream.mockImplementation((...args) => {
+      marks.push(isSideRequest());
+      return stream(...args);
+    });
+
+    await executeGeneration(
+      config,
+      'request-1',
+      'Translate this',
+      new AbortController().signal,
+      async () => {},
+    );
+
+    expect(marks).toEqual([true]);
   });
 
   it('uses the main model when no valid fast model is available', async () => {

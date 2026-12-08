@@ -42,6 +42,7 @@ import type {
 import { AgentTerminateMode } from './agent-types.js';
 import { logSubagentExecution } from '../../telemetry/loggers.js';
 import { SubagentExecutionEvent } from '../../telemetry/types.js';
+import { forgetPromptCacheBreakAgent } from '../../telemetry/prompt-cache-break-tracking.js';
 import { AgentCore, EXTERNAL_MESSAGE_PREFIX } from './agent-core.js';
 import { DEFAULT_QWEN_MODEL } from '../../config/models.js';
 
@@ -356,6 +357,7 @@ export class AgentHeadless implements SubagentExecutor {
       );
     } finally {
       this.executing = false;
+      forgetPromptCacheBreakAgent(this.core.subagentId);
     }
   }
 

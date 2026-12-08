@@ -21,6 +21,7 @@ import {
 import { HookSystem } from '../hooks/hookSystem.js';
 import { DefaultHookOutput, HookEventName, HookType } from '../hooks/types.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type OpenAI from 'openai';
 import { promises as fsPromises, type Stats } from 'node:fs';
@@ -238,6 +239,7 @@ vi.mock('../telemetry/loggers.js', () => ({
   logChatCompression: vi.fn(),
 }));
 
+vi.mock('../telemetry/prompt-cache-break-tracking.js');
 vi.mock('../telemetry/uiTelemetry.js', () => ({
   uiTelemetryService: {
     setLastPromptTokenCount: vi.fn(),
@@ -4791,6 +4793,32 @@ describe('LlmChat', async () => {
         CompressionStatus.COMPRESSED,
       );
     }
+
+    it('tells the prompt cache check only about a compaction it installs', async () => {
+      vi.mocked(notePromptCacheRewrite).mockClear();
+      mockCompressOnce(noop(1_000), compressed(1000, 200, [userText('s')]));
+
+      await chat.tryCompress('prompt-cache-noop', true);
+      expect(notePromptCacheRewrite).not.toHaveBeenCalled();
+      await chat.tryCompress('prompt-cache-compressed', true);
+
+      expect(notePromptCacheRewrite).toHaveBeenCalledExactlyOnceWith(
+        'compaction',
+        mockConfig,
+      );
+    });
+
+    it('leaves the prompt cache check alone when a forked chat compacts', async () => {
+      vi.mocked(notePromptCacheRewrite).mockClear();
+      const fork = newChat();
+      fork.isForkedChat = true;
+      mockCompressOnce(compressed(1000, 200, [userText('s')]));
+
+      const info = await fork.tryCompress('prompt-cache-fork', true);
+
+      expect(info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+      expect(notePromptCacheRewrite).not.toHaveBeenCalled();
+    });
 
     it('keeps compressed history and token counts consistent if worker invalidation fails', async () => {
       chat.setLastPromptTokenCount(1000);
@@ -18799,6 +18827,26 @@ describe('LlmChat', async () => {
       expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
       expect(chat.getLastCachedContentTokenCount()).toBe(0);
       expect(cachedMirror()).toHaveBeenLastCalledWith(0);
+    });
+
+    it('tells the prompt cache check only about a fast compaction it installs', () => {
+      vi.mocked(notePromptCacheRewrite).mockClear();
+      chat.setHistory([userText('hi')]);
+      expect(chat.compressFast().info.compressionStatus).toBe(
+        CompressionStatus.NOOP,
+      );
+      expect(notePromptCacheRewrite).not.toHaveBeenCalled();
+      chat.setHistory(thoughtHistory());
+
+      chat.compressFast();
+      const fork = newChat({ history: thoughtHistory() });
+      fork.isForkedChat = true;
+      fork.compressFast();
+
+      expect(notePromptCacheRewrite).toHaveBeenCalledExactlyOnceWith(
+        'compaction',
+        mockConfig,
+      );
     });
 
     it('restores the request route key when a failed hard-rescue rolls counts back', async () => {

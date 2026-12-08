@@ -43,6 +43,7 @@ import {
   type AgentMessage,
 } from './agent-types.js';
 import type { LoopType } from '../../telemetry/types.js';
+import { forgetPromptCacheBreakAgent } from '../../telemetry/prompt-cache-break-tracking.js';
 import { describeAgentTerminateReason } from './terminate-reason.js';
 
 const debugLogger = createDebugLogger('AGENT_INTERACTIVE');
@@ -446,6 +447,9 @@ export class AgentInteractive {
     if (previousStatus === newStatus) return;
 
     this.status = newStatus;
+    if (isTerminalStatus(newStatus)) {
+      forgetPromptCacheBreakAgent(this.core.subagentId);
+    }
 
     this.core.eventEmitter?.emit(AgentEventType.STATUS_CHANGE, {
       agentId: this.config.agentId,

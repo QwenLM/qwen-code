@@ -28,6 +28,7 @@ import { readManagedMessageBody } from '@qwen-code/qwen-code-core/managed-runtim
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { enableManagedSessionDiagnostics } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import { startModelInvocationObservation } from '@qwen-code/qwen-code-core/telemetry/model-observation.js';
+import { notePromptCacheRewrite } from '@qwen-code/qwen-code-core/telemetry/prompt-cache-break-tracking.js';
 
 vi.mock('../config/settings.js', () => ({
   loadSettings: () => ({
@@ -38,6 +39,7 @@ vi.mock('../config/settings.js', () => ({
   }),
 }));
 vi.mock('../config/config.js', () => ({ loadCliConfig: vi.fn() }));
+vi.mock('@qwen-code/qwen-code-core/telemetry/prompt-cache-break-tracking.js');
 
 const chat = {
   setHistory:
@@ -550,6 +552,19 @@ describe('Hosted context compression', () => {
     expect(onCompactionCommitted).toHaveBeenCalledOnce();
   });
 
+  it('tells the prompt cache check about a compaction once it is committed', async () => {
+    engine();
+    const request = intent();
+
+    await compression.admit(request);
+    await compression.wait();
+
+    expect(notePromptCacheRewrite).toHaveBeenCalledExactlyOnceWith(
+      'compaction',
+      config,
+    );
+  });
+
   it('refuses busy and stale requests before invoking the model', async () => {
     const summarize = engine();
     busy = true;
@@ -732,6 +747,7 @@ describe('Hosted context compression', () => {
     });
     expect(compression.revision).toBe(0);
     expect(compression.busy).toBe(false);
+    expect(notePromptCacheRewrite).not.toHaveBeenCalled();
   });
 
   it('stores a large snapshot through chunks and restores it for the next model input', async () => {

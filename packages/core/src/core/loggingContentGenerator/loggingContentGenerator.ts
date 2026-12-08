@@ -71,6 +71,11 @@ import {
 } from '../../telemetry/tracer.js';
 import { hasUserVisibleContent } from './streamContentDetection.js';
 import { observeRequestDispatch } from './request-dispatch.js';
+import { requestedCacheLifetimeMs } from './prompt-cache-lifetime.js';
+import {
+  beginPromptCacheBreakCheck,
+  type CompletePromptCacheCheck,
+} from '../../telemetry/prompt-cache-break-tracking.js';
 import {
   retryContext,
   type RetryAttemptContext,
@@ -221,6 +226,41 @@ export class LoggingContentGenerator implements ContentGenerator {
 
   getWrapped(): ContentGenerator {
     return this.wrapped;
+  }
+
+  // Runs in the synchronous prelude, where the caller's async context (which
+  // sub-agent, whether this is a side request) is still active.
+  private beginPromptCacheBreakCheck(
+    req: GenerateContentParameters,
+    userPromptId: string,
+    sessionId: string,
+  ): CompletePromptCacheCheck | undefined {
+    try {
+      return beginPromptCacheBreakCheck({
+        sessionId,
+        promptId: userPromptId,
+        request: () => ({
+          model: req.model,
+          contents: this.toContents(req.contents),
+          config: req.config,
+        }),
+        cacheLifetimeMs: requestedCacheLifetimeMs(this.generatorConfig),
+      });
+    } catch (error) {
+      debugLogger.warn('Failed to start the prompt cache check:', error);
+      return undefined;
+    }
+  }
+
+  private completePromptCacheBreakCheck(
+    complete: CompletePromptCacheCheck | undefined,
+    usage: GenerateContentResponseUsageMetadata | undefined,
+  ): void {
+    try {
+      complete?.(usage);
+    } catch (error) {
+      debugLogger.warn('Failed to finish the prompt cache check:', error);
+    }
   }
 
   private snapshotContextUsage(
@@ -439,6 +479,12 @@ export class LoggingContentGenerator implements ContentGenerator {
       });
     const requestSessionId =
       getSessionIdFromContext(llmContext) ?? ownerSessionId;
+    // Keyed by the session whose config owns the chat, as rewrite notes are.
+    const completeCacheCheck = this.beginPromptCacheBreakCheck(
+      req,
+      userPromptId,
+      ownerSessionId,
+    );
     // Capture span context so the API call and logging activate it via
     // context.with(). Without this, nested OTel spans (HTTP instrumentation,
     // log-bridge spans) parent to session root instead of llm_request.
@@ -509,6 +555,10 @@ export class LoggingContentGenerator implements ContentGenerator {
           ? undefined
           : this.extractResponseText(result, MAX_RESPONSE_TEXT_LENGTH);
         if (!abortedBeforeResponseCompletion) {
+          this.completePromptCacheBreakCheck(
+            completeCacheCheck,
+            result.usageMetadata,
+          );
           this.safelyLogApiResponse(
             executionId,
             result.responseId ?? '',
@@ -634,6 +684,12 @@ export class LoggingContentGenerator implements ContentGenerator {
       });
     const requestSessionId =
       getSessionIdFromContext(llmContext) ?? ownerSessionId;
+    // Keyed by the session whose config owns the chat, as rewrite notes are.
+    const completeCacheCheck = this.beginPromptCacheBreakCheck(
+      req,
+      userPromptId,
+      ownerSessionId,
+    );
     try {
       llmSpan.setAttribute('gen_ai.request.stream', true);
     } catch {
@@ -777,6 +833,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         retrySnapshot,
         exchange.controller,
         observation,
+        completeCacheCheck,
       ),
       spanContext,
     );
@@ -891,6 +948,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     retrySnapshot?: ReturnType<typeof snapshotRetryMetadata>,
     exchangeController?: GenAiExchangeController,
     observation?: ReturnType<typeof startModelInvocationObservation>,
+    completeCacheCheck?: CompletePromptCacheCheck,
   ): AsyncGenerator<GenerateContentResponse> {
     const isInternal = isInternalPromptId(userPromptId);
     // Skip collecting full responses for internal prompts to avoid memory
@@ -1109,6 +1167,10 @@ export class LoggingContentGenerator implements ContentGenerator {
       // the timeout signal and a parallel "success" record would be confusing
       // during incident response.
       if (!spanEndedByTimeout && !abortedBeforeStreamCompletion) {
+        this.completePromptCacheBreakCheck(
+          completeCacheCheck,
+          lastUsageMetadata,
+        );
         this.safelyLogApiResponse(
           executionId,
           firstResponseId,

@@ -23,6 +23,9 @@ import { ContextState } from './agent-headless.js';
 import type { AgentInteractiveConfig } from './agent-types.js';
 import { AgentStatus, AgentTerminateMode } from './agent-types.js';
 import { LoopType } from '../../telemetry/types.js';
+import { forgetPromptCacheBreakAgent } from '../../telemetry/prompt-cache-break-tracking.js';
+
+vi.mock('../../telemetry/prompt-cache-break-tracking.js');
 import {
   getCurrentAgentDepth,
   getCurrentAgentId,
@@ -644,6 +647,20 @@ describe('AgentInteractive', () => {
     agent.abort();
     expect(agent.getStatus()).toBe('cancelled');
     await agent.waitForCompletion();
+  });
+
+  it('forgets its prompt cache tracking only once it reaches a terminal status', async () => {
+    vi.mocked(forgetPromptCacheBreakAgent).mockClear();
+    const agent = await startAgent(createMockCore().core);
+    agent.enqueueMessage('task');
+    await waitForStatus(agent, 'idle');
+    expect(forgetPromptCacheBreakAgent).not.toHaveBeenCalled();
+
+    agent.abort();
+
+    expect(forgetPromptCacheBreakAgent).toHaveBeenCalledExactlyOnceWith(
+      'test-agent-abc123',
+    );
   });
 
   it('reaches a terminal status when aborted before any message', async () => {

@@ -12,8 +12,12 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { Config } from '../config/config.js';
 import { MemoryDiagnosticsDumper } from './memoryDiagnosticsDumper.js';
-import { microcompactHistory } from './microcompaction/microcompact.js';
-import { isManagedMemoryPath } from '../memory/paths.js';
+import {
+  markEvictedMemoryBodies,
+  microcompactHistory,
+  preserveManagedMemoryReads,
+} from './microcompaction/microcompact.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import {
   recordMemoryUsage,
   recordCpuUsage,
@@ -717,9 +721,6 @@ export class MemoryPressureMonitor extends EventEmitter {
           const chat = client.getChat();
           const history = chat.getHistoryShallow?.() ?? chat.getHistory();
           const settings = this.coreConfig.getClearContextOnIdle();
-          const projectRoot = this.coreConfig.getProjectRoot();
-          const targetDir = this.coreConfig.getTargetDir?.() ?? projectRoot;
-          const owner = this.coreConfig.getProjectMemoryOwner?.();
           const result = microcompactHistory(
             history,
             Date.now() - 1,
@@ -731,20 +732,18 @@ export class MemoryPressureMonitor extends EventEmitter {
                   : 0,
             },
             {
-              preserveReadFileResult: (filePath) =>
-                isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
+              preserveReadFileResult: preserveManagedMemoryReads(
+                this.coreConfig,
+              ),
             },
           );
           if (result.meta) {
             chat.setHistory(result.history, chat.getCompletedToolCallIds());
-            const memoryManager = this.coreConfig.getMemoryManager();
-            if (result.meta.unresolvedEvictedMemoryBodies > 0) {
-              memoryManager.markAllMemoryBodiesEvictedFromHistory();
-            } else {
-              memoryManager.markMemoryBodiesEvictedFromHistory(
-                result.meta.evictedMemoryBodies ?? [],
-              );
-            }
+            notePromptCacheRewrite('microcompaction', this.coreConfig);
+            markEvictedMemoryBodies(
+              this.coreConfig.getMemoryManager(),
+              result.meta,
+            );
             // Explicitly clear fileReadCache here instead of relying on
             // the subsequent clear_file_cache step. This removes the
             // implicit coupling between step ordering.
