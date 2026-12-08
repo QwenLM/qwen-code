@@ -422,11 +422,23 @@ describe('SessionService catalog transcript reads', () => {
         }
         return realOpen(targetPath, flags, mode);
       });
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    let fallbackLstatFired = false;
     const lstatSpy = vi
       .spyOn(fs.promises, 'lstat')
-      .mockImplementationOnce(async () => {
-        fallbackController.abort(fallbackReason);
-        throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+      .mockImplementation(async (targetPath, options) => {
+        // On Windows, `openNoFollow` takes the compensating path and calls
+        // `lstat(path, { bigint: true })` before `open`; pass that through so
+        // the abort+ENOENT fires only on the fallback's plain `lstat`.
+        if ((options as { bigint?: boolean } | undefined)?.bigint) {
+          return realLstat(targetPath, options as { bigint: true });
+        }
+        if (!fallbackLstatFired && String(targetPath) === transcript) {
+          fallbackLstatFired = true;
+          fallbackController.abort(fallbackReason);
+          throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        }
+        return realLstat(targetPath, options);
       });
     try {
       await expect(
@@ -435,6 +447,7 @@ describe('SessionService catalog transcript reads', () => {
           allowUnverifiableIdentityFallback: true,
         }),
       ).rejects.toBe(fallbackReason);
+      expect(fallbackLstatFired).toBe(true);
     } finally {
       lstatSpy.mockRestore();
       openSpy.mockRestore();
