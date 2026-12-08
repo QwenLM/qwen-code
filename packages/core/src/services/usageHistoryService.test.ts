@@ -1372,19 +1372,35 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         // must carry this arm's code, so a log that hardcodes one error text
         // cannot pass the other two arms.
         for (const p of [coveredPath, ordinaryPath]) {
+          // Match the code rather than `Error: <code>:` so the assertion pins
+          // the skip-and-report behaviour, not how the log stringifies an Error.
           expect(debugMock).toHaveBeenCalledWith(
-            expect.stringContaining(
-              `rebuildFromSessionJsonl: cannot stat ${p}: Error: ${code}:`,
+            expect.stringMatching(
+              new RegExp(
+                `rebuildFromSessionJsonl: cannot stat ${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:.*\\b${code}\\b`,
+              ),
             ),
           );
           expect(
             statSpy.mock.calls.filter(([t]) => String(t) === p),
           ).toHaveLength(1);
-          for (const spy of [statSyncSpy, lstatSpy, lstatSyncSpy]) {
-            expect(
-              spy.mock.calls.filter(([t]) => String(t) === p),
-            ).toHaveLength(0);
-          }
+          // Named keys so a failure says which API was called and shows the
+          // arguments, instead of one anonymous count shared by all three.
+          expect({
+            'fs.statSync': statSyncSpy.mock.calls.filter(
+              ([t]) => String(t) === p,
+            ),
+            'fs.promises.lstat': lstatSpy.mock.calls.filter(
+              ([t]) => String(t) === p,
+            ),
+            'fs.lstatSync': lstatSyncSpy.mock.calls.filter(
+              ([t]) => String(t) === p,
+            ),
+          }).toEqual({
+            'fs.statSync': [],
+            'fs.promises.lstat': [],
+            'fs.lstatSync': [],
+          });
         }
         // The ordinary transcript could not be stat-ed, so it contributes no
         // record; the covered session still comes from persisted history.
