@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -675,9 +676,33 @@ final class JournalWriterLifecycle {
         fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
         JournalStoreRows.validateStableId(writerId, "writerId", 128);
         JournalStoreRows.validateCounter(writerGeneration, "writerGeneration", 1);
-        fencing.requirePlacementReadOnly(tenantId, workspaceId, sessionId, writerToken, writerId, false);
-        ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
-        JournalStoreRows.HeadRow head = storeRows.requireHead(tenantId, sessionId);
+        // Every streaming push runs this check. One statement reads a single
+        // snapshot, so it needs no transaction and none of its round trips.
+        // Either row may be missing, and the refusals keep their order.
+        IngestRows rows = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns("h")
+                        + ", m.harness_instance_id, m.harness_owner_boot_id, m.harness_placement_epoch,"
+                        + " m.harness_placement_state, m.retired_at, " + ManagedSchemaTime.SQL_NOW + " AS database_now"
+                        + " FROM (SELECT 1 AS present) one"
+                        + " LEFT JOIN ma_session m ON m.tenant_id = ? AND m.session_id = ?"
+                        + " LEFT JOIN ma_session_head h ON h.tenant_id = ? AND h.harness_session_id = ?"
+                        + " AND h.head_kind = 'MANAGED_SESSION'",
+                (row, index) -> new IngestRows(
+                        new JdbcHarnessPlacementStore.SessionRoot(new JdbcHarnessPlacementStore.Placement(
+                                tenantId, sessionId, workspaceId,
+                                row.getString("harness_instance_id"), row.getString("harness_owner_boot_id"),
+                                row.getLong("harness_placement_epoch"), row.getString("harness_placement_state")),
+                                null, false, row.getObject("retired_at") != null),
+                        row.getString("tenant_id") == null ? null : storeRows.headMapper.mapRow(row, index),
+                        ManagedSchemaTime.timestamp(row, "database_now")),
+                tenantId, sessionId, tenantId, sessionId).getFirst();
+        fencing.requirePlacement(rows.root(), tenantId, workspaceId, sessionId, writerToken, writerId);
+        if (rows.root().retired()) {
+            throw ToolPublicationRetentionStore.retired();
+        }
+        JournalStoreRows.HeadRow head = rows.head();
+        if (head == null) {
+            throw JournalStoreRows.sessionNotFound();
+        }
         storeRows.requireHeadScope(head, tenantId, workspaceId, sessionId);
         if (sealed && "SEALED".equals(head.state())) {
             // The clean-sealed release arm's proof: the sealed incarnation
@@ -691,9 +716,13 @@ final class JournalWriterLifecycle {
             }
         } else {
             fencing.requireWriter(head, writerId, writerGeneration, writerToken,
-                    storeRows.databaseNow(), true);
+                    rows.now(), true);
         }
         return head.committedSequence();
+    }
+
+    private record IngestRows(JdbcHarnessPlacementStore.SessionRoot root, JournalStoreRows.HeadRow head,
+            Timestamp now) {
     }
 
     /**

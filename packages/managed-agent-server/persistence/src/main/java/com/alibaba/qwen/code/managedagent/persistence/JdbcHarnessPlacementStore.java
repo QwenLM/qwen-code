@@ -493,14 +493,7 @@ public class JdbcHarnessPlacementStore
 
     static Placement requireCurrent(JdbcTemplate jdbc, WriterCredentialPolicy credentials,
             String tenant, String workspace, String session, String token, String writer, boolean newWork) {
-        return requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork, true);
-    }
-
-    static Placement requireCurrent(JdbcTemplate jdbc, WriterCredentialPolicy credentials,
-            String tenant, String workspace, String session, String token, String writer,
-            boolean newWork, boolean lock) {
-        var rows = jdbc.query("SELECT " + COLUMNS + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
-                        + (lock ? " FOR UPDATE" : ""),
+        var rows = jdbc.query("SELECT " + COLUMNS + " FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), tenant, session);
         return requireCurrent(rows.isEmpty() ? null : rows.getFirst(), credentials,
