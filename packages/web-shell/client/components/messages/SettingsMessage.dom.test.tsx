@@ -269,6 +269,7 @@ function renderPanel(
     connections: ReactNode;
     archivedSessions: ReactNode;
     workspaceDirectoriesSection: ReactNode;
+    desktopConversationsSection: ReactNode;
     workspaceSettingsWritable: boolean;
   }> = {},
 ): HTMLElement {
@@ -289,6 +290,7 @@ function renderPanel(
         connections={overrides.connections}
         archivedSessions={overrides.archivedSessions}
         workspaceDirectoriesSection={overrides.workspaceDirectoriesSection}
+        desktopConversationsSection={overrides.desktopConversationsSection}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
     </I18nProvider>,
@@ -461,6 +463,43 @@ describe('SettingsMessage initialCategory', () => {
       container.querySelector('[data-testid="workspace-directories"]'),
     ).toBeNull();
     expect(container.querySelectorAll('[role="tab"]')).toHaveLength(0);
+  });
+
+  it('shows the desktop Conversations section in its own category under both scopes', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      desktopConversationsSection: <div data-testid="desktop-conversations" />,
+    });
+    const desktopCategory = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((button) => button.textContent?.startsWith('Desktop'))!;
+    expect(desktopCategory()).toBeDefined();
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).toBeNull();
+    act(() => desktopCategory().click());
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).not.toBeNull();
+    clickUserTab(container);
+    act(() => desktopCategory().click());
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).not.toBeNull();
+  });
+
+  it('honors the desktop-conversations presentation exclusion', () => {
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      desktopConversationsSection: <div data-testid="desktop-conversations" />,
+      presentation: { excludeItems: ['builtin:desktop-conversations'] },
+    });
+    const desktopCategory = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((button) => button.textContent?.startsWith('Desktop'));
+    expect(desktopCategory).toBeUndefined();
+    expect(
+      container.querySelector('[data-testid="desktop-conversations"]'),
+    ).toBeNull();
   });
 
   it('keeps a pending restart visible when archive management hides the scope tabs', async () => {
