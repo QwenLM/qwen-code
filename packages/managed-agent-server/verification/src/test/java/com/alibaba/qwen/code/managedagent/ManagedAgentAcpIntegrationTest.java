@@ -2670,7 +2670,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessions.listPublicTurns(TENANT, ACTOR, "s2", null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1", Map.of("text", "Approved"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
                     return null;
@@ -2850,7 +2850,7 @@ class ManagedAgentAcpIntegrationTest {
                             events.stream().filter(e -> e.sequence() > after).toList(), false, null);
                 });
         when(actions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(inv -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(inv -> {
                     events.add(event(3, TURN, "item.output_text.delta", "message-1",
                             Map.of("text", "After reattach"), false));
                     events.add(event(4, TURN, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
