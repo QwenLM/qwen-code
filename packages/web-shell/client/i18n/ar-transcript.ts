@@ -503,6 +503,8 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'managed.shell.unavailable': 'أوامر الصدفة غير متاحة في هذه الجلسة.',
   'managed.shell.idle': 'انتظر حتى تصبح الجلسة خاملة قبل تشغيل أمر الصدفة.',
   'managed.shell.textOnly': 'أدخل أمراً دون مرفقات.',
+  'managed.userShell.timedOut': 'انتهت المهلة',
+  'managed.userShell.exitCode': (v) => `رمز الخروج: ${v?.code}`,
   'shell.result.timedOut': 'انتهت المهلة',
   'shell.result.notices': 'ملاحظات',
   'shell.result.truncated': 'تم اقتطاع معاينة المخرجات',
