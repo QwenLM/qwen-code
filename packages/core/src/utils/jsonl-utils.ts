@@ -38,6 +38,8 @@ import {
 const debugLogger = createDebugLogger('JSONL');
 
 type JsonlReadOptions = {
+  /** Bound a full-record read to the initial file size, ignoring later appends. */
+  snapshotSize?: number;
   throwOnNonEnoentError?: boolean;
   onIncompleteRead?: () => void;
 };
@@ -312,10 +314,15 @@ export async function read<T = unknown>(
   filePath: string,
   options: JsonlReadOptions = {},
 ): Promise<T[]> {
+  const { snapshotSize } = options;
+  if (snapshotSize === 0) return [];
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    fileStream = fs.createReadStream(filePath);
+    fileStream =
+      snapshotSize === undefined
+        ? fs.createReadStream(filePath)
+        : fs.createReadStream(filePath, { end: snapshotSize - 1 });
     rl = readline.createInterface({
       input: fileStream,
       crlfDelay: Infinity,

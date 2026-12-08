@@ -32686,6 +32686,15 @@ describe('createServeApp', () => {
         code: 'session_not_found',
       },
       {
+        name: 'source transcript exceeds the branch size limit',
+        error: () =>
+          Object.assign(new Error('Transcript snapshot is too large'), {
+            data: { errorKind: 'transcript_too_large' },
+          }),
+        status: 413,
+        code: 'transcript_too_large',
+      },
+      {
         name: 'session capacity is full',
         error: () => new SessionLimitExceededError(1),
         status: 503,

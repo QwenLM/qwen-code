@@ -47,6 +47,7 @@ import {
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
+  setSessionTranscriptMaxIndexBytesForTest,
 } from './session-transcript-reader.js';
 import {
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -4024,6 +4025,72 @@ describe('SessionService', () => {
       await expect(service.readGeneratedUiStates(oldId)).resolves.toEqual({
         unavailable: true,
       });
+    });
+
+    it('rejects a windowed source before reading any fork records', async () => {
+      const { file } = seedSession();
+      const source = fs.readFileSync(file, 'utf8');
+      const size = Buffer.byteLength(source);
+      vi.mocked(jsonl.read).mockClear();
+      setSessionTranscriptMaxIndexBytesForTest(size - 1);
+      try {
+        await expect(fork()).rejects.toMatchObject({
+          name: 'SessionTranscriptTooLargeError',
+          sessionId: oldId,
+          snapshotSize: size,
+          maxBytes: size - 1,
+        });
+        expect(jsonl.read).not.toHaveBeenCalled();
+        expect(fs.readFileSync(file, 'utf8')).toBe(source);
+        expect(fs.existsSync(transcriptPath(newId))).toBe(false);
+
+        setSessionTranscriptMaxIndexBytesForTest(size);
+        await expect(fork()).resolves.toMatchObject({ copiedCount: 2 });
+        expect(jsonl.read).toHaveBeenCalledWith(file, { snapshotSize: size });
+      } finally {
+        setSessionTranscriptMaxIndexBytesForTest(undefined);
+      }
+    });
+
+    it('forks without fitting the entire transcript into one string', async () => {
+      const firstText = 'a'.repeat(1024);
+      const lastText = 'é'.repeat(1024);
+      seedSession([
+        msg('u3', 'u2', 'user', 2, firstText, { cwd }),
+        msg('u4', 'u3', 'assistant', 3, lastText, { cwd }),
+      ]);
+      const openFile = fs.promises.open;
+      const open = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation(async (...args) => {
+          const handle = await openFile(...args);
+          if (isTmpOf(newId)(realPath.basename(String(args[0])))) {
+            const writeFile = handle.writeFile.bind(handle);
+            vi.spyOn(handle, 'writeFile').mockImplementation(
+              (data, options) => {
+                if (typeof data === 'string' && data.length > 1536) {
+                  throw new RangeError('test string length limit');
+                }
+                return writeFile(data, options);
+              },
+            );
+          }
+          return handle;
+        });
+
+      try {
+        const result = await fork();
+        expect(result.copiedCount).toBe(4);
+        const raw = fs.readFileSync(result.filePath, 'utf8');
+        expect(raw.endsWith('\n')).toBe(true);
+        expect(
+          readJsonl(result.filePath).map((record) => record['uuid']),
+        ).toEqual(['u1', 'u2', 'u3', 'u4']);
+        expect(raw).toContain(firstText);
+        expect(raw).toContain(lastText);
+      } finally {
+        open.mockRestore();
+      }
     });
 
     it('copies the selected branch approval state into a fork', async () => {

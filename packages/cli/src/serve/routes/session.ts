@@ -7524,6 +7524,7 @@ export function registerSessionRoutes(
                   error instanceof SessionNotFoundError ||
                   error instanceof SessionResetPendingError ||
                   errorKind === 'branch_point_invalid' ||
+                  errorKind === 'transcript_too_large' ||
                   errorKind === 'session_not_found' ||
                   errorKind === 'session_busy';
                 if (!mutationDispatched || settledPrecommitFailure) {

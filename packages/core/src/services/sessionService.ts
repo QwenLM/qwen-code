@@ -164,6 +164,7 @@ import {
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
+import { readSessionForkSource } from './session-fork-source.js';
 import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
@@ -6096,10 +6097,8 @@ export class SessionService {
    * rewrites every record's `sessionId` to `newSessionId`, stamps `cwd` to this
    * service's project root, rebuilds the `parentUuid` chain so the fork is a
    * linear continuation, stamps `forkedFrom: { sessionId, messageUuid }` on
-   * every copied record for audit, and writes the result to `<newId>.jsonl`.
-   *
-   * Mirrors Claude Code's `/branch` storage model: full in-memory copy + per-
-   * message forkedFrom (see claude-code/src/commands/branch/branch.ts).
+   * every copied record for audit, and writes one JSONL record at a time to
+   * avoid constructing a single string for the entire transcript.
    *
    * The source file is not modified.
    *
@@ -6131,8 +6130,7 @@ export class SessionService {
       );
     }
 
-    // Read + parse the full source transcript.
-    const records = await jsonl.read<ChatRecord>(sourcePath);
+    const records = await readSessionForkSource(sourcePath, sourceSessionId);
     if (records.length === 0) {
       throw new SessionForkSourceUnavailableError(sourceSessionId);
     }
@@ -6360,7 +6358,6 @@ export class SessionService {
     };
     validateTargetBranchPoint();
 
-    const body = forked.map((r) => JSON.stringify(r)).join('\n') + '\n';
     const operationId = randomUUID();
     const artifactSnapshots =
       rebuildSessionArtifactSnapshot(forked, newSessionId)?.artifacts ?? [];
@@ -6397,7 +6394,9 @@ export class SessionService {
         0o600,
       );
       try {
-        await stagedHandle.writeFile(body, { encoding: 'utf8' });
+        for (const record of forked) {
+          await stagedHandle.writeFile(`${JSON.stringify(record)}\n`);
+        }
         await stagedHandle.sync();
       } finally {
         await stagedHandle.close();

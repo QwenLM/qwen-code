@@ -31746,6 +31746,49 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     await agentPromise;
   });
 
+  it.each([
+    SERVE_CONTROL_EXT_METHODS.sessionBranch,
+    SERVE_CONTROL_EXT_METHODS.sessionSideTask,
+  ])('maps an oversized fork source on %s', async (method) => {
+    const recording = makeRecordingService();
+    const sessionService = {
+      forkSession: vi
+        .fn()
+        .mockRejectedValue(
+          new SessionTranscriptTooLargeError(liveSessionId, 300, 200),
+        ),
+      findSessionTitlesByPrefix: vi.fn().mockResolvedValue([]),
+    };
+    const innerConfig = makeLiveSessionInnerConfig(recording);
+    innerConfig.getSessionService.mockReturnValue(
+      sessionService as unknown as SessionService,
+    );
+    const { agent, agentPromise } = await bootAgent(innerConfig);
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+      await expect(
+        agent.extMethod(method, {
+          cwd: '/tmp',
+          sessionId: liveSessionId,
+          name: 'Fork',
+        }),
+      ).rejects.toMatchObject({
+        code: -32011,
+        data: {
+          errorKind: 'transcript_too_large',
+          sessionId: liveSessionId,
+          snapshotSize: 300,
+          maxBytes: 200,
+        },
+      });
+      expect(recording.runWithWriteBarrier).toHaveBeenCalledOnce();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('acknowledges only an actual strict retirement and keeps ordinary close idempotent', async () => {
     const recording = makeRecordingService();
     const innerConfig = makeLiveSessionInnerConfig(recording);
