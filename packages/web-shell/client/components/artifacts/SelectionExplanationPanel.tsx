@@ -18,6 +18,7 @@ export function SelectionExplanationPanel({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => inputRef.current?.focus({ preventScroll: true }), []);
   const turns = chat.pending ? [...chat.turns, chat.pending] : chat.turns;
+  const error = chat.draftTooLong ? 'tooLong' : chat.error;
 
   return (
     <section
@@ -40,7 +41,7 @@ export function SelectionExplanationPanel({
           </div>
         ))}
         {chat.running && <p role="status">{t('explain.loading')}</p>}
-        {chat.error && <p role="alert">{t(`explain.${chat.error}`)}</p>}
+        {error && <p role="alert">{t(`explain.${error}`)}</p>}
       </div>
       <form
         className="flex shrink-0 flex-col gap-2"
@@ -63,7 +64,7 @@ export function SelectionExplanationPanel({
             <Button type="button" variant="outline" size="sm" onClick={onStop}>
               {t('explain.stop')}
             </Button>
-          ) : chat.pending && chat.error !== 'tooLong' ? (
+          ) : chat.pending && !chat.draftTooLong ? (
             <Button
               type="button"
               variant="outline"

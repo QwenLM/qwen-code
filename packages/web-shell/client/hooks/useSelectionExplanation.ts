@@ -17,8 +17,9 @@ export interface SelectionExplanation {
   turns: ExplanationTurn[];
   pending?: ExplanationTurn & { questionField: QuestionField };
   running: boolean;
-  error?: 'failed' | 'tooLong';
+  error?: 'failed';
   draft: string;
+  draftTooLong?: boolean;
 }
 
 function buildExplanationPrompt(
@@ -92,6 +93,7 @@ export function useSelectionExplanation(
       update(id, (current) => ({
         ...current,
         draft: submittedDraft === current.draft.trim() ? '' : current.draft,
+        draftTooLong: false,
         pending,
         running: true,
         error: undefined,
@@ -174,7 +176,7 @@ export function useSelectionExplanation(
       const question = followUp ?? chat.pending?.question ?? null;
       const prompt = buildExplanationPrompt(chat, question, questionField);
       if (!prompt) {
-        update(id, (current) => ({ ...current, error: 'tooLong' }));
+        update(id, (current) => ({ ...current, draftTooLong: true }));
         return;
       }
       dispatch(id, prompt, question, questionField, followUp);

@@ -149,7 +149,8 @@ describe('useSelectionExplanation', () => {
     });
 
     act(() => result.current.run('tab', result.current.chats.tab, big));
-    expect(result.current.chats.tab.error).toBe('tooLong');
+    expect(result.current.chats.tab.draftTooLong).toBe(true);
+    expect(result.current.chats.tab.error).toBeUndefined();
     expect(generate).toHaveBeenCalledTimes(2);
   });
 
@@ -237,6 +238,15 @@ describe('useSelectionExplanation', () => {
     });
     await waitFor(() => expect(result.current.chats.tab.error).toBe('failed'));
     expect(result.current.chats.tab.turns).toEqual([]);
+    const failedTurn = result.current.chats.tab.pending;
+    expect(failedTurn).toBeDefined();
+    act(() =>
+      result.current.run('tab', result.current.chats.tab, '例'.repeat(11000)),
+    );
+    expect(result.current.chats.tab.pending).toBe(failedTurn);
+    expect(result.current.chats.tab.error).toBe('failed');
+    expect(result.current.chats.tab.draftTooLong).toBe(true);
+    expect(generate).toHaveBeenCalledTimes(1);
     act(() => result.current.run('tab', result.current.chats.tab));
     await waitFor(() =>
       expect(result.current.chats.tab.turns[0]?.answer).toBe('Worked on retry'),

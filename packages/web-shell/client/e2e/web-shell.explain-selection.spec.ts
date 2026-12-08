@@ -269,7 +269,25 @@ test('explains a live selection in native BTW without interrupting the main turn
   await expect(mainSubmit).not.toHaveAttribute('title', cancelArmHint);
 
   const selection = `${firstLine}\n${lastLine}`;
-  await dragSelection(page, bold(firstLine), selection, bold(lastLine));
+  const selectLive = () =>
+    dragSelection(page, bold(firstLine), selection, bold(lastLine));
+  await selectLive();
+  await expect(explain).toBeVisible();
+  const nativeSelection = () =>
+    page.evaluate(() =>
+      window.getSelection()?.toString().replace(/\n+/g, '\n'),
+    );
+  await page.keyboard.down('Shift');
+  await page.keyboard.down('ArrowLeft');
+  await expect.poll(nativeSelection).toBe(selection.slice(0, -1));
+  await expect(explain).toHaveCount(0);
+  await page.keyboard.up('ArrowLeft');
+  await page.keyboard.up('Shift');
+  await expect(explain).toHaveCount(0);
+  await expect(selectionDraft(page, contextual).dialog).toHaveCount(0);
+  expect(await stream.requests()).toEqual([]);
+
+  await selectLive();
   await expect(explain).toBeVisible();
   await expect(branch).toBeDisabled();
   expect(await stream.requests()).toEqual([]);
@@ -541,6 +559,75 @@ for (const { title, repetitions, error } of [
   });
 }
 
+test('keeps Explain typing and focus navigation separate from the approval mode', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'default',
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+  });
+  scenario.capabilities.features.push('session_generation');
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const generation = await installSideStream(page, 'generate');
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  const selection = page
+    .locator('[data-web-shell-message-list] strong')
+    .filter({
+      hasText: oldSelection,
+    });
+  await dragSelection(page, selection, oldSelection);
+  await selectionActions(page).explainWithoutContext.click();
+  await selectionDraft(page, independent).send.click();
+  await expect.poll(generation.requests).toHaveLength(1);
+
+  const dock = page.getByRole('complementary', { name: 'Right panel' });
+  const input = dock.getByRole('textbox', { name: 'Ask a follow-up' });
+  await expect(input).toBeFocused();
+  await page.keyboard.press('x');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Enter');
+  await expect(input).toHaveValue('x \n');
+
+  const modeRequests = () =>
+    daemon.requests.filter(({ path }) => path.endsWith('/approval-mode'));
+  const modeButton = page.locator('[data-web-shell-mode-button]');
+  const initialMode = await modeButton.innerText();
+  await page.keyboard.press('Shift+Tab');
+  await expect(input).not.toBeFocused();
+  await expect(modeButton).toHaveText(initialMode);
+  expect(modeRequests()).toEqual([]);
+
+  const composer = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await composer.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect.poll(modeRequests).toHaveLength(1);
+  expect(modeRequests()[0].body).toMatchObject({ mode: 'auto-edit' });
+
+  await page.setViewportSize({ width: 740, height: 960 });
+  const drawer = page.getByRole('dialog', { name: 'Right panel' });
+  const drawerInput = drawer.getByRole('textbox', { name: 'Ask a follow-up' });
+  await expect(drawerInput).toHaveValue('x \n');
+  await drawerInput.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(drawerInput).not.toBeFocused();
+  await expect(drawer.locator(':focus')).toHaveCount(1);
+  await page.keyboard.press('Tab');
+  await expect(drawerInput).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  expect(modeRequests()).toHaveLength(1);
+});
+
 test('explains only the live selection without conversation context', async ({
   page,
 }, testInfo) => {
@@ -793,35 +880,58 @@ test('explains only the live selection without conversation context', async ({
   await expect(resizedDraft.input).toBeFocused();
   await expect(rightPanelDrawer).toBeHidden();
 
-  const approvalId = 'approval-over-resized-draft';
-  await daemon.sendEvent(
-    permissionRequestEvent(approvalId, {
-      id: 11,
-      sessionId: scenario.sessionId,
-    }),
-  );
-  await expect(resizedDraft.dialog).toHaveCount(0);
-  await page
-    .locator('[data-web-shell-permission-panel]')
-    .getByRole('radio', { name: 'Yes, allow once', exact: true })
-    .click();
-  const outcome = { outcome: 'selected', optionId: 'allow_once' } as const;
-  await expect
-    .poll(() => daemon.permissionRequests())
-    .toMatchObject([
-      {
-        method: 'POST',
-        path: `/session/${scenario.sessionId}/permission/${approvalId}`,
-        body: { outcome },
-      },
-    ]);
-  await daemon.sendEvent({
-    v: 1,
-    id: 12,
-    type: 'permission_resolved',
-    data: { requestId: approvalId, outcome },
+  const permission = page.locator('[data-web-shell-permission-panel]');
+  const allowOnce = permission.getByRole('radio', {
+    name: 'Yes, allow once',
+    exact: true,
   });
-  await expect(drawerTab).toBeVisible();
+  const outcome = { outcome: 'selected', optionId: 'allow_once' } as const;
+  const approve = async (approvalId: string, id: number) => {
+    const previous = daemon.permissionRequests().length;
+    await daemon.sendEvent(
+      permissionRequestEvent(approvalId, { id, sessionId: scenario.sessionId }),
+    );
+    await expect(resizedDraft.dialog).toHaveCount(0);
+    await expect(
+      page.locator('[data-vaul-drawer] [role="tab"]').filter({
+        hasText: /^Explain$/,
+      }),
+    ).toHaveCount(0);
+    await expect(allowOnce).toBeVisible();
+    // An approval must not retarget a key still meant for the dismissed editor.
+    await expect(permission.locator(':focus')).toHaveCount(0);
+    await page.keyboard.press('Space');
+    expect(daemon.permissionRequests()).toHaveLength(previous);
+    await allowOnce.focus();
+    await expect(allowOnce).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(() => daemon.permissionRequests())
+      .toHaveLength(previous + 1);
+    expect(daemon.permissionRequests().at(-1)).toMatchObject({
+      method: 'POST',
+      path: `/session/${scenario.sessionId}/permission/${approvalId}`,
+      body: { outcome },
+    });
+    await daemon.sendEvent({
+      v: 1,
+      id: id + 1,
+      type: 'permission_resolved',
+      data: { requestId: approvalId, outcome },
+    });
+    await expect(drawerTab).toBeVisible();
+  };
+  await approve('approval-over-resized-draft', 11);
+
+  const drawerInput = rightPanelDrawer.getByRole('textbox', {
+    name: 'Ask a follow-up',
+  });
+  await drawerInput.fill('Keep this unsent follow-up.');
+  await approve('approval-over-open-drawer', 13);
+  await expect(drawerInput).toHaveValue('Keep this unsent follow-up.');
+  await expect(
+    rightPanelDrawer.getByText(sideAnswer, { exact: true }),
+  ).toBeVisible();
   await expect(page.locator('[data-web-shell-btw-content]')).toHaveCount(0);
   expect(await generation.requests()).toHaveLength(2);
   expect(otherExplanationRequests).toEqual([]);
@@ -836,6 +946,110 @@ test('explains only the live selection without conversation context', async ({
         ),
     ),
   ).toEqual([]);
+});
+
+test('clears follow-up validation without replacing the explanation to retry', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent(oldUser, { id: 1 }),
+      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
+        id: 2,
+        branchRecordId: checkpoint,
+      }),
+      turnCompleteEvent('earlier-prompt', { id: 3 }),
+    ],
+  });
+  scenario.capabilities.features.push('session_generation');
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const generation = await installSideStream(page, 'generate');
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+  await dragSelection(
+    page,
+    page.locator('strong').filter({ hasText: oldSelection }),
+    oldSelection,
+  );
+  await selectionActions(page).explainWithoutContext.click();
+
+  const initialQuestion = 'What does the original passage mean?';
+  const draft = selectionDraft(page, independent);
+  await draft.input.fill(initialQuestion);
+  await draft.send.click();
+  await expect.poll(generation.requests).toHaveLength(1);
+  await generation.write(0, {
+    v: 1,
+    type: 'error',
+    code: 'busy',
+    message: 'Try again',
+  });
+
+  const panel = page.getByRole('region', { name: 'Explain', exact: true });
+  const input = panel.getByRole('textbox', { name: 'Ask a follow-up' });
+  const send = panel.getByRole('button', { name: 'Send', exact: true });
+  const retry = panel.getByRole('button', { name: 'Retry', exact: true });
+  const alert = panel.getByRole('alert');
+  const failure = 'Could not generate an explanation. Try again.';
+  const tooLong =
+    'This selection or question is too long. Shorten it and try again.';
+  const corrected = 'Give me a second example.';
+  const oversized = '例'.repeat(11000);
+  const rejectAndEdit = async (requestCount: number) => {
+    await input.fill(oversized);
+    await send.click();
+    await expect(alert).toHaveText(tooLong);
+    await expect(retry).toHaveCount(0);
+    expect(await generation.requests()).toHaveLength(requestCount);
+    await input.fill(corrected);
+    await expect(input).toHaveValue(corrected);
+    expect(await generation.requests()).toHaveLength(requestCount);
+  };
+  await expect(alert).toHaveText(failure);
+  await expect(retry).toBeVisible();
+  await rejectAndEdit(1);
+  await expect(alert).toHaveText(failure);
+  await expect(panel.getByText(initialQuestion, { exact: true })).toBeVisible();
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect.poll(generation.requests).toHaveLength(2);
+  const [initial, retried] = await generation.requests();
+  expect(retried.body).toEqual(initial.body);
+  await expect(input).toHaveValue(corrected);
+
+  const answer = 'A concrete example from the retry.';
+  await generation.write(1, {
+    v: 1,
+    type: 'delta',
+    requestId: 'retry',
+    seq: 1,
+    text: answer,
+  });
+  await generation.write(1, {
+    v: 1,
+    type: 'done',
+    requestId: 'retry',
+    model: 'qwen-test',
+    modelSource: 'main',
+  });
+  await expect(panel.getByText(answer, { exact: true })).toBeVisible();
+  await expect(send).toBeEnabled();
+  await rejectAndEdit(2);
+  await expect(alert).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await send.click();
+  await expect.poll(generation.requests).toHaveLength(3);
+  const { prompt } = (await generation.requests())[2].body as {
+    prompt: string;
+  };
+  expect(JSON.parse(prompt.split('\n\n')[1])).toEqual({
+    selection: oldSelection,
+    previousExplanations: [{ question: initialQuestion, answer }],
+    followUp: corrected,
+  });
+  expect(daemon.promptRequests()).toHaveLength(0);
 });
 
 test('branches at the selected historical checkpoint with an unsent child draft', async ({

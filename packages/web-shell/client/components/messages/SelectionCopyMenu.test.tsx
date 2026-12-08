@@ -170,6 +170,85 @@ describe('SelectionCopyMenu', () => {
     expect(menuButtons()).toHaveLength(0);
   });
 
+  it('dismisses the live snapshot only after an unhandled keyboard gesture moves the selection', async () => {
+    const explain = vi.fn();
+    mountBody(
+      (content) => (
+        <SelectionActionsContext.Provider value={{ explain }}>
+          <AssistantMessage content={content} isStreaming />
+        </SelectionActionsContext.Provider>
+      ),
+      'Before **bold text** after',
+    );
+    await choose();
+    const node = container.querySelector('strong')!.firstChild!;
+    const extend = (target: EventTarget, offset: number) =>
+      act(async () => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        });
+        target.dispatchEvent(event);
+        select(node, 0, offset);
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      });
+
+    await extend(document.body, 4); // A no-op must not close the live menu.
+    expect(menuAction('Explain selection')).toBeDefined();
+    window.addEventListener('keydown', (event) => event.preventDefault(), {
+      once: true,
+    });
+    await extend(document.body, 5);
+    expect(menuAction('Explain selection')).toBeDefined();
+    await extend(menuAction('Explain selection'), 6);
+    expect(menuAction('Explain selection')).toBeDefined();
+    const input = container.appendChild(document.createElement('textarea'));
+    await extend(input, 7);
+    expect(menuAction('Explain selection')).toBeDefined();
+    await extend(document.body, 8);
+    expect(menuButtons()).toHaveLength(0);
+    expect(explain).not.toHaveBeenCalled();
+  });
+
+  it('keeps a live snapshot when stream churn moves the range during a selection key', async () => {
+    const explain = vi.fn();
+    mountBody(
+      (content) => (
+        <SelectionActionsContext.Provider value={{ explain }}>
+          <AssistantMessage content={content} isStreaming />
+        </SelectionActionsContext.Provider>
+      ),
+      'Before **bold text** after',
+    );
+    await choose();
+    const node = container.querySelector('strong')!.firstChild!;
+    const key = (update: () => void) =>
+      act(async () => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ArrowRight',
+            shiftKey: true,
+            bubbles: true,
+          }),
+        );
+        update();
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      });
+
+    await key(() => {
+      node.nodeValue = 'bold text with a delta';
+    });
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+    expect(menuAction('Explain selection')).toBeDefined();
+
+    await key(() => select(node, 0, 1));
+    expect(menuButtons()).toHaveLength(0);
+    expect(explain).not.toHaveBeenCalled();
+  });
+
   it('dismisses a live snapshot when the reply settles without changing its text', async () => {
     const content = 'Before **bold text** after';
     const explain = vi.fn();

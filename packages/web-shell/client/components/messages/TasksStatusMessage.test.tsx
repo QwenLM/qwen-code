@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonSessionAgentTaskStatus,
@@ -11,6 +11,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { SelectionExplanationPanel } from '../artifacts/SelectionExplanationPanel';
 import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
@@ -167,6 +168,7 @@ function renderPanel(
     onOpenMonitor?: (task: DaemonSessionMonitorTaskStatus) => void;
     renderMode?: TranscriptRenderMode;
     language?: WebShellLanguage;
+    children?: ReactNode;
   } = {},
 ): HTMLElement {
   const snapshot: DaemonSessionWorkflowTasksStatus = {
@@ -200,12 +202,72 @@ function renderPanel(
             onTasksChange={options.onTasksChange}
             onWorkflowRunStarted={options.onWorkflowRunStarted}
           />
+          {options.children}
         </TranscriptRenderModeProvider>
       </I18nProvider>,
     );
   });
   return container;
 }
+
+it('does not cancel a running task when x is typed in Explain', async () => {
+  vi.useFakeTimers();
+  cancelTaskMock.mockResolvedValue({ cancelled: true });
+  getTasksMock.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    now: 10_000,
+    tasks: [monitorTask({ status: 'cancelled' })],
+  });
+  const task = monitorTask();
+  const container = renderPanel([task], {
+    embedded: true,
+    keyboardShortcuts: true,
+    children: (
+      <SelectionExplanationPanel
+        chat={{
+          selection: 'A quote',
+          language: 'en',
+          turns: [],
+          running: false,
+          draft: '',
+        }}
+        onDraftChange={vi.fn()}
+        onAsk={vi.fn()}
+        onStop={vi.fn()}
+      />
+    ),
+  });
+  const input = container.querySelector('textarea');
+  expect(input).toBe(document.activeElement);
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  const key = () =>
+    new KeyboardEvent('keydown', {
+      key: 'x',
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+    });
+  const typed = key();
+  await act(async () => {
+    input?.dispatchEvent(typed);
+  });
+  expect(cancelTaskMock).not.toHaveBeenCalled();
+  expect(typed.defaultPrevented).toBe(false);
+
+  const row = Array.from(
+    container.querySelectorAll<HTMLElement>('[role="button"]'),
+  ).find((element) => element.textContent?.includes(task.description));
+  await act(async () => {
+    row?.focus();
+  });
+  expect(row).toBe(document.activeElement);
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  await act(async () => {
+    row?.dispatchEvent(key());
+  });
+  expect(cancelTaskMock).toHaveBeenCalledExactlyOnceWith(task.id, 'monitor');
+});
 
 it('keeps polling workflow tasks when an enabled panel opens empty', async () => {
   vi.useFakeTimers();

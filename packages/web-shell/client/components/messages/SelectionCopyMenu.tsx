@@ -15,6 +15,7 @@ import {
   writeClipboardText,
   warnClipboardWriteFailure,
 } from '../../utils/clipboard';
+import { isEditableTarget } from '../../utils/dom';
 import {
   getReplySelectionRange,
   getSelectedReplyContent,
@@ -85,9 +86,61 @@ export function SelectionCopyMenu({
     const body = bodyRef.current!;
     const document = body.ownerDocument;
     const close = () => setSelected(null);
-    document.defaultView?.addEventListener('resize', close);
+    const view = document.defaultView;
+    view?.addEventListener('resize', close);
     if (selected.live) {
-      return () => document.defaultView?.removeEventListener('resize', close);
+      if (!view) return;
+      const checks = new Set<number>();
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (
+          !event.shiftKey ||
+          !event.key.startsWith('Arrow') ||
+          event.isComposing ||
+          event.defaultPrevented ||
+          event.composedPath().some(isEditableTarget)
+        ) {
+          return;
+        }
+        const range = getReplySelectionRange(body, { allowCollapsed: true });
+        if (!range) return;
+        const { startContainer, startOffset, endContainer, endOffset } = range;
+        const startValue = startContainer.nodeValue;
+        const endValue = endContainer.nodeValue;
+        // Wait for the native key action, but ignore streaming rewrites of the endpoints.
+        const check = view.setTimeout(() => {
+          checks.delete(check);
+          if (
+            event.defaultPrevented ||
+            !body.contains(startContainer) ||
+            !body.contains(endContainer) ||
+            startContainer.nodeValue !== startValue ||
+            endContainer.nodeValue !== endValue
+          ) {
+            return;
+          }
+          const root = body.getRootNode() as Document | ShadowRoot;
+          const nativeSelection =
+            (root as Document).getSelection?.() ?? document.getSelection();
+          if (nativeSelection?.rangeCount !== 1) return;
+          const next = getReplySelectionRange(body, { allowCollapsed: true });
+          if (
+            !next ||
+            next.startContainer !== startContainer ||
+            next.startOffset !== startOffset ||
+            next.endContainer !== endContainer ||
+            next.endOffset !== endOffset
+          ) {
+            setSelected((current) => (current === selected ? null : current));
+          }
+        }, 0);
+        checks.add(check);
+      };
+      document.addEventListener('keydown', onKeyDown, true);
+      return () => {
+        for (const check of checks) view.clearTimeout(check);
+        document.removeEventListener('keydown', onKeyDown, true);
+        view.removeEventListener('resize', close);
+      };
     }
     const onSelectionChange = () => {
       const menu = menuRef.current;

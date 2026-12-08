@@ -11729,6 +11729,18 @@ export function App({
   // prop under the drawer's mount-time autofocus wiring.
   const floatingArtifactPanelVisible =
     artifactPanelOpen && useFloatingArtifactPanel;
+  const floatingExplainYieldsToApproval =
+    approvalOverlayActive &&
+    mainView === 'chat' &&
+    floatingArtifactPanelVisible &&
+    (
+      artifactPanelTabs.find((tab) => tab.id === activeArtifactPanelTabId) ??
+      artifactPanelTabs[0]
+    )?.kind === 'explainer';
+  const floatingExplainYieldsToApprovalRef = useRef(
+    floatingExplainYieldsToApproval,
+  );
+  floatingExplainYieldsToApprovalRef.current = floatingExplainYieldsToApproval;
   const artifactPanelOpenBeforeDrawerMountRef = useRef(artifactPanelOpen);
   if (!floatingArtifactPanelVisible) {
     artifactPanelOpenBeforeDrawerMountRef.current = artifactPanelOpen;
@@ -25390,7 +25402,9 @@ export function App({
             .some(
               (node) =>
                 node instanceof Element &&
-                node.matches('[role="dialog"], [role="alertdialog"]'),
+                node.matches(
+                  '[role="dialog"], [role="alertdialog"], [data-keyboard-scope="selection-explanation"]',
+                ),
             )
         ) {
           e.preventDefault();
@@ -27411,7 +27425,11 @@ export function App({
           key={id}
           chat={chat}
           onDraftChange={(draft) =>
-            updateExplanation(id, (current) => ({ ...current, draft }))
+            updateExplanation(id, (current) => ({
+              ...current,
+              draft,
+              draftTooLong: false,
+            }))
           }
           onAsk={(question) => askExplanation(id, chat, question)}
           onStop={() => stopExplanation(id)}
@@ -30278,8 +30296,15 @@ export function App({
                         planTodos={
                           sessionWorkflowEnabled ? approvalPlanTodos : []
                         }
-                        approvalKeyboardActive={toolApprovalOverlayVisible}
-                        questionKeyboardActive={askUserOverlayVisible}
+                        // Removing a focused Explain editor also removes the
+                        // editable target that would suppress approval autofocus.
+                        // Keep its next keystroke from answering the approval.
+                        approvalKeyboardActive={
+                          toolApprovalOverlayVisible && !floatingExplainYieldsToApproval
+                        }
+                        questionKeyboardActive={
+                          askUserOverlayVisible && !floatingExplainYieldsToApproval
+                        }
                         generateContent={
                           connection.capabilities?.features.includes(
                             'session_generation',
@@ -31604,6 +31629,10 @@ export function App({
                       : ''
                   }`}
                   onCloseAutoFocus={(event) => {
+                    if (floatingExplainYieldsToApprovalRef.current) {
+                      event.preventDefault();
+                      return;
+                    }
                     const trigger = artifactPanelTriggerRef.current;
                     artifactPanelTriggerRef.current = null;
                     if (focusComposerAfterArtifactPanelCloseRef.current) {
