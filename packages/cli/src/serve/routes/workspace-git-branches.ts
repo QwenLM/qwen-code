@@ -7,7 +7,6 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import * as path from 'node:path';
 import {
-  fetchGitBranches,
   gitCheckout,
   GitCheckoutFailure,
   gitCreateBranch,
@@ -18,8 +17,12 @@ import {
   isValidCheckoutRef,
 } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { isValidRefName } from '@qwen-code/qwen-code-core/utils/gitDirect.js';
-import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
+import {
+  getCachedGitBranches,
+  invalidateGitBranchesCache,
+} from './git-branches-cache.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -32,13 +35,33 @@ import {
 
 const GIT_ERROR_MESSAGE_MAX = 512;
 
+async function findGitRootAsync(directory: string): Promise<string | null> {
+  try {
+    let currentDir = path.resolve(directory);
+    while (true) {
+      try {
+        await fsPromises.access(path.join(currentDir, '.git'));
+        return currentDir;
+      } catch {
+        // Not at this level; walk up.
+      }
+      const parentDir = path.dirname(currentDir);
+      if (parentDir === currentDir) break;
+      currentDir = parentDir;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 // Redact the workspace path and the git root (which may be an ancestor of
 // cwd when the workspace is a sub-directory or a symlink), then cap the
 // length once, on every response — including the unclassified 500
 // fall-through. Raw git output embeds absolute paths (e.g. a wedged
 // `.git/index.lock`) that must never reach the client.
-function redactGitPaths(detail: string, cwd: string): string {
-  const gitRoot = findGitRoot(cwd);
+async function redactGitPaths(detail: string, cwd: string): Promise<string> {
+  const gitRoot = await findGitRootAsync(cwd);
   const roots = new Set([cwd, ...(gitRoot ? [gitRoot] : [])]);
   const managedWorktreeSegment = `${path.sep}.qwen${path.sep}worktrees${path.sep}`;
   const managedWorktreeOffset = path
@@ -51,7 +74,7 @@ function redactGitPaths(detail: string, cwd: string): string {
   // owning repository root. The externals probe already finds the shared
   // .git dir (via commondir); its parent IS the owning repo root regardless
   // of which worktree.root created the checkout.
-  const externals = gitExternalDirs(gitRoot ?? cwd);
+  const externals = await gitExternalDirs(gitRoot ?? cwd);
   for (const dir of externals.dirs) {
     if (path.basename(dir) === '.git') {
       roots.add(path.dirname(dir));
@@ -202,20 +225,20 @@ function replaceTruncatedKey(message: string, key: string): string {
 // worktrees layout, the shared common dir two levels up. Empty for a
 // plain repository, where findGitRoot's substitution already covers the
 // path.
-function gitExternalDirs(repoRoot: string): {
+async function gitExternalDirs(repoRoot: string): Promise<{
   dirs: string[];
   truncatedKeys: string[];
-} {
+}> {
   const out = { dirs: [] as string[], truncatedKeys: [] as string[] };
   try {
     const dotgit = path.join(repoRoot, '.git');
-    if (!fs.statSync(dotgit).isFile()) return out;
+    if (!(await fsPromises.stat(dotgit)).isFile()) return out;
     // HEAD-BOUNDED reads: the .git file is workspace-controlled content
     // on the daemon's shared error path (a symlinked multi-GB target
     // would otherwise be slurped whole on every git route failure). A
     // valid gitdir target is a path (PATH_MAX 4096), so 8 KiB is
     // lossless.
-    const head = readHead(dotgit, 8192);
+    const head = await readHead(dotgit, 8192);
     if (head === null) return out;
     // git accepts only a same-line target (probed 2.50.1: a newline
     // after the prefix is rejected); the parser deliberately
@@ -243,18 +266,18 @@ function gitExternalDirs(repoRoot: string): {
     // git echoes the REALPATHED form of these paths (macOS /tmp ->
     // /private/tmp and any user-created symlink component), so redact
     // both the literal and the canonical spelling of every candidate.
-    const push = (dir: string): void => {
+    const push = async (dir: string): Promise<void> => {
       dirs.push(dir);
       try {
-        dirs.push(fs.realpathSync(dir));
+        dirs.push(await fsPromises.realpath(dir));
       } catch {
         // A dangling target leaves only the literal spelling to redact.
       }
     };
-    push(gitdir);
+    await push(gitdir);
     let canonical = gitdir;
     try {
-      canonical = fs.realpathSync(gitdir);
+      canonical = await fsPromises.realpath(gitdir);
     } catch {
       // Dangling gitdir: only the literal can be redacted anyway.
     }
@@ -262,7 +285,7 @@ function gitExternalDirs(repoRoot: string): {
     // `commondir` file inside the gitdir (relative to it). The
     // worktrees-layout heuristic is the fallback for gitdirs without one
     // (a relocated admin dir has no worktrees-named parent).
-    const common = readHead(path.join(canonical, 'commondir'), 4096);
+    const common = await readHead(path.join(canonical, 'commondir'), 4096);
     if (common !== null) {
       // Same C-string semantics as the gitdir target: git truncates the
       // pointer at a NUL, so the redaction key must be the truncated
@@ -277,14 +300,14 @@ function gitExternalDirs(repoRoot: string): {
         // can carry either spelling (the literal the user configured, or
         // the canonical form git realpaths at setup).
         if (first) {
-          push(path.resolve(gitdir, first));
-          if (canonical !== gitdir) push(path.resolve(canonical, first));
+          await push(path.resolve(gitdir, first));
+          if (canonical !== gitdir) await push(path.resolve(canonical, first));
         }
       }
     }
     for (const base of new Set([gitdir, canonical])) {
       if (path.basename(path.dirname(base)) === 'worktrees') {
-        push(path.dirname(path.dirname(base)));
+        await push(path.dirname(path.dirname(base)));
       }
     }
     out.dirs = dirs;
@@ -298,33 +321,29 @@ function gitExternalDirs(repoRoot: string): {
 // past them, or null when unreadable. The daemon is long-lived and these
 // files are workspace-controlled, so the read must never be sized by the
 // file itself.
-function readHead(
+async function readHead(
   file: string,
   cap: number,
-): { text: string; truncated: boolean } | null {
-  let fd: number | null = null;
+): Promise<{ text: string; truncated: boolean } | null> {
+  let handle: fsPromises.FileHandle | undefined;
   try {
-    // A FIFO at a workspace-controlled path would block openSync until a
-    // writer appears — wedging the daemon event loop on the shared error
-    // path. Non-regular files answer null, like any unreadable target.
-    if (!fs.statSync(file).isFile()) return null;
-    fd = fs.openSync(file, 'r');
+    // O_NONBLOCK prevents a workspace-controlled FIFO from pinning a libuv
+    // worker thread; verify the opened fd is a regular file before reading.
+    handle = await fsPromises.open(
+      file,
+      fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
+    );
+    if (!(await handle.stat()).isFile()) return null;
     const buf = Buffer.alloc(cap + 1);
-    const bytes = fs.readSync(fd, buf, 0, cap + 1, 0);
+    const { bytesRead } = await handle.read(buf, 0, cap + 1, 0);
     return {
-      text: buf.toString('utf8', 0, Math.min(bytes, cap)),
-      truncated: bytes > cap,
+      text: buf.toString('utf8', 0, Math.min(bytesRead, cap)),
+      truncated: bytesRead > cap,
     };
   } catch {
     return null;
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // The head read already settled; a close failure carries nothing.
-      }
-    }
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -346,8 +365,11 @@ function boundForClient(full: string): string {
  * that reaches a browser but did not come from a git *failure* — a lock
  * reason, say, which anyone who can run git in the repository writes.
  */
-export function redactGitMessage(detail: string, cwd: string): string {
-  return boundForClient(redactGitPaths(detail, cwd));
+export async function redactGitMessage(
+  detail: string,
+  cwd: string,
+): Promise<string> {
+  return boundForClient(await redactGitPaths(detail, cwd));
 }
 
 /**
@@ -359,10 +381,10 @@ export function redactGitMessage(detail: string, cwd: string): string {
  * two-line lock chain past the cap) and misread a config-write failure as an
  * unclassified 500. Only the client-visible half is bounded.
  */
-export function gitErrorText(
+export async function gitErrorText(
   err: unknown,
   cwd: string,
-): { full: string; message: string } {
+): Promise<{ full: string; message: string }> {
   // Read stdout + stderr rather than err.message, which embeds the full
   // command line and would false-positive on flags like --set-upstream
   // present in every push invocation. Redacting first also avoids false
@@ -381,18 +403,18 @@ export function gitErrorText(
   } else {
     detail = err instanceof Error ? err.message : String(err);
   }
-  const full = redactGitPaths(detail, cwd);
+  const full = await redactGitPaths(detail, cwd);
   return { full, message: boundForClient(full) };
 }
 
-export function sendGitError(
+export async function sendGitError(
   res: Response,
   err: unknown,
   route: string,
   sendBridgeError: SendBridgeError,
   cwd: string,
-): void {
-  const { full: fullMessage, message } = gitErrorText(err, cwd);
+): Promise<void> {
+  const { full: fullMessage, message } = await gitErrorText(err, cwd);
 
   // git's remote config-write failures echo the name as `remote.<name>`
   // (no space) and the URL verbatim. Every remote-shape branch below is
@@ -502,7 +524,7 @@ async function handleBranches(
 ): Promise<void> {
   try {
     assertGenerationOpen?.();
-    const result = await fetchGitBranches(cwd, env);
+    const result = await getCachedGitBranches(cwd, env);
     assertGenerationOpen?.();
     res.status(200).json({
       v: 1,
@@ -517,7 +539,7 @@ async function handleBranches(
     });
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
   }
 }
 
@@ -573,12 +595,14 @@ async function handleCheckout(
       // client can render its whereabouts as a standing warning.
       res.status(409).json({
         error: err.code,
-        message: redactGitMessage(err.message, cwd),
+        message: await redactGitMessage(err.message, cwd),
         ...(err.stashSha ? { stashSha: err.stashSha } : {}),
       });
       return;
     }
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -624,7 +648,9 @@ async function handleCreateBranch(
     const result = await gitCreateBranch(cwd, name, startPoint, env);
     res.status(200).json(result);
   } catch (err) {
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -659,7 +685,9 @@ async function handlePush(
     const result = await gitPush(cwd, { setUpstream, force }, env);
     res.status(200).json(result);
   } catch (err) {
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -724,18 +752,21 @@ async function handlePull(
     // restore, which embeds absolute paths like any other git output.
     res
       .status(200)
-      .json({ ...result, output: redactGitPaths(result.output, cwd) });
+      .json({ ...result, output: await redactGitPaths(result.output, cwd) });
   } catch (err) {
     if (err instanceof GitPullFailure) {
       // A typed refusal or a failure the core already recovered from: the
       // repository is in a known state and the code tells the client what
       // it can offer next.
-      res
-        .status(409)
-        .json({ error: err.code, message: redactGitMessage(err.message, cwd) });
+      res.status(409).json({
+        error: err.code,
+        message: await redactGitMessage(err.message, cwd),
+      });
       return;
     }
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -766,7 +797,9 @@ async function handleCommit(
     const result = await gitCommit(cwd, message.trim(), { all }, env);
     res.status(200).json(result);
   } catch (err) {
-    sendGitError(res, err, route, sendBridgeError, cwd);
+    await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 

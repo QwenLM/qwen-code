@@ -8816,7 +8816,7 @@ describe('Server Config (config.ts)', () => {
     it('reports static overrides for the resolved configured tiered route', () => {
       const config = makeConfig();
       const cfg: ContentGeneratorConfig = {
-        model: 'qwen3.8-flash',
+        model: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         reasoning: { effort: 'low' },
