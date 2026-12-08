@@ -2182,6 +2182,7 @@ export async function buildAvailableCommandsSnapshot(
         _meta: {
           argumentHint: cmd.argumentHint,
           source: cmd.source,
+          isSkill: cmd.kind === CommandKind.SKILL,
           sourceLabel: cmd.sourceLabel,
           supportedModes: getEffectiveSupportedModes(cmd),
           subcommands: getCommandSubcommandNames(cmd),

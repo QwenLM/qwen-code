@@ -376,21 +376,36 @@ export function mapSupportedCommands(
     ...mapCommandMeta(command._meta),
     raw: command,
   }));
-  const skillCommands = status.availableSkills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, status.availableSkills),
     skills: status.availableSkills,
   };
+}
+
+function mergeAvailableSkills(
+  commands: DaemonCommandInfo[],
+  skills: readonly string[],
+): DaemonCommandInfo[] {
+  const byName = new Map(commands.map((command) => [command.name, command]));
+  const skillCommands: DaemonCommandInfo[] = [];
+  for (const name of skills) {
+    const command = byName.get(name);
+    // Older daemons report skill membership separately. An explicit non-skill
+    // command wins when a file command and a skill share the same name.
+    if (
+      command?.source === 'builtin-command' ||
+      command?.raw._meta?.['isSkill'] === false
+    ) {
+      continue;
+    }
+    skillCommands.push({
+      name,
+      description: '',
+      displayCategory: 'skill',
+      raw: { name, description: '', input: null, _meta: { source: 'skill' } },
+    });
+  }
+  return mergeCommands(commands, skillCommands);
 }
 
 /**
@@ -419,6 +434,7 @@ export function mapWorkspaceSkills(
   const commands = availableSkills.map((skill) => ({
     name: skill.name,
     description: skill.description || '',
+    displayCategory: 'skill' as const,
     ...(skill.argumentHint ? { argumentHint: skill.argumentHint } : {}),
     raw: {
       name: skill.name,
@@ -1044,26 +1060,15 @@ function mapAvailableCommandsUpdate(
   const skills = rawSkills.filter(
     (skill): skill is string => typeof skill === 'string',
   );
-  const skillCommands = skills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, skills),
     skills,
   };
 }
 
 function mapCommandMeta(
   meta: Record<string, unknown> | null | undefined,
-): Pick<DaemonCommandInfo, 'source' | 'altNames'> {
+): Pick<DaemonCommandInfo, 'source' | 'displayCategory' | 'altNames'> {
   const record = meta ?? undefined;
   const source = getString(record, 'source');
   const altNames = Array.isArray(record?.['altNames'])
@@ -1073,6 +1078,7 @@ function mapCommandMeta(
     : [];
   return {
     ...(source ? { source } : {}),
+    ...(record?.['isSkill'] === true ? { displayCategory: 'skill' } : {}),
     ...(altNames.length > 0 ? { altNames } : {}),
   };
 }

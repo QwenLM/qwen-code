@@ -470,6 +470,7 @@ export interface DaemonCommandInfo {
   argumentHint?: string;
   autoSubmit?: boolean;
   source?: string;
+  displayCategory?: 'skill';
   altNames?: string[];
   raw: DaemonAvailableCommand;
 }

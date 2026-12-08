@@ -7,9 +7,11 @@
 import { describe, expect, it } from 'vitest';
 import type {
   DaemonEvent,
+  DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
 } from '@qwen-code/sdk/daemon';
+import { getCommandDisplayCategory } from '../../utils/commandDisplay.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
@@ -21,6 +23,7 @@ import {
   mapProviderStatus,
   mapSessionContextModels,
   mapReasoningControls,
+  mapSupportedCommands,
   mapWorkspaceSkills,
   selectGoalState,
   selectGoalStateFromRead,
@@ -147,6 +150,74 @@ function applyEvent(
   });
   return next;
 }
+
+it.each(['snapshot', 'update'] as const)(
+  'uses command identity to group session Skills from a %s',
+  (delivery) => {
+    const status = {
+      v: 1,
+      sessionId: 'session-1',
+      availableCommands: [
+        {
+          name: 'project-skill',
+          input: null,
+          _meta: { source: 'skill-dir-command' },
+        },
+        {
+          name: 'extension:review',
+          input: null,
+          _meta: {
+            source: 'plugin-command',
+            isSkill: true,
+            altNames: ['extension-review'],
+          },
+        },
+        {
+          name: 'review',
+          input: null,
+          _meta: { source: 'skill-dir-command', isSkill: false },
+        },
+        {
+          name: 'extension:command',
+          input: null,
+          _meta: { source: 'plugin-command' },
+        },
+        { name: 'help', input: null, _meta: { source: 'builtin-command' } },
+      ],
+      availableSkills: ['project-skill', 'review', 'help', 'catalog-only'],
+    } satisfies DaemonSessionSupportedCommandsStatus;
+
+    const { commands } =
+      delivery === 'snapshot'
+        ? mapSupportedCommands(status)
+        : applyEvent(
+            { status: 'connected' },
+            availableCommandsEvent(
+              status.availableCommands,
+              status.availableSkills,
+            ),
+          );
+
+    expect(
+      commands?.map((command) => [
+        command.name,
+        getCommandDisplayCategory(command),
+        command.source,
+      ]),
+    ).toEqual([
+      ['project-skill', 'skill', 'skill-dir-command'],
+      ['extension:review', 'skill', 'plugin-command'],
+      ['review', 'custom', 'skill-dir-command'],
+      ['extension:command', 'custom', 'plugin-command'],
+      ['help', 'system', 'builtin-command'],
+      ['catalog-only', 'skill', undefined],
+    ]);
+    expect(
+      commands?.find((command) => command.name === 'extension:review')
+        ?.altNames,
+    ).toEqual(['extension-review']);
+  },
+);
 
 function usageEvent(
   id: number,
@@ -652,6 +723,7 @@ describe('mapWorkspaceSkills', () => {
       {
         name: 'review',
         description: 'Review a GitHub pull request',
+        displayCategory: 'skill',
         argumentHint: '<pr-number>',
         raw: {
           name: 'review',
@@ -663,6 +735,7 @@ describe('mapWorkspaceSkills', () => {
       {
         name: 'deep-research',
         description: '',
+        displayCategory: 'skill',
         raw: {
           name: 'deep-research',
           description: '',

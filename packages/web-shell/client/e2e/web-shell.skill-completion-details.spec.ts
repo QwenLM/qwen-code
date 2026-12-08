@@ -11,7 +11,7 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('wraps Skill details and separates the owning Extension', async ({
+test('groups Skill commands and separates the owning Extension in details', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -35,7 +35,7 @@ test('wraps Skill details and separates the owning Extension', async ({
           name: standalone,
           description,
           input: { hint: '<request>' },
-          _meta: { source: 'skill' },
+          _meta: { source: 'skill-dir-command' },
         },
         {
           name: 'ordinary-command',
@@ -85,6 +85,22 @@ test('wraps Skill details and separates the owning Extension', async ({
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await expect(editor).toBeVisible();
   await editor.fill('/');
+  const groupedRows = page
+    .locator('[data-web-shell-slash-menu]')
+    .locator('[class*="slashSectionHeader"], [role="option"]')
+    .filter({
+      hasText: new RegExp(
+        `Custom commands|Skill commands|System commands|/ordinary-command|/${skill}|/${standalone}`,
+      ),
+    });
+  await expect(groupedRows).toHaveText([
+    /^Custom commands/,
+    /^\/ordinary-command/,
+    /^Skill commands/,
+    new RegExp(`^/${skill}`),
+    new RegExp(`^/${standalone}`),
+    /^System commands/,
+  ]);
   const option = page.getByRole('option').filter({ hasText: `/${skill}` });
   await expect(option).toBeVisible();
   const optionLabel = option.locator(':scope > span').first();

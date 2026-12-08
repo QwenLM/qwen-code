@@ -135,6 +135,7 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -1972,11 +1973,11 @@ export function ChatPane({
           !isModelSetupCommand(`/${command.name}`, connection.commands),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
