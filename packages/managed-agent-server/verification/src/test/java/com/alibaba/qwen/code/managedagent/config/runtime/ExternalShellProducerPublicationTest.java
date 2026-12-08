@@ -109,9 +109,16 @@ class ExternalShellProducerPublicationTest {
             assertEquals("hello\nworld\n".getBytes(StandardCharsets.UTF_8).length,
                     lane.content(manifest, "stdout").path("byteLength").asInt());
 
-            // Every sequence was acknowledged, the empty EOFs included, so the
-            // worker's guarded stop can finally answer with a drained proof.
+            // Hot-path begin/read/ack skip redundant attest exchanges, fold EOF
+            // onto block 0, and acknowledge both streams in one ack call.
+            assertEquals(0, lane.worker.routes("attest").size());
+            assertEquals(2, lane.worker.routes("read").size());
+            assertEquals(1, lane.worker.routes("ack").size());
+
+            // Every sequence was acknowledged, so the worker's guarded stop can
+            // finally answer with a drained proof (attesting once on retirement).
             assertEquals("drained", lane.stopDrained());
+            assertEquals(1, lane.worker.routes("attest").size());
         }
     }
 
@@ -119,12 +126,12 @@ class ExternalShellProducerPublicationTest {
     @Timeout(180)
     void aCaptureLargerThanOneReadBlockIsPublishedSegmentBySegmentWithoutLosingBytes()
             throws Exception {
-        // One 32 KiB block plus a short tail, so the last data segment is short
-        // and the EOF still follows it. The producer publishes one segment per
+        // One 256 KiB block plus a short tail, so the last data segment is short
+        // and carries EOF directly. The producer publishes one segment per
         // block and seals over exactly those, which is where an off-by-one
         // would silently shorten a real capture.
-        var payload = "x".repeat(32 * 1024) + "y".repeat(11) + "\n";
-        try (var lane = Lane.open(payload, "warn\n")) {
+        var payload = "x".repeat(256 * 1024) + "y".repeat(11) + "\n";
+        try (var lane = Lane.open(payload, "warn\n", 512 * 1024)) {
             lane.drain(lane.begin());
 
             JsonNode finished = lane.finished();
@@ -141,7 +148,7 @@ class ExternalShellProducerPublicationTest {
             assertEquals(0, page.path("firstOrdinal").asInt());
             assertEquals(0, page.path("offset").asLong());
             assertEquals(ToolPublicationContract.sha256(
-                            payload.substring(0, 32 * 1024).getBytes(StandardCharsets.UTF_8)),
+                            payload.substring(0, 256 * 1024).getBytes(StandardCharsets.UTF_8)),
                     page.path("segments").get(0).path("digest").asText());
             assertEquals(payload.getBytes(StandardCharsets.UTF_8).length,
                     lane.content(manifest, "stdout").path("byteLength").asInt());

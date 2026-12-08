@@ -494,6 +494,12 @@ export interface PersistedSessionListSnapshot {
   summaryById?: ReadonlyMap<string, Readonly<BridgeSessionSummary>>;
   /** Optional lazily populated prompt-time cache invalidated per session. */
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
+  /**
+   * Optional transcript filenames skipped during a cold scan because a
+   * transient I/O error prevented reading a required sidecar; merged into the
+   * slot's dirty queue so the next lookup retries them via `refreshFiles`.
+   */
+  retryFilenames?: ReadonlySet<string>;
 }
 
 export type PersistedSessionListRefreshResult =
@@ -1466,6 +1472,11 @@ export class PersistedSessionListCache {
                     carryDirtyFiles.add(name);
                   }
                 }
+                if (snapshot.retryFilenames !== undefined) {
+                  for (const name of snapshot.retryFilenames) {
+                    carryDirtyFiles.add(name);
+                  }
+                }
 
                 if (
                   shouldEvaluateLightweightPost &&
@@ -1630,6 +1641,12 @@ export class PersistedSessionListCache {
                       };
                     }
                   }
+                }
+                if (
+                  carryDirtyFiles.size > MAX_INCREMENTAL_DIRTY_FILES ||
+                  (!supportsIncrementalRefresh && carryDirtyFiles.size > 0)
+                ) {
+                  mutatedDuringScan = true;
                 }
                 if (mutatedDuringScan) {
                   await this.parkOrCloseWatcherAfterInodeCheckAsync(

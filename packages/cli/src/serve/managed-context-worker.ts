@@ -961,6 +961,7 @@ export function registerManagedContextRoutes(
             process.env,
             workspaceDirectory,
             environment,
+            { preserveHome: transport === 'external' },
           ),
         );
         hydrated.set(directory, {
@@ -1150,6 +1151,7 @@ export function registerManagedContextRoutes(
               process.env,
               original.directory!,
               selected.environment,
+              { preserveHome: transport === 'external' },
             ),
             signal,
             capture,

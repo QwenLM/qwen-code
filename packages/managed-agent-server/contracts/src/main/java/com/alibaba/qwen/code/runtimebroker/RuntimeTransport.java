@@ -268,6 +268,18 @@ public interface RuntimeTransport {
                 "Runtime transport does not support external Shell publication.", false));
     }
 
+    /**
+     * Acknowledges the delivered final sequences of both streams in one exchange
+     * without re-reading payload bytes.
+     */
+    public default CompletionStage<Void> externalPublicationAck(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String channelId, long stdoutSequence, long stderrSequence) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_external_publication_unsupported",
+                "Runtime transport does not support external Shell publication.", false));
+    }
+
     /** Checks the external publication lane for the original lease and registered storage revision. */
     public default CompletionStage<Boolean> externalPublicationReady(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {

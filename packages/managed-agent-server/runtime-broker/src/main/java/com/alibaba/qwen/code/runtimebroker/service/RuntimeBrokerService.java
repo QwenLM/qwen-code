@@ -1773,8 +1773,9 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 runtimeSessionId, created);
         CompletableFuture<SessionContext> selected = existing == null
                 ? created : existing;
+        AtomicBoolean freshlyAcquired = new AtomicBoolean();
         if (existing == null) {
-            safeStage(() -> acquireNewSession(session, pinned)).whenComplete(
+            safeStage(() -> acquireNewSession(session, pinned, freshlyAcquired)).whenComplete(
                     (context, error) -> {
                         if (error == null) {
                             created.complete(context);
@@ -1799,12 +1800,15 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             } finally {
                 context.unlock();
             }
+            if (freshlyAcquired.get()) {
+                return CompletableFuture.completedFuture(record);
+            }
             return reclaimMount(context, record, session.getScope().getLifecycleAuthority());
         });
     }
 
     private CompletionStage<SessionContext> acquireNewSession(
-            RuntimeSession session, RuntimeBindingRecord pinned) {
+            RuntimeSession session, RuntimeBindingRecord pinned, AtomicBoolean freshlyAcquired) {
         RuntimeProvisionRequest request = provisionRequest(
                 session.getScope(), session.getHarnessSessionId());
         CompletionStage<BindingContext> selected = RuntimeBrokerSupport.selectBinding(bindingProvisioning, bindingRegistry, request, pinned);
@@ -1868,6 +1872,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                                 + "was being acquired");
                             }
                         }
+                        freshlyAcquired.set(true);
                         return context;
                     });
         });
