@@ -2,11 +2,12 @@
 
 [English](2026-12-02-cross-instance-sub-sessions.md) | [简体中文](2026-12-02-cross-instance-sub-sessions.zh-CN.md)
 
-Status: proposal, not implemented (2026-12-02). It extends
+Status: steps 0 to 2 implemented (PRs #18974, #19017 and #19361); step 3
+in progress (2026-12-07). It extends
 [sub-sessions in another workspace](2026-11-16-cross-workspace-sub-sessions.md)
-from one daemon to two. Step 0 is PR #18974, merged. Statements about current
-code were read from `main` at `c2a77137e0` and have not been run unless marked
-otherwise.
+from one daemon to two. Statements about current code were read from `main`
+at `c2a77137e0`, and for step 3 at `e24e547658`, and have not been run unless
+marked otherwise.
 
 ## Problem
 
@@ -364,33 +365,43 @@ PR② returns remote rows only to clients that request support for them,
 with `includeRemoteSubSessions=true` on the session's task list. A row whose
 final status is unknown after lost contact carries `lostContact`. Its chip
 shows the link name and status. Tool results and completion text
-display the link name and session id as plain text. PR③ can emit
+display the link name and session id as plain text. A later step can emit
 `qwen-remote-session://` links carrying the same binding. Older clients
 recognize only `qwen-session://` and cannot open a remote link locally.
 
 #### Opening a session on B
 
-- PR③ adds `workspaceGeneration` to eligible entries in the `workspaces`
-  list returned by the authenticated `GET /capabilities` route. Web Shell
-  includes it when comparing cached workspace lists and matches the id and
-  generation against its own saved connections. This also works when A and
-  the browser reach B at different URLs, for example through a tunnel.
-- A matching connection supplies the panel's `baseUrl` and browser token.
-  The attach request includes the expected generation. B verifies it on the
-  selected runtime before opening the child. Approvals, answers and Stop
-  (once #18832 lands) use that same attachment. A reconnect rechecks the
-  binding. The generation is a routing identifier and grants no access.
-- With `local-only` approvals, a non-loopback connection can open the child
-  and see the pending request. If B rejects a vote with `remote_not_allowed`,
-  the panel keeps the request pending and directs the person to open the
-  session through B's loopback interface to approve it.
-- If the binding is missing, stale or cannot be matched, the chip and the
-  remote link show where the session ran. They open no panel. A catalog
-  match on the session UUID alone is insufficient, even if only one
-  connected daemon returns it.
-- **The main risk in PR③.** The panel's file previews and artifact links must
-  use the panel's daemon, not the page's. The fan-out module notes that full
-  multi-provider support is not finished.
+- PR③ adds `workspaceGeneration` to each active entry in the `workspaces`
+  list returned by the authenticated `GET /capabilities` route. It is the id
+  of the runtime's generation guard, which is new whenever the workspace is
+  registered again. The sub-session index uses the same id, so a remote
+  record and B's listing agree.
+- Selecting a remote chip sends one `capabilities()` request to each saved
+  connection that the page may reach and holds a token for. A connection
+  matches when it lists a workspace with the record's id and generation.
+  Cached workspace lists are not used and no generation is stored, so a
+  re-registered workspace never matches a stale entry. This also works when A
+  and the browser reach B at different URLs, for example through a tunnel.
+- The match opens the session panel inside its own workspace connection to
+  that origin, with the browser's token for it. Every load and reconnect of
+  the child sends the expected `workspaceGeneration`. B checks it on the
+  runtime it resolved and answers 409 `workspace_changed` on a mismatch or a
+  closed runtime, so the panel shows the refusal instead of the session. This
+  covers a re-registration between the lookup and the load. Approvals and answers use the
+  same connection. The generation is a routing identifier and grants no
+  access.
+- The panel is a view of B. Its file previews and turn outputs stay inside
+  it and are not handed to the page's right panel, which belongs to A. The
+  tab is keyed by link name and session id, since A and B can hold the same
+  session id for the same workspace path.
+- With no match, a notice names the linked daemon and
+  asks the person to connect this browser to it. A catalog match on the
+  session UUID alone is insufficient, even if only one connected daemon
+  returns it.
+- The chip lists running rows only, so a remote child opens while it runs
+  or waits for an answer. Later steps add a remote session link that opens
+  it afterwards, and guidance for `local-only` approvals over a non-loopback
+  connection, where B refuses the vote with `remote_not_allowed`.
 
 ## Steps
 
@@ -408,11 +419,13 @@ recognize only `qwen-session://` and cannot open a remote link locally.
    - The approved binding on remote chip records and the legacy-client guard.
    - An end-to-end test with two daemons.
 3. **PR③ Web Shell.** Expose and verify the workspace generation on B's
-   browser API, then open the child from its chip or remote session link.
+   browser API, then open the child from its chip.
 
 Later, each when needed:
 
 - the relay for a browser that cannot reach B, with #18776;
+- a remote session link that opens a finished child, and guidance for
+  `local-only` approvals over a non-loopback connection;
 - a caller-side cancel;
 - follow-ups and `/send` to a session on B;
 - a second transport for a target that only dials out;
@@ -451,7 +464,9 @@ Later, each when needed:
 - **Lost contact leaves work running unseen from A.** It stays visible in B's
   own Web Shell, and A's notices say so and name the session.
 - **The check window above.**
-- **The panel's page-level context in PR③.**
+- **The panel's page-level context in PR③.** The panel keeps previews and
+  turn outputs inside itself; anything that reaches the page's right panel
+  would read A's files.
 
 ## Verification
 
@@ -505,13 +520,10 @@ Later, each when needed:
     in B's own Web Shell.
   - Revoking the grant mid-launch is reported on A, and B's turn finishes.
 - **PR③, end to end:** B and another daemon both list the same child UUID,
-  and only B owns the live turn. With both connected, the chip and remote
-  link open B and an approval reaches B.
-  With only the other daemon connected, both show the notice. Re-registering
-  the workspace between lookup and attach also keeps the panel closed.
-  On a `local-only` target, open the pending request over a non-loopback
-  connection, verify the refusal and guidance, then approve the same request
-  through B's loopback interface.
+  and only B owns the live turn. With both connected, the chip opens B and
+  an approval reaches B. With only the other daemon connected, the chip
+  shows the notice. Re-registering the workspace between lookup and attach
+  makes B refuse the load.
 
 ## Acceptance criteria
 

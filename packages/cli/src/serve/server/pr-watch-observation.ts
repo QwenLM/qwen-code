@@ -22,17 +22,17 @@ import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
-  claimPrWatchOwnershipSync,
-  deletePrWatchStateFileSync,
-  listPrWatchStateFilesSync,
+  claimPrWatchOwnership,
+  deletePrWatchStateFile,
+  listPrWatchStateFiles,
   PR_WATCH_CI_FIRED_CAP,
   PR_WATCH_PENDING_CAP,
   isPrWatchTransitionSuppressed,
   prWatchFileKey,
   prWatchStateFileStem,
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
   type PrTransitionType,
   type PrWatchIdentity,
   type PrWatchState,
@@ -593,7 +593,7 @@ export async function observeWorkspacePrBindings(
       }
       const events =
         deps.eventsForHost?.(normalizeWatchHost(identity.host)) ?? deps.events;
-      const existing = readPrWatchStateSync(deps.watchDir, identity);
+      const existing = await readPrWatchState(deps.watchDir, identity);
       if (existing.kind === 'error') {
         // Fail closed before spending a view: master §2 skips a PR whose
         // watch file cannot be read for the whole tick — no view, no write —
@@ -710,7 +710,7 @@ export async function observeWorkspacePrBindings(
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {
-        const read = readPrWatchStateSync(deps.watchDir, target.identity);
+        const read = await readPrWatchState(deps.watchDir, target.identity);
         if (read.kind === 'error') {
           // Fail closed: leave the file and its pending entries intact.
           failed += 1;
@@ -755,7 +755,11 @@ export async function observeWorkspacePrBindings(
             `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
           );
         }
-        writePrWatchStateSync(deps.watchDir, target.identity, detection.state);
+        await writePrWatchState(
+          deps.watchDir,
+          target.identity,
+          detection.state,
+        );
         // Only a persisted refresh retires the key: a failed or skipped view
         // leaves it suppressed for the next tick.
         options.suppressTransitionFiles?.delete(stem);
@@ -851,7 +855,7 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const claim = claimPrWatchOwnershipSync(deps.watchDir, log);
+  const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.
     return { claimed: false, observed: 0 };
@@ -933,12 +937,12 @@ export async function runPrWatchObservationTick(
     anyPartial || options.coveragePartial === true || workspaces.length === 0;
   if (deps.drainEnabled === false && !pruneBlocked) {
     try {
-      for (const fileName of listPrWatchStateFilesSync(deps.watchDir)) {
+      for (const fileName of await listPrWatchStateFiles(deps.watchDir)) {
         if (activeStateFiles.has(fileName)) continue;
         const filePath = path.join(deps.watchDir, fileName);
         await deps.locks.runExclusive(filePath, async () => {
           try {
-            deletePrWatchStateFileSync(deps.watchDir, fileName);
+            await deletePrWatchStateFile(deps.watchDir, fileName);
           } catch (error) {
             log(
               `PR watch: failed to prune unbound file ${fileName}: ${String(error)}`,
