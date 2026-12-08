@@ -5,13 +5,13 @@
  */
 
 import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import type { ExtensionConfig } from './extensionManager.js';
 import { EXTENSION_SETTINGS_FILENAME } from './variables.js';
 import { EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME } from './extension-git-credentials.js';
+import { canonicalizeWorkspacePath } from './extension-store.js';
 
 const IGNORED_CONTENT_HASH_FILES = new Set([
   '.qwen-extension-install.json',
@@ -26,16 +26,6 @@ export function includeVersionedArtifactPath(relativePath: string): boolean {
     !IGNORED_CONTENT_HASH_FILES.has(relativePath) &&
     !relativePath.split(path.sep).includes('.git')
   );
-}
-
-function canonicalizePath(targetPath: string): string {
-  const resolved = path.resolve(targetPath);
-  try {
-    return fs.realpathSync.native(resolved);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return resolved;
-    throw error;
-  }
 }
 
 /**
@@ -140,7 +130,7 @@ export function computeVersionKey(
       return `git:${installMetadata.source.toLowerCase()}:${rev}${pluginSuffix}`;
     }
     case 'link': {
-      const target = canonicalizePath(installMetadata.source);
+      const target = canonicalizeWorkspacePath(installMetadata.source);
       const normalizedTarget =
         process.platform === 'win32' || process.platform === 'darwin'
           ? target.toLowerCase()
@@ -196,7 +186,9 @@ export function formatVersionSlot(
   const shortId = extensionId.slice(0, 8);
   let baseLabel: string;
   if (installMetadata.type === 'link') {
-    const dirBase = path.basename(canonicalizePath(installMetadata.source));
+    const dirBase = path.basename(
+      canonicalizeWorkspacePath(installMetadata.source),
+    );
     baseLabel = `link-${sanitizeVersionSlotSegment(dirBase)}`;
   } else if (installMetadata.type === 'git' && installMetadata.gitCommit) {
     const ver = sanitizeVersionSlotSegment(config.version || 'git');

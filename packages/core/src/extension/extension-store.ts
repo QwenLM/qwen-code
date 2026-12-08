@@ -84,6 +84,25 @@ export interface ExtensionIdentity {
   versionSlot?: string;
 }
 
+function createExtensionPolicy(
+  identity: ExtensionIdentity,
+  artifactGeneration: number,
+  rules: readonly string[],
+): ExtensionPolicy {
+  return {
+    name: identity.name,
+    ...(identity.versionSlot
+      ? {
+          versionSlot: identity.versionSlot,
+          artifactGeneration,
+        }
+      : {}),
+    defaultActivation: identity.versionSlot ? 'disabled' : 'enabled',
+    workspaceOverrides: {},
+    ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
+  };
+}
+
 export interface ExtensionActivationResult {
   default: ExtensionActivation;
   workspace: WorkspaceActivation;
@@ -465,9 +484,27 @@ export function isExtensionVersionSlot(value: unknown): value is string {
 }
 
 /**
- * Finds a version slot that is free in both the snapshot and on disk.
- * Check under the store lock before creating an install transaction.
+ * Slots of other installed versions of the same extension, lowercased.
  */
+export function occupiedVersionSlots(
+  snapshot: ExtensionStoreSnapshot,
+  name: string,
+  exceptId: string,
+): Set<string> {
+  const lowerName = name.toLowerCase();
+  const occupied = new Set<string>();
+  for (const [id, policy] of Object.entries(snapshot.extensions)) {
+    if (
+      id !== exceptId &&
+      policy.versionSlot &&
+      policy.name.toLowerCase() === lowerName
+    ) {
+      occupied.add(policy.versionSlot.toLowerCase());
+    }
+  }
+  return occupied;
+}
+
 async function allocateUniqueVersionSlot(
   snapshot: ExtensionStoreSnapshot,
   name: string,
@@ -475,17 +512,7 @@ async function allocateUniqueVersionSlot(
   extensionId: string,
   slotExists: (slot: string) => Promise<boolean>,
 ): Promise<string> {
-  const occupied = new Set<string>();
-  const lowerName = name.toLowerCase();
-  for (const [id, policy] of Object.entries(snapshot.extensions)) {
-    if (
-      id !== extensionId &&
-      policy.versionSlot &&
-      policy.name.toLowerCase() === lowerName
-    ) {
-      occupied.add(policy.versionSlot.toLowerCase());
-    }
-  }
+  const occupied = occupiedVersionSlots(snapshot, name, extensionId);
   for (const slot of [
     requestedSlot,
     `${requestedSlot}-${extensionId.slice(0, 8)}`,
@@ -866,17 +893,42 @@ export class ExtensionStore {
     name: string,
     workspacePath: string,
   ): string | undefined {
-    const workspace = canonicalizeWorkspacePath(workspacePath);
-    const lowerName = name.toLowerCase();
-    return (
-      findWorkspaceVersion(snapshot, name, workspace) ??
-      Object.entries(snapshot.extensions).find(
-        ([, policy]) =>
-          !policy.versionSlot &&
-          !policy.declarationOnly &&
-          policy.name.toLowerCase() === lowerName,
-      )?.[0]
+    return this.getWorkspaceExtensionIds(snapshot, workspacePath).get(
+      name.toLowerCase(),
     );
+  }
+
+  /**
+   * Resolves every name's selected artifact for one workspace in a single
+   * pass: an explicitly bound version wins, otherwise the primary copy.
+   */
+  getWorkspaceExtensionIds(
+    snapshot: ExtensionStoreSnapshot,
+    workspacePath: string,
+  ): Map<string, string> {
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    const versioned = new Map<string, string>();
+    const primary = new Map<string, string>();
+    for (const [id, policy] of Object.entries(snapshot.extensions)) {
+      if (policy.declarationOnly) continue;
+      const key = policy.name.toLowerCase();
+      if (policy.versionSlot) {
+        const activation = policy.workspaceOverrides[workspace];
+        if (
+          activation !== undefined &&
+          activation !== 'inherit' &&
+          !versioned.has(key)
+        ) {
+          versioned.set(key, id);
+        }
+      } else if (!primary.has(key)) {
+        primary.set(key, id);
+      }
+    }
+    for (const [key, id] of primary) {
+      if (!versioned.has(key)) versioned.set(key, id);
+    }
+    return versioned;
   }
 
   workspaceEnvFilePath(extensionId: string, workspacePath: string): string {
@@ -1261,18 +1313,11 @@ export class ExtensionStore {
                   existing.legacyProjectionRemainder ?? {},
                   identity.name,
                 );
-            existing.extensions[identity.id] = {
-              name: identity.name,
-              ...(identity.versionSlot
-                ? {
-                    versionSlot: identity.versionSlot,
-                    artifactGeneration: existing.generation + 1,
-                  }
-                : {}),
-              defaultActivation: identity.versionSlot ? 'disabled' : 'enabled',
-              workspaceOverrides: {},
-              ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
-            };
+            existing.extensions[identity.id] = createExtensionPolicy(
+              identity,
+              existing.generation + 1,
+              rules,
+            );
             changed = true;
           }
         } else {
@@ -1318,20 +1363,11 @@ export class ExtensionStore {
               }
               changed = true;
             } else {
-              existing.extensions[identity.id] = {
-                name: identity.name,
-                ...(identity.versionSlot
-                  ? {
-                      versionSlot: identity.versionSlot,
-                      artifactGeneration: existing.generation + 1,
-                    }
-                  : {}),
-                defaultActivation: identity.versionSlot
-                  ? 'disabled'
-                  : 'enabled',
-                workspaceOverrides: {},
-                ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
-              };
+              existing.extensions[identity.id] = createExtensionPolicy(
+                identity,
+                existing.generation + 1,
+                rules,
+              );
               changed = true;
             }
           }
@@ -1350,18 +1386,11 @@ export class ExtensionStore {
           const rules = identity.versionSlot
             ? []
             : findLegacyRules(legacy, identity.name);
-          existing.extensions[identity.id] = {
-            name: identity.name,
-            ...(identity.versionSlot
-              ? {
-                  versionSlot: identity.versionSlot,
-                  artifactGeneration: existing.generation + 1,
-                }
-              : {}),
-            defaultActivation: identity.versionSlot ? 'disabled' : 'enabled',
-            workspaceOverrides: {},
-            ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
-          };
+          existing.extensions[identity.id] = createExtensionPolicy(
+            identity,
+            existing.generation + 1,
+            rules,
+          );
           changed = true;
         }
       }
@@ -1389,23 +1418,11 @@ export class ExtensionStore {
     const policies: Record<string, ExtensionPolicy> = {};
     for (const identity of extensions) {
       assertIdentity(identity);
-      if (identity.versionSlot && !policies[identity.id]) {
-        policies[identity.id] = {
-          name: identity.name,
-          versionSlot: identity.versionSlot,
-          artifactGeneration: 0,
-          defaultActivation: 'disabled',
-          workspaceOverrides: {},
-        };
-        continue;
-      }
-      const rules = findLegacyRules(legacy, identity.name);
-      policies[identity.id] = {
-        name: identity.name,
-        defaultActivation: 'enabled',
-        workspaceOverrides: {},
-        ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
-      };
+      if (policies[identity.id]) continue;
+      const rules = identity.versionSlot
+        ? []
+        : findLegacyRules(legacy, identity.name);
+      policies[identity.id] = createExtensionPolicy(identity, 0, rules);
     }
     const snapshot: ExtensionStoreSnapshot = {
       version: 2,
@@ -2166,16 +2183,16 @@ export class ExtensionStore {
       }
 
       const warnings: NonNullable<PruneUnusedVersionsResult['warnings']> = [];
+      const warn = (code: string, error: unknown) =>
+        warnings.push({
+          code,
+          error: error instanceof Error ? error.message : String(error),
+        });
       const cleanPrivateData = async (target: string) => {
         try {
           await fsp.rm(target, { recursive: true, force: true });
         } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          warnings.push({
-            code: 'extension_private_data_cleanup_failed',
-            error: message,
-          });
+          warn('extension_private_data_cleanup_failed', error);
           debugLogger.warn('Extension private data cleanup failed:', error);
         }
       };
@@ -2193,10 +2210,7 @@ export class ExtensionStore {
               uninstallWorkspace,
             );
           } catch (error) {
-            warnings.push({
-              code: 'extension_private_data_cleanup_failed',
-              error: error instanceof Error ? error.message : String(error),
-            });
+            warn('extension_private_data_cleanup_failed', error);
           }
         }
       }
@@ -2219,10 +2233,7 @@ export class ExtensionStore {
                 await prepareStoredGitCredentialDeletion(directory);
             }
           } catch (error) {
-            warnings.push({
-              code: 'extension_credential_cleanup_failed',
-              error: error instanceof Error ? error.message : String(error),
-            });
+            warn('extension_credential_cleanup_failed', error);
           }
           committedSnapshot = await this.artifactCommitOperation({
             operation: 'uninstall',
@@ -2232,10 +2243,7 @@ export class ExtensionStore {
           try {
             await deleteCredential?.();
           } catch (error) {
-            warnings.push({
-              code: 'extension_credential_cleanup_failed',
-              error: error instanceof Error ? error.message : String(error),
-            });
+            warn('extension_credential_cleanup_failed', error);
           }
           await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
           await cleanPrivateData(this.agentPluginDataRoot(id));
@@ -2243,19 +2251,13 @@ export class ExtensionStore {
             try {
               await options.cleanupWorkspaceSettings?.(name, id, workspaceDir);
             } catch (error) {
-              warnings.push({
-                code: 'extension_private_data_cleanup_failed',
-                error: error instanceof Error ? error.message : String(error),
-              });
+              warn('extension_private_data_cleanup_failed', error);
             }
           }
           committedPruned.push(item);
         } catch (error) {
           pruneError = error;
-          warnings.push({
-            code: 'extension_prune_failed',
-            error: error instanceof Error ? error.message : String(error),
-          });
+          warn('extension_prune_failed', error);
         }
       }
 

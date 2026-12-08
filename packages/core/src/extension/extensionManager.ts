@@ -122,6 +122,7 @@ import {
   ExtensionStore,
   ExtensionStoreInUseError,
   isExtensionVersionSlot,
+  occupiedVersionSlots,
   type ExtensionActivation,
   type ExtensionActivationResult,
   type ExtensionIdentity,
@@ -958,14 +959,32 @@ export class ExtensionManager {
     if (!extension.versionSlot) return options;
     return {
       ...options,
+      ...this.versionedSettingsPath(
+        extension,
+        extension.installMetadata,
+        workspaceDir,
+      ),
+    };
+  }
+
+  private versionedSettingsPath(
+    extension: Pick<Extension, 'id' | 'name' | 'config'>,
+    installMetadata: Extension['installMetadata'],
+    workspaceDir: string,
+  ): {
+    workspaceEnvFilePath: string;
+    userSettingsDir: string;
+    userSettingsKey: string;
+  } {
+    return {
       workspaceEnvFilePath: this.getWorkspaceEnvFilePath(
         extension.id,
         workspaceDir,
       ),
       userSettingsDir: this.getUserSettingsDirectory(extension.name),
-      userSettingsKey: extension.installMetadata
+      userSettingsKey: installMetadata
         ? getExtensionId(extension.config, {
-            ...extension.installMetadata,
+            ...installMetadata,
             versionKey: undefined,
           })
         : extension.id,
@@ -1355,13 +1374,9 @@ export class ExtensionManager {
   }
 
   private findExtensionById(extensionId: string): Extension {
-    const extension =
-      this.getAllLoadedExtensions().find(
-        (candidate) => candidate.id === extensionId,
-      ) ??
-      this.getLoadedExtensions().find(
-        (candidate) => candidate.id === extensionId,
-      );
+    const extension = this.getAllLoadedExtensions().find(
+      (candidate) => candidate.id === extensionId,
+    );
     if (!extension) {
       throw new Error(`Extension with id ${extensionId} does not exist.`);
     }
@@ -2120,19 +2135,21 @@ export class ExtensionManager {
     snapshot: ExtensionStoreSnapshot | undefined,
   ): Extension[] {
     const byName = new Map<string, Extension>();
+    const selected = snapshot
+      ? this.extensionStore.getWorkspaceExtensionIds(
+          snapshot,
+          this.workspaceDir,
+        )
+      : undefined;
     for (const extension of extensions) {
       const key = extension.name.toLowerCase();
-      if (snapshot) {
+      if (selected) {
         // The snapshot names exactly one artifact per workspace and name.
         // Never seed a name from an arbitrary slot: another workspace's
         // version, or this workspace's selected slot whose artifact is
         // missing, must stay invisible rather than surface as this
         // workspace's extension and be mutated through it.
-        const selectedId = this.extensionStore.getWorkspaceExtensionId(
-          snapshot,
-          extension.name,
-          this.workspaceDir,
-        );
+        const selectedId = selected.get(key);
         if (selectedId !== undefined) {
           if (extension.id === selectedId) byName.set(key, extension);
           continue;
@@ -2165,16 +2182,18 @@ export class ExtensionManager {
       names?: ReadonlySet<string>;
     } = {},
   ): Promise<Extension[]> {
-    const primary = await this.loadExtensionsFromExtensionsDir(
-      this.configDir,
-      workspaceDir,
-      options,
-    );
-    const versioned = await this.loadExtensionsFromVersionsDir(
-      this.extensionStore.versionsDir,
-      workspaceDir,
-      options,
-    );
+    const [primary, versioned] = await Promise.all([
+      this.loadExtensionsFromExtensionsDir(
+        this.configDir,
+        workspaceDir,
+        options,
+      ),
+      this.loadExtensionsFromVersionsDir(
+        this.extensionStore.versionsDir,
+        workspaceDir,
+        options,
+      ),
+    ]);
     return [...primary, ...versioned];
   }
 
@@ -2204,22 +2223,37 @@ export class ExtensionManager {
           )
           .map((slot) => ({
             dir: path.join(extNameDir, slot.name),
-            name: slot.name,
+            versionSlot: slot.name,
           }));
       } catch {
         return [];
       }
     });
+    return this.loadExtensionDirs(slots, workspaceDir, options);
+  }
+
+  private async loadExtensionDirs(
+    entries: ReadonlyArray<{ dir: string; versionSlot?: string }>,
+    workspaceDir: string,
+    options: {
+      manifestOnly?: boolean;
+      detailName?: string;
+      names?: ReadonlySet<string>;
+    },
+  ): Promise<Extension[]> {
     const extensions: Extension[] = [];
     const batchSize = 4;
-    for (let offset = 0; offset < slots.length; offset += batchSize) {
+    for (let offset = 0; offset < entries.length; offset += batchSize) {
+      // Drain in-flight loads before a failure can release the store read lock.
       const results = await Promise.allSettled(
-        slots
+        entries
           .slice(offset, offset + batchSize)
-          .map((slot) =>
+          .map((entry) =>
             this.loadExtension(
-              { extensionDir: slot.dir, workspaceDir },
-              { ...options, versionSlot: slot.name },
+              { extensionDir: entry.dir, workspaceDir },
+              entry.versionSlot
+                ? { ...options, versionSlot: entry.versionSlot }
+                : options,
             ),
           ),
       );
@@ -2234,39 +2268,6 @@ export class ExtensionManager {
   // ==========================================================================
   // Extension loading methods
   // ==========================================================================
-
-  /**
-   * Loads an extension by name.
-   */
-  async loadExtensionByName(
-    name: string,
-    workspaceDir?: string,
-  ): Promise<Extension | null> {
-    const cwd = workspaceDir ?? this.workspaceDir;
-    const userExtensionsDir = this.configDir;
-    if (!fs.existsSync(userExtensionsDir)) {
-      return null;
-    }
-
-    for (const subdir of fs.readdirSync(userExtensionsDir)) {
-      const extensionDir = path.join(userExtensionsDir, subdir);
-      if (!fs.statSync(extensionDir).isDirectory()) {
-        continue;
-      }
-      const extension = await this.loadExtension({
-        extensionDir,
-        workspaceDir: cwd,
-      });
-      if (
-        extension &&
-        extension.config.name.toLowerCase() === name.toLowerCase()
-      ) {
-        return extension;
-      }
-    }
-
-    return null;
-  }
 
   async loadExtensionsFromDir(dir: string): Promise<Extension[]> {
     const storage = new Storage(dir);
@@ -2291,27 +2292,13 @@ export class ExtensionManager {
     } catch {
       return [];
     }
-
-    const extensions: Extension[] = [];
-    const batchSize = 4;
-    for (let offset = 0; offset < subdirs.length; offset += batchSize) {
-      // Drain in-flight loads before a failure can release the store read lock.
-      const results = await Promise.allSettled(
-        subdirs
-          .slice(offset, offset + batchSize)
-          .map((subdir) =>
-            this.loadExtension(
-              { extensionDir: path.join(extensionsDir, subdir), workspaceDir },
-              options,
-            ),
-          ),
-      );
-      for (const result of results) {
-        if (result.status === 'rejected') throw result.reason;
-        if (result.value != null) extensions.push(result.value);
-      }
-    }
-    return extensions;
+    return this.loadExtensionDirs(
+      subdirs.map((subdir) => ({
+        dir: path.join(extensionsDir, subdir),
+      })),
+      workspaceDir,
+      options,
+    );
   }
 
   /**
@@ -3338,18 +3325,11 @@ export class ExtensionManager {
           destinationPath = previous.installDir ?? previous.path;
         } else if (useVersionedSlot) {
           const currentSnapshot = await this.extensionStore.readSnapshot();
-          const occupiedSlots = new Set<string>();
-          for (const [id, policy] of Object.entries(
-            currentSnapshot.extensions,
-          )) {
-            if (
-              id !== extensionId &&
-              policy.versionSlot &&
-              policy.name.toLowerCase() === newExtensionName.toLowerCase()
-            ) {
-              occupiedSlots.add(policy.versionSlot.toLowerCase());
-            }
-          }
+          const occupiedSlots = occupiedVersionSlots(
+            currentSnapshot,
+            newExtensionName,
+            extensionId,
+          );
           versionSlot = formatVersionSlot(
             newExtensionConfig,
             installMetadata,
@@ -3376,19 +3356,17 @@ export class ExtensionManager {
                 requestSetting || this.requestSetting || promptForSetting,
                 {
                   workspaceDir: initialActivation.workspacePath,
-                  userSettingsDir:
-                    this.extensionStore.userSettingsDirectory(newExtensionName),
-                  userSettingsKey: getExtensionId(newExtensionConfig, {
-                    ...(isIdempotentReuse && previous?.installMetadata
+                  ...this.versionedSettingsPath(
+                    {
+                      id: extensionId,
+                      name: newExtensionName,
+                      config: newExtensionConfig,
+                    },
+                    isIdempotentReuse && previous?.installMetadata
                       ? previous.installMetadata
-                      : installMetadata),
-                    versionKey: undefined,
-                  }),
-                  workspaceEnvFilePath:
-                    this.extensionStore.workspaceEnvFilePath(
-                      extensionId,
-                      initialActivation.workspacePath,
-                    ),
+                      : installMetadata,
+                    initialActivation.workspacePath,
+                  ),
                 },
               )
             : undefined;
