@@ -53,7 +53,15 @@ public final class ManagedSchemaContract {
                     "ma_schedule",
                     "ma_schedule_occurrence",
                     "ma_client_files_binding",
-                    "ma_client_files_request");
+                    "ma_client_files_request",
+                    "ma_terminal_ticket",
+                    "ma_harness_request",
+                    "ma_harness_contract",
+                    "ma_acp_connection",
+                    "ma_acp_session_binding",
+                    "ma_acp_control_request",
+                    "ma_hosted_cleanup_retry",
+                    "ma_wake_recovery_proof");
 
     private ManagedSchemaContract() {}
 

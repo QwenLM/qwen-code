@@ -11,9 +11,11 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  promises as fsPromises,
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import * as os from 'node:os';
@@ -23,9 +25,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
 import {
   buildPrWatchOwnerRecord,
-  claimPrWatchOwnershipSync,
+  claimPrWatchOwnership,
   defaultPrWatchDir,
-  deletePrWatchStateSync,
+  deletePrWatchState,
   parsePrWatchState,
   PR_WATCH_CI_FIRED_CAP,
   PR_WATCH_DELIVERED_CAP,
@@ -33,10 +35,11 @@ import {
   prWatchFileKey,
   prWatchFilePath,
   prWatchOwnerPath,
-  readPrWatchStateSync,
-  releasePrWatchOwnershipSync,
-  sweepPrWatchTempFilesSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  releasePrWatchOwnership,
+  sweepPrWatchTempFiles,
+  writePrWatchState,
   type PrWatchIdentity,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -84,6 +87,30 @@ describe('pr-watch-store', () => {
       parsePrWatchState(minimalState(), { ...identity, number: 43 }),
     ).toBeNull();
     expect(parsePrWatchState({ pr: { ...identity, number: 0 } })).toBeNull();
+  });
+
+  it('round-trips the UI activity snapshot fields', () => {
+    const rich = minimalState({
+      observedAt: '2026-12-01T10:01:00Z',
+      detailObservedAt: '2026-12-01T10:00:00Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'failing',
+      failingChecks: ['CI / unit', 'CI / integration'],
+      mergeable: 'conflicting',
+      mergeableObserved: 'unknown',
+      latestComment: {
+        id: 'PRRC_abc',
+        createdAt: '2026-12-01T09:59:00Z',
+        author: 'octocat',
+      },
+    });
+    expect(parsePrWatchState(rich, identity)).toEqual(rich);
+    expect(
+      parsePrWatchState(
+        minimalState({ latestComment: { id: 'x', createdAt: 'invalid' } }),
+      ),
+    ).toBeNull();
   });
 
   it('enforces the durable caps and pending shape', () => {
@@ -136,24 +163,24 @@ describe('pr-watch-store', () => {
     ).toBeNull();
   });
 
-  it('reads absent, invalid, and valid files distinctly', () => {
-    expect(readPrWatchStateSync(dir, identity)).toEqual({ kind: 'absent' });
+  it('reads absent, invalid, and valid files distinctly', async () => {
+    expect(await readPrWatchState(dir, identity)).toEqual({ kind: 'absent' });
     const filePath = prWatchFilePath(dir, identity);
     writeFileSync(filePath, '{not json');
-    expect(readPrWatchStateSync(dir, identity)).toEqual({
+    expect(await readPrWatchState(dir, identity)).toEqual({
       kind: 'invalid',
       filePath,
     });
     writeFileSync(filePath, JSON.stringify(minimalState({ headSha: 'abc' })));
-    const result = readPrWatchStateSync(dir, identity);
+    const result = await readPrWatchState(dir, identity);
     expect(result.kind).toBe('state');
     if (result.kind === 'state') expect(result.state.headSha).toBe('abc');
   });
 
-  it('fails closed when the watch path is not a regular file', () => {
+  it('fails closed when the watch path is not a regular file', async () => {
     const filePath = prWatchFilePath(dir, identity);
     mkdirSync(filePath);
-    const result = readPrWatchStateSync(dir, identity);
+    const result = await readPrWatchState(dir, identity);
     expect(result.kind).toBe('error');
     if (result.kind === 'error') {
       expect((result.error as NodeJS.ErrnoException).code).toBe('ENOTREG');
@@ -183,7 +210,7 @@ describe('pr-watch-store', () => {
     ).not.toBeNull();
   });
 
-  it('round-trips a state and refuses invalid writes without touching the old file', () => {
+  it('round-trips a state and refuses invalid writes without touching the old file', async () => {
     const state = minimalState({
       observedAt: new Date().toISOString(),
       state: 'open',
@@ -198,64 +225,240 @@ describe('pr-watch-store', () => {
         },
       ],
     });
-    writePrWatchStateSync(dir, identity, state);
-    const result = readPrWatchStateSync(dir, identity);
+    await writePrWatchState(dir, identity, state);
+    const result = await readPrWatchState(dir, identity);
     expect(result.kind).toBe('state');
     if (result.kind === 'state') expect(result.state).toEqual(state);
-    expect(() =>
-      writePrWatchStateSync(dir, identity, {
+    await expect(
+      writePrWatchState(dir, identity, {
         ...state,
         pr: { ...identity, number: 43 },
       }),
-    ).toThrow(/invalid PR watch state/);
-    const after = readPrWatchStateSync(dir, identity);
+    ).rejects.toThrow(/invalid PR watch state/);
+    const after = await readPrWatchState(dir, identity);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') expect(after.state).toEqual(state);
   });
 
-  it('deletes only an existing regular watch file', () => {
-    expect(deletePrWatchStateSync(dir, identity)).toBe(false);
-    writePrWatchStateSync(dir, identity, minimalState());
-    expect(deletePrWatchStateSync(dir, identity)).toBe(true);
-    expect(readPrWatchStateSync(dir, identity)).toEqual({ kind: 'absent' });
+  it('flushes atomically via async FileHandle.sync() before renaming into place', async () => {
+    const events: string[] = [];
+    const realOpen = fsPromises.open;
+    const openSpy = vi
+      .spyOn(fsPromises, 'open')
+      .mockImplementation(async (filePath, flags, mode) => {
+        const handle = await realOpen(filePath, flags, mode);
+        const realWrite = handle.write.bind(handle);
+        vi.spyOn(handle, 'write').mockImplementation(((...args: unknown[]) => {
+          events.push('write');
+          return (realWrite as (...a: unknown[]) => unknown)(...args);
+        }) as typeof handle.write);
+        const realSync = handle.sync.bind(handle);
+        vi.spyOn(handle, 'sync').mockImplementation(async () => {
+          events.push('sync');
+          return realSync();
+        });
+        return handle;
+      });
+    const realRename = fsPromises.rename;
+    const renameSpy = vi
+      .spyOn(fsPromises, 'rename')
+      .mockImplementation(async (oldPath, newPath) => {
+        events.push('rename');
+        return realRename(oldPath, newPath);
+      });
+    try {
+      await writePrWatchState(
+        dir,
+        identity,
+        minimalState({ headSha: 'durable' }),
+      );
+      expect(events).toEqual(['write', 'sync', 'rename']);
+      const stored = await readPrWatchState(dir, identity);
+      expect(stored.kind).toBe('state');
+      if (stored.kind === 'state') expect(stored.state.headSha).toBe('durable');
+    } finally {
+      openSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
   });
 
-  it('sweeps only crash temp files after a claim', () => {
+  it('deletes only an existing regular watch file', async () => {
+    expect(await deletePrWatchState(dir, identity)).toBe(false);
+    await writePrWatchState(dir, identity, minimalState());
+    expect(await deletePrWatchState(dir, identity)).toBe(true);
+    expect(await readPrWatchState(dir, identity)).toEqual({ kind: 'absent' });
+  });
+
+  it('skips deletion when expectedDigest no longer matches a concurrently updated state', async () => {
+    const t0 = '2026-12-01T10:00:00.000Z';
+    await writePrWatchState(dir, identity, minimalState({ observedAt: t0 }));
+    const first = await readPrWatchState(dir, identity);
+    expect(first.kind).toBe('state');
+    if (first.kind !== 'state') return;
+
+    // Update lastBoundAt while keeping observedAt identical: digest still changes.
+    await writePrWatchState(
+      dir,
+      identity,
+      minimalState({ observedAt: t0, lastBoundAt: '2026-12-01T10:05:00.000Z' }),
+    );
+    expect(
+      await deletePrWatchState(dir, identity, {
+        expectedDigest: first.rawDigest,
+      }),
+    ).toBe(false);
+    const preserved = await readPrWatchState(dir, identity);
+    expect(preserved.kind).toBe('state');
+    if (preserved.kind !== 'state') return;
+    expect(preserved.state.lastBoundAt).toBe('2026-12-01T10:05:00.000Z');
+
+    expect(
+      await deletePrWatchState(dir, identity, {
+        expectedDigest: preserved.rawDigest,
+      }),
+    ).toBe(true);
+    expect(await readPrWatchState(dir, identity)).toEqual({ kind: 'absent' });
+  });
+
+  it('sweeps only stale crash temp files and preserves fresh in-flight temps', async () => {
     const filePath = prWatchFilePath(dir, identity);
-    const temp = path.join(
+    const staleTemp = path.join(
       dir,
       `.${path.basename(filePath)}.11111111-2222-3333-4444-555555555555.tmp`,
     );
-    writeFileSync(temp, 'partial');
+    const freshTemp = path.join(
+      dir,
+      `.${path.basename(filePath)}.aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.tmp`,
+    );
+    writeFileSync(staleTemp, 'partial');
+    const oldTime = new Date(Date.now() - 120_000);
+    utimesSync(staleTemp, oldTime, oldTime);
+    writeFileSync(freshTemp, 'in-flight');
     writeFileSync(path.join(dir, 'keep.json'), '{}');
     const shortDigest = path.join(
       dir,
       '.abc.json.11111111-2222-3333-4444-555555555555.tmp',
     );
     writeFileSync(shortDigest, 'not a crash temp');
+    utimesSync(shortDigest, oldTime, oldTime);
     const nonHexUuid = path.join(dir, `.${path.basename(filePath)}.zzzz.tmp`);
     writeFileSync(nonHexUuid, 'not a crash temp');
-    expect(sweepPrWatchTempFilesSync(dir)).toBe(1);
-    expect(existsSync(temp)).toBe(false);
+    utimesSync(nonHexUuid, oldTime, oldTime);
+
+    expect(await sweepPrWatchTempFiles(dir)).toBe(1);
+    expect(existsSync(staleTemp)).toBe(false);
+    expect(existsSync(freshTemp)).toBe(true);
     expect(existsSync(path.join(dir, 'keep.json'))).toBe(true);
     expect(existsSync(shortDigest)).toBe(true);
     expect(existsSync(nonHexUuid)).toBe(true);
+
+    // Ownership claim's sweep must also preserve a fresh in-flight temp file.
+    const claim = await claimPrWatchOwnership(dir);
+    expect(claim.kind).toBe('claimed');
+    expect(existsSync(freshTemp)).toBe(true);
   });
 
-  it('claims, retains, releases, and reclaims ownership', () => {
-    const first = claimPrWatchOwnershipSync(dir);
+  it('ignores entries that vanish between readdir and lstat during directory ownership check', async () => {
+    const realReaddir = fsPromises.readdir;
+    const readdirSpy = vi
+      .spyOn(fsPromises, 'readdir')
+      .mockImplementationOnce((async () => [
+        { name: 'vanished.tmp', isFile: () => true },
+      ]) as unknown as typeof fsPromises.readdir)
+      .mockImplementation(realReaddir);
+    try {
+      const log = vi.fn();
+      const result = await claimPrWatchOwnership(dir, log);
+      expect(result.kind).toBe('claimed');
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('claims, retains, releases, and reclaims ownership', async () => {
+    const first = await claimPrWatchOwnership(dir);
     expect(first.kind).toBe('claimed');
     if (first.kind !== 'claimed') return;
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
-    const second = claimPrWatchOwnershipSync(dir);
+    const second = await claimPrWatchOwnership(dir);
     expect(second.kind).toBe('retained');
-    expect(releasePrWatchOwnershipSync(dir, first.record)).toBe(true);
-    expect(releasePrWatchOwnershipSync(dir, first.record)).toBe(false);
-    const third = claimPrWatchOwnershipSync(dir);
+    expect(await releasePrWatchOwnership(dir, first.record)).toBe(true);
+    expect(await releasePrWatchOwnership(dir, first.record)).toBe(false);
+    const third = await claimPrWatchOwnership(dir);
     expect(third.kind).toBe('claimed');
   });
 
-  it('keeps an unverifiable owner record and names it on every attempt', () => {
+  it('rejects parseable timestamps longer than 64 characters and comment ids longer than 256 characters (R4-1)', () => {
+    const overlongTs = `2026-12-01T10:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongTs))).toBe(true);
+    expect(
+      parsePrWatchState(minimalState({ observedAt: overlongTs }), identity),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({
+          observedAt: '2026-12-01T10:00:00Z',
+          latestComment: {
+            id: 'x'.repeat(257),
+            createdAt: '2026-12-01T10:00:00Z',
+          },
+        }),
+        identity,
+      ),
+    ).toBeNull();
+  });
+
+  it('releaseOwnedPrWatch refuses to remove a live foreign owner record and releases its own (P2)', async () => {
+    expect(await releaseOwnedPrWatch(dir)).toBe('absent');
+
+    const sleeper = spawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      { stdio: 'ignore' },
+    );
+    try {
+      const childPid = sleeper.pid!;
+      const childToken = readPidfileProcessToken(childPid);
+      const foreignRecord = {
+        ...buildPrWatchOwnerRecord(),
+        pid: childPid,
+        procStart: childToken,
+      };
+      writeFileSync(prWatchOwnerPath(dir), JSON.stringify(foreignRecord));
+      expect(await releaseOwnedPrWatch(dir)).toBe('foreign');
+      expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+      expect(JSON.parse(readFileSync(prWatchOwnerPath(dir), 'utf8')).pid).toBe(
+        childPid,
+      );
+    } finally {
+      sleeper.kill('SIGTERM');
+    }
+
+    // Replace with this process's own record and verify releaseOwnedPrWatch removes it.
+    writeFileSync(
+      prWatchOwnerPath(dir),
+      JSON.stringify(buildPrWatchOwnerRecord()),
+    );
+    expect(await releaseOwnedPrWatch(dir, () => false)).toBe('absent');
+    expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+    // Flip predicate mid-release right before the in-lock re-check: must abort
+    // cleanly as 'absent' and preserve the owner record.
+    let checks = 0;
+    expect(
+      await releaseOwnedPrWatch(dir, () => {
+        checks += 1;
+        return checks <= 2;
+      }),
+    ).toBe('absent');
+    expect(checks).toBeGreaterThanOrEqual(3);
+    expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+    expect(await releaseOwnedPrWatch(dir)).toBe('released');
+    expect(existsSync(prWatchOwnerPath(dir))).toBe(false);
+  });
+
+  it('keeps an unverifiable owner record and names it on every attempt', async () => {
     const ownerPath = prWatchOwnerPath(dir);
     const record = {
       pid: process.pid,
@@ -264,15 +467,15 @@ describe('pr-watch-store', () => {
     };
     writeFileSync(ownerPath, JSON.stringify(record));
     const log = vi.fn();
-    const first = claimPrWatchOwnershipSync(dir, log);
+    const first = await claimPrWatchOwnership(dir, log);
     expect(first.kind).toBe('blocked');
     expect(existsSync(ownerPath)).toBe(true);
     expect(log).toHaveBeenCalledWith(expect.stringContaining(ownerPath));
-    claimPrWatchOwnershipSync(dir, log);
+    await claimPrWatchOwnership(dir, log);
     expect(log).toHaveBeenCalledTimes(2);
   });
 
-  it('sweeps a provably dead local owner record', () => {
+  it('sweeps a provably dead local owner record', async () => {
     const token = readPidfileProcessToken(process.pid);
     if (!token) return; // No start token on this platform; covered by channel pidfile tests.
     const separator = token.indexOf(':');
@@ -282,13 +485,13 @@ describe('pr-watch-store', () => {
       startedAt: new Date().toISOString(),
     };
     writeFileSync(prWatchOwnerPath(dir), JSON.stringify(stale));
-    const result = claimPrWatchOwnershipSync(dir);
+    const result = await claimPrWatchOwnership(dir);
     expect(result.kind).toBe('claimed');
   });
 
-  it('sweeps a corrupt local owner record before claiming', () => {
+  it('sweeps a corrupt local owner record before claiming', async () => {
     writeFileSync(prWatchOwnerPath(dir), '{corrupt');
-    const result = claimPrWatchOwnershipSync(dir);
+    const result = await claimPrWatchOwnership(dir);
     expect(result.kind).toBe('claimed');
     if (result.kind === 'claimed') {
       expect(result.record.pid).toBe(process.pid);
@@ -303,31 +506,31 @@ describe('pr-watch-store', () => {
 
   const itPosix = process.platform === 'win32' ? it.skip : it;
 
-  itPosix('refuses files and directories owned by another uid', () => {
-    writePrWatchStateSync(dir, identity, minimalState());
+  itPosix('refuses files and directories owned by another uid', async () => {
+    await writePrWatchState(dir, identity, minimalState());
     const filePath = prWatchFilePath(dir, identity);
     const uid = lstatSync(filePath).uid;
     const processWithUid = process as unknown as { geteuid: () => number };
     const spy = vi.spyOn(processWithUid, 'geteuid').mockReturnValue(uid + 1);
     try {
-      const result = readPrWatchStateSync(dir, identity);
+      const result = await readPrWatchState(dir, identity);
       expect(result.kind).toBe('error');
-      expect(() =>
-        writePrWatchStateSync(dir, identity, minimalState()),
-      ).toThrow(/owned by uid/);
-      expect(() => deletePrWatchStateSync(dir, identity)).toThrow(
+      await expect(
+        writePrWatchState(dir, identity, minimalState()),
+      ).rejects.toThrow(/owned by uid/);
+      await expect(deletePrWatchState(dir, identity)).rejects.toThrow(
         /owned by uid/,
       );
-      const claim = claimPrWatchOwnershipSync(dir, vi.fn());
+      const claim = await claimPrWatchOwnership(dir, vi.fn());
       expect(claim.kind).toBe('blocked');
     } finally {
       spy.mockRestore();
     }
   });
 
-  itPosix('creates the watch directory with private permissions', () => {
+  itPosix('creates the watch directory with private permissions', async () => {
     const nested = path.join(dir, 'watch');
-    const result = claimPrWatchOwnershipSync(nested);
+    const result = await claimPrWatchOwnership(nested);
     expect(result.kind).toBe('claimed');
     const mode = lstatSync(nested).mode & 0o777;
     expect(mode).toBe(0o700);
@@ -337,96 +540,102 @@ describe('pr-watch-store', () => {
 
   itPosix(
     'heals an existing watch directory that is group/world accessible',
-    () => {
+    async () => {
       const nested = path.join(dir, 'watch');
       mkdirSync(nested, { mode: 0o755 });
       chmodSync(nested, 0o755);
-      const result = claimPrWatchOwnershipSync(nested);
+      const result = await claimPrWatchOwnership(nested);
       expect(result.kind).toBe('claimed');
       expect(lstatSync(nested).mode & 0o777).toBe(0o700);
     },
   );
 
-  itPosix('blocks instead of hanging on a FIFO owner record', () => {
+  itPosix('blocks instead of hanging on a FIFO owner record', async () => {
     const ownerPath = prWatchOwnerPath(dir);
     execSync(`mkfifo ${JSON.stringify(ownerPath)}`);
-    const result = claimPrWatchOwnershipSync(dir, vi.fn());
+    const result = await claimPrWatchOwnership(dir, vi.fn());
     expect(result.kind).toBe('blocked');
-    expect(releasePrWatchOwnershipSync(dir, buildPrWatchOwnerRecord())).toBe(
+    expect(await releasePrWatchOwnership(dir, buildPrWatchOwnerRecord())).toBe(
       false,
     );
   });
 
-  itPosix('blocks on a symlinked owner record', () => {
+  itPosix('blocks on a symlinked owner record', async () => {
     const target = path.join(dir, 'elsewhere.json');
     writeFileSync(target, JSON.stringify(buildPrWatchOwnerRecord()));
     symlinkSync(target, prWatchOwnerPath(dir));
-    const result = claimPrWatchOwnershipSync(dir, vi.fn());
+    const result = await claimPrWatchOwnership(dir, vi.fn());
     expect(result.kind).toBe('blocked');
   });
 
-  itPosix('returns blocked when the watch directory cannot be listed', () => {
-    if (process.geteuid?.() === 0) return; // root bypasses mode bits
-    chmodSync(dir, 0o000);
-    try {
-      const result = claimPrWatchOwnershipSync(dir, vi.fn());
-      expect(result.kind).toBe('blocked');
-    } finally {
-      chmodSync(dir, 0o700);
-    }
-  });
+  itPosix(
+    'returns blocked when the watch directory cannot be listed',
+    async () => {
+      if (process.geteuid?.() === 0) return; // root bypasses mode bits
+      chmodSync(dir, 0o000);
+      try {
+        const result = await claimPrWatchOwnership(dir, vi.fn());
+        expect(result.kind).toBe('blocked');
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+    },
+  );
 
-  itPosix('blocks when a different live process holds the owner record', () => {
-    const child = spawn(
-      process.execPath,
-      ['-e', 'setTimeout(() => {}, 10000)'],
-      {
-        stdio: 'ignore',
-      },
-    );
-    try {
-      const pid = child.pid;
-      expect(pid).toBeTypeOf('number');
-      let token: string | null = null;
-      for (let i = 0; i < 50 && !token; i += 1) {
-        try {
-          token = readPidfileProcessToken(pid!);
-        } catch {
-          token = null;
+  itPosix(
+    'blocks when a different live process holds the owner record',
+    async () => {
+      const child = spawn(
+        process.execPath,
+        ['-e', 'setTimeout(() => {}, 10000)'],
+        {
+          stdio: 'ignore',
+        },
+      );
+      try {
+        const pid = child.pid;
+        expect(pid).toBeTypeOf('number');
+        let token: string | null = null;
+        for (let i = 0; i < 50 && !token; i += 1) {
+          try {
+            token = readPidfileProcessToken(pid!);
+          } catch {
+            token = null;
+          }
+          if (!token) execSync('sleep 0.02');
         }
-        if (!token) execSync('sleep 0.02');
+        if (!token) return;
+        writeFileSync(
+          prWatchOwnerPath(dir),
+          JSON.stringify({
+            pid,
+            procStart: token,
+            startedAt: new Date().toISOString(),
+          }),
+        );
+        const log = vi.fn();
+        const result = await claimPrWatchOwnership(dir, log);
+        expect(result.kind).toBe('blocked');
+        if (result.kind === 'blocked') {
+          expect(result.reason).toContain(`live pid ${pid}`);
+        }
+        expect(log).toHaveBeenCalledWith(
+          expect.stringContaining(`live pid ${pid}`),
+        );
+      } finally {
+        child.kill('SIGKILL');
       }
-      if (!token) return;
-      writeFileSync(
-        prWatchOwnerPath(dir),
-        JSON.stringify({
-          pid,
-          procStart: token,
-          startedAt: new Date().toISOString(),
-        }),
-      );
-      const log = vi.fn();
-      const result = claimPrWatchOwnershipSync(dir, log);
-      expect(result.kind).toBe('blocked');
-      if (result.kind === 'blocked') {
-        expect(result.reason).toContain(`live pid ${pid}`);
-      }
-      expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`live pid ${pid}`),
-      );
-    } finally {
-      child.kill('SIGKILL');
-    }
-  });
+    },
+  );
 
-  it('writes the normalized state, not caller-owned extra properties', () => {
+  it('writes the normalized state, not caller-owned extra properties', async () => {
     const state = {
       ...minimalState({ headSha: 'abc' }),
       pr: { ...identity, injected: 'must not persist' },
       extra: 'must not persist',
     } as PrWatchState;
-    writePrWatchStateSync(dir, identity, state);
-    const result = readPrWatchStateSync(dir, identity);
+    await writePrWatchState(dir, identity, state);
+    const result = await readPrWatchState(dir, identity);
     expect(result.kind).toBe('state');
     if (result.kind === 'state') {
       expect(result.state).toEqual(minimalState({ headSha: 'abc' }));
@@ -453,10 +662,10 @@ describe('pr-watch-store', () => {
     ).toBeNull();
   });
 
-  it('release does not create a missing watch directory', () => {
+  it('release does not create a missing watch directory', async () => {
     const missing = path.join(dir, 'missing');
     expect(
-      releasePrWatchOwnershipSync(missing, buildPrWatchOwnerRecord()),
+      await releasePrWatchOwnership(missing, buildPrWatchOwnerRecord()),
     ).toBe(false);
     expect(existsSync(missing)).toBe(false);
   });
@@ -489,7 +698,7 @@ describe('pr-watch-store', () => {
             // The worker removed the directory mid-setup; skip this attempt.
             continue;
           }
-          releasePrWatchOwnershipSync(watchDir, record);
+          await releasePrWatchOwnership(watchDir, record);
           try {
             if ((lstatSync(watchDir).mode & 0o077) !== 0) leaks += 1;
           } catch {
@@ -505,8 +714,8 @@ describe('pr-watch-store', () => {
     },
   );
 
-  it('release refuses to delete a successor owner record', () => {
-    const claim = claimPrWatchOwnershipSync(dir);
+  it('release refuses to delete a successor owner record', async () => {
+    const claim = await claimPrWatchOwnership(dir);
     expect(claim.kind).toBe('claimed');
     if (claim.kind !== 'claimed') return;
     const successor = {
@@ -514,17 +723,53 @@ describe('pr-watch-store', () => {
       startedAt: new Date(Date.now() + 60_000).toISOString(),
     };
     writeFileSync(prWatchOwnerPath(dir), JSON.stringify(successor));
-    expect(releasePrWatchOwnershipSync(dir, claim.record)).toBe(false);
+    expect(await releasePrWatchOwnership(dir, claim.record)).toBe(false);
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
   });
 
-  itPosix('write refuses a symlinked watch target', () => {
+  itPosix('write refuses a symlinked watch target', async () => {
     const target = path.join(dir, 'target.json');
     writeFileSync(target, JSON.stringify(minimalState()));
     symlinkSync(target, prWatchFilePath(dir, identity));
-    expect(() =>
-      writePrWatchStateSync(dir, identity, minimalState({ headSha: 'new' })),
-    ).toThrow(/not a regular file/);
+    await expect(
+      writePrWatchState(dir, identity, minimalState({ headSha: 'new' })),
+    ).rejects.toThrow(/not a regular file/);
     expect(readFileSync(target, 'utf-8')).toBe(JSON.stringify(minimalState()));
   });
+
+  itPosix('write refuses a dangling symlink watch target', async () => {
+    const missingTarget = path.join(dir, 'missing-target.json');
+    symlinkSync(missingTarget, prWatchFilePath(dir, identity));
+    await expect(
+      writePrWatchState(dir, identity, minimalState({ headSha: 'new' })),
+    ).rejects.toThrow(/not a regular file/);
+    expect(existsSync(missingTarget)).toBe(false);
+  });
+
+  itPosix(
+    'read fails closed without hanging on a FIFO or symlink watch file',
+    async () => {
+      const filePath = prWatchFilePath(dir, identity);
+      execSync(`mkfifo ${JSON.stringify(filePath)}`);
+      const fifoResult = await readPrWatchState(dir, identity);
+      expect(fifoResult.kind).toBe('error');
+      if (fifoResult.kind === 'error') {
+        expect((fifoResult.error as NodeJS.ErrnoException).code).toBe(
+          'ENOTREG',
+        );
+      }
+      rmSync(filePath);
+
+      const target = path.join(dir, 'real.json');
+      writeFileSync(target, JSON.stringify(minimalState()));
+      symlinkSync(target, filePath);
+      const linkResult = await readPrWatchState(dir, identity);
+      expect(linkResult.kind).toBe('error');
+      if (linkResult.kind === 'error') {
+        expect((linkResult.error as NodeJS.ErrnoException).code).toBe(
+          'ENOTREG',
+        );
+      }
+    },
+  );
 });

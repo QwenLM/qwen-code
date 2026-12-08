@@ -34,6 +34,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.Answers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -41,7 +42,7 @@ import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.lang.management.ManagementFactory;
@@ -60,10 +61,12 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -116,8 +119,20 @@ class EventTransportBrokerGate {
     // Long enough for a broker to deliver a message it is going to deliver.
     private static final Duration QUIET = Duration.ofSeconds(8);
 
-    @MockitoBean
+    private static final AtomicReference<List<AttachedSession>> ATTACHMENTS =
+            new AtomicReference<>(List.of());
+
+    @TestBean(methodName = "createHarness")
     private HarnessConnector harness;
+
+    static HarnessConnector createHarness() {
+        // The owner reconciler calls this mock while the test changes its attachments.
+        return mock(HarnessConnector.class, call -> switch (call.getMethod().getName()) {
+            case "isAvailable" -> true;
+            case "attachedSessions" -> ATTACHMENTS.get();
+            default -> Answers.RETURNS_DEFAULTS.answer(call);
+        });
+    }
 
     @MockitoSpyBean
     private TransportWakeActivator wakes;
@@ -177,12 +192,12 @@ class EventTransportBrokerGate {
 
     @BeforeEach
     void recordWakeOutcomes() throws Exception {
+        clearInvocations(harness);
         producer = provider.newProducerBuilder()
                 .setClientConfiguration(clientConfiguration())
                 .setTopics(properties.getEventTransport().getTopic())
                 .build();
         opened.add(producer);
-        when(harness.isAvailable()).thenReturn(true);
         doAnswer(invocation -> {
             Outcome outcome = (Outcome) invocation.callRealMethod();
             ManagedEventEnvelope envelope = invocation.getArgument(0);
@@ -194,6 +209,7 @@ class EventTransportBrokerGate {
 
     @AfterEach
     void closeTestClients() throws Exception {
+        ATTACHMENTS.set(List.of());
         for (AutoCloseable client : opened) {
             client.close();
         }
@@ -304,10 +320,9 @@ class EventTransportBrokerGate {
         // Attached here too, but another node's Harness writes its journal.
         String elsewhere = session("ACTIVE");
         head(elsewhere, "ACTIVE", 3, 120, "another-writer");
-        when(harness.writerIdentity()).thenReturn(WRITER);
-        when(harness.attachedSessions()).thenReturn(List.of(
-                new AttachedSession(TENANT, session),
-                new AttachedSession(TENANT, elsewhere)));
+        ATTACHMENTS.set(List.of(
+                new AttachedSession(TENANT, session, WRITER, 0),
+                new AttachedSession(TENANT, elsewhere, WRITER, 0)));
         await().atMost(DELIVERY).until(() ->
                 ownerConsumer.getLiteTopicSet().contains(session));
         await().during(Duration.ofSeconds(2)).atMost(Duration.ofSeconds(5))
@@ -905,7 +920,7 @@ class EventTransportBrokerGate {
                 WorkspaceExecutionProfile.CONTEXT_CONFIG_REF,
                 WorkspaceExecutionProfile.CONFIG_REF,
                 WorkspaceExecutionProfile.POLICY_REF);
-        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, covered_sequence, gmt_modified) VALUES (?, ?, 'SESSION', X'', 0, 1)",
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, covered_sequence, gmt_modified) VALUES (?, ?, 'SESSION', '', 0, 1)",
                 TENANT, session);
         return session;
     }
@@ -959,7 +974,7 @@ class EventTransportBrokerGate {
                 event.eventId(), event.turnId(), type, event.createdAt());
         jdbc.update("UPDATE ma_event_stream SET last_sequence = ? WHERE"
                 + " tenant_id = ? AND session_id = ? AND stream_kind ="
-                + " 'SESSION' AND stream_id = X''", sequence, TENANT,
+                + " 'SESSION' AND stream_id = ''", sequence, TENANT,
                 session);
         return event;
     }
@@ -992,7 +1007,7 @@ class EventTransportBrokerGate {
         List<Long> covered = jdbc.queryForList("SELECT"
                 + " wake_covered_sequence FROM ma_event_stream WHERE"
                 + " tenant_id = ? AND session_id = ? AND stream_kind ="
-                + " 'SESSION' AND stream_id = X''", Long.class, TENANT,
+                + " 'SESSION' AND stream_id = ''", Long.class, TENANT,
                 session);
         return covered.isEmpty() ? null : covered.getFirst();
     }
@@ -1000,7 +1015,7 @@ class EventTransportBrokerGate {
     private long projectionWatermark(String session) {
         return jdbc.queryForObject("SELECT covered_sequence FROM"
                 + " ma_event_stream WHERE tenant_id = ? AND session_id = ? AND"
-                + " stream_kind = 'SESSION' AND stream_id = X''",
+                + " stream_kind = 'SESSION' AND stream_id = ''",
                 Long.class, TENANT, session);
     }
 }

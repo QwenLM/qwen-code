@@ -10,16 +10,19 @@ import {
   toExtensionEntry,
   toExtensionSummary,
 } from './extension-status.js';
+import type {
+  ClaudeMarketplaceConfig,
+  ExtensionSetting,
+} from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { withExtensionTurnDrainWait } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
-  ExtensionManager,
   parseBooleanEnvFlag,
-  redactUrlCredentials,
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-  stripAnsiAndControl,
-  type ClaudeMarketplaceConfig,
-  type ExtensionSetting,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { Request, Response } from 'express';
 import { loadSettings, type Settings } from '../../config/settings.js';
 import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
@@ -279,6 +282,7 @@ export interface ExtensionsController {
       skillsOnly?: boolean;
       sessionIds?: readonly string[];
       deadlineMs?: number;
+      waitForTurnDrainMs?: number;
       onRuntimeReconciled?: (
         runtime: WorkspaceRuntime,
         generation: number,
@@ -592,6 +596,7 @@ export function createExtensionsController(
       skillsOnly?: boolean;
       sessionIds?: readonly string[];
       deadlineMs?: number;
+      waitForTurnDrainMs?: number;
       onRuntimeReconciled?: (
         runtime: WorkspaceRuntime,
         generation: number,
@@ -786,12 +791,21 @@ export function createExtensionsController(
           },
         };
         await extensionManager.refreshCache();
-        const event = await run(
-          extensionManager,
-          deadlineController.signal,
-          context,
-          operationId,
-        );
+        const perform = () =>
+          run(
+            extensionManager,
+            deadlineController.signal,
+            context,
+            operationId,
+          );
+        const event = options.waitForTurnDrainMs
+          ? await withExtensionTurnDrainWait(
+              options.waitForTurnDrainMs,
+              deadlineController.signal,
+              assertGenerationOpen,
+              perform,
+            )
+          : await perform();
         mutationEvent = event;
         if (deadline) clearTimeout(deadline);
         invalidateExtensionsStatus();

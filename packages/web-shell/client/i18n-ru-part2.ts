@@ -5,8 +5,8 @@ export const RU_PART2: Record<
   string | ((vars?: Record<string, string | number>) => string)
 > = {
   'agent.edit.tools': 'Изменить инструменты',
-  'agent.editColorTitle': (v) => `Изменить цвет: ${v?.name ?? ''}`,
-  'agent.editTitle': (v) => `Изменить ${v?.name ?? ''}`,
+  'agent.editColorTitle': (v) => `Изменить цвет: ${v?.['name'] ?? ''}`,
+  'agent.editTitle': (v) => `Изменить ${v?.['name'] ?? ''}`,
   'agent.empty': 'Субагенты не найдены.',
   'agent.noMatches': 'Подходящие субагенты не найдены.',
   'agent.footer.back': 'Esc — назад',
@@ -52,7 +52,7 @@ export const RU_PART2: Record<
   'agent.detail.mcp': 'MCP',
   'agent.detail.hooks': 'Hooks',
   'agent.detail.systemPrompt': 'Системный промпт',
-  'agent.toolsUpdated': (v) => `Обновлены инструменты для ${v?.name ?? ''}`,
+  'agent.toolsUpdated': (v) => `Обновлены инструменты для ${v?.['name'] ?? ''}`,
   'agent.usingCount': (v) =>
     `Используется: ${v?.count ?? 0} ${ruPlural(v?.count, 'агент', 'агента', 'агентов')}`,
   'agent.view': 'Просмотр',
@@ -212,7 +212,7 @@ export const RU_PART2: Record<
   'agentMessage.tokens': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'токен', 'токена', 'токенов')}`,
   'agentMessage.steps': 'Шаги',
-  'agentMessage.noAction': (v) => `${v?.name ?? ''} не требовал действий`,
+  'agentMessage.noAction': (v) => `${v?.['name'] ?? ''} не требовал действий`,
   'agentMessage.step.running': 'Выполняется',
   'agentMessage.step.completed': 'Готово',
   'agentMessage.step.failed': 'Ошибка',
@@ -221,6 +221,9 @@ export const RU_PART2: Record<
   'at.category.extensions.description': 'Ссылаться на активные расширения',
   'at.category.files': 'Файлы',
   'at.category.files.description': 'Ссылаться на файлы рабочей области',
+  'at.category.sessions': 'Сеансы',
+  'at.category.sessions.description':
+    'Ссылаться на прошлые сеансы рабочей области',
   'at.files.upload': 'Загрузить файл',
   'at.files.upload.description': 'Загрузить файл в эту папку',
   'composer.upload.pending': 'Ожидание',
@@ -250,6 +253,13 @@ export const RU_PART2: Record<
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
+  'composerMobile.collapseComposer': 'Скрыть поле ввода',
+  'composerMobile.expandComposer': 'Показать поле ввода',
+  'composerMobile.expandComposerWithDraft':
+    'Показать поле ввода (есть неотправленный черновик)',
+  'composerMobile.expandComposerRunning': 'Показать поле ввода (идёт ответ)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'Показать поле ввода (идёт ответ, есть неотправленный черновик)',
   'composerMobile.done': 'Готово',
   'composerMobile.photos': 'Фото',
   'composerMobile.camera': 'Сделать фото',
@@ -301,6 +311,8 @@ export const RU_PART2: Record<
     '/send принимает только текст; сначала уберите вложения',
   'send.workspaceLocked':
     'Здесь можно отправлять сообщения и открывать сеансы только в текущем рабочем пространстве.',
+  'send.remoteSessionUnavailable': (v) =>
+    `Этот подсеанс выполняется на связанном демоне «${v?.['name'] ?? ''}». Подключите этот браузер к этому демону, чтобы открыть его.`,
   'send.missingMessage':
     'Добавьте сообщение после параметров: /send [--workspace <имя>] [--session-id <id>] <сообщение>',
   'send.missingValue': (v) => `Для ${v?.option ?? ''} нужно значение`,
@@ -450,6 +462,7 @@ export const RU_PART2: Record<
   'chat.promptNotConfirmed': 'Запрос не подтверждён',
   'chat.promptNotAdmitted': 'Запрос не принят',
   'chat.failedToSend': 'Не удалось отправить сообщение',
+  'chat.followupSuggestions': 'Вы также можете спросить',
   'chat.approvalNotAccepted': 'Одобрение не принято',
   'chat.acknowledgeUnknown': 'Я проверил сессию',
   'chat.stopNotConfirmed': 'Запрос на остановку не подтверждён',

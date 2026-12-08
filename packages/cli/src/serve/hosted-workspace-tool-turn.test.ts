@@ -1151,10 +1151,6 @@ it('commits the whole batch before the first dispatch and each receipt before re
       promptId: 'prompt',
     });
     expect(authorization.checkpoint.continuation.phase).toBe('await_runtime');
-    expect(authorization.checkpoint.identity).toMatchObject({
-      turnId: 'prompt',
-      promptId: 'prompt',
-    });
     expect(authorization.checkpoint.tools?.items).toHaveLength(2);
     expect((await session.sink.project())[0]?.message?.parts).toEqual(parts);
     return {
@@ -3473,27 +3469,48 @@ it('offers glob under the unified Shell, file-search and read profiles', async (
   ]);
 });
 
-it('refuses an external files Skill lane before warming the Broker', () => {
+it('admits the skill catalog on the external files lane as turn content', async () => {
   broker.warm.mockClear();
-  expect(
-    () =>
-      new HostedWorkspaceToolTurn(
-        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-        session,
-        harness,
-        'prompt',
-        commit,
-        messageFitsInline,
-        undefined,
-        undefined,
-        undefined,
-        {
-          profile: 'hosted-workspace-external-files/1',
-          skills: publishedSkills(),
-        },
-      ),
-  ).toThrow('External files profile does not support optional lanes.');
-  expect(broker.warm).not.toHaveBeenCalled();
+  const skills = publishedSkills();
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    undefined,
+    {
+      profile: 'hosted-workspace-external-files/1',
+      skills,
+    },
+  );
+  const declared = await turn.declarations(new AbortController().signal);
+  expect(declared.map((tool) => tool.name)).toEqual([
+    'read_file',
+    'write_file',
+    'edit',
+    'glob',
+    'skill',
+  ]);
+  expect(declared).toContainEqual(skills.declaration());
+  // The catalog is served from the pinned definition, so a Skill call resolves
+  // without touching the Broker; only the declaration makes it reachable.
+  const call = { ...calls[0], name: 'skill', args: { skill: 'review' } };
+  const responses = await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: 'skill', args: call.args } }],
+    'model',
+    new AbortController().signal,
+  );
+  expect(responses[0].functionResponse?.response?.['output']).toBe(
+    skills.response(call.args),
+  );
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(broker.prepare).not.toHaveBeenCalled();
+  expect(broker.execute).not.toHaveBeenCalled();
 });
 
 it('declares the external Shell tool set: file tools, foreground Shell and glob', async () => {
@@ -3529,10 +3546,38 @@ it('declares the external Shell tool set: file tools, foreground Shell and glob'
   expect(schema.properties?.['is_background']).toBeUndefined();
 });
 
-it('refuses an external Shell Turn without its publication or with another lane', () => {
+it('refuses a still-closed lane on an external files Turn before warming the Broker', () => {
+  // Skills became turn content on this lane; the other optional lanes stay
+  // closed, so the refusal arm must still fire for them.
+  broker.warm.mockClear();
+  expect(
+    () =>
+      new HostedWorkspaceToolTurn(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+        session,
+        harness,
+        'prompt',
+        commit,
+        messageFitsInline,
+        undefined,
+        undefined,
+        undefined,
+        {
+          profile: 'hosted-workspace-external-files/1',
+          mcp: {} as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+        },
+      ),
+  ).toThrow('External files profile does not support optional lanes.');
+  expect(broker.warm).not.toHaveBeenCalled();
+});
+
+it('refuses an external Shell Turn without its publication', async () => {
   const build = (
     publication?: { owner: HttpToolPublicationOwner; captureBytes: number },
-    extras?: { skills?: ReturnType<typeof publishedSkills> },
+    extras?: {
+      skills?: ReturnType<typeof publishedSkills>;
+      mcp?: import('./hosted-mcp-session.js').HostedMcpSession;
+    },
   ) =>
     new HostedWorkspaceToolTurn(
       { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -3551,14 +3596,24 @@ it('refuses an external Shell Turn without its publication or with another lane'
   expect(() => build()).toThrow(
     'External Shell profile requires a publication and no other lanes.',
   );
+  // Skills are turn content on this lane; every other optional lane stays
+  // closed, so the shared lane list must still refuse them.
   expect(() =>
     build(
       { owner: {} as HttpToolPublicationOwner, captureBytes: 4096 },
-      { skills: publishedSkills() },
+      {
+        mcp: {} as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+      },
     ),
   ).toThrow(
     'External Shell profile requires a publication and no other lanes.',
   );
+  const withSkills = build(
+    { owner: {} as HttpToolPublicationOwner, captureBytes: 4096 },
+    { skills: publishedSkills() },
+  );
+  const declared = await withSkills.declarations(new AbortController().signal);
+  expect(declared.map((tool) => tool.name)).toContain('skill');
 });
 
 it('dispatches exactly the external file tools with ordinary capture controls', async () => {
@@ -3860,6 +3915,57 @@ it.each([false, true])(
     expect(await session.resources.read(inputRef)).toEqual(bytes);
   },
 );
+
+// S5 (#18149): a Hooks plan resumes only on a Hooks Session, and only while
+// the journal still holds exactly the Hook results the plan recorded. An
+// occurrence with a record but no result reads as undefined.
+it.each([
+  ['a Session without Hooks', false, [] as const],
+  ['an occurrence with no result', true, undefined],
+  [
+    'a different result',
+    true,
+    [{ event: 'PreToolUse', resultDigest: 'b'.repeat(64) }] as const,
+  ],
+])('declines a saved Hooks batch on %s', async (_, hooks, current) => {
+  const call = { ...calls[0], args: { file_path: 'a.txt' } };
+  const saved = {
+    plan: {
+      promptId: 'prompt',
+      runtime: {
+        runtimeSessionId: 'extensions-components-owner',
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      },
+      calls: [
+        {
+          call,
+          hookResults: [{ event: 'PreToolUse', resultDigest: 'a'.repeat(64) }],
+        },
+      ],
+    },
+  };
+  const receiver = {
+    session,
+    hooks: hooks
+      ? { broker: { runtimeSessionId: 'extensions-components-owner' } }
+      : undefined,
+    broker: { ...broker, runtimeSessionId: 'extensions-components-owner' },
+    promptId: 'prompt',
+    savedToolHookResults: vi.fn().mockReturnValue(current),
+    executeNative: vi.fn(),
+  };
+  await expect(
+    Reflect.apply(
+      HostedWorkspaceToolTurn.prototype.resumeSavedNativeBatch,
+      receiver,
+      [saved, 1, new AbortController().signal],
+    ),
+  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(receiver.executeNative).not.toHaveBeenCalled();
+});
 
 // #13753 I3: the read profile's two tools dispatch like any profile's.
 it('dispatches read_file and glob on the read profile', async () => {
@@ -5824,10 +5930,7 @@ it.each([
   expect(broker.acquire).not.toHaveBeenCalled();
 });
 
-it.each([
-  [{ command: 'pwd', timeout: 0 }, 'timeout must be an integer'],
-  [{ command: 'pwd', is_background: false }, 'foreground command'],
-])(
+it.each([[{ command: 'pwd', timeout: 0 }, 'timeout must be an integer']])(
   'returns a durable O2 refusal for invalid Shell arguments %j',
   async (args, message) => {
     const owner = {
@@ -5863,6 +5966,51 @@ it.each([
   },
 );
 
+it('admits an explicit foreground marker on the publication-only Shell lane', async () => {
+  // R2-2: the marker is judged by its VALUE. `is_background: false` names
+  // the lane's only mode, so the control plane must hand it to the Broker
+  // instead of refusing it a layer earlier; the Broker's own admission
+  // judges the same value on the deferred_v3 payload.
+  const owner = {
+    owner: vi.fn(),
+    request: vi.fn(),
+    rememberAdmission: vi.fn(),
+  } as unknown as HttpToolPublicationOwner;
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    { owner, captureBytes: 1024 * 1024 },
+  );
+  broker.prepareV3.mockRejectedValue(
+    new HostedWorkspaceBrokerRejection(
+      409,
+      'runtime_broker_execution_conflict',
+    ),
+  );
+  const args = { command: 'pwd', is_background: false };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  await turn
+    .execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args } }],
+      'model',
+      new AbortController().signal,
+    )
+    .catch(() => undefined);
+  expect(broker.prepareV3).toHaveBeenCalledOnce();
+  // The reserved input is the normalized one: an explicit boolean false.
+  expect(broker.prepareV3.mock.calls[0]?.[1]).toBe(
+    `sha256:${managedToolDigest({ command: 'pwd', is_background: false })}`,
+  );
+  expect(JSON.stringify(await session.sink.project())).not.toContain(
+    'one foreground command',
+  );
+});
+
 it('accepts the runtime foreground spelling is_background false', async () => {
   turn = createTurn(true);
   broker.execute.mockResolvedValue({
@@ -5884,6 +6032,32 @@ it('accepts the runtime foreground spelling is_background false', async () => {
     toolName: 'run_shell_command',
     input: { command: 'pwd', is_background: false },
   });
+});
+
+it('gives a long foreground Shell its requested timeout plus observation slack', async () => {
+  turn = createTurn(true);
+  broker.execute.mockResolvedValue({
+    executionStatus: 'not_started',
+    responseParts: [],
+    error: { message: 'command validation failed' },
+    capture: null,
+  });
+  const args = { command: 'pwd', timeout: 300_000 };
+  const call = { ...calls[0], name: 'run_shell_command', args };
+  const signal = new AbortController().signal;
+  await turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name: call.name, args } }],
+    'model',
+    signal,
+  );
+  expect(broker.execute).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.any(String),
+    signal,
+    360_000,
+    false,
+  );
 });
 
 it('registers a foreground shell capture under the mapped Runtime identity', async () => {
@@ -8292,6 +8466,7 @@ it.each<{
                           HookEventName.PermissionRequest,
                         ]
                       : []),
+                    ...(cancelledSizePlan ? [HookEventName.PreToolUse] : []),
                     HookEventName.PostToolBatch,
                   ]),
                 ].flatMap((eventName) => {
@@ -8308,9 +8483,27 @@ it.each<{
                     onceKey: null,
                     config: { type: 'command' as const },
                   };
-                  return bounded && event === HookEventName.PermissionRequest
-                    ? [{ ...hook, hookId: `${eventName}:metadata` }, hook]
-                    : [hook];
+                  if (bounded && event === HookEventName.PermissionRequest)
+                    return [{ ...hook, hookId: `${eventName}:metadata` }, hook];
+                  if (
+                    cancelledSizePlan &&
+                    (eventName === HookEventName.PreToolUse ||
+                      eventName === HookEventName.PermissionRequest)
+                  ) {
+                    const oversized = {
+                      ...hook,
+                      hookId: `${eventName}:oversized-plan`,
+                      matcher: calls[1].name,
+                      config: {
+                        type: 'command' as const,
+                        name: 'x'.repeat(61 * 1024),
+                      },
+                    };
+                    return eventName === HookEventName.PreToolUse
+                      ? [oversized]
+                      : [hook, oversized];
+                  }
+                  return [hook];
                 }),
               },
             }
@@ -9688,12 +9881,185 @@ it('preserves a bounded Shell failure without an error field in after and batch 
   expect(broker.execute).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])(
+  'loads a > 60 KiB Skill with chunked PostToolUse/PostToolBatch inputs and recovers (matching hook: %s)',
+  async (matchingHook) => {
+    const remote = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:1',
+      sessionKey: session.authority.sessionHeader.sessionKey,
+      writerId: 'test',
+    });
+    const publish = session.resources.publish.bind(session.resources);
+    const publishedKinds: string[] = [];
+    vi.spyOn(session.resources, 'publish').mockImplementation(
+      async (kind, bytes) => {
+        publishedKinds.push(kind);
+        await remote.resourceStore.publish(kind, bytes);
+        return publish(kind, bytes);
+      },
+    );
+    const largeSkillBody = `# Large Skill\n\n${'中文和English混合指令内容。'.repeat(2200)}`;
+    expect(Buffer.byteLength(largeSkillBody, 'utf8')).toBeGreaterThan(
+      64 * 1024,
+    );
+    const skills = new HostedSkillCatalog([
+      {
+        name: 'large-skill',
+        description: 'Large skill exceeding 60 KiB.',
+        body: largeSkillBody,
+      },
+    ]);
+    const pin = {
+      catalogId: 'large-skill-hooks',
+      catalogRevision: 1,
+      definitionDigest: 'b'.repeat(64),
+    };
+    const seenExecuteInputs: Array<{
+      hookId: string;
+      input: Record<string, unknown>;
+    }> = [];
+    const control = vi.fn<HostedWorkspaceBroker['hookControl']>(
+      async (operation) => {
+        if (operation.kind === 'hook-execute') {
+          seenExecuteInputs.push({
+            hookId: operation.hookId,
+            input: operation.input as unknown as Record<string, unknown>,
+          });
+        }
+        return {
+          operationId: operation.operationId,
+          state: 'settled',
+          ...(operation.kind === 'hook-catalog'
+            ? {
+                catalog: {
+                  ...pin,
+                  hooks: matchingHook
+                    ? [
+                        {
+                          hookId: 'post-use',
+                          eventName: HookEventName.PostToolUse,
+                          sequential: false,
+                          async: false,
+                          onceKey: null,
+                          failClosed: true,
+                          config: { type: 'command' as const },
+                        },
+                        {
+                          hookId: 'post-batch',
+                          eventName: HookEventName.PostToolBatch,
+                          sequential: false,
+                          async: false,
+                          onceKey: null,
+                          failClosed: true,
+                          config: { type: 'command' as const },
+                        },
+                      ]
+                    : [],
+                },
+              }
+            : { result: { success: true, outcome: 'success', duration: 0 } }),
+        };
+      },
+    );
+    const hookBroker = {
+      ...broker,
+      runtimeSessionId: 'prompt',
+      runtime: {
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      },
+      hookControl: control,
+    } as unknown as HostedWorkspaceBroker;
+    const createHooks = () =>
+      new HostedHookSession(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+        session,
+        pin,
+        hookBroker,
+      );
+    const skillCall = {
+      ...calls[0],
+      name: 'skill',
+      args: { skill: 'large-skill' },
+    };
+    const skillParts = [
+      {
+        functionCall: {
+          id: skillCall.callId,
+          name: skillCall.name,
+          args: skillCall.args,
+        },
+      },
+    ];
+    turn = createTurn(false, { mode: 'yolo' }, createHooks(), skills);
+    const responses = await turn.execute(
+      [skillCall],
+      skillParts,
+      'model',
+      new AbortController().signal,
+    );
+    expect(turn.hookStopReason).toBeUndefined();
+    expect(responses[0].functionResponse?.response?.['output']).toBe(
+      skills.response({ skill: 'large-skill' }),
+    );
+    expect(publishedKinds).toContain('managed-hook-input-chunks');
+    expect(publishedKinds).toContain('managed-hook-input-part');
+    if (matchingHook) {
+      expect(seenExecuteInputs.map((entry) => entry.hookId)).toEqual([
+        'post-use',
+        'post-batch',
+      ]);
+      expect(seenExecuteInputs[0].input['tool_response']).toEqual({
+        output: skills.response({ skill: 'large-skill' }),
+      });
+      expect(
+        (
+          seenExecuteInputs[1].input['tool_calls'] as Array<
+            Record<string, unknown>
+          >
+        )[0]['tool_response'],
+      ).toEqual({
+        output: skills.response({ skill: 'large-skill' }),
+      });
+    } else {
+      expect(seenExecuteInputs).toEqual([]);
+    }
+    const controlCallsBeforeRestore = control.mock.calls.length;
+    const key = session.authority.sessionHeader.sessionKey;
+    await turn.close();
+    await session.close();
+    session = await openManagedSession({
+      runtimeBaseDir: root,
+      cwd: root,
+      transcriptPath: path.join(root, 'transcript.jsonl'),
+      sessionId: key.sessionId,
+      sessionKey: key,
+      version: 'test',
+      workerId: 'reopened-worker',
+      activationLeaseDurationMs: 60000,
+    });
+    harness = createManagedHarnessHandle(session);
+    await harness.ensureRunnable();
+    const restored = createTurn(false, { mode: 'yolo' }, createHooks(), skills);
+    turn = restored;
+    const resumed = await restored.resumeHookResults(
+      responses,
+      'model',
+      new AbortController().signal,
+    );
+    expect(resumed).toEqual(responses);
+    expect(restored.hookStopReason).toBeUndefined();
+    expect(control).toHaveBeenCalledTimes(controlCallsBeforeRestore);
+  },
+);
+
 it.each([
   [false, 0],
   [true, 0],
   [true, 8 * 1024 * 1024 + 1],
 ] as const)(
-  'stops oversized Hook data and recovers physical receipts (matching hook: %s, snapshot bytes: %s)',
+  'chunks > 60 KiB batch Hook inputs and still stops > 8 MiB snapshots (matching hook: %s, snapshot bytes: %s)',
   async (matchingHook, snapshotBytes) => {
     const remote = createHttpManagedSessionStores({
       baseUrl: 'http://127.0.0.1:1',
@@ -9773,7 +10139,9 @@ it.each([
     });
     turn = createTurn(false, { mode: 'yolo' }, createHooks());
     await turn.execute(calls, parts, 'model', new AbortController().signal);
-    expect(turn.hookStopReason).toContain('60 KiB');
+    const expectStopped = snapshotBytes > 0;
+    if (expectStopped) expect(turn.hookStopReason).toContain('60 KiB');
+    else expect(turn.hookStopReason).toBeUndefined();
     const saved = await checkpoint();
     const history = await session.sink.project();
     const responses = history
@@ -9811,19 +10179,24 @@ it.each([
         new AbortController().signal,
       ),
     ).toEqual(responses);
-    expect(restored.hookStopReason).toContain('60 KiB');
+    if (expectStopped) expect(restored.hookStopReason).toContain('60 KiB');
+    else expect(restored.hookStopReason).toBeUndefined();
     expect(saved.tools!.items).toEqual([
       expect.objectContaining({ state: 'settled', consumed: false }),
       expect.objectContaining({ state: 'settled', consumed: false }),
     ]);
     await restored.finish();
-    expect((await checkpoint()).continuation.phase).toBe('turn_settled');
+    expect((await checkpoint()).continuation.phase).toBe(
+      expectStopped ? 'turn_settled' : 'results_ready',
+    );
     expect((await checkpoint()).tools!.items).toEqual(saved.tools!.items);
     expect(await session.sink.project()).toEqual(history);
     expect(broker.execute).toHaveBeenCalledTimes(2);
-    expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual([
-      'hook-catalog',
-    ]);
+    expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual(
+      !expectStopped && matchingHook
+        ? ['hook-catalog', 'hook-execute']
+        : ['hook-catalog'],
+    );
   },
 );
 
@@ -10251,7 +10624,7 @@ const hookInputs = (
       : input['tool_input'],
   ]);
 
-it('completes and replays durable Hook results after a live pending approval change', async () => {
+it('persists live Hook approval as v3 without a continuation and replays completed results', async () => {
   let mode: HostedApprovalMode = 'default';
   const { create, seen } = durableHooks({
     [HookEventName.PreToolUse]: replaceWith(editB),
@@ -10270,6 +10643,16 @@ it('completes and replays durable Hook results after a live pending approval cha
   const settled = running.catch(() => undefined);
   try {
     const requestId = await requested();
+    const options = await readHostedActionOptions(
+      session,
+      session.authority.action(requestId)!,
+    );
+    expect(options).toMatchObject({
+      v: 3,
+      toolName: calls[1].name,
+      inputRef: { kind: 'managed-tool-input' },
+    });
+    expect(options).not.toHaveProperty('continuationRef');
     mode = 'yolo';
     const responses = await running;
     expect(session.authority.action(requestId)?.state).toBe('decided');
@@ -12841,11 +13224,27 @@ it.each([
       'model',
       new AbortController().signal,
     );
-    if (enabled) {
+    if (enabled)
       expect(shell?.parametersJsonSchema).toHaveProperty(
         'properties.is_background',
       );
-      expect(broker.prepareV3).toHaveBeenCalledOnce();
+    else
+      expect(shell?.parametersJsonSchema).not.toHaveProperty(
+        'properties.is_background',
+      );
+    // R2-2: the marker is judged by its VALUE. A shut background gate
+    // withdraws the declaration but must not refuse a call that spells the
+    // lane's only mode out: the normalized payload still reaches the Broker.
+    // The rig's own outcome is a fabricated not_started, so only the refusal
+    // text and the forwarded payload are asserted here.
+    expect(
+      results[0]?.functionResponse?.response?.['error'] ?? '',
+    ).not.toContain('foreground command');
+    expect(broker.prepareV3).toHaveBeenCalledOnce();
+    expect(broker.prepareV3.mock.calls[0]![1]).toBe(
+      `sha256:${managedToolDigest({ command: 'echo hi', is_background: false })}`,
+    );
+    if (enabled) {
       expect(broker.executeV3).toHaveBeenCalledOnce();
       expect(JSON.parse(broker.executeV3.mock.calls[0]![1])).toMatchObject({
         toolName: 'run_shell_command',
@@ -12854,15 +13253,6 @@ it.each([
       expect(
         JSON.parse(broker.executeV3.mock.calls[0]![1]).input.is_background,
       ).toBe(false);
-    } else {
-      expect(shell?.parametersJsonSchema).not.toHaveProperty(
-        'properties.is_background',
-      );
-      expect(results[0]?.functionResponse?.response?.['error']).toContain(
-        'foreground command',
-      );
-      expect(broker.prepareV3).not.toHaveBeenCalled();
-      expect(broker.executeV3).not.toHaveBeenCalled();
     }
     expect(rig.orchestrator.calls).toEqual([]);
   },

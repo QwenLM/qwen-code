@@ -122,6 +122,14 @@ const scheduledTaskRunContent = [
 ].join('\n');
 
 describe('UserMessage', () => {
+  it('renders content with dir="auto" for bidi isolation', () => {
+    const container = render(<UserMessage content="مرحبا world" />);
+    expect(container.textContent).toContain('مرحبا world');
+    expect(container.querySelector('[dir="auto"]')?.textContent).toContain(
+      'مرحبا world',
+    );
+  });
+
   it('names the session a message came from', () => {
     const container = render(
       <I18nProvider language="en">
@@ -1592,7 +1600,7 @@ describe('UserMessage', () => {
     expect(container.textContent).toContain(', then reply');
   });
 
-  it('renders an accessible retry action for a failed send', () => {
+  it('renders a left exclamation resend button for a failed send', () => {
     const onRetrySend = vi.fn();
     const container = render(
       <I18nProvider language="en">
@@ -1604,25 +1612,50 @@ describe('UserMessage', () => {
       </I18nProvider>,
     );
 
-    expect(container.textContent).toContain('Failed to send');
     const retry = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Retry sending message"]',
+      'button[aria-label="Resend"]',
     );
+    const bubble = container.querySelector('[data-web-shell-user-bubble]');
+    expect(retry).not.toBeNull();
     expect(retry?.type).toBe('button');
-    expect(retry?.title).toBe('Retry sending message');
-    expect(retry?.textContent).toBe('Try again');
+    expect(retry?.getAttribute('data-send-failed-status')).toBe('failed');
+    expect(bubble).not.toBeNull();
+    expect(
+      Boolean(
+        retry!.compareDocumentPosition(bubble!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
 
     act(() => retry?.click());
     expect(onRetrySend).toHaveBeenCalledTimes(1);
   });
 
+  it('uses an uncertain-delivery label when sendFailedStatus is uncertain', () => {
+    const onRetrySend = vi.fn();
+    const container = render(
+      <I18nProvider language="en">
+        <UserMessage
+          content="hello world"
+          sendFailed
+          sendFailedStatus="uncertain"
+          onRetrySend={onRetrySend}
+        />
+      </I18nProvider>,
+    );
+
+    const retry = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="May not have sent — click to resend"]',
+    );
+    expect(retry).not.toBeNull();
+    expect(retry?.getAttribute('data-send-failed-status')).toBe('uncertain');
+  });
+
   it('does not render send failure controls by default', () => {
     const container = render(<UserMessage content="hello world" />);
 
-    expect(container.textContent).not.toContain('Failed to send');
-    expect(
-      container.querySelector('button[aria-label="Retry sending message"]'),
-    ).toBeNull();
+    expect(container.querySelector('[data-send-failed-status]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Resend"]')).toBeNull();
   });
 
   it('renders file references as chips from input annotations', () => {
@@ -1645,6 +1678,34 @@ describe('UserMessage', () => {
     expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe('.qwen/');
     expect(container.textContent).toContain('list .qwen/ files');
+  });
+
+  it('keeps a file reference LTR and lets a host tag inherit text direction', () => {
+    const content = 'راجع @.qwen/ @context';
+    const container = render(
+      <UserMessage
+        content={content}
+        inputAnnotations={[
+          referenceAnnotation(content, '@.qwen/', {
+            id: 'file:@.qwen/',
+            kind: 'file',
+            value: '.qwen/',
+          }),
+          referenceAnnotation(content, '@context', {
+            id: 'host:context',
+            kind: 'host',
+            value: 'سياق المشروع',
+          }),
+        ]}
+      />,
+    );
+    const [file, host] = Array.from(
+      container.querySelectorAll('[class*="messageTagValue"]'),
+    );
+    expect(file?.textContent).toBe('.qwen/');
+    expect(file?.getAttribute('dir')).toBe('ltr');
+    expect(host?.textContent).toBe('سياق المشروع');
+    expect(host?.getAttribute('dir')).toBeNull();
   });
 
   it('uses configured composer tag icons for annotation chips', () => {

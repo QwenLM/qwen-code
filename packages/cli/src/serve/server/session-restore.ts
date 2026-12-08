@@ -30,6 +30,12 @@ import {
 } from './session-archive.js';
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
+  isWorktreePathInManagedRoots,
+  readRuntimeWorktreeRoot,
+  resolveRuntimeWorktreeRootSetting,
+} from './worktree-root.js';
+import { WorktreeRestoreUnavailableError } from './worktree-restore-errors.js';
+import {
   WorktreeMarkerMissingError,
   WorktreeResetInterruptedError,
   WorktreeSessionSupersededError,
@@ -209,27 +215,20 @@ async function reconcileRestoredSessionWorktree({
           workspaceRoots.push(realRepoTop);
         }
       }
+      const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
       const realOriginalCwd = fs.realpathSync(sidecar.originalCwd);
       if (!workspaceRoots.includes(realOriginalCwd)) {
         throw new Error('legacy sidecar belongs to another workspace');
       }
       candidateRoots = workspaceRoots.map((root) =>
-        path.join(root, '.qwen', 'worktrees'),
+        path.join(root, ...parsedWorktreeRoot.segments),
       );
       realTarget = fs.realpathSync(sidecar.worktreePath);
-      const contained = candidateRoots.some((root) => {
-        try {
-          const realRoot = fs.realpathSync(root);
-          const relative = path.relative(realRoot, realTarget!);
-          return (
-            relative.length > 0 &&
-            !relative.startsWith('..') &&
-            !path.isAbsolute(relative)
-          );
-        } catch {
-          return false;
-        }
-      });
+      const contained = isWorktreePathInManagedRoots(
+        realTarget,
+        workspaceRoots,
+        parsedWorktreeRoot,
+      );
       if (!contained) {
         throw new Error('worktree sidecar path failed containment');
       }
@@ -316,6 +315,11 @@ async function reconcileRestoredSessionWorktree({
           sidecar.supersededBy,
         );
       }
+      if (sidecar.worktreeRemoved !== undefined) {
+        throw new WorktreeRestoreUnavailableError(
+          'This session has a retained worktree. Use /session/:id/worktree-restore to restore its snapshot.',
+        );
+      }
       const realWorkspace = fs.realpathSync(workspaceCwd);
       if (sidecar.workspaceCwd !== undefined) {
         let realSidecarWorkspace: string;
@@ -351,8 +355,9 @@ async function reconcileRestoredSessionWorktree({
       if (!workspaceRoots.includes(realOriginalCwd)) {
         throw new Error('Worktree sidecar belongs to another workspace');
       }
+      const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
       const candidateRoots = workspaceRoots.map((root) =>
-        path.join(root, '.qwen', 'worktrees'),
+        path.join(root, ...parsedWorktreeRoot.segments),
       );
       // Compared with the ownership lock key below, so it must keep the
       // rule stated in `server/worktree-ownership-op.ts`.
@@ -365,19 +370,11 @@ async function reconcileRestoredSessionWorktree({
       // Again on the path the checks below act on, in case the
       // checkout appeared since the key was derived from the raw path.
       assertWorktreeOwnershipLockHeld(heldWorktreeOwnershipLockKey, realTarget);
-      const contained = candidateRoots.some((root) => {
-        try {
-          const realRoot = fs.realpathSync(root);
-          const relative = path.relative(realRoot, realTarget);
-          return (
-            relative.length > 0 &&
-            !relative.startsWith('..') &&
-            !path.isAbsolute(relative)
-          );
-        } catch {
-          return false;
-        }
-      });
+      const contained = isWorktreePathInManagedRoots(
+        realTarget,
+        workspaceRoots,
+        parsedWorktreeRoot,
+      );
       if (!contained) {
         throw new Error('Worktree sidecar path failed containment');
       }
@@ -487,6 +484,11 @@ async function reconcileRestoredSessionWorktree({
   }
 }
 
+export interface WorktreeRestoreHandoff {
+  worktreeKey: string;
+  release: () => void;
+}
+
 export type SessionRestoreResult =
   | { kind: 'restored'; session: BridgeRestoredSession }
   | { kind: 'cancelled' };
@@ -508,6 +510,8 @@ export async function restoreSessionCore(options: {
   runtime: WorkspaceRuntime;
   workspaceCwd: string;
   sessionId: string;
+  /** Already-held ownership from the immediately preceding snapshot restore. */
+  worktreeRestoreHandoff?: WorktreeRestoreHandoff;
   archiveCoordinator: SessionArchiveCoordinator;
   requestedSessionIdAdmission: RequestedSessionIdAdmission;
   assertRuntimeGenerationOpen: (() => void) | undefined;
@@ -531,6 +535,7 @@ export async function restoreSessionCore(options: {
     runtime,
     workspaceCwd,
     sessionId,
+    worktreeRestoreHandoff,
     archiveCoordinator,
     requestedSessionIdAdmission,
     assertRuntimeGenerationOpen,
@@ -546,23 +551,23 @@ export async function restoreSessionCore(options: {
     onWorkspaceResolved,
   } = options;
   let sessionIdReservation: RequestedSessionIdReservation | undefined;
-  if (!isInternalWorkspaceRuntime(runtime)) {
-    sessionIdReservation = requestedSessionIdAdmission.reserveRestore(
-      sessionId,
-      {
-        bridge: runtime.bridge,
-        workspaceCwd,
-        workspaceId: runtime.workspaceId,
-      },
-    );
-  }
   let restoredStorageSessionId = sessionId;
   let suppressWorktreeContextRestore = false;
   let deferRestoreAskUserQuestionPrompt = false;
   let deferAutomaticWorkUntilCwdRestore = false;
-  let releaseWorktreeRestore: (() => void) | undefined;
-  let heldWorktreeOwnershipLockKey: string | undefined;
+  let releaseWorktreeRestore = worktreeRestoreHandoff?.release;
+  let heldWorktreeOwnershipLockKey = worktreeRestoreHandoff?.worktreeKey;
   try {
+    if (!isInternalWorkspaceRuntime(runtime)) {
+      sessionIdReservation = requestedSessionIdAdmission.reserveRestore(
+        sessionId,
+        {
+          bridge: runtime.bridge,
+          workspaceCwd,
+          workspaceId: runtime.workspaceId,
+        },
+      );
+    }
     // The coordinator canonicalizes lock keys (every case variant of a
     // caller id contends on one key), so the request spelling alone
     // covers the raw-spelled batch delete/archive/unarchive locks.
@@ -583,6 +588,7 @@ export async function restoreSessionCore(options: {
           restoredStorageSessionId,
           sessionId,
           runtime.sessionRuntimeBaseDir,
+          resolveRuntimeWorktreeRootSetting(runtime),
         );
         if (location === undefined && isInternalWorkspaceRuntime(runtime)) {
           throw new SessionNotFoundError(sessionId);
@@ -676,6 +682,17 @@ export async function restoreSessionCore(options: {
         } else {
           suppressWorktreeContextRestore = isChannelRestore;
         }
+        if (worktreeRestoreHandoff) {
+          if (!isPart4AWorktreeRestore || part4AWorktreeKey === undefined) {
+            throw new Error(
+              'Restored worktree binding changed before session load',
+            );
+          }
+          assertWorktreeOwnershipLockHeld(
+            worktreeRestoreHandoff.worktreeKey,
+            part4AWorktreeKey,
+          );
+        }
         const canDeferRestoreQuestion =
           runtime.bridge.fireDeferredRestoreAskUserQuestionPrompt !==
             undefined &&
@@ -689,9 +706,11 @@ export async function restoreSessionCore(options: {
         // the pre-existing lock-free legacy behavior.
         let sidecarStrictUnderLock = false;
         if (isPart4AWorktreeRestore && part4AWorktreeKey !== undefined) {
-          releaseWorktreeRestore =
-            await acquireWorktreeOwnershipOp(part4AWorktreeKey);
-          heldWorktreeOwnershipLockKey = part4AWorktreeKey;
+          if (!worktreeRestoreHandoff) {
+            releaseWorktreeRestore =
+              await acquireWorktreeOwnershipOp(part4AWorktreeKey);
+            heldWorktreeOwnershipLockKey = part4AWorktreeKey;
+          }
           const sidecarUnderLock = await readWorktreeSessionStrict(
             sessionService.getWorktreeSessionPath(restoredStorageSessionId),
           );
@@ -699,6 +718,11 @@ export async function restoreSessionCore(options: {
             sidecarUnderLock.state === 'valid' &&
             sidecarUnderLock.session.workspaceCwd !== undefined
           ) {
+            if (sidecarUnderLock.session.worktreeRemoved !== undefined) {
+              throw new WorktreeRestoreUnavailableError(
+                'This session has a retained worktree. Use /session/:id/worktree-restore before ordinary load or resume.',
+              );
+            }
             sidecarStrictUnderLock = true;
             if (isChannelRestore) {
               assertWorktreeOwnershipLockHeld(
@@ -1008,7 +1032,7 @@ export async function restoreSessionCore(options: {
     const responseSession = withPromptTerminals(
       session,
       action === 'load'
-        ? readRecentPromptTerminals(
+        ? await readRecentPromptTerminals(
             createWorkspaceRuntimeSessionService(runtime),
             sessionId,
           )

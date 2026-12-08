@@ -147,6 +147,7 @@ export {
   BridgeChannelQuarantinedError,
   InvalidRewindTargetError,
   TotalSessionLimitExceededError,
+  SystemOverloadedError,
   NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE,
   // Multi-client permission coordination errors.
   CancelSentinelCollisionError,
@@ -164,6 +165,7 @@ export {
 export {
   MAX_WORKSPACE_PATH_LENGTH,
   canonicalizeWorkspace,
+  canonicalizeWorkspaceAsync,
 } from '@qwen-code/acp-bridge/workspacePaths';
 
 export {

@@ -38,6 +38,7 @@ import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
 import { getResponseText } from '../utils/partUtils.js';
+import { SchemaValidator } from '../utils/schemaValidator.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
@@ -51,6 +52,7 @@ import {
 import {
   defaultOutputCeiling,
   hasExplicitOutputLimit,
+  knownTokenLimit,
   parsePositiveIntegerEnvValue,
   tokenLimit,
 } from './tokenLimits.js';
@@ -154,8 +156,8 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  * receiving window (`computeCompactionOutputBudget`, #7960) and re-clamping it
  * here would shrink it against a window it is not going to. The rest pass
  * fixed per-purpose constants — 60–4096, from `sessionTitle`,
- * `toolUseSummary`, `sessionRecap`, `permissions/classifier`,
- * `vision-bridge-service` and `LlmRewriter` — which are not window-budgeted,
+ * `toolUseSummary`, `sessionRecap`, `permissions/classifier` and
+ * `vision-bridge-service` — which are not window-budgeted,
  * so the invariant above is not established for those call sites.
  *
  * An explicit user ceiling — `samplingParams.max_tokens`, else
@@ -179,14 +181,8 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  * that read no ceiling stay uncapped — which is also what they did before, and
  * the point of not emitting.
  *
- * `resolvedContextWindowSize` is the window of the model the request is
- * actually sent to, resolved by `resolveForModel` against that target (its
- * registry-declared window, else the catalog/curated one). It is preferred
- * over `contentGeneratorConfig.contextWindowSize`, which on a per-model route
- * is inherited from `{ ...parentConfig }` and therefore describes the
- * *session* model whenever the target's registry entry declares no window of
- * its own — the default for a same-provider fast model, which is where side
- * queries go unless the caller pins one.
+ * `resolvedContextWindowSize` is the window of the config sending the
+ * request, or a known limit for the target model when its config omits one.
  *
  * Call after `resolveForModel` so `model` is the resolved target and
  * `contents` is the slimmed payload actually sent. Caveats:
@@ -335,11 +331,8 @@ export interface ResolvedGeneratorForModel {
   retryErrorCodes?: readonly number[];
   model: string;
   /**
-   * Context window of the model this request is actually sent to, resolved
-   * against that target: its registry-declared `contextWindowSize`, else
-   * `tokenLimit(target, 'input')`. `undefined` when the request falls back to
-   * the session generator, whose `contentGeneratorConfig.contextWindowSize`
-   * then describes the window the request is handed.
+   * Configured or known window for the model receiving the request.
+   * On fallback to the session generator, callers read the session config.
    */
   contextWindowSize?: number;
 }
@@ -445,6 +438,34 @@ function parseLooseJsonObject(text: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+// Fast models under `tool_choice: 'required'` occasionally misspell the sole
+// synthetic `respond_in_schema` tool name (e.g. `response_in_schema`) while
+// still returning schema-valid arguments. Accept that sole call only when the
+// arguments satisfy the declared schema and name at least one declared property.
+function matchesSchemaFallbackArgs(
+  schema: Record<string, unknown>,
+  args: unknown,
+): boolean {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return false;
+  }
+  if (SchemaValidator.validateStrict(schema, args) !== null) {
+    return false;
+  }
+  const properties = schema['properties'];
+  if (
+    typeof properties === 'object' &&
+    properties !== null &&
+    !Array.isArray(properties) &&
+    Object.keys(properties).length > 0
+  ) {
+    return Object.keys(args).some((key) =>
+      Object.prototype.hasOwnProperty.call(properties, key),
+    );
+  }
+  return true;
 }
 
 /**
@@ -616,9 +637,13 @@ export class BaseLlmClient {
 
       const functionCalls = getFunctionCalls(result);
       if (functionCalls && functionCalls.length > 0) {
-        const functionCall = functionCalls.find(
-          (call) => call.name === 'respond_in_schema',
-        );
+        const functionCall =
+          functionCalls.find((call) => call.name === 'respond_in_schema') ??
+          (functionCalls.length === 1 &&
+          functionCalls[0]?.args &&
+          matchesSchemaFallbackArgs(schema, functionCalls[0].args)
+            ? functionCalls[0]
+            : undefined);
         if (functionCall && functionCall.args) {
           return functionCall.args as Record<string, unknown>;
         }
@@ -904,6 +929,7 @@ export class BaseLlmClient {
           retryAuthType: mainAuthType,
           retryErrorCodes: mainRetryErrorCodes,
           model: requestModel,
+          contextWindowSize: mainGeneratorConfig?.contextWindowSize,
         };
       }
     }
@@ -925,14 +951,8 @@ export class BaseLlmClient {
     const retryErrorCodes =
       resolvedModel?.generationConfig?.retryErrorCodes ?? mainRetryErrorCodes;
     const targetModel = resolvedModel?.id ?? requestModel;
-    // `contentGeneratorConfig` is built from `{ ...parentConfig }` and
-    // `applyResolvedModelConfig` overwrites `contextWindowSize` only when the
-    // registry declares one, so for a same-provider target it carries the
-    // *session* model's window. Resolve the window against the target instead.
-    // The session value stays authoritative only on the fallback route, where
-    // the session generator really is the one sending the request — detected
-    // by identity, since that fallback hands back the very object
-    // `mainGeneratorConfig` was read from.
+    // Fallback returns the session config by identity. Its window describes
+    // the generator that sends the request, even when the target differs.
     const fellBackToSessionGenerator =
       contentGeneratorConfig === mainGeneratorConfig;
 
@@ -944,8 +964,8 @@ export class BaseLlmClient {
       model: targetModel,
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
-        : (resolvedModel?.generationConfig?.contextWindowSize ??
-          tokenLimit(targetModel, 'input')),
+        : (contentGeneratorConfig?.contextWindowSize ??
+          knownTokenLimit(targetModel, 'input')),
     };
   }
 

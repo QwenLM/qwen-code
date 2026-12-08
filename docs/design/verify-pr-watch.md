@@ -39,10 +39,23 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
 - Task shape: cron every 2 minutes; gate = `node
 <clone>/scripts/verify-pr-watch-gate.mjs <n> --repo <owner>/<repo> --cli
 <absolute qwen>`; `recurring: true`, `durable: true`, `sessionMode:
-"current"`. The wrapper runs the probe and forwards only `resync` (head
-  moved) and `stop`; a comment or a failed check yields `action: "fix"` and is
-  dropped, because the scheduler hands every non-empty gate output to the
-  model and the prompt cannot un-start the turn.
+"current"`. The wrapper proves that the resolved delivery root is the
+  repository's **main** git worktree top (via `git worktree list --porcelain`
+  realpath equality) before spawning the probe (refusing with exit 2 without
+  spawning when a non-worktree copy runs outside a clone or when `--state-root`
+  is non-git, a worktree subdirectory, or a linked worktree, never falling
+  back to `cwd`), aligns the probe child's `cwd` to that resolved root (so
+  cursor, claim, and state share the same tree, while resolving caller-supplied
+  relative `--cli` paths against caller `cwd` so pinning child `cwd` does not
+  shift their base), forwards only `resync` (head
+  moved) and `stop`, and pre-records a delivered `resync` `headSha` into
+  `deferredHeads` under the watch-state lock before printing output — narrowing
+  the cursor-advance → `--start` silent-drop window to the probe-cursor-write →
+  pre-record hop (`deliverGateOutput` itself fails open on lock/repo/corrupt-state
+  errors so a transient state failure never suppresses an already-consumed event);
+  a comment or a failed check yields `action: "fix"` and is dropped, because
+  the scheduler hands every non-empty gate output to the model and the prompt
+  cannot un-start the turn.
 - The prompt consumes what the wrapper forwards: `head_moved_externally` → run
   the round for that sha; `stop` (merged/closed) → delete the task and stop.
 - The wrapper's `--check` refuses to install when `.qwen/tmp` already holds
@@ -51,7 +64,7 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   `stop` the first one needs.
 - Dedupe lives in a state file (`.qwen/tmp/verify-pr-watch-<n>.json`), owned
   by `scripts/verify-pr-watch-state.mjs` (`--start` / `--complete` /
-  `--release`) since PR #17185 — rounds no longer hand-write the JSON, whose
+  `--release` since PR #17185, later extended with `--restart`) — rounds no longer hand-write the JSON, whose
   completion write two consecutive rounds on PR #16866 skipped, leaving the
   file two heads stale. The file holds three lists, `verifiedHeads`,
   `inFlightHeads` and `deferredHeads`, each entry carrying its own head,
@@ -171,8 +184,50 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   retried recovery of a dead round must not delete the live marker of a
   newer round that restarted the same head. Under one-round-per-PR the
   blocking marker may belong to a different head than the one being
-  started: recovery releases the head the refusal names. This mirrors the
-  gate's recovery for a dead claim.
+  started: recovery releases the head the refusal names. `--restart --head <oid> [--from-round <r>] --round <r+1> [--registration-nonce <nonce>]`
+  atomically replaces a dead round's in-flight marker under one lock acquisition (enforcing the replaced entry's `registrationNonce` when present, allocating and printing a fresh `registrationNonce`, preserving other deferred heads — including a force-pushed-back head redelivered at its preserved lower `seq` — and other `retiredSeqs` tombstones, while rejecting any `--round <= entry.round`) without an unregistered gap. This mirrors the
+  gate's recovery for a dead claim, and `--release --reset-cursor [--repo <owner>/<repo>]`
+  unlinks the probe cursor before releasing ownership — reporting its last
+  `headSha`, and refusing with exit 3 while pointing the caller at plain
+  `--release` when `autofix-pr` state exists, when the cursor's `owner/repo`
+  or recorded watch-state `repo` disagrees with `--repo` / recorded state, or
+  when repository identity cannot be verified (cursor names a repo with no
+  `--repo` or readable watch-state repo, or watch state is unreadable with no
+  `--repo` while a cursor is present) —
+  when stopping cleanly or migrating an existing watch; all gate verbs (and probe
+  child `cwd`) resolve the default root from the script's own clone rather than
+  the caller's cwd (requiring an absolute `--state-root`; exiting 2 outside a
+  git worktree on `--check`/`--release` and on any probe tick whose root is not
+  the repository's main git worktree top, while explicit `--state-root` continues
+  to accept any directory for `--check`/`--release`).
+
+## Current contract / migration note (post-preflight)
+
+The state transitions and root-less, nonce-less commands above are preserved as
+history for the original proposal. Apply these later preflight rules when using
+them with the current skill and watch-state helper:
+
+- If registration used an explicit external/trusted `--state-root`, every later
+  start, completion (including replay), release and restart must pass the
+  **identical** root. Changing or omitting it selects different state. A genuine
+  older invocation that used the helper's default trusted-clone root keeps that
+  omission on every verb; this is not a new required option for default
+  clone/container recovery.
+- A stored entry that carries a `registrationNonce` requires the exact matching
+  `--registration-nonce` on completion/replay/release. A bare prompt that
+  predates the flag is not enough for nonce-bearing state: recover the exact
+  start output or read only the matching live/verified entry in that same root
+  and pass its value explicitly; never infer it from whichever registration is
+  current now.
+- Only a genuinely legacy stored entry with **no** `registrationNonce` may use
+  the explicit no-nonce migration form (omit that option) for the same
+  head/round/root; never invent a nonce or remove it from a nonce-bearing
+  entry. Comment approval is deliberately different: a legacy in-flight
+  registration must be released/restarted to obtain a new nonce and a fresh
+  marked approval.
+- A successful withheld/no-publish round completes rather than releases, with
+  the same head/round/nonce/root and artifact directory, no comment ID, and
+  `commentId: null` retained in the verdict.
 
 ## Design decisions
 
@@ -185,7 +240,7 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
    without it means the task can never fire, and the skill must refuse rather
    than schedule a broken gate.
 3. **No model turn while quiet.** Silence from the gate skips the fire. This is
-   the whole point: the watch costs one `gh api` per tick, and the 110-minute
+   the whole point: the watch costs one `gh api` per tick, and the 250-minute
    round happens only when a head actually moved.
 4. **Stop on `merged`/`closed`.** A watch outliving its PR keeps probing a dead
    endpoint and can wake the model for nothing; `stop` deletes the task.
@@ -217,10 +272,11 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
 
 - `.qwen/skills/verify-pr/SKILL.md` — the `--watch` contract and its guardrails.
 - `scripts/verify-pr-watch-gate.mjs` — the gate wrapper: forwards only `resync`
-  and `stop`, and refuses to install over another consumer's probe state.
+  and `stop`, pre-records delivered `resync` heads into `deferredHeads` before emit,
+  supports cursor-reset release (`--release --reset-cursor`), and refuses to install over another consumer's probe state.
 - `scripts/verify-pr-watch-state.mjs` — the state file's owner since PR #17185:
   per-head `verifiedHeads`/`inFlightHeads`/`deferredHeads` lists, atomic
-  writes, UTC stamps, and the `--start` / `--complete` / `--release`
+  writes, UTC stamps, gate pre-delivery registration, and the `--start` / `--complete` / `--release` / `--restart`
   contract.
 - `scripts/tests/verify-pr-watch-state.test.js` — the dedup, completion,
   release and migration cases, including the concurrent-head witnesses.

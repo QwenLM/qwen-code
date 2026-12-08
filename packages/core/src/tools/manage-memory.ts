@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { refreshMemoryInstruction } from '../memory/refresh.js';
 import { runManagedRememberByAgent } from '../memory/remember.js';
@@ -98,7 +99,11 @@ class ManageMemoryToolInvocation extends BaseToolInvocation<
 
 function response(value: Record<string, unknown>): ToolResult {
   const content = JSON.stringify(value);
-  return { llmContent: content, returnDisplay: content };
+  return {
+    llmContent: content,
+    returnDisplay: content,
+    ...codeModeFields(() => value),
+  };
 }
 
 function denied(message: string): ToolResult {
@@ -113,6 +118,8 @@ export class ManageMemoryTool extends BaseDeclarativeTool<
   ManageMemoryToolParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    "action?: 'remember' | 'forget'; updated?: number; removed?: number; touchedScopes?: string[]";
   constructor(private readonly config: Config) {
     super(
       ToolNames.MANAGE_MEMORY,

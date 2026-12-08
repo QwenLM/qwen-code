@@ -27,7 +27,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { globSync } from 'glob';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import {
   fakeToolCall,
@@ -36,6 +37,7 @@ import {
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 import { pickE2eRenderer } from '../renderer-matrix.js';
+import { isStandaloneDateReminder } from '../helpers/date-reminder.js';
 import { IS_CONTAINER_SANDBOX, readDebugLogs } from '../test-helper.js';
 import { InteractiveSession } from './interactive-session.js';
 
@@ -152,9 +154,35 @@ interface Run {
 
 /**
  * The root config's `retry: 2` would rerun both TUI sessions after a stall,
- * tripling its cost in the required gate.
+ * tripling its cost in the required gate. A starved shared host stretches
+ * every mocked turn several-fold — the teammate case measured ~395s under
+ * contention (#18119) — so the ceiling leaves room for three arms of the
+ * later-turns chain below.
  */
-const PARITY_CASE_OPTIONS = { retry: 0, timeout: 240_000 };
+const PARITY_CASE_OPTIONS = { retry: 0, timeout: 600_000 };
+
+/**
+ * The helper gate's ceiling: hardening for a slow-but-live leader, not a fix
+ * for #18027. Past it the fake server answers 500 and the CLI's retry adds a
+ * request the strict parity count rejects — but a resend inflates that count
+ * with no expiry at all, since the server counts a request before it awaits
+ * the handler and writes any header. The enclosing waits (TURN_BUDGET) must
+ * stay strictly above this ceiling so a leader slow to record its waiting
+ * answer reaches the gate, not the harness, first; a leader stalled before
+ * that answer is sent never enters the gate.
+ */
+const HELPER_GATE_BUDGET = 90_000;
+
+/** Above the gate, under the SDK's 120 s request timeout (DEFAULT_TIMEOUT). */
+const TURN_BUDGET = HELPER_GATE_BUDGET + 15_000;
+
+/**
+ * A session's own later turns — a teammate report reaching the leader, a
+ * notification, a cron fire — start after the prompt's turn settled, so this
+ * wait carries their whole chain on a starved host (#18119). It runs once per
+ * arm; the case ceiling above covers three of them.
+ */
+const LATER_TURN_BUDGET = 150_000;
 
 /** What the TUI logs for each model round it sends on the shared loop. */
 const SHARED_ROUND_LOG = 'model round on the shared agent loop';
@@ -269,9 +297,6 @@ const FOREGROUND_SHELL_VOLATILE: Volatile = {
   keys: SHELL_SIZE_VOLATILE_KEYS,
 };
 
-const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )/;
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -281,10 +306,6 @@ const userTurns = (messages: JsonObject[]) =>
       message['role'] === 'user' &&
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
-
-const isDateReminder = (part: unknown) =>
-  typeof (part as JsonObject)?.['text'] === 'string' &&
-  DATE_REMINDER.test((part as JsonObject)['text'] as string);
 
 /**
  * `dir` is the workspace; `scratch`, which holds it, is the run's home;
@@ -337,7 +358,7 @@ describe('normalize', () => {
         role: 'user',
         content: [
           {
-            text: `<system-reminder>\nThis is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${today}.\n</system-reminder>`,
+            text: `<system-reminder>\nToday's date is ${today}.\nMy operating system is: linux\n</system-reminder>`,
           },
         ],
       },
@@ -358,6 +379,18 @@ describe('normalize', () => {
         '/scratch',
       ),
     );
+  });
+
+  it('preserves startup context when filtering standalone date reminders', () => {
+    const startup = startupContext('Wednesday, November 11, 2026');
+    expect(isStandaloneDateReminder(startup.messages[0].content[0])).toBe(
+      false,
+    );
+    expect(
+      isStandaloneDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
+      }),
+    ).toBe(true);
   });
 
   // The background shell's launch text names its process, whose width the
@@ -461,7 +494,6 @@ describe('normalize', () => {
     // queued-input scenario's sizes move with the pid's width in the same
     // way. These texts cross a multiple of four, which steps both ceilings.
     const shellText = (pid: number, output = 'queue-now') =>
-      `Command: echo ${output} && node -e "setTimeout(() => {}, 5000)"\n` +
       'Directory: (root)\n' +
       `Output (stdout and stderr combined): ${output}\n` +
       'Execution Error: (none)\n' +
@@ -556,7 +588,9 @@ function modelRequests(
             .map((message) => ({
               ...message,
               content: Array.isArray(message['content'])
-                ? message['content'].filter((part) => !isDateReminder(part))
+                ? message['content'].filter(
+                    (part) => !isStandaloneDateReminder(part),
+                  )
                 : message['content'],
             }))
             .filter(
@@ -796,7 +830,7 @@ describeTui(SUITE, () => {
             (request) => request.transport.closedAt !== undefined,
           ),
         'model requests complete',
-        90_000,
+        TURN_BUDGET,
         () => session!.viewport(),
       );
       await session!.idle(2_000, 90_000);
@@ -806,7 +840,7 @@ describeTui(SUITE, () => {
             (request) => request.transport.closedAt !== undefined,
           ),
         'model requests settle',
-        30_000,
+        TURN_BUDGET,
         () => session!.viewport(),
       );
       await session!.idle(1_000, 30_000);
@@ -895,7 +929,7 @@ describeTui(SUITE, () => {
           (scenario.sideRequests === undefined ||
             sideCount() >= scenario.sideRequests),
         'the session starts its later turns',
-        90_000,
+        LATER_TURN_BUDGET,
         () => session!.viewport(),
       );
       await turnEnds(scenario.requests);
@@ -1404,18 +1438,21 @@ describeTui(SUITE, () => {
           // Wait for its recorded answer before releasing the helper so the
           // strict transcript comparison has a deterministic causal order.
           return leaderWaiting.promise.then(async () => {
+            // Recorder lock directories can disappear between directory
+            // reads. Select the transcripts without recursing into locks.
             await until(
               () =>
-                files(join(dir, '..', 'runtime'))
-                  .filter(
-                    (file) => file.endsWith('.jsonl') && file.includes('chats'),
-                  )
-                  .some((file) =>
-                    readFileSync(file, 'utf8').includes(
-                      '"text":"Waiting for the helper."',
-                    ),
+                globSync('projects/*/chats/*.jsonl', {
+                  cwd: join(dir, '..', 'runtime'),
+                  absolute: true,
+                  nodir: true,
+                }).some((file) =>
+                  readFileSync(file, 'utf8').includes(
+                    '"text":"Waiting for the helper."',
                   ),
+                ),
               'the leader records its waiting answer',
+              HELPER_GATE_BUDGET,
             );
             return { content: 'HELPER REPORT: it is sunny.' };
           });
@@ -1512,6 +1549,70 @@ describeTui(SUITE, () => {
     expect(queued?.volatile).toBe(FOREGROUND_SHELL_VOLATILE);
   });
 
+  // Both edges of the ceiling: a trim lets a stalled leader expire the gate
+  // into the 500-and-retry the parity count rejects, and no ceiling at all
+  // lets a wedged leader hang the case to its timeout. The literal pin keeps
+  // a mutation of the constant from moving the gate and this test together.
+  it('gives the helper gate the cross-turn budget', async () => {
+    expect(HELPER_GATE_BUDGET).toBe(90_000);
+    expect(TURN_BUDGET).toBeGreaterThan(HELPER_GATE_BUDGET);
+    // The later-turns wait runs once per arm, and the case ceiling has to
+    // cover all three arms plus the rest of the case.
+    expect(LATER_TURN_BUDGET).toBe(150_000);
+    expect(PARITY_CASE_OPTIONS.timeout).toBe(600_000);
+    expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThanOrEqual(
+      3 * LATER_TURN_BUDGET,
+    );
+    const scenario = allScenarios.find(
+      (candidate) =>
+        candidate.name === 'a teammate report that starts a teammate turn',
+    )!;
+    const gateScratch = mkdtempSync(join(tmpdir(), 'qwen-helper-gate-'));
+    const chats = join(gateScratch, 'runtime', 'projects', 'project', 'chats');
+    const transcript = join(chats, 'session.jsonl');
+    mkdirSync(chats, { recursive: true });
+    writeFileSync(transcript, '{}\n');
+    const previousWaiting = leaderWaiting;
+    leaderWaiting = deferred();
+    leaderWaiting.resolve();
+    const helperReply = () =>
+      Promise.resolve(
+        scenario.reply(
+          [{ role: 'user', content: `${HELPER_TASK} Check the weather.` }],
+          join(gateScratch, 'workspace'),
+          0,
+        ),
+      );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const gateStart = Date.now();
+      const reply = helperReply();
+      let settledAt = 0;
+      void reply.then(
+        () => (settledAt = Date.now()),
+        () => (settledAt = Date.now()),
+      );
+      await vi.advanceTimersByTimeAsync(HELPER_GATE_BUDGET - 1_000);
+      expect(settledAt).toBe(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settledAt - gateStart).toBeGreaterThanOrEqual(HELPER_GATE_BUDGET);
+      await expect(reply).rejects.toThrow(
+        'the leader records its waiting answer',
+      );
+      writeFileSync(
+        transcript,
+        '{"message":{"content":[{"text":"Waiting for the helper."}]}}\n',
+      );
+      await expect(helperReply()).resolves.toEqual({
+        content: 'HELPER REPORT: it is sunny.',
+      });
+    } finally {
+      vi.useRealTimers();
+      leaderWaiting = previousWaiting;
+      rmSync(gateScratch, { recursive: true, force: true });
+    }
+  });
+
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
     const current = await run(scenario, false);
     const shared = await run(scenario, true);
@@ -1521,8 +1622,9 @@ describeTui(SUITE, () => {
     expect(shared.sharedRounds).toBe(scenario.rounds);
     expect(current.sharedBatches).toBe(0);
     expect(shared.sharedBatches).toBe(scenario.batches);
-    expect(current.sharedSubagentBatches).toBe(0);
-    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+    // Subagents always run the shared loop, whatever the TUI runs.
+    for (const run of [current, shared])
+      expect(run.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
     expect(current.kernelRounds).toBe(0);
     expect(shared.kernelRounds).toBe(0);
     // Each round also runs on the event-bus kernel, which must send and

@@ -36,6 +36,92 @@ function makeConfig(
   } as unknown as Config;
 }
 
+describe('CreateSubSessionTool on a linked daemon', () => {
+  it('validates the daemon parameter', () => {
+    const tool = new CreateSubSessionTool(makeConfig());
+    expect(() => tool.build({ prompt: 'p', daemon: 'devbox' })).toThrow(
+      'requires "workspace"',
+    );
+    expect(() =>
+      tool.build({
+        prompt: 'p',
+        daemon: 'devbox',
+        workspace: 'w',
+        sessionId: 's',
+      }),
+    ).toThrow('cannot be combined with "sessionId"');
+    expect(() =>
+      tool.build({ prompt: 'p', daemon: 'dev box', workspace: 'w' }),
+    ).toThrow('must be a link name');
+  });
+
+  it('resolves on the daemon, names it for the approver and the classifier, and reports plain text', async () => {
+    const spawner = vi.fn(async () => ({
+      sessionId: 'child-1',
+      result: 'ok',
+      workspaceCwd: '/srv/repo',
+    }));
+    const config = makeConfig(spawner);
+    const resolveWorkspace = vi.fn(async () => ({
+      workspaceId: 'repo-b',
+      workspaceCwd: '/srv/repo',
+      workspaceGeneration: 'generation-b',
+      sameWorkspace: false,
+    }));
+    config.getSubSessionWorkspaceResolver = () => resolveWorkspace;
+    const tool = new CreateSubSessionTool(config);
+    const params = { prompt: 'do X', workspace: 'repo', daemon: 'devbox' };
+    expect(tool.toAutoClassifierInput(params)).toMatchObject({
+      daemon: 'devbox',
+    });
+    const invocation = tool.build(params);
+    const signal = new AbortController().signal;
+    const confirmation = await invocation.getConfirmationDetails(signal);
+    expect(resolveWorkspace).toHaveBeenCalledWith('repo', 'devbox');
+    expect(invocation.getDescription()).toBe(
+      '[first-turn] in "/srv/repo" on daemon "devbox": do X',
+    );
+    expect(confirmation).toMatchObject({
+      approvalText: 'Daemon: "devbox"\nWorkspace: "/srv/repo"\n\ndo X',
+    });
+    await confirmation!.onConfirm(ToolConfirmationOutcome.ProceedOnce);
+    const res = await invocation.execute(signal);
+    expect(spawner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspace: 'repo',
+        workspaceGeneration: 'generation-b',
+        daemon: 'devbox',
+      }),
+    );
+    expect(res.llmContent).toContain('Sub-session child-1 on daemon "devbox"');
+    expect(String(res.llmContent)).not.toContain('qwen-session://');
+  });
+
+  it('applies daemon rules to launches there only', async () => {
+    const permissions = new PermissionManager({
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => ['create_sub_session(daemon:devbox)'],
+      getApprovalMode: () => ApprovalMode.DEFAULT,
+    });
+    permissions.initialize();
+    const config = makeConfig();
+    config.getPermissionManager = () => permissions;
+    const tool = new CreateSubSessionTool(config);
+    const signal = new AbortController().signal;
+    await expect(
+      tool
+        .build({ prompt: 'p', workspace: 'repo', daemon: 'devbox' })
+        .getConfirmationDetails(signal),
+    ).rejects.toThrow('denied');
+    await expect(
+      tool
+        .build({ prompt: 'p', workspace: 'repo' })
+        .getConfirmationDetails(signal),
+    ).resolves.toMatchObject({ type: 'exec' });
+  });
+});
+
 describe('CreateSubSessionTool', () => {
   it('has the correct name', () => {
     expect(new CreateSubSessionTool(makeConfig()).name).toBe(

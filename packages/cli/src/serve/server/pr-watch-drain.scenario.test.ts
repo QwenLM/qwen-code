@@ -64,8 +64,8 @@ import {
 } from './pr-watch-observation.js';
 import {
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
 } from './pr-watch-store.js';
 
 const REPO = 'acme/widgets';
@@ -235,16 +235,16 @@ function drain(): ReturnType<typeof runPrWatchDrainTick> {
  * The discriminated read: absence assertions must branch on `kind`, or a
  * corrupt/unreadable file would satisfy "the file was deleted" too.
  */
-function storedRead() {
-  return readPrWatchStateSync(watchDir, {
+async function storedRead() {
+  return readPrWatchState(watchDir, {
     host: 'github.com',
     repo: REPO,
     number: PR,
   });
 }
 
-function stored() {
-  const read = storedRead();
+async function stored() {
+  const read = await storedRead();
   return read.kind === 'state' ? read.state : undefined;
 }
 
@@ -437,7 +437,7 @@ describe.skipIf(process.platform === 'win32')(
       writeView(HEAD_A, { checks: 'passing' });
       expect((await observe()).observed).toBe(1);
       expect((await drain()).delivered).toBe(0);
-      expect(stored()?.pending).toBeUndefined();
+      expect((await stored())?.pending).toBeUndefined();
 
       writeView(HEAD_B, { checks: 'failing' });
       expect((await observe()).observed).toBe(1);
@@ -457,8 +457,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(ciFailure?.text).toContain('CI failing: CI / unit');
       expect(ciFailure?.text).toContain(REPO);
       expect(ciFailure?.text).toContain(`#${PR}`);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
       // A real gh child ran, in the private watch directory, by URL.
       expect(ghCalls().length).toBeGreaterThanOrEqual(2);
       expect(ghCalls()[0]).toContain(`pr view ${PR_URL} --json`);
@@ -480,7 +480,7 @@ describe.skipIf(process.platform === 'win32')(
       writeView(HEAD_B, { checks: 'failing' });
       expect((await observe('zh')).observed).toBe(1);
       // Detection localized the summary before it was persisted.
-      expect((stored()?.pending ?? []).map((p) => p.summary)).toEqual([
+      expect(((await stored())?.pending ?? []).map((p) => p.summary)).toEqual([
         `head 变更 ${HEAD_A} → ${HEAD_B}`,
         'CI 失败：CI / unit',
       ]);
@@ -556,8 +556,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(bySession.get(fixer)?.text).toContain(`Fix ${REPO} #${PR}`);
       expect(bySession.get(reviewer)?.key.endsWith(':review')).toBe(true);
       expect(bySession.get(fixer)?.key.endsWith(':fix')).toBe(true);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('follows the real transcript recency when the winning binder changes', async () => {
@@ -598,14 +598,14 @@ describe.skipIf(process.platform === 'win32')(
       writeView(HEAD_A, { checks: 'passing' });
       await observe();
       await drain();
-      expect(stored()?.lastBoundAt).toBeDefined();
+      expect((await stored())?.lastBoundAt).toBeDefined();
 
       // The only binder unbinds, but the corrupt sidecar keeps the scan partial:
       // absence is unknown, so the file must survive.
       unbind(bound);
       const partial = await drain();
       expect(partial.deleted).toBe(0);
-      expect(storedRead().kind).toBe('state');
+      expect((await storedRead()).kind).toBe('state');
       expect(admissions).toHaveLength(0);
 
       // Once the corrupt sidecar is a readable tombstone the scan is complete
@@ -613,7 +613,7 @@ describe.skipIf(process.platform === 'win32')(
       unbind(corrupt);
       const complete = await drain();
       expect(complete.deleted).toBe(1);
-      expect(storedRead().kind).toBe('absent');
+      expect((await storedRead()).kind).toBe('absent');
     });
 
     it('retries only the recording write after a real EACCES at the crash window', async () => {
@@ -623,7 +623,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       writeView(HEAD_B, { checks: 'failing' });
       await observe();
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
 
       // The disk becomes unwritable between the admission and the recording
       // write: a real EACCES, not a mocked store.
@@ -635,8 +635,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(logs.some((line) => line.includes('recording write failed'))).toBe(
         true,
       );
-      expect(stored()?.pending).toHaveLength(2);
-      expect(stored()?.delivered ?? []).toHaveLength(0);
+      expect((await stored())?.pending).toHaveLength(2);
+      expect((await stored())?.delivered ?? []).toHaveLength(0);
       expect([...drainState.inFlight.values()].every((m) => m.admitted)).toBe(
         true,
       );
@@ -647,8 +647,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(enqueued).toHaveLength(2);
       expect(admissions).toHaveLength(2);
       expect(drainState.inFlight.size).toBe(0);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('suppresses a self-pushed head against a real autofix-pr ledger', async () => {
@@ -759,7 +759,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(tick.delivered).toBe(0);
       expect(admissions).toHaveLength(0);
       expect(drainState.restoring.size).toBe(1);
-      expect(stored()?.pending).toHaveLength(1);
+      expect((await stored())?.pending).toHaveLength(1);
       openGate();
       await vi.waitFor(() => {
         expect(drainState.restoring.size).toBe(0);
@@ -769,8 +769,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(1);
       expect(admissions[0]?.sessionId).toBe(sessionId);
       expect(admissions[0]?.text).toContain('head changed');
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(1);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(1);
     });
 
     it('resolves one recipient across two real workspaces, not one per workspace', async () => {
@@ -808,7 +808,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       beforeAdmit = undefined;
       expect(enqueued).toHaveLength(2);
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
       chmodSync(watchDir, 0o700);
 
       // Losing only the drain state (the ring stays warm, as within one
@@ -820,8 +820,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(enqueued).toHaveLength(2);
       expect(admissions).toHaveLength(4);
       expect(admissions.slice(2).every((a) => a.deduplicated)).toBe(true);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('re-admits as a fresh turn after a restart clears the admission ring', async () => {
@@ -835,7 +835,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       beforeAdmit = undefined;
       expect(enqueued).toHaveLength(2);
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
       chmodSync(watchDir, 0o700);
 
       // A real restart loses BOTH the drain state and the process-global
@@ -851,9 +851,9 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(4);
       expect(admissions.slice(2).every((a) => !a.deduplicated)).toBe(true);
       expect(enqueued).toHaveLength(4);
-      expect(storedRead().kind).toBe('state');
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await storedRead()).kind).toBe('state');
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('skips a non-regular watch entry and still drains the healthy PR', async () => {
@@ -911,7 +911,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       writeView(HEAD_B, { checks: 'passing', mergeable: 'CONFLICTING' });
       await observe();
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
       await drain();
       // The conflict reaches the binder. The self-pushed head change has no
       // eligible candidate left, so a complete scan drops it with a log line
@@ -919,8 +919,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(1);
       expect(admissions[0]?.text).toContain('merge conflict detected');
       expect(enqueued).toHaveLength(1);
-      expect(storedRead().kind).toBe('state');
-      expect(stored()?.pending).toBeUndefined();
+      expect((await storedRead()).kind).toBe('state');
+      expect((await stored())?.pending).toBeUndefined();
       expect(
         logs.some((line) => line.includes('dropping on complete scan')),
       ).toBe(true);
@@ -931,7 +931,7 @@ describe.skipIf(process.platform === 'win32')(
       const sessionId = await seedSession({ cwd: primaryWs });
       // Seed through the real store: the drain itself runs no gh, so the
       // untrusted primary's credential-free view path is not exercised here.
-      writePrWatchStateSync(
+      await writePrWatchState(
         watchDir,
         { host: 'github.com', repo: REPO, number: PR },
         {
@@ -954,7 +954,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(1);
       expect(admissions[0]?.sessionId).toBe(sessionId);
       expect(enqueued).toHaveLength(1);
-      expect(stored()?.pending).toBeUndefined();
+      expect((await stored())?.pending).toBeUndefined();
     });
   },
 );

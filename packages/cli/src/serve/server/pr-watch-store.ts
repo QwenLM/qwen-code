@@ -5,32 +5,26 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  writeSync,
-} from 'node:fs';
+import { constants, promises as fsPromises } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
+  SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import {
   isLocalIdentity,
   readPidfileNamespaceId,
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
-import { withChannelPidfileLock } from '../../commands/channel/pidfile-lock.js';
+import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrReviewDecision,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
 export type PrTransitionType =
   | 'ci_failure'
@@ -69,11 +63,18 @@ export interface PrWatchState {
   pr: PrWatchIdentity;
   lastBoundAt?: string;
   observedAt?: string;
+  detailObservedAt?: string;
+  commentsObservedAt?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: SessionPrReviewDecision;
   mergeable?: 'mergeable' | 'conflicting';
+  mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  latestComment?: SessionPrCommentActivity;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
@@ -101,9 +102,24 @@ const ROLE_GROUPS = new Set<PrWatchRoleGroup>([
   'untyped',
 ]);
 const TEMP_FILE_PATTERN = /^\.[0-9a-f]{40}\.json\.[0-9a-f-]+\.tmp$/;
+const STATE_FILE_PATTERN = /^[0-9a-f]{40}\.json$/;
 
 export function defaultPrWatchDir(): string {
   return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch');
+}
+
+/**
+ * Isolated observation-only watch directory scoped to one daemon's primary
+ * workspace. Used when no prompt transition events are subscribed so two
+ * observation-only daemons sharing HOME never contend on the global
+ * `pr-watch/owner.pid` or advance a drain-enabled daemon's baselines.
+ */
+export function defaultPrWatchUiDir(workspaceKey: string): string {
+  const digest = createHash('sha256')
+    .update(workspaceKey || 'default')
+    .digest('hex')
+    .slice(0, 16);
+  return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui', digest);
 }
 
 /**
@@ -116,15 +132,40 @@ export function prWatchFileKey(identity: PrWatchIdentity): string {
   return `${identity.host}/${identity.repo}#${identity.number}`.toLowerCase();
 }
 
+/**
+ * Member that makes a suppression set cover every key. Used when the watch
+ * directory could not be enumerated at switch time: the pre-switch baselines
+ * are unknown, so every refresh must stay silent until a later tick lists them.
+ */
+export const PR_WATCH_SUPPRESS_ALL = '*';
+
+/** Whether a state-file stem still owes its first silent post-switch refresh. */
+export function isPrWatchTransitionSuppressed(
+  stems: ReadonlySet<string> | undefined,
+  stem: string,
+): boolean {
+  return (
+    stems !== undefined && (stems.has(PR_WATCH_SUPPRESS_ALL) || stems.has(stem))
+  );
+}
+
+/**
+ * The 40-hex stem of an identity's state file, matching the names
+ * {@link listPrWatchStateFiles} returns minus the `.json` suffix. Callers
+ * that track a set of on-disk files across ticks key it by this stem.
+ */
+export function prWatchStateFileStem(identity: PrWatchIdentity): string {
+  return createHash('sha256')
+    .update(prWatchFileKey(identity))
+    .digest('hex')
+    .slice(0, 40);
+}
+
 export function prWatchFilePath(
   watchDir: string,
   identity: PrWatchIdentity,
 ): string {
-  const digest = createHash('sha256')
-    .update(prWatchFileKey(identity))
-    .digest('hex')
-    .slice(0, 40);
-  return path.join(watchDir, `${digest}.json`);
+  return path.join(watchDir, `${prWatchStateFileStem(identity)}.json`);
 }
 
 export function prWatchOwnerPath(watchDir: string): string {
@@ -139,6 +180,7 @@ function isTimestamp(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
+    value.length <= 64 &&
     !Number.isNaN(Date.parse(value))
   );
 }
@@ -148,6 +190,29 @@ function isStringArray(value: unknown, cap: number): value is string[] {
     Array.isArray(value) &&
     value.length <= cap &&
     value.every((entry) => isNonEmptyString(entry))
+  );
+}
+
+function isSafeText(value: unknown, maxLength: number): value is string {
+  return (
+    isNonEmptyString(value) &&
+    value.length <= maxLength &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  );
+}
+
+function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const comment = value as Partial<SessionPrCommentActivity>;
+  return (
+    isSafeText(comment.id, 256) &&
+    isTimestamp(comment.createdAt) &&
+    (comment.author === undefined || isSafeText(comment.author, 100))
   );
 }
 
@@ -227,6 +292,18 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.detailObservedAt !== undefined &&
+    !isTimestamp(state.detailObservedAt)
+  ) {
+    return null;
+  }
+  if (
+    state.commentsObservedAt !== undefined &&
+    !isTimestamp(state.commentsObservedAt)
+  ) {
+    return null;
+  }
+  if (
     state.state !== undefined &&
     state.state !== 'open' &&
     state.state !== 'merged' &&
@@ -251,6 +328,47 @@ export function parsePrWatchState(
     state.mergeable !== undefined &&
     state.mergeable !== 'mergeable' &&
     state.mergeable !== 'conflicting'
+  ) {
+    return null;
+  }
+  if (
+    state.mergeableObserved !== undefined &&
+    state.mergeableObserved !== 'mergeable' &&
+    state.mergeableObserved !== 'conflicting' &&
+    state.mergeableObserved !== 'unknown'
+  ) {
+    return null;
+  }
+  if (
+    state.failingChecks !== undefined &&
+    (!Array.isArray(state.failingChecks) ||
+      state.failingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.failingChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.failingChecksTotal !== undefined &&
+    (typeof state.failingChecksTotal !== 'number' ||
+      !Number.isInteger(state.failingChecksTotal) ||
+      state.failingChecksTotal <= 0 ||
+      state.failingChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
+    state.reviewDecision !== undefined &&
+    state.reviewDecision !== 'approved' &&
+    state.reviewDecision !== 'changes_requested' &&
+    state.reviewDecision !== 'review_required'
+  ) {
+    return null;
+  }
+  if (
+    state.latestComment !== undefined &&
+    !isCommentActivity(state.latestComment)
   ) {
     return null;
   }
@@ -291,11 +409,32 @@ export function parsePrWatchState(
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
     ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.detailObservedAt !== undefined
+      ? { detailObservedAt: state.detailObservedAt }
+      : {}),
+    ...(state.commentsObservedAt !== undefined
+      ? { commentsObservedAt: state.commentsObservedAt }
+      : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(state.failingChecks !== undefined
+      ? { failingChecks: [...state.failingChecks] }
+      : {}),
+    ...(state.failingChecksTotal !== undefined
+      ? { failingChecksTotal: state.failingChecksTotal }
+      : {}),
+    ...(state.reviewDecision !== undefined
+      ? { reviewDecision: state.reviewDecision }
+      : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
+    ...(state.mergeableObserved !== undefined
+      ? { mergeableObserved: state.mergeableObserved }
+      : {}),
+    ...(state.latestComment !== undefined
+      ? { latestComment: { ...state.latestComment } }
+      : {}),
     ...(state.ciFired !== undefined ? { ciFired: [...state.ciFired] } : {}),
     ...(state.delivered !== undefined
       ? { delivered: [...state.delivered] }
@@ -307,8 +446,14 @@ export function parsePrWatchState(
 export type PrWatchReadResult =
   | { kind: 'absent' }
   | { kind: 'invalid'; filePath: string }
-  | { kind: 'state'; filePath: string; state: PrWatchState }
+  | { kind: 'state'; filePath: string; state: PrWatchState; rawDigest: string }
   | { kind: 'error'; filePath: string; error: unknown };
+
+const MAX_PR_WATCH_STATE_BYTES = 2 * 1024 * 1024;
+
+function prWatchRawDigest(raw: string): string {
+  return createHash('sha256').update(raw, 'utf8').digest('hex');
+}
 
 function effectiveUid(): number | undefined {
   return process.geteuid?.();
@@ -332,14 +477,14 @@ function uidMismatchError(
  * this function takes no lock of its own. Absent and invalid content initialise
  * silently; any other read error fails closed so the caller skips the tick.
  */
-export function readPrWatchStateSync(
+export async function readPrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
-): PrWatchReadResult {
+): Promise<PrWatchReadResult> {
   const filePath = prWatchFilePath(watchDir, identity);
   let stats;
   try {
-    stats = lstatSync(filePath);
+    stats = await fsPromises.lstat(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { kind: 'absent' };
@@ -364,11 +509,61 @@ export function readPrWatchStateSync(
       ),
     };
   }
+  let handle: FileHandle;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return { kind: 'absent' };
+    }
+    if (code === 'ELOOP') {
+      return {
+        kind: 'error',
+        filePath,
+        error: Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        ),
+      };
+    }
+    return { kind: 'error', filePath, error };
+  }
   let raw: string;
   try {
-    raw = readFileSync(filePath, 'utf-8');
+    const openedStats = await handle.stat();
+    if (uid !== undefined && openedStats.uid !== uid) {
+      return {
+        kind: 'error',
+        filePath,
+        error: uidMismatchError(filePath, openedStats.uid),
+      };
+    }
+    if (!openedStats.isFile()) {
+      return {
+        kind: 'error',
+        filePath,
+        error: Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        ),
+      };
+    }
+    if (openedStats.size > MAX_PR_WATCH_STATE_BYTES) {
+      return {
+        kind: 'error',
+        filePath,
+        error: Object.assign(
+          new Error(`PR watch path ${filePath} exceeds maximum size.`),
+          { code: 'EFBIG' },
+        ),
+      };
+    }
+    raw = await handle.readFile('utf-8');
   } catch (error) {
     return { kind: 'error', filePath, error };
+  } finally {
+    await handle.close().catch(() => {});
   }
   let parsed: unknown;
   try {
@@ -378,15 +573,20 @@ export function readPrWatchStateSync(
   }
   const state = parsePrWatchState(parsed, identity);
   if (!state) return { kind: 'invalid', filePath };
-  return { kind: 'state', filePath, state };
+  return { kind: 'state', filePath, state, rawDigest: prWatchRawDigest(raw) };
 }
 
-function ensureWatchDir(watchDir: string): void {
-  if (!existsSync(watchDir)) {
-    mkdirSync(watchDir, { recursive: true, mode: 0o700 });
-    return;
+async function ensureWatchDir(watchDir: string): Promise<void> {
+  let stats;
+  try {
+    stats = await fsPromises.lstat(watchDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      await fsPromises.mkdir(watchDir, { recursive: true, mode: 0o700 });
+      return;
+    }
+    throw error;
   }
-  const stats = lstatSync(watchDir);
   if (!stats.isDirectory()) {
     throw Object.assign(
       new Error(`PR watch directory ${watchDir} is not a directory.`),
@@ -405,19 +605,19 @@ function ensureWatchDir(watchDir: string): void {
  * this lock hold; a target owned by another uid is refused, never written in
  * place.
  */
-export function writePrWatchStateSync(
+export async function writePrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
   state: PrWatchState,
-): void {
+): Promise<void> {
   const validated = parsePrWatchState(state, identity);
   if (!validated) {
     throw new Error('Refusing to write an invalid PR watch state.');
   }
-  ensureWatchDir(watchDir);
+  await ensureWatchDir(watchDir);
   const filePath = prWatchFilePath(watchDir, identity);
-  if (existsSync(filePath)) {
-    const stats = lstatSync(filePath);
+  try {
+    const stats = await fsPromises.lstat(filePath);
     const uid = effectiveUid();
     if (uid !== undefined && stats.uid !== uid) {
       throw uidMismatchError(filePath, stats.uid);
@@ -428,14 +628,18 @@ export function writePrWatchStateSync(
         { code: 'ENOTREG' },
       );
     }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
   }
   const tempPath = path.join(
     watchDir,
     `.${path.basename(filePath)}.${randomUUID()}.tmp`,
   );
-  let fd: number | undefined;
+  let handle: FileHandle | undefined;
   try {
-    fd = openSync(
+    handle = await fsPromises.open(
       tempPath,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
@@ -443,29 +647,33 @@ export function writePrWatchStateSync(
     const data = Buffer.from(JSON.stringify(validated, null, 2), 'utf-8');
     let offset = 0;
     while (offset < data.length) {
-      const written = writeSync(fd, data, offset, data.length - offset);
-      if (written <= 0) {
+      const { bytesWritten } = await handle.write(
+        data,
+        offset,
+        data.length - offset,
+      );
+      if (bytesWritten <= 0) {
         throw Object.assign(
           new Error(`Short write to PR watch temp file ${tempPath}.`),
           { code: 'EIO' },
         );
       }
-      offset += written;
+      offset += bytesWritten;
     }
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    renameSync(tempPath, filePath);
+    await handle.sync();
+    await handle.close();
+    handle = undefined;
+    await fsPromises.rename(tempPath, filePath);
   } catch (error) {
-    if (fd !== undefined) {
+    if (handle !== undefined) {
       try {
-        closeSync(fd);
+        await handle.close();
       } catch {
         // The temp file is removed below.
       }
     }
     try {
-      unlinkSync(tempPath);
+      await fsPromises.unlink(tempPath);
     } catch {
       // A failed write may never have created the temp file.
     }
@@ -473,14 +681,52 @@ export function writePrWatchStateSync(
   }
 }
 
-export function deletePrWatchStateSync(
+export interface DeletePrWatchStateOptions {
+  /**
+   * When set, re-verify the on-disk file's SHA-256 digest immediately before
+   * unlinking and skip deletion (returning `false`) if another writer persisted
+   * any update across the caller's async read/delete boundary.
+   */
+  expectedDigest?: string;
+}
+
+export async function deletePrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
-): boolean {
-  const filePath = prWatchFilePath(watchDir, identity);
+  options?: DeletePrWatchStateOptions,
+): Promise<boolean> {
+  return deletePrWatchStateFile(
+    watchDir,
+    path.basename(prWatchFilePath(watchDir, identity)),
+    options,
+  );
+}
+
+/** Lists 40-hex `.json` PR state filenames currently on disk in `watchDir`. */
+export async function listPrWatchStateFiles(
+  watchDir: string,
+): Promise<string[]> {
+  try {
+    return (await fsPromises.readdir(watchDir)).filter((name) =>
+      STATE_FILE_PATTERN.test(name),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** Deletes a single 40-hex `.json` state file under `watchDir` with uid/regular-file checks. */
+export async function deletePrWatchStateFile(
+  watchDir: string,
+  fileName: string,
+  options?: DeletePrWatchStateOptions,
+): Promise<boolean> {
+  if (!STATE_FILE_PATTERN.test(fileName)) return false;
+  const filePath = path.join(watchDir, fileName);
   let stats;
   try {
-    stats = lstatSync(filePath);
+    stats = await fsPromises.lstat(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
@@ -495,17 +741,78 @@ export function deletePrWatchStateSync(
       { code: 'ENOTREG' },
     );
   }
-  unlinkSync(filePath);
-  return true;
+  if (options?.expectedDigest !== undefined) {
+    let handle: FileHandle;
+    try {
+      handle = await openNoFollow(filePath, { nonBlocking: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return false;
+      if (code === 'ELOOP') {
+        throw Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        );
+      }
+      throw error;
+    }
+    try {
+      const openedStats = await handle.stat();
+      if (uid !== undefined && openedStats.uid !== uid) {
+        throw uidMismatchError(filePath, openedStats.uid);
+      }
+      if (!openedStats.isFile()) {
+        throw Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        );
+      }
+      if (openedStats.size > MAX_PR_WATCH_STATE_BYTES) {
+        return false;
+      }
+      const raw = await handle.readFile('utf-8');
+      if (prWatchRawDigest(raw) !== options.expectedDigest) {
+        return false;
+      }
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+  try {
+    await fsPromises.unlink(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
-/** Remove temp files left by a crash mid-write; called after a claim. */
-export function sweepPrWatchTempFilesSync(watchDir: string): number {
+/**
+ * Minimum age before an orphaned temp file is swept on claim. Because async
+ * `writePrWatchState` yields across open/write/sync/rename while another
+ * context may run `claimPrWatchOwnership` in the same watch directory, a fresh
+ * temp file may still belong to an in-flight write.
+ */
+export const PR_WATCH_TEMP_SWEEP_MIN_AGE_MS = 60_000;
+
+/** Remove stale temp files left by a crash mid-write; called after a claim. */
+export async function sweepPrWatchTempFiles(
+  watchDir: string,
+  minAgeMs = PR_WATCH_TEMP_SWEEP_MIN_AGE_MS,
+): Promise<number> {
   let removed = 0;
-  for (const entry of readdirSync(watchDir, { withFileTypes: true })) {
+  const now = Date.now();
+  for (const entry of await fsPromises.readdir(watchDir, {
+    withFileTypes: true,
+  })) {
     if (!entry.isFile() || !TEMP_FILE_PATTERN.test(entry.name)) continue;
+    const tempPath = path.join(watchDir, entry.name);
     try {
-      unlinkSync(path.join(watchDir, entry.name));
+      if (minAgeMs > 0) {
+        const stats = await fsPromises.lstat(tempPath);
+        if (now - stats.mtimeMs < minAgeMs) continue;
+      }
+      await fsPromises.unlink(tempPath);
       removed += 1;
     } catch {
       // Best-effort: a temp file may disappear between readdir and unlink.
@@ -599,12 +906,12 @@ type OwnerFileRead =
 /**
  * Read the owner record without following links or blocking on a FIFO. The
  * watch directory is private, but a same-uid session can still plant a special
- * file there; the claim runs on the refresh thread and must not hang.
+ * file there; the claim runs on the refresh tick and must not hang.
  */
-function readOwnerFileGuardedSync(ownerPath: string): OwnerFileRead {
+async function readOwnerFileGuarded(ownerPath: string): Promise<OwnerFileRead> {
   let stats;
   try {
-    stats = lstatSync(ownerPath);
+    stats = await fsPromises.lstat(ownerPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { kind: 'absent' };
@@ -617,32 +924,30 @@ function readOwnerFileGuardedSync(ownerPath: string): OwnerFileRead {
   if (!stats.isFile()) {
     return { kind: 'error', reason: `${ownerPath} is not a regular file` };
   }
-  let fd: number;
+  let handle: FileHandle;
   try {
-    fd = openSync(
-      ownerPath,
-      constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
-        (constants.O_NONBLOCK ?? 0),
-    );
+    handle = await openNoFollow(ownerPath, { nonBlocking: true });
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'absent' };
+    }
     return {
       kind: 'error',
       reason: `cannot open ${ownerPath}: ${String(error)}`,
     };
   }
   try {
-    if (!fstatSync(fd).isFile()) {
+    if (!(await handle.stat()).isFile()) {
       return { kind: 'error', reason: `${ownerPath} is not a regular file` };
     }
-    return { kind: 'content', raw: readFileSync(fd, 'utf-8') };
+    return { kind: 'content', raw: await handle.readFile('utf-8') };
   } catch (error) {
     return {
       kind: 'error',
       reason: `cannot read ${ownerPath}: ${String(error)}`,
     };
   } finally {
-    closeSync(fd);
+    await handle.close().catch(() => {});
   }
 }
 
@@ -655,12 +960,12 @@ function defaultLog(message: string): void {
   process.stderr.write(`[pr-watch] ${message}\n`);
 }
 
-function checkDirectoryOwnership(
+async function checkDirectoryOwnership(
   watchDir: string,
-): { ok: true } | { ok: false; reason: string } {
+): Promise<{ ok: true } | { ok: false; reason: string }> {
   let stats;
   try {
-    stats = lstatSync(watchDir);
+    stats = await fsPromises.lstat(watchDir);
   } catch (error) {
     return { ok: false, reason: `cannot stat ${watchDir}: ${String(error)}` };
   }
@@ -676,7 +981,7 @@ function checkDirectoryOwnership(
   }
   let entries;
   try {
-    entries = readdirSync(watchDir, { withFileTypes: true });
+    entries = await fsPromises.readdir(watchDir, { withFileTypes: true });
   } catch (error) {
     return { ok: false, reason: `cannot list ${watchDir}: ${String(error)}` };
   }
@@ -684,8 +989,12 @@ function checkDirectoryOwnership(
     const entryPath = path.join(watchDir, entry.name);
     let entryStats;
     try {
-      entryStats = lstatSync(entryPath);
+      entryStats = await fsPromises.lstat(entryPath);
     } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Entry vanished concurrently (rename/unlink) between readdir and lstat.
+        continue;
+      }
       return {
         ok: false,
         reason: `cannot stat ${entryPath}: ${String(error)}`,
@@ -706,41 +1015,41 @@ function checkDirectoryOwnership(
  * identity rules at a caller-chosen path. A provably dead local record is
  * swept; a record this machine cannot verify blocks the claim and is named on
  * every attempt. Every blocked outcome is logged through `log`, so a daemon
- * that does not hold the record never silently skips PR watch. The caller runs
- * this only when its effective event set is non-empty and its refresh timer
- * runs.
+ * that does not hold the record never silently skips PR watch. Observation-only
+ * daemons use a workspace-scoped `pr-watch-ui/<hash>` directory instead of
+ * sharing `pr-watch/owner.pid` with drain-enabled daemons.
  */
-export function claimPrWatchOwnershipSync(
+export async function claimPrWatchOwnership(
   watchDir: string,
   log: (message: string) => void = defaultLog,
-): PrWatchClaimResult {
-  const result = attemptPrWatchClaimSync(watchDir, log);
+): Promise<PrWatchClaimResult> {
+  const result = await attemptPrWatchClaim(watchDir, log);
   if (result.kind === 'blocked') {
     log(`not claiming PR watch: ${result.reason}`);
   }
   return result;
 }
 
-function attemptPrWatchClaimSync(
+async function attemptPrWatchClaim(
   watchDir: string,
   log: (message: string) => void,
-): PrWatchClaimResult {
+): Promise<PrWatchClaimResult> {
   try {
-    mkdirSync(watchDir, { recursive: true, mode: 0o700 });
+    await fsPromises.mkdir(watchDir, { recursive: true, mode: 0o700 });
   } catch (error) {
     return {
       kind: 'blocked',
       reason: `cannot create ${watchDir}: ${String(error)}`,
     };
   }
-  const ownership = checkDirectoryOwnership(watchDir);
+  const ownership = await checkDirectoryOwnership(watchDir);
   if (!ownership.ok) {
     return { kind: 'blocked', reason: ownership.reason };
   }
   if (process.platform !== 'win32') {
     try {
-      const mode = lstatSync(watchDir).mode & 0o777;
-      if ((mode & 0o077) !== 0) chmodSync(watchDir, 0o700);
+      const mode = (await fsPromises.lstat(watchDir)).mode & 0o777;
+      if ((mode & 0o077) !== 0) await fsPromises.chmod(watchDir, 0o700);
     } catch (error) {
       return {
         kind: 'blocked',
@@ -750,12 +1059,12 @@ function attemptPrWatchClaimSync(
   }
   const ownerPath = prWatchOwnerPath(watchDir);
   try {
-    return withChannelPidfileLock(
+    return await withChannelPidfileLockAsync(
       ownerPath,
-      () => {
+      async () => {
         let existing: PrWatchOwnerRecord | null = null;
         let staleRecord = false;
-        const ownerFile = readOwnerFileGuardedSync(ownerPath);
+        const ownerFile = await readOwnerFileGuarded(ownerPath);
         if (ownerFile.kind === 'error') {
           return { kind: 'blocked', reason: ownerFile.reason };
         }
@@ -796,7 +1105,7 @@ function attemptPrWatchClaimSync(
         }
         if (staleRecord) {
           try {
-            unlinkSync(ownerPath);
+            await fsPromises.unlink(ownerPath);
           } catch (error) {
             return {
               kind: 'blocked',
@@ -805,11 +1114,15 @@ function attemptPrWatchClaimSync(
           }
         }
         try {
-          writeFileSync(ownerPath, JSON.stringify(record, null, 2), {
-            encoding: 'utf-8',
-            flag: 'wx',
-            mode: 0o600,
-          });
+          await fsPromises.writeFile(
+            ownerPath,
+            JSON.stringify(record, null, 2),
+            {
+              encoding: 'utf-8',
+              flag: 'wx',
+              mode: 0o600,
+            },
+          );
         } catch (error) {
           return {
             kind: 'blocked',
@@ -817,7 +1130,7 @@ function attemptPrWatchClaimSync(
           };
         }
         try {
-          sweepPrWatchTempFilesSync(watchDir);
+          await sweepPrWatchTempFiles(watchDir);
         } catch (error) {
           // The claim already succeeded; a failed sweep must not report it as
           // blocked and leave the live owner record looking like a failure.
@@ -856,11 +1169,17 @@ export type PrWatchReleaseOutcome =
  * successor already replaced, removes nothing. The re-read inside the release
  * is still authoritative: this outer read only decides whether to try.
  */
-export function releaseOwnedPrWatchSync(
+export async function releaseOwnedPrWatch(
   watchDir: string,
-): PrWatchReleaseOutcome {
-  if (!existsSync(watchDir)) return 'absent';
-  const ownerFile = readOwnerFileGuardedSync(prWatchOwnerPath(watchDir));
+  shouldRelease?: () => boolean,
+): Promise<PrWatchReleaseOutcome> {
+  if (shouldRelease && !shouldRelease()) return 'absent';
+  try {
+    await fsPromises.lstat(watchDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
+  }
+  const ownerFile = await readOwnerFileGuarded(prWatchOwnerPath(watchDir));
   if (ownerFile.kind === 'absent') return 'absent';
   if (ownerFile.kind !== 'content') return 'unreadable';
   let current: PrWatchOwnerRecord | null;
@@ -871,23 +1190,33 @@ export function releaseOwnedPrWatchSync(
   }
   if (!current) return 'unreadable';
   if (!isOwnedByThisProcess(current)) return 'foreign';
-  return releasePrWatchOwnershipSync(watchDir, current) ? 'released' : 'lock';
+  if (await releasePrWatchOwnership(watchDir, current, shouldRelease)) {
+    return 'released';
+  }
+  return shouldRelease && !shouldRelease() ? 'absent' : 'lock';
 }
 
 /** Remove the owner record only when it is still the expected one. */
-export function releasePrWatchOwnershipSync(
+export async function releasePrWatchOwnership(
   watchDir: string,
   expected: PrWatchOwnerRecord,
-): boolean {
+  shouldRelease?: () => boolean,
+): Promise<boolean> {
+  if (shouldRelease && !shouldRelease()) return false;
   // Stay missing when absent; if a concurrent removal slips past this check,
   // the lock helper still recreates the directory privately via dirMode.
-  if (!existsSync(watchDir)) return false;
+  try {
+    await fsPromises.lstat(watchDir);
+  } catch {
+    return false;
+  }
   const ownerPath = prWatchOwnerPath(watchDir);
   try {
-    return withChannelPidfileLock(
+    return await withChannelPidfileLockAsync(
       ownerPath,
-      () => {
-        const ownerFile = readOwnerFileGuardedSync(ownerPath);
+      async () => {
+        if (shouldRelease && !shouldRelease()) return false;
+        const ownerFile = await readOwnerFileGuarded(ownerPath);
         if (ownerFile.kind !== 'content') return false;
         let current: PrWatchOwnerRecord | null;
         try {
@@ -897,7 +1226,7 @@ export function releasePrWatchOwnershipSync(
         }
         if (!current || !sameOwnerRecord(current, expected)) return false;
         try {
-          unlinkSync(ownerPath);
+          await fsPromises.unlink(ownerPath);
           return true;
         } catch {
           return false;

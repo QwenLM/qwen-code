@@ -13,8 +13,8 @@ import type {
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
-  projectGoalCard,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
+import { projectGoalCard } from '@qwen-code/qwen-code-core/goals/goal-card.js';
 import {
   createTranscriptReplayMachine,
   MISSING_TRANSCRIPT_TOOL_RESULT_MESSAGE,
@@ -276,10 +276,6 @@ export class HistoryReplayer {
   private async sendUpdate(
     update: Parameters<SessionEmitterContext['sendUpdate']>[0],
   ): Promise<void> {
-    if (this.ctx.messageRewriter) {
-      await this.ctx.messageRewriter.interceptUpdate(update);
-      return;
-    }
     await this.ctx.sendUpdate(update);
   }
 

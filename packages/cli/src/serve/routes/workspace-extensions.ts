@@ -9,24 +9,28 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  Extension,
+  ExtensionInstallMetadata,
+  ExtensionManager,
+  ExtensionStoreSnapshot,
+  ClaudeMarketplaceConfig,
+  ExtensionSetting,
+  ExtensionCredentialPersistence,
+  ExtensionGitCredential,
+} from '@qwen-code/qwen-code-core';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
-  parseInstallSource,
-  redactUrlCredentials,
-  getErrorMessage,
   SettingScope,
-  type Extension,
-  type ExtensionInstallMetadata,
-  type ExtensionManager,
-  type ExtensionStoreSnapshot,
-  type ClaudeMarketplaceConfig,
-  type ExtensionSetting,
-  type ExtensionCredentialPersistence,
-  type ExtensionGitCredential,
   ExtensionNotUpdatableError,
-  isSupportedArchiveUrl,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { isSupportedArchiveUrl } from '@qwen-code/qwen-code-core/extension/github.js';
+import {
   qualifySkillName,
   validateSkillName,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/skills/types.js';
 import { isNpmPackage } from '@qwen-code/qwen-code-core/extension/npm.js';
 import express, {
   type Application,
@@ -538,7 +542,7 @@ type ResolveController = (
 export function registerWorkspaceExtensionRoutes(
   app: Application,
   deps: RegisterWorkspaceExtensionRoutesDeps,
-): void {
+): () => Promise<void> {
   const {
     boundWorkspace,
     bridge,
@@ -862,8 +866,13 @@ export function registerWorkspaceExtensionRoutes(
     ).stopExtensionGenerationReconciler = () => clearInterval(generationPoller);
   }
 
-  const registerFor = (base: string, resolve: ResolveController): void => {
-    registerManagedPackagePreparation(app, base, resolve, mutate);
+  const registerFor = (base: string, resolve: ResolveController) => {
+    const stopPreparation = registerManagedPackagePreparation(
+      app,
+      base,
+      resolve,
+      mutate,
+    );
     // GET {base} — read-only installed extension status.
     app.get(base, async (req, res) => {
       const assertGenerationOpen = deps.captureGenerationAssertion?.();
@@ -1789,10 +1798,11 @@ export function registerWorkspaceExtensionRoutes(
         sendBridgeError(res, err, { route: `DELETE ${base}/:name` });
       }
     });
+    return stopPreparation;
   };
 
   // Legacy singular routes bound to the primary workspace (behavior unchanged).
-  registerFor('/workspace/extensions', (_req, res, requireTrust) => {
+  const resolvePrimary: ResolveController = (_req, res, requireTrust) => {
     try {
       deps.captureGenerationAssertion?.()?.();
     } catch (error) {
@@ -1804,7 +1814,8 @@ export function registerWorkspaceExtensionRoutes(
       return null;
     }
     return primaryController;
-  });
+  };
+  const stopPreparation = registerFor('/workspace/extensions', resolvePrimary);
 
   const extensionById = (
     manager: ExtensionManager,
@@ -1889,6 +1900,19 @@ export function registerWorkspaceExtensionRoutes(
     ) {
       return;
     }
+    const rawWait = req.query['waitForTurnDrainMs'];
+    if (
+      rawWait !== undefined &&
+      (typeof rawWait !== 'string' ||
+        !/^\d{1,6}$/.test(rawWait) ||
+        Number(rawWait) > 300_000)
+    ) {
+      res.status(400).json({
+        code: 'invalid_turn_drain_wait',
+        error: 'waitForTurnDrainMs must be an integer between 0 and 300000',
+      });
+      return;
+    }
     primaryController.runQueuedExtensionMutation(
       operation,
       failureContext,
@@ -1896,6 +1920,7 @@ export function registerWorkspaceExtensionRoutes(
       run,
       {
         manager,
+        waitForTurnDrainMs: Number(rawWait ?? 0),
         operationBasePath: '/extensions/operations',
         onRuntimeReconciled: (runtime, generation) => {
           const applied = appliedGenerationByWorkspaceId.get(
@@ -2773,4 +2798,5 @@ export function registerWorkspaceExtensionRoutes(
       },
     );
   }
+  return stopPreparation;
 }

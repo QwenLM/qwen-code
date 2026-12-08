@@ -106,19 +106,19 @@ const RECORD_TYPES = new Set<TranscriptRecordType>([
   'system',
 ]);
 
-const ARTIFACT_RECORD_SUBTYPES = new Set([
+export const ARTIFACT_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_artifact_event',
   'session_artifact_snapshot',
 ]);
 
-const MANAGED_SESSION_RECORD_SUBTYPES = new Set([
+export const MANAGED_SESSION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'managed_session_header_v1',
   'managed_session_event_v1',
   'managed_session_commit_v1',
   'managed_session_snapshot_base_v1',
 ]);
 
-const NON_CONVERSATION_RECORD_SUBTYPES = new Set([
+export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'session_sources_snapshot',
   GENERATED_UI_STATE_SUBTYPE,
   ...MANAGED_SESSION_RECORD_SUBTYPES,
@@ -127,12 +127,15 @@ const NON_CONVERSATION_RECORD_SUBTYPES = new Set([
 const KNOWN_RECORD_SUBTYPES = new Set([
   'chat_compression',
   'memory_catalog_snapshot',
+  'permission_context_snapshot',
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'attribution_snapshot',
   'notification',
   'background_task_completed',
+  'background_notification_delivery',
   'cron',
   'mid_turn_user_message',
   'realtime_message',
@@ -806,4 +809,20 @@ export function prepareTranscriptRecords(
     gaps: chain.gaps,
     diagnostics,
   };
+}
+
+export function isLifecycleUiTelemetryEvent(uiEvent: unknown): boolean {
+  if (
+    typeof uiEvent !== 'object' ||
+    uiEvent === null ||
+    Array.isArray(uiEvent)
+  ) {
+    return false;
+  }
+  const eventName = (uiEvent as Record<string, unknown>)['event.name'];
+  return (
+    eventName === 'request_lifecycle' ||
+    eventName === 'tool_lifecycle' ||
+    eventName === 'hook_lifecycle'
+  );
 }

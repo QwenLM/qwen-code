@@ -24,13 +24,17 @@ import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
 import type { Content, Part } from '@google/genai';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/config.js';
+import { STOP_HOOK_BLOCK_CAP_ENV } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
 import {
   HookEventName,
   type HookInput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookDispatcher } from '@qwen-code/qwen-code-core/hooks/hookEventHandler.js';
 import type { HostedHookSession } from './hosted-hook-session.js';
-import { HostedHookRecoveryRequiredError } from './hosted-hook-session.js';
+import {
+  HostedHookRecoveryRequiredError,
+  hostedHookOccurrenceId,
+} from './hosted-hook-session.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from '../config/config.js';
@@ -39,6 +43,7 @@ import {
   HostedModelRoundLimitError,
   applyHostedPublicChildModelPin,
   HostedImageInputUnsupportedError,
+  resolveHostedMaxRounds,
   runHostedHarnessTextTurn,
   createHostedLoopFireClassifier,
 } from './hosted-harness-model.js';
@@ -51,6 +56,7 @@ import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-run
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 
 const state = vi.hoisted(() => ({
+  getSettingsStopHookBlockingCap: vi.fn<() => number | undefined>(),
   config: undefined as unknown as {
     [key: string]: unknown;
     setUserMemory: ReturnType<typeof vi.fn>;
@@ -62,7 +68,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('../config/settings.js', () => ({
   loadSettings: () => ({
-    merged: {},
+    merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
     getSystemHooks: () => undefined,
     getUserHooks: () => undefined,
     getProjectHooks: () => undefined,
@@ -175,7 +181,7 @@ function hostedHooks(events: HookEventName[] = []) {
     ensureReady: vi.fn().mockResolvedValue(undefined),
     getCatalog: () => ({ hooks: events.map((eventName) => ({ eventName })) }),
     hasCompletedOccurrence,
-    wasStopBlocked: vi.fn().mockResolvedValue(false),
+    getStopContinuationOccurrences: vi.fn(async () => new Set<string>()),
     setMessagesProvider: vi.fn(),
     fire,
   } as unknown as HostedHookSession;
@@ -216,7 +222,7 @@ describe('Hosted Harness model boundary', () => {
     await runHostedHarnessTextTurn({
       ...input,
       memory: { recall },
-      recallUserInput: true,
+      userPrompt: true,
       hooks: hooks.session,
       workspaceContext: { read: () => 'workspace instructions' },
     });
@@ -233,15 +239,20 @@ describe('Hosted Harness model boundary', () => {
     );
   });
 
-  it('does not recall personal memory without a new accepted user input', async () => {
+  it('skips prompt hooks and memory recall for automated input', async () => {
     config([{ type: LlmEventType.Finished }]);
     const recall = vi.fn();
+    const hooks = hostedHooks([HookEventName.UserPromptSubmit]);
     await runHostedHarnessTextTurn({
       ...input,
       memory: { recall },
-      recallUserInput: false,
+      userPrompt: false,
+      hooks: hooks.session,
     });
     expect(recall).not.toHaveBeenCalled();
+    expect(hooks.fire.mock.calls.map(([event]) => event)).not.toContain(
+      HookEventName.UserPromptSubmit,
+    );
   });
 
   it.each(['tool-results', 'model'] as const)(
@@ -276,7 +287,7 @@ describe('Hosted Harness model boundary', () => {
         await runHostedHarnessTextTurn({
           ...input,
           memory: { recall },
-          recallUserInput: true,
+          userPrompt: true,
           ...(kind === 'model'
             ? { resumeModel: { round: 0, prepared } as HostedModelRequest }
             : { resumeFromToolResults: responses }),
@@ -309,7 +320,7 @@ describe('Hosted Harness model boundary', () => {
     await runHostedHarnessTextTurn({
       ...input,
       memory: { recall },
-      recallUserInput: true,
+      userPrompt: true,
       userMessages: { claim, commit, commitAssistant: vi.fn() },
     });
     expect(recall.mock.calls.map(([id, text]) => [id, text])).toEqual([
@@ -1462,6 +1473,202 @@ describe('Hosted Harness model boundary', () => {
     expect(model.shutdown).toHaveBeenCalledOnce();
   });
 
+  it('resolves effective model round caps by honoring stricter runtime limits and preserving defaults', () => {
+    expect(resolveHostedMaxRounds(-1, undefined)).toBe(-1);
+    expect(resolveHostedMaxRounds(5, undefined)).toBe(5);
+    expect(resolveHostedMaxRounds(-1, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(0, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(5, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(1, 2)).toBe(1);
+    expect(resolveHostedMaxRounds(5, 0)).toBe(5);
+    expect(resolveHostedMaxRounds(-1, -3)).toBe(-1);
+  });
+
+  it.each([
+    {
+      name: 'stops after maxRounds when runtime is unlimited',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 2,
+    },
+    {
+      name: 'honors a stricter runtime limit over maxRounds',
+      runtimeLimit: 1,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 1,
+    },
+    {
+      name: 'honors maxRounds when looser runtime limit is configured',
+      runtimeLimit: 10,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 2,
+    },
+    {
+      name: 'preserves consumed rounds on recovery with initialRound',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: 1,
+      expectedModelCalls: 1,
+    },
+    {
+      name: 'stops immediately on recovery when initialRound already reached maxRounds',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: 2,
+      expectedModelCalls: 0,
+    },
+  ])(
+    'enforces per-turn maxRounds: $name',
+    async ({ runtimeLimit, maxRounds, initialRound, expectedModelCalls }) => {
+      const model = config([]);
+      state.config['getMaxSessionTurns'] = () => runtimeLimit;
+      let callsMade = 0;
+      let output: Content = { role: 'model', parts: [] };
+      const client = state.config.getLlmClient();
+      state.config.getLlmClient = () => ({
+        ...client,
+        getHistory: () => [output],
+        async *sendMessageStream() {
+          callsMade++;
+          output = {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file' } }],
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: `call-${callsMade}`,
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: input.promptId,
+            },
+          };
+          yield { type: LlmEventType.Finished };
+        },
+      });
+      const execute = vi.fn(async () => [
+        {
+          functionResponse: {
+            id: `call-${callsMade}`,
+            name: 'read_file',
+            response: { output: 'file contents' },
+          },
+        },
+      ]);
+      await expect(
+        runHostedHarnessTextTurn({
+          ...input,
+          maxRounds,
+          ...(initialRound !== undefined
+            ? {
+                initialRound,
+                resumeFromToolResults: [
+                  {
+                    functionResponse: {
+                      id: 'prior-call',
+                      name: 'read_file',
+                      response: { output: 'prior contents' },
+                    },
+                  },
+                ],
+              }
+            : {}),
+          toolTurn: {
+            declarations: async () => [{ name: 'read_file' }],
+            consumeResults: async () => undefined,
+            setPromptHookRunner: () => undefined,
+            execute,
+          },
+        }),
+      ).rejects.toBeInstanceOf(HostedModelRoundLimitError);
+      expect(callsMade).toBe(expectedModelCalls);
+      expect(execute).toHaveBeenCalledTimes(expectedModelCalls);
+      expect(model.shutdown).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('completes cleanly within maxRounds when the final allowed round answers without tool calls', async () => {
+    const model = config([]);
+    state.config['getMaxSessionTurns'] = () => -1;
+    let round = 0;
+    let output: Content = { role: 'model', parts: [] };
+    const client = state.config.getLlmClient();
+    state.config.getLlmClient = () => ({
+      ...client,
+      getHistory: () => [output],
+      async *sendMessageStream() {
+        round++;
+        if (round === 1) {
+          output = {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file' } }],
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'call-1',
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: input.promptId,
+            },
+          };
+        } else {
+          output = { role: 'model', parts: [{ text: 'summary' }] };
+          yield { type: LlmEventType.Content, value: 'summary' };
+        }
+        yield { type: LlmEventType.Finished };
+      },
+    });
+    const result = await runHostedHarnessTextTurn({
+      ...input,
+      maxRounds: 2,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        consumeResults: async () => undefined,
+        setPromptHookRunner: () => undefined,
+        execute: vi.fn(async () => [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'contents' },
+            },
+          },
+        ]),
+      },
+    });
+    expect(result.text).toBe('summary');
+    expect(round).toBe(2);
+    expect(model.shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('enforces maxRounds across resumeModel recovery using the saved round', async () => {
+    const model = config([]);
+    state.config['getMaxSessionTurns'] = () => -1;
+    const prepared = {
+      request: { model: 'test-model', contents: [], config: {} },
+      history: [],
+      completedToolCallIds: [],
+      routeSelector: 'resume-test',
+      providerPin: { model: 'test-model' },
+      promptTokensForClamp: 0,
+    };
+    await expect(
+      runHostedHarnessTextTurn({
+        ...input,
+        maxRounds: 2,
+        resumeModel: { round: 2, prepared } as unknown as HostedModelRequest,
+      }),
+    ).rejects.toBeInstanceOf(HostedModelRoundLimitError);
+    expect(model.sendMessageStream).not.toHaveBeenCalled();
+    expect(model.shutdown).toHaveBeenCalledOnce();
+  });
+
   it('removes local tools before a text model request', async () => {
     const hooks = config([
       { type: LlmEventType.Content, value: 'hello back' },
@@ -2159,6 +2366,104 @@ describe('Hosted Harness model boundary', () => {
     expect(model.requests[0]).toEqual([{ text: input.prompt }]);
   });
 
+  // Stage 4 S5 pre-check (#18149): a resumed native batch must not reapply
+  // startup Hooks. Their rewrite reached only the live request; the resumed
+  // rounds see the Prompt the Harness committed, which is the accepted text.
+  it('resumes tool results without refiring startup Hooks or reapplying their rewrite', async () => {
+    const hooks = hostedHooks([
+      HookEventName.SessionStart,
+      HookEventName.UserPromptSubmit,
+    ]);
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.UserPromptSubmit
+        ? {
+            hookSpecificOutput: {
+              hookEventName: event,
+              updatedPrompt: 'rewritten prompt',
+              additionalContext: 'submit context',
+            },
+          }
+        : event === HookEventName.SessionStart
+          ? {
+              hookSpecificOutput: {
+                hookEventName: event,
+                additionalContext: 'start context',
+              },
+            }
+          : undefined,
+    );
+    const live = config([{ type: LlmEventType.Finished }]);
+    await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+    expect(live.requests[0]).toEqual([
+      { text: 'rewritten prompt\nstart context\nsubmit context' },
+    ]);
+
+    hooks.fire.mockClear();
+    const resumed = config([{ type: LlmEventType.Finished }]);
+    const envelope = {
+      parentUuid: null,
+      sessionId: input.sessionId,
+      timestamp: '2026-11-24T00:00:00.000Z',
+      cwd: input.cwd,
+      version: 'test',
+      daemonPromptId: input.promptId,
+    };
+    const response: Part = {
+      functionResponse: {
+        id: 'saved-call',
+        name: 'write_file',
+        response: { output: 'written' },
+      },
+    };
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      history: [
+        {
+          ...envelope,
+          uuid: 'prompt',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: input.prompt }] },
+        },
+        {
+          ...envelope,
+          uuid: 'call',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'saved-call',
+                  name: 'write_file',
+                  args: {},
+                },
+              },
+            ],
+          },
+        },
+      ],
+      resumeFromToolResults: [response],
+      toolTurn: {
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+        declarations: vi.fn().mockResolvedValue([]),
+      },
+    });
+    expect(
+      hooks.fire.mock.calls.filter(
+        ([event]) =>
+          event === HookEventName.SessionStart ||
+          event === HookEventName.UserPromptSubmit,
+      ),
+    ).toEqual([]);
+    expect(resumed.requests).toEqual([[response]]);
+    const restored = JSON.stringify(resumed.setHistory.mock.calls[0]![0]);
+    expect(restored).toContain(`"text":"${input.prompt}"`);
+    for (const text of ['rewritten prompt', 'start context', 'submit context'])
+      expect(restored).not.toContain(text);
+  });
+
   it('defers initialization InstructionsLoaded until authentication, preserving native fields', async () => {
     const model = config([{ type: LlmEventType.Finished }]);
     const hooks = hostedHooks([HookEventName.InstructionsLoaded]);
@@ -2596,6 +2901,7 @@ describe('Hosted Harness model boundary', () => {
       });
       const textDeltas = {
         delta: vi.fn(),
+        flush: vi.fn(async () => undefined),
         retract: vi.fn(async () => undefined),
       };
       hooks.fire.mockImplementation(async (event) =>
@@ -2653,6 +2959,7 @@ describe('Hosted Harness model boundary', () => {
     );
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
@@ -2669,6 +2976,69 @@ describe('Hosted Harness model boundary', () => {
     expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
+  it('counts a Stop-hook continuation round in the round of the next tool batch', async () => {
+    const model = config([]);
+    const hooks = hostedHooks([HookEventName.Stop]);
+    let attempts = 0;
+    model.sendMessageStream.mockImplementation(async function* () {
+      if (++attempts === 2) {
+        model.getHistory.mockReturnValue([
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file', args: {} } }],
+          },
+        ]);
+        yield {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'call-1',
+            name: 'read_file',
+            args: {},
+            isClientInitiated: false,
+            prompt_id: input.promptId,
+          },
+        };
+      } else {
+        model.getHistory.mockReturnValue([
+          { role: 'model', parts: [{ text: 'answer' }] },
+        ]);
+        yield { type: LlmEventType.Content, value: 'answer' };
+      }
+      yield { type: LlmEventType.Finished };
+    });
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.Stop && attempts === 1
+        ? { decision: 'block', reason: 'Continue' }
+        : undefined,
+    );
+    const setModelRound = vi.fn();
+    const execute = vi.fn(async () => {
+      expect(setModelRound).toHaveBeenLastCalledWith(1);
+      return [
+        {
+          functionResponse: {
+            id: 'call-1',
+            name: 'read_file',
+            response: { output: 'content' },
+          },
+        },
+      ];
+    });
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      toolTurn: {
+        execute,
+        setModelRound,
+        consumeResults: vi.fn(async () => undefined),
+        declarations: vi.fn(async () => []),
+        setPromptHookRunner: vi.fn(),
+      },
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(3);
+  });
+
   it('streams text when the Hook catalog has no output policy', async () => {
     config([
       { type: LlmEventType.Content, value: 'answer' },
@@ -2677,6 +3047,7 @@ describe('Hosted Harness model boundary', () => {
     const hooks = hostedHooks([HookEventName.Notification]);
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await runHostedHarnessTextTurn({
@@ -2775,7 +3146,7 @@ describe('Hosted Harness model boundary', () => {
     ).toEqual([false]);
   });
 
-  it.each(['decision', 'continue'] as const)(
+  it.each(['decision', 'stopReason'] as const)(
     'uses durable model attempt identities and restores a Stop %s block chain across a tool restart',
     async (kind) => {
       const hooks = hostedHooks();
@@ -2795,7 +3166,7 @@ describe('Hosted Harness model boundary', () => {
         event === HookEventName.Stop
           ? kind === 'decision'
             ? { decision: 'block', reason: 'continue' }
-            : { continue: false, stopReason: 'continue' }
+            : { decision: 'block', continue: false, stopReason: 'continue' }
           : undefined,
       );
       const first = config([]);
@@ -2843,7 +3214,9 @@ describe('Hosted Harness model boundary', () => {
       )!;
       expect(initialStop[1]).toBe('turn:model-1');
       expect(initialStop[2]).toMatchObject({ stop_hook_active: false });
-      vi.mocked(hooks.session.wasStopBlocked).mockResolvedValue(true);
+      vi.mocked(hooks.session.getStopContinuationOccurrences).mockResolvedValue(
+        new Set([hostedHookOccurrenceId(HookEventName.Stop, 'turn:model-1')]),
+      );
       hooks.fire.mockReset().mockResolvedValue(undefined);
       config([
         { type: LlmEventType.Content, value: 'recovered answer' },
@@ -2867,7 +3240,10 @@ describe('Hosted Harness model boundary', () => {
       const resumedStop = hooks.fire.mock.calls.find(
         ([event]) => event === HookEventName.Stop,
       )!;
-      expect(hooks.session.wasStopBlocked).toHaveBeenCalledWith(input.promptId);
+      expect(hooks.session.getStopContinuationOccurrences).toHaveBeenCalledWith(
+        input.promptId,
+        undefined,
+      );
       expect(resumedStop[1]).toBe('turn:model-3');
       expect(resumedStop[2]).toMatchObject({ stop_hook_active: true });
     },
@@ -3053,7 +3429,7 @@ describe('Hosted Harness model boundary', () => {
   );
 });
 
-it.each(['decision', 'continue'] as const)(
+it.each(['decision', 'stopReason'] as const)(
   'consumes recovered tool results before Stop %s continuation without consuming them twice',
   async (kind) => {
     const model = config([{ type: LlmEventType.Finished }]);
@@ -3070,7 +3446,7 @@ it.each(['decision', 'continue'] as const)(
       if (++stops === 1)
         return kind === 'decision'
           ? { decision: 'block', reason: 'Continue' }
-          : { continue: false, stopReason: 'Continue' };
+          : { decision: 'block', continue: false, stopReason: 'Continue' };
       return undefined;
     });
     const toolTurn = {
@@ -3109,6 +3485,187 @@ it.each(['decision', 'continue'] as const)(
     ).toEqual([false, true]);
   },
 );
+
+it('ends the turn when a Stop hook returns continue: false without a block', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) =>
+    event === HookEventName.Stop && ++stops === 1
+      ? { continue: false, stopReason: 'Build is red.' }
+      : undefined,
+  );
+  await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+  expect(model.sendMessageStream).toHaveBeenCalledOnce();
+  expect(
+    hooks.fire.mock.calls.filter(([event]) => event === HookEventName.Stop),
+  ).toHaveLength(1);
+});
+
+it('continues the turn with a Stop hook additionalContext', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) =>
+    event === HookEventName.Stop && ++stops === 1
+      ? {
+          hookSpecificOutput: {
+            hookEventName: 'Stop',
+            additionalContext: 'Run the tests before finishing.',
+          },
+        }
+      : undefined,
+  );
+  await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+  expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
+  expect(model.sendMessageStream.mock.calls[1]?.[0]).toEqual([
+    { text: 'Run the tests before finishing.' },
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true]);
+});
+
+it.each([
+  ['block', 0, undefined, [false, true]],
+  ['additionalContext', 0, undefined, [false, true]],
+  ['additionalContext', 1, 0, [true]],
+  ['additionalContext', 0, 0, [false, true]],
+] as const)(
+  'caps Stop hook %s starting at round %i with saved round %s',
+  async (kind, initialRound, savedRound, activeFlags) => {
+    const model = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    const hooks = hostedHooks();
+    if (savedRound !== undefined) {
+      vi.mocked(
+        hooks.session.getStopContinuationOccurrences,
+      ).mockResolvedValueOnce(
+        new Set([
+          hostedHookOccurrenceId(
+            HookEventName.Stop,
+            `${input.promptId}:${savedRound}`,
+          ),
+        ]),
+      );
+    }
+    let stops = 0;
+    hooks.fire.mockImplementation(async (event) => {
+      if (event !== HookEventName.Stop || ++stops > 2) return undefined;
+      return kind === 'block'
+        ? { decision: 'block', reason: 'Run the tests.' }
+        : {
+            hookSpecificOutput: {
+              hookEventName: HookEventName.Stop,
+              additionalContext: 'Run the tests.',
+            },
+          };
+    });
+
+    state.getSettingsStopHookBlockingCap.mockReturnValueOnce(
+      kind === 'block' ? 3 : 2,
+    );
+    vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, kind === 'block' ? '2' : undefined);
+    const result = await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      initialRound,
+    }).finally(() => vi.unstubAllEnvs());
+
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(activeFlags.length);
+    expect(result).toMatchObject({
+      text: 'answer',
+      parts: [{ text: 'answer' }],
+    });
+    expect(
+      hooks.fire.mock.calls
+        .filter(([event]) => event === HookEventName.Stop)
+        .map(([, , fields]) => fields['stop_hook_active']),
+    ).toEqual(activeFlags);
+  },
+);
+
+it('propagates cancellation from a Stop hook at the continuation cap', async () => {
+  config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  const abort = new AbortController();
+  const reason = new Error('Cancelled during Stop hook.');
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop) return undefined;
+    abort.abort(reason);
+    return {
+      continue: false,
+      decision: 'block',
+      reason: 'Hook execution cancelled.',
+    };
+  });
+
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, '1');
+  await expect(
+    runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      signal: abort.signal,
+    }).finally(() => vi.unstubAllEnvs()),
+  ).rejects.toBe(reason);
+  expect(
+    hooks.fire.mock.calls.some(
+      ([event]) => event === HookEventName.MessageDisplay,
+    ),
+  ).toBe(false);
+});
+
+it('gives queued user guidance a fresh Stop hook cap', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop || (++stops !== 1 && stops !== 3))
+      return undefined;
+    return {
+      hookSpecificOutput: {
+        hookEventName: HookEventName.Stop,
+        additionalContext: 'Run the tests.',
+      },
+    };
+  });
+  const guidance = {
+    id: 'umsg_late:1',
+    text: 'follow up',
+    parts: [{ text: 'follow up' }],
+  };
+  const claim = vi
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([guidance])
+    .mockResolvedValue([]);
+  const commit = vi.fn();
+  state.getSettingsStopHookBlockingCap.mockReturnValueOnce(2);
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, undefined);
+  await runHostedHarnessTextTurn({
+    ...input,
+    hooks: hooks.session,
+    userMessages: { claim, commit, commitAssistant: vi.fn() },
+  }).finally(() => vi.unstubAllEnvs());
+
+  expect(commit).toHaveBeenCalledWith(guidance.id, guidance.parts);
+  expect(model.requests).toEqual([
+    [{ text: 'hello' }],
+    [{ text: 'Run the tests.' }],
+    guidance.parts,
+    [{ text: 'Run the tests.' }],
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true, false, true]);
+});
 
 describe('Hosted Harness resume and retraction', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -3289,6 +3846,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3319,6 +3877,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3337,12 +3896,17 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
       runHostedHarnessTextTurn({ ...input, textDeltas }),
     ).resolves.toMatchObject({ text: 'published prefix continued' });
+    expect(textDeltas.delta.mock.calls).toEqual([
+      ['published prefix'],
+      [' continued'],
+    ]);
     expect(textDeltas.retract).not.toHaveBeenCalled();
   });
 
@@ -3355,6 +3919,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3366,7 +3931,7 @@ describe('Hosted Harness resume and retraction', () => {
     expect(textDeltas.retract).toHaveBeenCalledOnce();
   });
 
-  it('commits every Content chunk through the delta stream as it arrives', async () => {
+  it('passes every Content chunk to the delta stream as it arrives', async () => {
     config([
       { type: LlmEventType.Content, value: 'chunk one' },
       { type: LlmEventType.Content, value: ' and two' },
@@ -3374,6 +3939,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async (_text: string) => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3385,6 +3951,47 @@ describe('Hosted Harness resume and retraction', () => {
       ' and two',
     ]);
   });
+
+  it.each(['success', 'model error', 'model error and a failed commit'])(
+    'flushes buffered text before the attempt completes: %s',
+    async (outcome) => {
+      const order: string[] = [];
+      config([
+        { type: LlmEventType.Content, value: 'answer' },
+        outcome === 'success'
+          ? { type: LlmEventType.Finished }
+          : {
+              type: LlmEventType.Error,
+              value: { error: { message: 'provider failed' } },
+            },
+      ]);
+      const textDeltas = {
+        delta: vi.fn(async () => undefined),
+        flush: vi.fn(async () => {
+          order.push('flush');
+          if (outcome === 'model error and a failed commit')
+            throw new Error('store failed');
+        }),
+        retract: vi.fn(async () => undefined),
+      };
+      const complete = vi.fn(async (finished: boolean) => {
+        order.push(`complete:${finished}`);
+      });
+      const turn = runHostedHarnessTextTurn({
+        ...input,
+        textDeltas,
+        modelScope: {
+          bindBudget: vi.fn(),
+          evaluate: vi.fn(),
+          diagnosticsEnabled: false,
+          beginMainAttempt: vi.fn().mockResolvedValue(complete),
+        },
+      });
+      if (outcome === 'success') await turn;
+      else await expect(turn).rejects.toThrow('provider failed');
+      expect(order).toEqual(['flush', `complete:${outcome === 'success'}`]);
+    },
+  );
 });
 
 it('uses the unique configured route for a definition model', async () => {
@@ -3930,6 +4537,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     ];
     const offDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);
@@ -3939,6 +4547,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     });
     const onDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);

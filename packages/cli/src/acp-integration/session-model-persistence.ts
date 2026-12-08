@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  AuthType,
-  buildRuntimeSnapshotId,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-  type Config,
-  type SessionModelRecordPayload,
-  type SessionRestoreProjection,
+import type {
+  Config,
+  SessionModelRecordPayload,
+  SessionRestoreProjection,
 } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import {
+  buildRuntimeSnapshotId,
+  stripRuntimeSnapshotPrefix,
+} from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
@@ -244,7 +246,17 @@ export async function restoreSessionModelThenAuthenticate(
       subscriptionFallbackModel
     ) {
       try {
-        const { models } = await config.refreshSubscriptionModels();
+        const models = config
+          .getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION)
+          .filter(
+            (model) =>
+              model.subscriptionChatModel !== false &&
+              !model.imageOnly &&
+              !model.voiceOnly &&
+              !model.fastOnly &&
+              !model.visionOnly,
+          )
+          .map((model) => model.id);
         rollbackModelId = selectSubscriptionModel(
           models,
           models.includes(originalModel)

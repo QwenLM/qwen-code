@@ -34,10 +34,32 @@ const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn<typeof import('node:fs/promises').readFile>(),
 }));
 
+const loggerMocks = vi.hoisted(() => ({
+  warn: vi.fn(),
+}));
+
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   fsMocks.readFile.mockImplementation(actual.readFile);
   return { ...actual, readFile: fsMocks.readFile };
+});
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return {
+        ...logger,
+        warn: (...args: unknown[]) => {
+          loggerMocks.warn(...args);
+          logger.warn(...args);
+        },
+      };
+    },
+  };
 });
 
 const entry = (number: number): SessionPr => ({
@@ -51,6 +73,7 @@ let filePath: string;
 
 beforeEach(async () => {
   fsMocks.readFile.mockClear();
+  loggerMocks.warn.mockClear();
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'session-pr-test-'));
   filePath = path.join(tmpDir, 'test.pr.json');
 });
@@ -79,6 +102,15 @@ describe('toSessionPrInfo', () => {
 
   it('projects only wire fields, dropping createdAt and absent optionals', () => {
     expect(toSessionPrInfo(base)).toEqual({
+      number: 7,
+      url: 'https://github.com/o/r/pull/7',
+    });
+  });
+
+  it('never publishes the dropped-issues bookkeeping marker', () => {
+    // Every published surface funnels through this projection, so a spread
+    // here (or a passthrough of the marker) would leak sidecar internals.
+    expect(toSessionPrInfo({ ...base, issuesDropped: true })).toEqual({
       number: 7,
       url: 'https://github.com/o/r/pull/7',
     });
@@ -199,6 +231,346 @@ describe('readSessionPrs', () => {
   ])('returns null for a malformed sidecar: %s', async (_label, value) => {
     await fs.writeFile(filePath, JSON.stringify(value), 'utf-8');
     expect(await read()).toBeNull();
+  });
+
+  it('drops malformed activity on read while preserving the PR binding and allowing refresh self-heal', async () => {
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(1),
+            state: 'open',
+            activity: { observedAt: 'not-a-time', checks: 'failing' },
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const detailed = await readSessionPrsDetailed(filePath);
+    expect(detailed).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(1), state: 'open' }],
+      droppedSnapshots: [
+        { number: 1, url: entry(1).url, fields: ['activity'] },
+      ],
+    });
+    expect(detailed.status === 'ok' && 'activity' in detailed.prs[0]!).toBe(
+      false,
+    );
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#1 (activity)');
+
+    const healthyActivity = {
+      observedAt: '2026-12-04T10:00:00Z',
+      checks: 'passing' as const,
+    };
+    expect(
+      await update([
+        1,
+        { url: entry(1).url, state: 'open', activity: healthyActivity },
+      ]),
+    ).toBe(1);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(1), state: 'open', activity: healthyActivity }],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('drops off-vocabulary source on read so subsequent upserts append and heal instead of replacing', async () => {
+    for (const source of ['manual', 'unknown', 123, null]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({
+          prs: [
+            {
+              ...entry(19452),
+              state: 'merged',
+              source,
+              role: 'fix',
+              issues: [],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      const detailed = await readSessionPrsDetailed(filePath);
+      expect(detailed).toEqual({
+        status: 'ok',
+        prs: [
+          {
+            ...entry(19452),
+            state: 'merged',
+            role: 'fix',
+            issues: [],
+          },
+        ],
+        droppedSnapshots: [
+          { number: 19452, url: entry(19452).url, fields: ['source'] },
+        ],
+      });
+      expect(detailed.status === 'ok' && 'source' in detailed.prs[0]!).toBe(
+        false,
+      );
+      expect(
+        detailed.status === 'ok' && 'issuesDropped' in detailed.prs[0]!,
+      ).toBe(false);
+      expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+      expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#19452 (source)');
+    }
+
+    // Re-binding an already-present PR via upsertSessionPrs (CLI `/pr`) keeps
+    // sibling bindings, upgrades source in place, and heals every dropped
+    // source on disk instead of wiping the list down to the single candidate.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          { ...entry(19452), state: 'merged', source: 'manual' },
+          { ...entry(19461), state: 'open', source: 'manual' },
+        ],
+      }),
+      'utf-8',
+    );
+    const rebind = await upsertSessionPrs(filePath, [
+      {
+        number: 19461,
+        url: entry(19461).url,
+        state: 'open',
+        source: 'create',
+      },
+    ]);
+    expect(rebind.added).toEqual([]);
+    expect(rebind.alreadyBound).toEqual([19461]);
+    expect(rebind.prs.map((pr) => pr.number)).toEqual([19452, 19461]);
+    expect(rebind.prs[1]?.source).toBe('create');
+    expect('source' in rebind.prs[0]!).toBe(false);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [
+        { ...entry(19452), state: 'merged' },
+        { ...entry(19461), state: 'open', source: 'create' },
+      ],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+
+    // Appending a new PR via upsertSessionPr (Web Shell `/pr` / metadata PATCH)
+    // likewise preserves existing bindings and clears the bad source on disk.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(19452), state: 'merged', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    const appended = await upsertSessionPr(filePath, {
+      number: 19461,
+      url: entry(19461).url,
+      state: 'open',
+      source: 'create',
+    });
+    expect(appended.map((pr) => pr.number)).toEqual([19452, 19461]);
+    const persisted = JSON.parse(await readRaw()) as { prs: SessionPr[] };
+    expect(persisted.prs.map((pr) => pr.number)).toEqual([19452, 19461]);
+    expect('source' in persisted.prs[0]!).toBe(false);
+    expect(persisted.prs[1]?.source).toBe('create');
+  });
+
+  it('drops off-vocabulary state on read while preserving sibling fields and allowing refresh self-heal', async () => {
+    for (const state of ['draft', 'OPEN', 123, null]) {
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({
+          prs: [
+            {
+              ...entry(10),
+              state,
+              source: 'create',
+              role: 'review',
+            },
+          ],
+        }),
+        'utf-8',
+      );
+      loggerMocks.warn.mockClear();
+      const detailed = await readSessionPrsDetailed(filePath);
+      expect(detailed).toEqual({
+        status: 'ok',
+        prs: [{ ...entry(10), source: 'create', role: 'review' }],
+        droppedSnapshots: [
+          { number: 10, url: entry(10).url, fields: ['state'] },
+        ],
+      });
+      expect(detailed.status === 'ok' && 'state' in detailed.prs[0]!).toBe(
+        false,
+      );
+      expect(
+        detailed.status === 'ok' && 'issuesDropped' in detailed.prs[0]!,
+      ).toBe(false);
+      expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+      expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#10 (state)');
+    }
+
+    // Refresh sweep rewrites the authoritative state and heals the file.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(10), state: 'draft', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    expect(await update([10, { url: entry(10).url, state: 'open' }])).toBe(1);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(10), state: 'open' }],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('drops combined malformed metadata and snapshot fields while preserving valid identity and role', async () => {
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(11),
+            state: 'draft',
+            source: 'manual',
+            role: 'verify',
+            activity: { observedAt: 'not-a-time' },
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const detailed = await readSessionPrsDetailed(filePath);
+    expect(detailed).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(11), role: 'verify', issuesDropped: true }],
+      droppedSnapshots: [
+        {
+          number: 11,
+          url: entry(11).url,
+          fields: ['state', 'source', 'activity', 'issues'],
+        },
+      ],
+    });
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain(
+      '#11 (state, source, activity, issues)',
+    );
+  });
+
+  it('still rejects off-vocabulary state or source at the write boundary', async () => {
+    await seed({ ...entry(1), state: 'open', source: 'create' });
+    const before = await readRaw();
+    expect(
+      await upsertSessionPr(filePath, {
+        number: 2,
+        url: entry(2).url,
+        source: 'manual' as never,
+      }),
+    ).toEqual([{ ...entry(1), state: 'open', source: 'create' }]);
+    expect(
+      await upsertSessionPr(filePath, {
+        number: 2,
+        url: entry(2).url,
+        state: 'draft' as never,
+      }),
+    ).toEqual([{ ...entry(1), state: 'open', source: 'create' }]);
+    const batch = await upsertSessionPrs(filePath, [
+      { number: 2, url: entry(2).url, source: 'manual' as never },
+      { number: 3, url: entry(3).url, state: 'draft' as never },
+    ]);
+    expect(batch.added).toEqual([]);
+    expect(batch.unresolved).toEqual([2, 3]);
+    expect(await readRaw()).toBe(before);
+
+    // Same-URL in-place upgrades in upsertSessionPrs must enforce the same
+    // write boundary (even when a weak persisted source like 'review' has a
+    // lower authority rank than the default rank returned for unknown strings).
+    await seed({ ...entry(4), state: 'open', source: 'review' });
+    const beforeUpgrade = await readRaw();
+    for (const bad of [
+      { number: 4, url: entry(4).url, source: 'manual' as never },
+      { number: 4, url: entry(4).url, state: 'draft' as never },
+      { number: 4, url: entry(4).url, role: 'triage' as never },
+    ]) {
+      const upgraded = await upsertSessionPrs(filePath, [bad]);
+      expect(upgraded.added).toEqual([]);
+      expect(upgraded.alreadyBound).toEqual([4]);
+      expect(await readRaw()).toBe(beforeUpgrade);
+    }
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(4), state: 'open', source: 'review' }],
+    });
+  });
+
+  it('still fails closed when another entry violates core fields alongside a malformed derived snapshot', async () => {
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          { ...entry(1), issues: [19110] },
+          { ...entry(2), url: 'javascript:alert(1)' },
+        ],
+      }),
+      'utf-8',
+    );
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'invalid',
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+
+    // Off-vocabulary source/state on one entry must not bypass identity/role
+    // fail-closed on a sibling entry either.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          { ...entry(1), source: 'manual', state: 'draft' },
+          { ...entry(2), role: 'triage' },
+        ],
+      }),
+      'utf-8',
+    );
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'invalid',
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+  });
+
+  it('overwrites a core-invalid multi-entry sidecar with the new binding on explicit upsert recovery', async () => {
+    // Core corruption (e.g. an unknown role alongside a valid entry) voids
+    // the entire sidecar on read; explicit upsert recovers the file to the
+    // newly bound entry rather than leaving the session permanently deadlocked.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          { ...entry(100), state: 'open' },
+          { ...entry(101), state: 'open', role: 'triage' },
+        ],
+      }),
+      'utf-8',
+    );
+    expect(await readSessionPrsDetailed(filePath)).toEqual({
+      status: 'invalid',
+    });
+
+    await upsertSessionPrs(filePath, [
+      { number: 200, url: entry(200).url, state: 'open' },
+    ]);
+    const after = JSON.parse(await readRaw()) as { prs: SessionPr[] };
+    expect(after.prs.map((pr) => pr.number)).toEqual([200]);
+    expect(after.prs[0]?.url).toBe(entry(200).url);
   });
 
   it('propagates the caller abort reason', async () => {
@@ -860,6 +1232,108 @@ describe('updateSessionPrStates', () => {
     });
   });
 
+  it('round-trips activity and treats an identical snapshot as unchanged', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      mergeable: 'conflicting' as const,
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      latestComment: {
+        id: 'IC_abc',
+        createdAt: '2026-12-01T09:55:00Z',
+        author: 'octocat',
+      },
+    };
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([100, { url: entry(100).url, state: 'open', activity }]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(activity);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...activity } },
+        ]),
+      ).toBe(0);
+    });
+  });
+
+  it('preserves activity when a lifecycle-only refresh omits it', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'passing' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    expect(await update(stamp(100, 'merged'))).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(activity);
+  });
+
+  it('rejects malformed activity updates in updateSessionPrStates without corrupting the sidecar', async () => {
+    await seed({ ...entry(100), state: 'open' });
+    const overlongParseableTs = `2026-12-01T10:00:00.${'0'.repeat(58)}Z`;
+    expect(overlongParseableTs.length).toBeGreaterThan(64);
+    expect(Number.isFinite(Date.parse(overlongParseableTs))).toBe(true);
+    const badActivity = {
+      observedAt: overlongParseableTs,
+      checks: 'failing' as const,
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: badActivity },
+      ]),
+    ).toBe(0);
+    const overlongIdActivity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'passing' as const,
+      latestComment: {
+        id: 'x'.repeat(257),
+        createdAt: '2026-12-01T10:00:00Z',
+      },
+    };
+    expect(
+      await update([
+        100,
+        { url: entry(100).url, state: 'open', activity: overlongIdActivity },
+      ]),
+    ).toBe(0);
+    expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
+  });
+
+  it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'failing' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    await bind(100, { url: entry(100).url });
+    expect((await read())?.[0]?.activity).toEqual(activity);
+    await bind(100, {
+      url: 'https://github.com/other/repo/pull/100',
+    });
+    expect((await read())?.[0]?.activity).toBeUndefined();
+  });
+
+  it('preserves existing activity when updateSessionPrStates updates state without an activity payload', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      reviewDecision: 'changes_requested' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    // Repeating the same state without an activity payload must be a no-op (0 writes),
+    // proving the `fetched.activity ?? entry.activity` fallback avoids churn.
+    expect(await update(stamp(100, 'open'))).toBe(0);
+    expect(await update(stamp(100, 'merged'))).toBe(1);
+    expect(await read()).toEqual([
+      { ...entry(100), state: 'merged', activity },
+    ]);
+  });
+
   it('returns 0 when the sidecar is absent', async () => {
     expect(await update(stamp(100, 'merged'))).toBe(0);
   });
@@ -1351,6 +1825,27 @@ describe('moveSessionPrSidecar', () => {
     await expectSourceGone();
   });
 
+  it('preserves and heals a split pair when one half carries off-vocabulary source or state', async () => {
+    await fs.mkdir(path.dirname(sourcePath), { recursive: true });
+    await fs.mkdir(path.dirname(destinationPath), { recursive: true });
+    await fs.writeFile(
+      sourcePath,
+      JSON.stringify({
+        prs: [{ ...entry(1), state: 'draft', source: 'manual' }],
+      }),
+      'utf-8',
+    );
+    await writeSessionPrs(destinationPath, [{ ...entry(2), state: 'merged' }]);
+    await moveSessionPrSidecar(sourcePath, destinationPath);
+    loggerMocks.warn.mockClear();
+    expect(await readSessionPrsDetailed(destinationPath)).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(2), state: 'merged' }, entry(1)],
+    });
+    expect(loggerMocks.warn).not.toHaveBeenCalled();
+    await expectSourceGone();
+  });
+
   it('does nothing when the source is absent', async () => {
     await moveSessionPrSidecar(sourcePath, destinationPath);
     expect(await readSessionPrs(destinationPath)).toBeNull();
@@ -1392,19 +1887,212 @@ describe('issue snapshot', () => {
     expect(await read()).toEqual(prs);
   });
 
-  it('voids the sidecar on a malformed or oversized issue list', async () => {
-    // The issue url is rendered as a link target exactly like the PR url.
+  it('drops a malformed or oversized issue list on read while preserving the PR binding', async () => {
+    // Malformed issue snapshots (unsafe URLs, bare numbers from manual edits,
+    // invalid states, oversized arrays) must never reach callers, yet must not
+    // void an otherwise valid PR binding — dropping `issues` to undefined lets
+    // the next refresh sweep or write self-heal the sidecar.
     for (const issues of [
+      [19110],
       [{ number: 7, url: 'javascript:x' }],
+      [issue(7), { number: 8, url: 'javascript:x' }],
       [{ ...issue(7), state: 'merged' }],
       Array.from({ length: 11 }, (_, index) => issue(index + 1)),
+      'not-an-array',
+      null,
     ]) {
       await fs.writeFile(
         filePath,
-        JSON.stringify({ prs: [{ ...entry(100), issues }] }),
+        JSON.stringify({ prs: [{ ...entry(100), state: 'open', issues }] }),
       );
-      expect(await read()).toBeNull();
+      loggerMocks.warn.mockClear();
+      const detailed = await readSessionPrsDetailed(filePath);
+      expect(detailed).toEqual({
+        status: 'ok',
+        // The durable marker keeps "dropped" distinguishable from "never
+        // fetched" after a sibling entry's whole-list write sanitizes the file.
+        prs: [{ ...entry(100), state: 'open', issuesDropped: true }],
+        droppedSnapshots: [
+          { number: 100, url: entry(100).url, fields: ['issues'] },
+        ],
+      });
+      expect(detailed.status === 'ok' && 'issues' in detailed.prs[0]!).toBe(
+        false,
+      );
+      expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+      expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#100 (issues)');
     }
+
+    // Independent-drop invariant: a malformed sibling snapshot must not drop
+    // a valid activity or valid issues snapshot on the same entry.
+    const validActivity = {
+      observedAt: '2026-12-04T10:00:00Z',
+      checks: 'passing' as const,
+    };
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(100),
+            state: 'open',
+            issues: [issue(7)],
+            activity: { observedAt: 'not-a-time' },
+          },
+        ],
+      }),
+    );
+    loggerMocks.warn.mockClear();
+    const keptIssues = await readSessionPrsDetailed(filePath);
+    expect(keptIssues).toEqual({
+      status: 'ok',
+      prs: [{ ...entry(100), state: 'open', issues: [issue(7)] }],
+      droppedSnapshots: [
+        { number: 100, url: entry(100).url, fields: ['activity'] },
+      ],
+    });
+    expect(keptIssues.status === 'ok' && 'activity' in keptIssues.prs[0]!).toBe(
+      false,
+    );
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#100 (activity)');
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).not.toContain('issues');
+
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(100),
+            state: 'open',
+            issues: [19110],
+            activity: validActivity,
+          },
+        ],
+      }),
+    );
+    loggerMocks.warn.mockClear();
+    const keptActivity = await readSessionPrsDetailed(filePath);
+    expect(keptActivity).toEqual({
+      status: 'ok',
+      prs: [
+        {
+          ...entry(100),
+          state: 'open',
+          activity: validActivity,
+          issuesDropped: true,
+        },
+      ],
+      droppedSnapshots: [
+        { number: 100, url: entry(100).url, fields: ['issues'] },
+      ],
+    });
+    expect(
+      keptActivity.status === 'ok' && 'issues' in keptActivity.prs[0]!,
+    ).toBe(false);
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain('#100 (issues)');
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).not.toContain('activity');
+
+    // Combined & multi-entry drop emits a single aggregated warning pinning
+    // both per-entry `, ` joining and cross-entry `; ` joining.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [
+          {
+            ...entry(100),
+            state: 'open',
+            issues: [19110],
+            activity: { observedAt: 'not-a-time' },
+          },
+          {
+            ...entry(101),
+            state: 'open',
+            issues: [19111],
+          },
+        ],
+      }),
+    );
+    loggerMocks.warn.mockClear();
+    const combined = await readSessionPrsDetailed(filePath);
+    expect(combined).toEqual({
+      status: 'ok',
+      prs: [
+        { ...entry(100), state: 'open', issuesDropped: true },
+        { ...entry(101), state: 'open', issuesDropped: true },
+      ],
+      droppedSnapshots: [
+        { number: 100, url: entry(100).url, fields: ['activity', 'issues'] },
+        { number: 101, url: entry(101).url, fields: ['issues'] },
+      ],
+    });
+    expect(loggerMocks.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMocks.warn.mock.calls[0]?.[0]).toContain(
+      '#100 (activity, issues); #101 (issues)',
+    );
+
+    // Subsequent refresh sweep heals the on-disk sidecar (even with []).
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(100), state: 'open', issues: [19110] }],
+      }),
+    );
+    expect(await update([100, { url: entry(100).url, issues: [] }])).toBe(1);
+    expect(JSON.parse(await readRaw())).toEqual({
+      prs: [{ ...entry(100), state: 'open', issues: [] }],
+    });
+
+    // Subsequent upsert on a malformed-issues file preserves the binding and
+    // rewrites a clean sidecar without the malformed issues field.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(100), state: 'open', issues: [19110] }],
+      }),
+    );
+    await bind(101, { state: 'open' });
+    const afterUpsert = JSON.parse(await readRaw()) as { prs: SessionPr[] };
+    expect(afterUpsert.prs.map((pr) => pr.number)).toEqual([100, 101]);
+    expect(afterUpsert.prs[0]?.issues).toBeUndefined();
+  });
+
+  it('keeps the dropped-issues marker across a same-PR re-bind', async () => {
+    // A re-bind carries no fetched snapshot, so it must not erase the evidence
+    // that `issues` is unknown rather than never fetched. The metadata PATCH
+    // routes reach this path for a role edit or a state repair.
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        prs: [{ ...entry(100), state: 'open', issuesDropped: true }],
+      }),
+    );
+
+    await upsertSessionPr(filePath, {
+      number: 100,
+      url: entry(100).url,
+      state: 'merged',
+    });
+
+    const after = JSON.parse(await readRaw()) as { prs: SessionPr[] };
+    expect(after.prs[0]?.state).toBe('merged');
+    expect(after.prs[0]?.issues).toBeUndefined();
+    expect(after.prs[0]?.issuesDropped).toBe(true);
+  });
+
+  it('still rejects malformed issue updates at the write boundary', async () => {
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([
+        100,
+        {
+          url: entry(100).url,
+          issues: [{ number: 7, url: 'javascript:x' }],
+        },
+      ]),
+    ).toBe(0);
+    expect(await read()).toEqual([{ ...entry(100), state: 'open' }]);
   });
 
   it('keeps the snapshot on a re-bind of the same PR only', async () => {
