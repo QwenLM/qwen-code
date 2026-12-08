@@ -141,7 +141,9 @@ class HarnessEventIngestTest {
         assertThat(ingest(0, 3, null, text(1, "a"), text(2, "b"), foreign(3)).cursor()).isEqualTo(3);
         assertThat(ingest(3, 3, null).cursor()).isEqualTo(3);
 
-        verify(counted, times(2)).findTurn(TENANT, sessionId, turn.turnId());
+        verify(counted, times(2)).findLeasedTurn(TENANT, sessionId, turn.turnId());
+        verify(counted, never()).findTurn(anyString(), anyString(), anyString());
+        verify(counted, never()).databaseNow();
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().harnessLastEventId())
                 .isEqualTo(3);
         assertThat(deltaTexts()).containsExactly("a", "b");
@@ -244,6 +246,8 @@ class HarnessEventIngestTest {
         jdbc.update("UPDATE ma_turn SET dispatch_owner = ? WHERE turn_id = ?", OWNER, turn.turnId());
         elapse(61_000);
         refused(() -> ingest(0, 1, null, text(1, "a")),
+                ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER);
+        refused(() -> ingest(0, 0, ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED),
                 ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER);
         assertThat(deltaTexts()).isEmpty();
     }
