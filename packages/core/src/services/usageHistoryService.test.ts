@@ -1276,13 +1276,19 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       },
     ]);
 
-    // Warm the replay cache and prove the fixture reaches BOTH selection
-    // branches while stat succeeds: `coveredId` takes the cached-transcript
-    // push and `ordinaryId` the ordinary push. The failing load below then
-    // pins that the single hoisted guard skips both entries identically,
-    // before either branch predicate is evaluated.
+    // Two successful loads. The replay cache is installed only at the END of a
+    // load, so the first load builds it and both entries take the ordinary
+    // push; the second load is the one where `coveredId` reaches the
+    // cached-transcript push. The two pushes are not externally distinguishable
+    // in the records (that is why hoisting the guard above them is safe), so
+    // this test does not claim to pin either push site — it pins the shared
+    // skip on the failing load below.
     const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
     expect(warm.map((r) => r.sessionId).sort()).toEqual(
+      [coveredId, ordinaryId].sort(),
+    );
+    const warmSecond = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(warmSecond.map((r) => r.sessionId).sort()).toEqual(
       [coveredId, ordinaryId].sort(),
     );
 
@@ -1306,13 +1312,19 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     debugMock.mockClear();
     try {
       const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
-      // Both entries must log the identical skip message from ONE hoisted
-      // guard, so the cache-covered and ordinary entries can never drift
-      // apart the way two copies of the guard could.
+      // Both entries must log the identical skip message, and each must be
+      // stat-ed exactly once. `DiscoveredFile.stats` is still
+      // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
+      // this guard site would escape the shared discovery cap; this count is
+      // what catches it (the required `candidates.stats` type only forbids the
+      // removed second-loop shape).
       for (const p of [coveredPath, ordinaryPath]) {
         expect(debugMock).toHaveBeenCalledWith(
           expect.stringContaining(`rebuildFromSessionJsonl: cannot stat ${p}:`),
         );
+        expect(
+          statSpy.mock.calls.filter(([t]) => String(t) === p),
+        ).toHaveLength(1);
       }
       // The ordinary transcript could not be stat-ed, so it contributes no
       // record; the covered session still comes from persisted history.
@@ -1369,11 +1381,14 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     try {
       await loadUsageHistoryWithLive({ sinceMs: 0 });
       await loadUsageHistoryWithLive({ sinceMs: 0 });
-      // Exactly one bounded discovery stat per transcript per load. Reviving
-      // an UNCONDITIONAL second-loop stat would push these to 2 per load and
-      // escape the shared 16-op discovery cap. (A conditional `if (!stats)`
-      // retry stays unreachable now that `candidates.stats` is required, so
-      // no behavioural test can kill that shape — the type forbids it.)
+      // Exactly one bounded discovery stat per transcript per load, on the
+      // success path. Reviving an UNCONDITIONAL second-loop stat would push
+      // these to 2 per load and escape the shared 16-op discovery cap. The
+      // required `candidates.stats` type additionally makes a conditional
+      // `if (!stats)` retry in that second loop unrepresentable. It does NOT
+      // cover the selection loop, whose `DiscoveredFile.stats` is still
+      // `fs.Stats | undefined` — the stat-failure test above asserts the
+      // per-path count at that site.
       for (const p of [coveredPath, ordinaryPath]) {
         expect(
           statSpy.mock.calls.filter(([t]) => String(t) === p),
