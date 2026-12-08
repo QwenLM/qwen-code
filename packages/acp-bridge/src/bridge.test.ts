@@ -33443,6 +33443,129 @@ describe('createAcpSessionBridge', () => {
       aborts.forEach((a) => a.abort());
       await bridge.shutdown();
     });
+
+    it('does not announce a workspace default when the persist write fails', async () => {
+      // `persisted` and `persist` diverge here: the catch leaves
+      // `persisted=false` while the caller asked to persist. Announcing the
+      // default anyway would tell every client about a write that never
+      // landed, and the next spawned session would read the old value.
+      const { factory } = approvalModeFactoryWithCallTracker();
+      const bridge = makeBridge({
+        channelFactory: factory,
+        persistApprovalMode: async () => {
+          throw new Error('persist failed');
+        },
+      });
+      const a = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const b = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const aborts = [new AbortController(), new AbortController()];
+      const itA = bridge
+        .subscribeEvents(a.sessionId, { signal: aborts[0]!.signal })
+        [Symbol.asyncIterator]();
+      const itB = bridge
+        .subscribeEvents(b.sessionId, { signal: aborts[1]!.signal })
+        [Symbol.asyncIterator]();
+      await bridge.setSessionApprovalMode(
+        a.sessionId,
+        ApprovalMode.YOLO,
+        { persist: true },
+        undefined,
+      );
+      const aFirst = await itA.next();
+      expect(aFirst.value?.type).toBe('approval_mode_changed');
+      expect(aFirst.value?.data).toMatchObject({ persisted: false });
+      for (const it of [itA, itB]) {
+        const timed = await Promise.race([
+          it.next().then((v) => ({ kind: 'event' as const, v })),
+          new Promise((r) => setTimeout(r, 50)).then(() => ({
+            kind: 'timeout' as const,
+          })),
+        ]);
+        expect(timed.kind).toBe('timeout');
+      }
+      aborts.forEach((a) => a.abort());
+      await bridge.shutdown();
+    });
+
+    it('does not report an all-buses drop when the fan-out succeeded', async () => {
+      const { factory } = approvalModeFactoryWithCallTracker();
+      const bridge = makeBridge({
+        channelFactory: factory,
+        persistApprovalMode: async () => {},
+      });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const a = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        stderr.mockClear();
+        await bridge.setSessionApprovalMode(
+          a.sessionId,
+          ApprovalMode.YOLO,
+          { persist: true },
+          undefined,
+        );
+        expect(
+          stderr.mock.calls.some((call) =>
+            String(call[0]).includes('dropped on ALL'),
+          ),
+        ).toBe(false);
+      } finally {
+        stderr.mockRestore();
+        await bridge.shutdown();
+      }
+    });
+
+    it('reports an all-buses drop when every bus rejects the fan-out', async () => {
+      // Positive control for the alarm: without it the negative case above
+      // would also pass on a build that never emits the line at all.
+      const { factory } = approvalModeFactoryWithCallTracker();
+      const bridge = makeBridge({
+        channelFactory: factory,
+        persistApprovalMode: async () => {},
+      });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const publish = vi
+        .spyOn(EventBus.prototype, 'publish')
+        .mockReturnValue(undefined);
+      try {
+        const a = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        stderr.mockClear();
+        await bridge.setSessionApprovalMode(
+          a.sessionId,
+          ApprovalMode.YOLO,
+          { persist: true },
+          undefined,
+        );
+        expect(
+          stderr.mock.calls.some((call) =>
+            String(call[0]).includes('dropped on ALL'),
+          ),
+        ).toBe(true);
+      } finally {
+        publish.mockRestore();
+        stderr.mockRestore();
+        await bridge.shutdown();
+      }
+    });
   });
 
   describe('generateSessionRecap (#4175 follow-up)', () => {
