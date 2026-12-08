@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { normalizeReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  isPositiveReasoningBudget,
+  mandatoryReasoningLadder,
+  normalizeMandatoryReasoning,
+  normalizeReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
   resolveModelPreferenceReasoning,
   type ModelPreference,
@@ -208,13 +213,17 @@ export function getGptReasoningOverrideState(
     | false
     | null
     | undefined;
-  const openRouter =
-    profile === 'openai-reasoning' || isOpenRouterHostname(generation);
-  const removedFlatNone =
-    ((model === generation.model && generation.thinkingMandatory === true) ||
-      reasoning?.canDisable === false ||
-      capabilities?.thinkingMandatory) &&
-    flat === REASONING_EFFORT_NONE;
+  const isOpenRouterHost = isOpenRouterHostname(generation);
+  const openRouter = profile === 'openai-reasoning' || isOpenRouterHost;
+  const thinkingMandatory =
+    (model === generation.model && generation.thinkingMandatory === true) ||
+    reasoning?.canDisable === false ||
+    capabilities?.thinkingMandatory === true;
+  const parsedConfigured = parseModelReasoningCapabilities(configuredReasoning);
+  const restoresMandatoryDefault = Boolean(
+    profile || (parsedConfigured && !parsedConfigured.toggleOnly),
+  );
+  const removedFlatNone = thinkingMandatory && flat === REASONING_EFFORT_NONE;
   if (!openRouter && !isReasoningEffortPlaceholder(flat) && !removedFlatNone) {
     const effort = efforts.find((tier) => tier === flat);
     return {
@@ -229,12 +238,12 @@ export function getGptReasoningOverrideState(
       ? getBuiltinKimiK3Reasoning({ ...generation, model })
         ? !removedFlatNone &&
           hasOpenRouterReasoningEffortOverride(config, generation, model)
-        : !parseModelReasoningCapabilities(configuredReasoning) &&
+        : !parsedConfigured &&
           !isReasoningEffortPlaceholder(
             generation.samplingParams?.['reasoning_effort'],
           ) &&
           !isReasoningEffortPlaceholder(flat)
-      : removedFlatNone;
+      : removedFlatNone && !restoresMandatoryDefault;
     const effort = removedFlatNone
       ? undefined
       : efforts.find((tier) => tier === flat);
@@ -249,6 +258,65 @@ export function getGptReasoningOverrideState(
         }
       : undefined;
   }
+  const nestedObject =
+    nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? nested
+      : undefined;
+  const nestedEffort = nestedObject?.effort;
+  const hasExplicitNestedEffort =
+    typeof nestedEffort === 'string' &&
+    nestedEffort.length > 0 &&
+    nestedEffort !== REASONING_EFFORT_NONE;
+  const hasPositiveMaxTokens = isPositiveReasoningBudget(
+    nestedObject?.max_tokens,
+  );
+  const effort = nestedObject
+    ? efforts.find((tier) => tier === nestedObject.effort)
+    : undefined;
+  const isNestedDisable =
+    nested === false ||
+    nestedObject?.enabled === false ||
+    nestedObject?.effort === REASONING_EFFORT_NONE;
+  if (thinkingMandatory && isNestedDisable) {
+    // Same reconciliation the pipeline applies to the wire, on every host:
+    // a real flat tier wins, then the cleaned nested payload (budget beats
+    // tier), both clamped against the one ladder the pipeline clamps against.
+    const ladder = mandatoryReasoningLadder(model, reasoning);
+    if (!removedFlatNone && !isReasoningEffortPlaceholder(flat)) {
+      const flatEffort = ladder.find((tier) => tier === flat);
+      return {
+        enabled: flat !== REASONING_EFFORT_NONE,
+        ...(flatEffort ? { effort: flatEffort } : {}),
+        useDefaultEffort: flatEffort === undefined,
+        blocksTierChange: true,
+      };
+    }
+    const cleaned = normalizeMandatoryReasoning(nestedObject ?? {}, ladder);
+    const cleanedEffort = ladder.find((tier) => tier === cleaned['effort']);
+    if (cleanedEffort) {
+      return {
+        enabled: true,
+        effort: cleanedEffort,
+        useDefaultEffort: false,
+        blocksTierChange: true,
+      };
+    }
+    if (isPositiveReasoningBudget(cleaned['max_tokens'])) {
+      return {
+        enabled: true,
+        useDefaultEffort: true,
+        blocksTierChange: true,
+      };
+    }
+    if (restoresMandatoryDefault) {
+      return undefined;
+    }
+    return {
+      enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    };
+  }
   if (!openRouter || nested === null) {
     return {
       enabled: defaultEnabled,
@@ -256,20 +324,13 @@ export function getGptReasoningOverrideState(
       blocksTierChange: true,
     };
   }
-  const effort =
-    nested === false
-      ? undefined
-      : efforts.find((tier) => tier === nested.effort);
-  const enabled =
-    nested === false ||
-    nested.enabled === false ||
-    nested.effort === REASONING_EFFORT_NONE
-      ? false
-      : nested.enabled === true ||
-          (typeof nested.effort === 'string' && nested.effort.length > 0) ||
-          (nested.max_tokens ?? 0) > 0
-        ? true
-        : defaultEnabled;
+  const enabled = isNestedDisable
+    ? false
+    : nestedObject?.enabled === true ||
+        hasExplicitNestedEffort ||
+        hasPositiveMaxTokens
+      ? true
+      : defaultEnabled;
   return {
     enabled,
     ...(effort ? { effort } : {}),
