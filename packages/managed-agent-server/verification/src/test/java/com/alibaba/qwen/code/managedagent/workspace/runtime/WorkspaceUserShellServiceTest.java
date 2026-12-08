@@ -1,19 +1,44 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
+import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.TerminalHoldAdmission;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class WorkspaceUserShellServiceTest {
     private static final int LIMIT = 128 * 1024;
+    private static final String WORKER_PATH = "/internal/managed-runtime/v3/user-shell";
 
     @Test
     void readBoundedRejectsOversizedResponse() throws Exception {
@@ -64,5 +89,74 @@ class WorkspaceUserShellServiceTest {
         } finally {
             release.countDown();
         }
+    }
+
+    @Test
+    void recordedResultIsReturnedWhenSettlementFails() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(WORKER_PATH, exchange -> {
+            JsonNode request = json.readTree(exchange.getRequestBody().readAllBytes());
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("protocolVersion", 1);
+            response.put("sessionId", "session-a");
+            response.put("executionId", request.path("executionId").asText());
+            response.put("output", "ok");
+            response.put("exitCode", 0);
+            response.put("timedOut", false);
+            response.put("aborted", false);
+            response.put("truncated", false);
+            byte[] body = json.writeValueAsBytes(response);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        worker.start();
+        try {
+            RuntimeBindingRecord binding = binding(
+                    URI.create("http://127.0.0.1:" + worker.getAddress().getPort()));
+            ToolExecutionRecord hold = new ToolExecutionRecord("terminal-attach:term-1:process",
+                    "idem-1", "binding-1", 1, "session-a", "terminal-term-1", "turn-1", "tool-1",
+                    "digest-1",
+                    Map.of("sessionId", "terminal-term-1", "promptId", "turn-1",
+                            "callId", "tool-1", "argsDigest", "digest-1"),
+                    ToolExecutionRecord.State.PREPARED, null, null, 0, false, null, null, 0, 1, null);
+
+            RuntimeBrokerOperations broker = mock(RuntimeBrokerOperations.class);
+            when(broker.admitTerminalHold(eq("session-a"), anyString()))
+                    .thenReturn(CompletableFuture.completedFuture(new TerminalHoldAdmission(hold, true)));
+            when(broker.observeBackgroundProcess(eq("session-a"), eq("terminal-term-1"), anyString()))
+                    .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("settle failed")));
+
+            ManagedAgentService sessions = mock(ManagedAgentService.class);
+            when(sessions.requireIdleForUserShell(eq("tenant"), eq("session-a"), anyString()))
+                    .thenReturn("/workspace");
+
+            WorkspaceTerminalRelayService terminal = mock(WorkspaceTerminalRelayService.class);
+            when(terminal.admit(eq("tenant"), eq("actor"), eq("session-a"))).thenReturn(binding);
+
+            WorkspaceUserShellService service =
+                    new WorkspaceUserShellService(sessions, broker, terminal, json);
+
+            UserShellCommandResult result = service.execute("tenant", "actor", "session-a", "!pwd");
+
+            assertThat(result.output()).isEqualTo("ok");
+            assertThat(result.exitCode()).isZero();
+            verify(sessions).recordUserShellCompleted(eq("tenant"), eq("session-a"), eq(result));
+            verify(broker).observeBackgroundProcess(eq("session-a"), eq("terminal-term-1"), anyString());
+        } finally {
+            worker.stop(0);
+        }
+    }
+
+    private static RuntimeBindingRecord binding(URI endpoint) {
+        RuntimeScope scope = new RuntimeScope("tenant", "workspace", "1",
+                "/workspace", "capability", "session");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(scope, "iso", "static", null);
+        RuntimeLease lease = new RuntimeLease("runtime-1", endpoint, "token", "lease-1", 7);
+        return new RuntimeBindingRecord("binding-1", request, 1,
+                RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 1,
+                Instant.now(), Instant.now());
     }
 }
