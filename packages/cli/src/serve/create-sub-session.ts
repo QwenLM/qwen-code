@@ -953,6 +953,7 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
+  readStoredParentId: (sessionId: string) => Promise<string | undefined>,
   isolatedWorkspace?: IsolatedWorkspace,
   standaloneService?: StandaloneSubSessionService,
 ): Promise<void> {
@@ -1031,9 +1032,14 @@ async function deliverSentCompletion(
     : undefined;
   let materializedDirectoryUnused = isolatedCwd !== undefined;
   try {
+    const storedParentId = await readStoredParentId(parentSessionId);
     restoredParent = await bridge.resumeSession({
       sessionId: parentSessionId,
       workspaceCwd: boundWorkspace,
+      interactiveClient: false,
+      ...(storedParentId !== undefined
+        ? { parentSessionId: storedParentId }
+        : {}),
     });
     if (isolatedCwd !== undefined) {
       if (
@@ -1479,6 +1485,25 @@ export function createSubSessionLauncher(
     }
   };
 
+  const getWorkspaceSessionService = async () => {
+    const worktreeRoot = await getWorktreeRoot?.();
+    return new SessionService(boundWorkspace, {
+      runtimeBaseDir,
+      ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+    });
+  };
+
+  const readStoredParentId = async (sessionId: string) => {
+    const service = await getWorkspaceSessionService();
+    const storedId = await resolveSessionIdForRestore(service, sessionId);
+    if (storedId === undefined) return undefined;
+    const metadata = await service.readCreationMetadataIfReadable(
+      storedId,
+      'active',
+    );
+    return metadata?.parentSessionId;
+  };
+
   /**
    * Restore an existing session in this workspace, so a follow-up prompt can
    * be queued on it. Any session but the caller itself can be named; its
@@ -1497,11 +1522,7 @@ export function createSubSessionLauncher(
     if (sessionId === normalizeSessionIdForLookup(callerSessionId)) {
       throw new Error('A session cannot send a message to itself.');
     }
-    const worktreeRoot = await getWorktreeRoot?.();
-    const service = new SessionService(boundWorkspace, {
-      runtimeBaseDir,
-      ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
-    });
+    const service = await getWorkspaceSessionService();
     const storedId = await resolveSessionIdForRestore(service, sessionId);
     let metadata:
       | { parentSessionId?: string; sourceType?: string; sourceId?: string }
@@ -2268,6 +2289,7 @@ export function createSubSessionLauncher(
                   info.callerSessionId,
                   notification,
                   stopAc.signal,
+                  readStoredParentId,
                   isolatedWorkspace,
                   standaloneService,
                 );
@@ -2785,6 +2807,7 @@ export function createSubSessionLauncher(
             info.callerSessionId,
             notification,
             stopAc.signal,
+            readStoredParentId,
           );
         },
         ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
@@ -2915,6 +2938,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
+          readStoredParentId,
         ).catch((error: unknown) => {
           writeStderrLine(
             `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,

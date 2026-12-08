@@ -378,7 +378,9 @@ describe('runAcpToolBatch', () => {
       } finally {
         release.resolve();
       }
-      expect((await result).stopAfterPermissionCancel).toBe(true);
+      expect((await result).stopAfterPermissionCancel).toBe(
+        cancelReason !== 'timeout',
+      );
       expect(recordToolResult).toHaveBeenCalledTimes(
         recordsDecline ? questionCount : 0,
       );
@@ -976,18 +978,26 @@ describe('runAcpToolBatch', () => {
 
   it.each([
     {
+      name: 'write_file',
       reason: undefined,
       stop: true,
       message: 'Tool "write_file" was canceled by the user.',
     },
     {
+      name: 'write_file',
       reason: 'timeout',
       stop: false,
       message: 'Approval for tool "write_file" timed out.',
     },
+    {
+      name: 'ask_user_question',
+      reason: 'timeout',
+      stop: false,
+      message: 'Approval for tool "ask_user_question" timed out.',
+    },
   ])(
-    'handles $reason approval cancellation with stop=$stop',
-    async ({ reason, stop, message }) => {
+    'handles $name approval cancellation ($reason) with stop=$stop',
+    async ({ name, reason, stop, message }) => {
       requestPermission.mockResolvedValue({
         outcome: { outcome: 'cancelled' },
         ...(reason
@@ -995,16 +1005,25 @@ describe('runAcpToolBatch', () => {
           : {}),
       });
       const onConfirm = vi.fn().mockResolvedValue(undefined);
+      const request = { ...write, name };
       let toolSignal: AbortSignal | undefined;
       batch.run = async (shared) => {
         toolSignal = shared.toolSignal;
         batch.options.onToolCallsUpdate([
           {
             status: 'awaiting_approval',
-            request: write,
+            request,
             tool: { kind: 'edit' },
             invocation,
-            confirmationDetails: editDetails(onConfirm),
+            confirmationDetails:
+              name === 'ask_user_question'
+                ? {
+                    type: 'ask_user_question',
+                    title: 'Choose',
+                    questions: [],
+                    onConfirm,
+                  }
+                : editDetails(onConfirm),
           },
           { status: 'executing', request: read, invocation },
         ]);
@@ -1012,8 +1031,8 @@ describe('runAcpToolBatch', () => {
         batch.options.onToolCallsUpdate([
           {
             status: 'cancelled',
-            request: write,
-            response: response(write, {
+            request,
+            response: response(request, {
               executionStatus: 'not_started',
               responseParts: [],
             }),
@@ -1023,7 +1042,7 @@ describe('runAcpToolBatch', () => {
       };
 
       const result = await runAcpToolBatch(host, {
-        requests: [write, read],
+        requests: [request, read],
         loop,
         signal: new AbortController().signal,
         duplicates: { handled: new Map(), responded: new Set() },
@@ -1036,7 +1055,7 @@ describe('runAcpToolBatch', () => {
       expect(result.stopAfterPermissionCancel).toBe(stop);
       expect(log.at(-1)).toEqual([
         'error',
-        ['call_write', 'write_file', new Error(message)],
+        [request.callId, request.name, new Error(message)],
       ]);
     },
   );

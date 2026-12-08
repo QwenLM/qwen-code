@@ -19729,8 +19729,8 @@ export class Session implements SessionContext {
                 !isUnattendedRestorePermissionCancel(cancelReason);
               permissionTimedOut =
                 outcome === ToolConfirmationOutcome.Cancel &&
-                confirmationDetails.type !== 'ask_user_question' &&
-                cancelReason === 'timeout';
+                cancelReason === 'timeout' &&
+                this.restoringAskUserQuestionCallIds?.has(callId) !== true;
 
               try {
                 await confirmationDetails.onConfirm(

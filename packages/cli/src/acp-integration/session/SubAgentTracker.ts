@@ -388,7 +388,6 @@ export class SubAgentTracker {
         );
         const permissionTimedOut =
           outcome === ToolConfirmationOutcome.Cancel &&
-          fullConfirmationDetails.type !== 'ask_user_question' &&
           output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY] ===
             'timeout';
         // Respond to subagent with the outcome
