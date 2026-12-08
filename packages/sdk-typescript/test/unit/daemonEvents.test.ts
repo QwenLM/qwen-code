@@ -2453,6 +2453,41 @@ describe('PR 21 — auth device-flow events', () => {
       expect(applied.approvalModeChangedCount).toBe(1);
     });
 
+    it('approval_mode_changed: a subscription-seeded view rejects a foreign FIRST frame', () => {
+      // The documented entry point seeds the owning id from the subscription.
+      // No snapshot precedes this frame, so the guard must already hold.
+      const foreign = {
+        id: 1,
+        v: 1 as const,
+        type: 'approval_mode_changed' as const,
+        data: {
+          sessionId: 'sess-a',
+          previous: 'default',
+          next: 'yolo',
+          persisted: true,
+        },
+      };
+      const seeded = createDaemonSessionViewState({ sessionId: 'sess-b' });
+      const single = reduceDaemonSessionEvent(seeded, foreign);
+      expect(single.approvalMode).toBeUndefined();
+      expect(single.approvalModeChangedCount).toBe(0);
+      expect(single.lastApprovalModeChange).toBeUndefined();
+
+      const batch = reduceDaemonSessionEvents([foreign], seeded);
+      expect(batch.approvalMode).toBeUndefined();
+      expect(batch.approvalModeChangedCount).toBe(0);
+
+      // Positive control: the same seeded view accepts its own frame, so the
+      // rejection above is ownership, not a reducer that ignores the type.
+      const own = reduceDaemonSessionEvent(seeded, {
+        ...foreign,
+        id: 2,
+        data: { ...foreign.data, sessionId: 'sess-b', next: 'auto-edit' },
+      });
+      expect(own.approvalMode).toBe('auto-edit');
+      expect(own.approvalModeChangedCount).toBe(1);
+    });
+
     it('approval_mode_changed: increments counter, copies envelope originator', () => {
       const next = reduceDaemonSessionEvent(createDaemonSessionViewState(), {
         id: 5,

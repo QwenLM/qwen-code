@@ -22145,7 +22145,13 @@ describe('DaemonSessionProvider', () => {
       },
     );
 
-    it.each(['ui.theme', 'experimental.sessionWorkflow'])(
+    it.each([
+      'ui.theme',
+      'experimental.sessionWorkflow',
+      // Session-scoped: a sibling's persisted approval-mode change must not
+      // tear down this session's generated UI or pay a context round trip.
+      'tools.approvalMode',
+    ])(
       'does not invalidate the live owner for a non-policy setting: %s',
       async (key) => {
         const fixture = await setupPolicySession();

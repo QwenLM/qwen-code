@@ -4484,7 +4484,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       item.key === 'mcpServers' ||
                       item.key.startsWith('mcpServers.') ||
                       item.key === 'tools' ||
-                      item.key.startsWith('tools.'))),
+                      // A persisted approval-mode change is session-scoped:
+                      // it does not alter tool or MCP availability, so it must
+                      // not tear down a sibling session's generated UI.
+                      (item.key.startsWith('tools.') &&
+                        item.key !== 'tools.approvalMode'))),
               );
               if (
                 generatedUiPolicyChanged ||

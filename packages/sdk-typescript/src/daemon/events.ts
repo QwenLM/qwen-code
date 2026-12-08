@@ -1374,6 +1374,14 @@ export type KnownDaemonEvent =
 
 export interface DaemonSessionViewState {
   lastEventId?: number;
+  /**
+   * The session this stream belongs to. Ownership-filtered frames (e.g.
+   * `approval_mode_changed` from an older daemon that still fan it out to
+   * peers) are only rejected once this is set, and it cannot be inferred
+   * from such a frame — a foreign frame would claim ownership itself.
+   * Seed it from the subscription: `createDaemonSessionViewState({
+   * sessionId: session.sessionId })`.
+   */
   sessionId?: string;
   /**
    * False once this stream observes a terminal frame. For client_evicted and

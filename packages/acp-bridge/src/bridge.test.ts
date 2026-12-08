@@ -32488,15 +32488,25 @@ describe('createAcpSessionBridge', () => {
         3,
       );
       const abort = new AbortController();
-      const modeEvents: unknown[][] = [[], [], []];
+      // Collect EVERY frame, not just approval_mode_changed: the workspace
+      // notice must fire for every planMode variant, so narrowing the
+      // broadcast condition back to `planMode === undefined` has to go red.
+      const busEvents: Array<Array<{ type: string; data: unknown }>> = [
+        [],
+        [],
+        [],
+      ];
       const collecting = sessions.map(async (session, index) => {
         for await (const event of bridge.subscribeEvents(session.sessionId, {
           signal: abort.signal,
         })) {
-          if (event.type === 'approval_mode_changed')
-            modeEvents[index]!.push(event.data);
+          busEvents[index]!.push({ type: event.type, data: event.data });
         }
       });
+      const modeEventsOf = (index: number) =>
+        busEvents[index]!.filter((e) => e.type === 'approval_mode_changed');
+      const noticesOf = (index: number) =>
+        busEvents[index]!.filter((e) => e.type === 'settings_changed');
       try {
         await expect(
           bridge.setSessionApprovalMode(
@@ -32528,17 +32538,33 @@ describe('createAcpSessionBridge', () => {
             expect(event?.data).toMatchObject({ planExecutionMode: 'default' });
           else expect(event?.data).not.toHaveProperty('planExecutionMode');
         }
-        await vi.waitFor(() => expect(modeEvents[0]).toHaveLength(1));
-        expect(modeEvents[0]![0]).toMatchObject({
+        await vi.waitFor(() => {
+          expect(modeEventsOf(0)).toHaveLength(1);
+          for (let index = 0; index < 3; index++)
+            expect(noticesOf(index)).toHaveLength(1);
+        });
+        expect(modeEventsOf(0)[0]!.data).toMatchObject({
           next: planMode ? 'plan' : 'yolo',
           persisted: true,
         });
         if (planMode)
-          expect(modeEvents[0]![0]).toMatchObject({
+          expect(modeEventsOf(0)[0]!.data).toMatchObject({
             planExecutionMode: 'yolo',
           });
-        else expect(modeEvents[0]![0]).not.toHaveProperty('planExecutionMode');
-        expect(modeEvents.slice(1)).toEqual([[], []]);
+        else
+          expect(modeEventsOf(0)[0]!.data).not.toHaveProperty(
+            'planExecutionMode',
+          );
+        // The notice carries the REQUESTED mode, not `response.current`
+        // (which is 'plan' on the planMode legs).
+        for (let index = 0; index < 3; index++) {
+          expect(noticesOf(index)[0]!.data).toEqual({
+            key: 'tools.approvalMode',
+            value: 'yolo',
+          });
+        }
+        expect(modeEventsOf(1)).toEqual([]);
+        expect(modeEventsOf(2)).toEqual([]);
       } finally {
         abort.abort();
         await Promise.all(collecting);
