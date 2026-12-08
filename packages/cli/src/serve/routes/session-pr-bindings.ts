@@ -79,9 +79,9 @@ const MAX_WARNED_DROPPED_SESSIONS = 4096;
 const warnedDroppedByLogger = new WeakMap<DaemonLogger, Map<string, string>>();
 
 /**
- * Emit a structured `daemonLog.warn` once per session per dropped-snapshot
- * shape, so an unchanged sidecar (e.g. a foreign merged binding this PR keeps
- * on disk, or an activity-only drop) does not repeat identical WARN lines
+ * Emit a structured `daemonLog.warn` once per session per dropped-field shape,
+ * so an unchanged sidecar (e.g. a foreign merged binding this PR keeps on
+ * disk, or a source/activity-only drop) does not repeat identical WARN lines
  * across status polls, bindings scans and 5-minute refresh sweeps.
  *
  * A clean read re-arms the session: the next corruption warns again, and a
@@ -125,7 +125,7 @@ export function warnDroppedSessionPrSnapshots(
     if (oldest !== undefined) seen.delete(oldest);
   }
   seen.set(dedupeKey, dropped);
-  daemonLog.warn('session PR sidecar dropped malformed derived snapshot', {
+  daemonLog.warn('session PR sidecar dropped malformed field', {
     sessionId,
     dropped,
     ...(archiveState === 'archived' ? { archiveState } : {}),
@@ -447,9 +447,9 @@ export async function scanWorkspaceBindings(
  * Hydrate persisted PR bindings into a live bridge entry for
  * `GET /session/:id/status`. Returns `true` when the sidecar is unreadable
  * (`invalid` or unexpected I/O error) so callers can set `prsUnreadable`, and
- * emits a structured `daemonLog.warn` whenever malformed derived snapshots
- * (`activity` / `issues`) were dropped on read — observable in the daemon log
- * even when `QWEN_DEBUG_LOG_FILE` is unset.
+ * emits a structured `daemonLog.warn` whenever malformed non-routing fields
+ * (`state` / `source` / `activity` / `issues`) were dropped on read —
+ * observable in the daemon log even when `QWEN_DEBUG_LOG_FILE` is unset.
  */
 export async function hydrateSessionPrsForStatus(
   sidecarPath: string,

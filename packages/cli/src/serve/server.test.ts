@@ -29867,9 +29867,7 @@ describe('createServeApp', () => {
         const matchingLines = logText
           .split('\n')
           .filter((line) =>
-            line.includes(
-              'session PR sidecar dropped malformed derived snapshot',
-            ),
+            line.includes('session PR sidecar dropped malformed field'),
           );
         expect(matchingLines).toHaveLength(1);
         expect(matchingLines[0]).toContain(sessionId);
@@ -29977,9 +29975,7 @@ describe('createServeApp', () => {
         const matchingLines = logText
           .split('\n')
           .filter((line) =>
-            line.includes(
-              'session PR sidecar dropped malformed derived snapshot',
-            ),
+            line.includes('session PR sidecar dropped malformed field'),
           );
         expect(matchingLines).toHaveLength(1);
         expect(matchingLines[0]).toContain(sessionId);
