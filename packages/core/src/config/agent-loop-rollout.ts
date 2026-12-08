@@ -167,9 +167,9 @@ const entryLogger = createDebugLogger('LOOP');
 /**
  * Records the loop path a surface resolved to at its loop entry, including
  * the legacy path, which otherwise logs nothing. Most surfaces log once per
- * turn; ink and opentui log once per model round. The wording is deliberately distinct from the shared-loop
- * round/batch markers the parity suites count, so this line cannot inflate
- * their counts.
+ * turn; ink and opentui log once per model round. The wording is
+ * deliberately distinct from the shared-loop round/batch markers the parity
+ * suites count, so this line cannot inflate their counts.
  */
 export function logAgentLoopEntry(
   config: { getAgentLoopPath?: (surface: AgentLoopSurface) => AgentLoopPath },
