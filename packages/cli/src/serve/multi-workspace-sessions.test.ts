@@ -1355,6 +1355,7 @@ describe('multi-workspace session dispatch', () => {
         cwd: PRIMARY_CWD,
         primary: true,
         trusted: true,
+        workspaceGeneration: expect.any(String),
         workflowsEnabled: false,
       },
       {
@@ -1363,6 +1364,7 @@ describe('multi-workspace session dispatch', () => {
         displayName: 'Secondary workspace',
         primary: false,
         trusted: true,
+        workspaceGeneration: expect.any(String),
         workflowsEnabled: false,
       },
     ]);
@@ -2227,6 +2229,47 @@ describe('multi-workspace session dispatch', () => {
         requestId: 'perm-1',
       }),
     );
+  });
+
+  it('restores only while the workspace keeps the generation the caller names', async () => {
+    const { app, secondaryBridge } = makeHarness();
+    const caps = await request(app).get('/capabilities').set('Host', host());
+    const generation = (
+      caps.body.workspaces as Array<{ id: string; workspaceGeneration: string }>
+    ).find((workspace) => workspace.id === 'secondary-id')!.workspaceGeneration;
+    const sessionId = '22222222-2222-4222-a222-222222222222';
+
+    for (const action of ['load', 'resume'] as const) {
+      const stale = await request(app)
+        .post(`/session/${sessionId}/${action}`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, workspaceGeneration: 'stale' });
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('workspace_changed');
+    }
+    expect(secondaryBridge.restoreCalls).toEqual([]);
+
+    const current = await request(app)
+      .post(`/session/${sessionId}/load`)
+      .set('Host', host())
+      .send({ cwd: SECONDARY_CWD, workspaceGeneration: generation });
+    expect(current.status).toBe(200);
+    expect(secondaryBridge.restoreCalls).toHaveLength(1);
+  });
+
+  it('refuses a restore naming the generation of a closed runtime', async () => {
+    const { app, registry, secondaryBridge } = makeHarness();
+    const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
+    guard.close();
+
+    const res = await request(app)
+      .post('/session/22222222-2222-4222-a222-222222222222/load')
+      .set('Host', host())
+      .send({ cwd: SECONDARY_CWD, workspaceGeneration: guard.id });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('workspace_changed');
+    expect(secondaryBridge.restoreCalls).toEqual([]);
   });
 
   it('dispatches trusted non-primary persisted load and resume', async () => {

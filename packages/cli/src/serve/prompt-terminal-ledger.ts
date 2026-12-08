@@ -6,17 +6,19 @@
 
 import type { Content } from '@google/genai';
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import type {
+  ChatRecord,
+  ResumedSessionData,
+  SlashCommandRecordPayload,
+} from '@qwen-code/qwen-code-core';
+import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import { isBareTextPart } from '@qwen-code/qwen-code-core/utils/typed-prompt.js';
 import {
-  buildSessionHistoryFromConversation,
   detectTurnInterruption,
   effectiveHistoryEnd,
-  isBareTextPart,
-  SessionService,
   TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
-  type ChatRecord,
-  type ResumedSessionData,
-  type SlashCommandRecordPayload,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/turn-interruption.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   appendPromptLedgerRecord,
   danglingInFlightPromptIds,

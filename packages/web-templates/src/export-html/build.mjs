@@ -455,6 +455,20 @@ const { version: exportTranscriptRendererPackageVersion } = JSON.parse(
 );
 const rendererVersionPlaceholder = '__QWEN_RENDERER_BUILD_ID__';
 
+// ponytail: 当前只发布到一个固定域名；迁移 CDN 时同步修改预览与 CSP。
+function describeRendererAsset(file, contentType, contents, bytes) {
+  const digest = createHash('sha384').update(contents).digest();
+  const objectKey = `export-renderer/sha384-${digest.toString('hex').slice(0, 32)}/${file}`;
+  return {
+    file,
+    contentType,
+    objectKey,
+    url: `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/${objectKey}`,
+    integrity: `sha384-${digest.toString('base64')}`,
+    bytes,
+  };
+}
+
 // Source builds may delegate generated documents to a version that already
 // publishes both renderer assets. All three values are required; CI serves the
 // local assets and intentionally leaves delegation disabled.
@@ -670,16 +684,34 @@ if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
     `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
+const jsAsset = describeRendererAsset(
+  'export-transcript-document.js',
+  'application/javascript; charset=utf-8',
+  documentJs,
+  documentRendererJsBytes,
+);
+const cssAsset = describeRendererAsset(
+  'export-transcript-document.css',
+  'text/css; charset=utf-8',
+  extractedTranscriptCss.css,
+  transcriptCssBytes,
+);
 const exportTranscriptRendererVersion =
   rendererDelegateIdentity ?? localRendererVersion;
-const documentRendererUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`;
 const documentRendererIntegrity =
-  rendererDelegateIntegrity ??
-  `sha384-${createHash('sha384').update(documentJs).digest('base64')}`;
-const documentRendererCssUrl = `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`;
+  rendererDelegateIntegrity ?? jsAsset.integrity;
 const documentRendererCssIntegrity =
-  rendererDelegateCssIntegrity ??
-  `sha384-${createHash('sha384').update(extractedTranscriptCss.css).digest('base64')}`;
+  rendererDelegateCssIntegrity ?? cssAsset.integrity;
+// Delegated builds point at a renderer already published to npm/unpkg, the
+// only hosting that serves every published version while the npm tarball still
+// ships the renderer assets. Local builds publish to OSS and derive
+// content-addressed URLs from their own SRI digests.
+const documentRendererUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`
+  : jsAsset.url;
+const documentRendererCssUrl = rendererDelegateIdentity
+  ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.css`
+  : cssAsset.url;
 if (rendererDelegateIdentity) {
   console.log(
     `Document export delegates its renderer to ${documentRendererUrl} ` +
@@ -744,5 +776,9 @@ await writeFile(
 await writeFile(
   join(assetsDistDir, 'export-transcript-document.css'),
   extractedTranscriptCss.css,
+);
+await writeFile(
+  join(assetsDistDir, 'export-transcript-renderer-manifest.json'),
+  `${JSON.stringify({ assets: [jsAsset, cssAsset] }, null, 2)}\n`,
 );
 await writeFile(documentTemplateModulePath, documentTemplateModule);
