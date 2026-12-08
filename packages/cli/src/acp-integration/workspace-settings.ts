@@ -73,8 +73,12 @@ export function isSameWorkspaceRoot(daemonRoot: string, dir: string): boolean {
 }
 
 /**
- * True when `dir` belongs to the daemon's own workspace, i.e. publishing its
- * `.env` into the shared `process.env` cannot clobber a sibling session.
+ * True when `dir` belongs to the daemon's own workspace, so publishing its
+ * `.env` into the shared `process.env` is intended rather than a cross-workspace
+ * leak. This is membership, not isolation: one workspace's sessions share that
+ * process, so a subdirectory's keys DO overwrite the shared ones (the
+ * subdirectory control in the tests pins that). What the predicate excludes is
+ * a *different* checkout publishing into this workspace's process.
  *
  * Equality alone is wrong in both directions. A monorepo subdirectory — whether
  * a session was admitted there or `session/cd` moved into it — is the *same*
@@ -96,7 +100,17 @@ export function isDaemonOwnWorkspace(daemonRoot: string, dir: string): boolean {
   const target = canonicalWorkspacePath(dir);
   if (target === root) return true;
   const rel = path.relative(root, target);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  // `..` alone or a `../` prefix escapes the root; a child whose NAME starts
+  // with `..` (e.g. `..foo`) is still inside it, so a bare startsWith('..')
+  // would silently drop that directory's own `.env`.
+  if (
+    !rel ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel)
+  ) {
+    return false;
+  }
   let cursor = root;
   for (const segment of rel.split(path.sep)) {
     cursor = path.join(cursor, segment);

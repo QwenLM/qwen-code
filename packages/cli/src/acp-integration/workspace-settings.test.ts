@@ -37,6 +37,7 @@ vi.mock('../config/settings-cache.js', () => ({
 
 const {
   isDaemonOwnWorkspace,
+  isSameWorkspaceRoot,
   loadSessionSettings,
   loadFreshSettingsForWorkspace,
   reloadWorkspaceEnvironment,
@@ -144,6 +145,29 @@ describe('workspace-settings boundary', () => {
       ).toBe(true);
     },
   );
+
+  it('keeps a child whose name starts with ".." inside the workspace', () => {
+    // `path.relative` spells such a child `..config`, so a bare
+    // startsWith('..') escape test would drop its own `.env`.
+    const dotdotChild = path.join(root, '..config');
+    mkdirSync(dotdotChild, { recursive: true });
+    expect(isDaemonOwnWorkspace(root, dotdotChild)).toBe(true);
+    loadSessionSettings(root, dotdotChild);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(dotdotChild);
+
+    // The real escape shapes still leave the workspace.
+    expect(isDaemonOwnWorkspace(root, path.join(root, '..'))).toBe(false);
+    expect(isDaemonOwnWorkspace(root, `${root}-suffix`)).toBe(false);
+  });
+
+  it('canonicalises both coordinates of the cache-adoption gate', () => {
+    const link = path.join(root, 'link-to-root');
+    symlinkSync(root, link, 'dir');
+    expect(isSameWorkspaceRoot(root, link)).toBe(true);
+    expect(isSameWorkspaceRoot(link, root)).toBe(true);
+    // Identity, not membership: a plain subdirectory must not adopt.
+    expect(isSameWorkspaceRoot(root, sub)).toBe(false);
+  });
 
   it('canonicalises a symlinked root and a nested clone', () => {
     // Symlink spelling: the doc comment's /tmp vs /private/tmp case. Without
