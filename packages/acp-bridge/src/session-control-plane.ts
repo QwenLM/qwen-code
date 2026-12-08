@@ -2014,6 +2014,9 @@ function advanceTurnActivity(entry: SessionEntry): void {
     previous === undefined ? Date.now() : Math.max(Date.now(), previous + 1);
 }
 
+// Re-presenting a persisted question is not activity until a user responds.
+const unansweredRestorePrompts = new WeakSet<PendingPromptEntry>();
+
 /**
  * Best-effort ledger append: a failure must never block prompt execution
  * or teardown, so it is logged and swallowed. Synchronous by design — the
@@ -2124,7 +2127,9 @@ function publishPromptTerminal(
     // terminal and then starts a live-state request cannot read a stale
     // watermark. A queued-only terminal is not conversation activity and
     // leaves the watermark alone.
-    advanceTurnActivity(entry);
+    if (!unansweredRestorePrompts.has(pendingEntry)) {
+      advanceTurnActivity(entry);
+    }
   }
   if (!mutateTurnState && entry.turnErrorEvent) {
     // A queued terminal is still a turn boundary on the bus: ingesting it
@@ -11913,6 +11918,9 @@ export function createSessionControlPlane(
         state: isQueued ? 'queued' : 'running',
       };
       entry.pendingPromptList.push(pendingEntry);
+      if (context?.restoreAskUserQuestion === true) {
+        unansweredRestorePrompts.add(pendingEntry);
+      }
       // Dispatch marker: capture the transcript tail uuid before the
       // write-ahead `in_flight` lands so cold-load reconciliation can
       // require visible writes beyond it (identity-based attribution,
@@ -13037,6 +13045,11 @@ export function createSessionControlPlane(
           ? response.outcome.optionId
           : CANCEL_VOTE_SENTINEL;
       const voterMetadata = extractPermissionResponseMetadata(response);
+      const answersQuestion =
+        entry.pendingInteractions.get(requestId)?.kind === 'user_question';
+      const activePrompt = entry.pendingPromptList.find(
+        (pending) => pending.state === 'running',
+      );
       const outcome = permissionMediator.vote({
         requestId,
         sessionId,
@@ -13048,6 +13061,10 @@ export function createSessionControlPlane(
       });
       switch (outcome.kind) {
         case 'resolved':
+          if (answersQuestion && activePrompt) {
+            unansweredRestorePrompts.delete(activePrompt);
+          }
+          return true;
         case 'recorded': // consensus-policy intermediate vote
           return true;
         case 'already_resolved':
