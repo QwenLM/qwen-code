@@ -347,7 +347,7 @@ describe('desktop rpm clean-container installation', () => {
         target: 'CentOS Stream 10',
         artifact: 'desktop-linux-x64-rpm-rhel10',
         image:
-          'quay.io/centos/centos@sha256:7425e78c14220527a40d90423349b45de4eeec3edfa42e02c96b2aabbd71f37e',
+          'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe',
         enableCrb: 'true',
         enableEpel: 'true',
       },
