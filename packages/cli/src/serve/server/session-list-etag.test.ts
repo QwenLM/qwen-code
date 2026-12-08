@@ -30,9 +30,12 @@ import {
   getPersistedSessionListCacheVersions,
 } from './session-list.js';
 import {
+  captureSessionListEtagBefore,
   clearSessionListEtagCache,
   matchesIfNoneMatch,
+  recordSessionListResponseEtag,
   resolveUsePersistedForSessionList,
+  tryFastSessionListNotModified,
 } from './session-list-etag.js';
 
 describe('matchesIfNoneMatch', () => {
@@ -687,48 +690,244 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     }
   });
 
-  it('isolates fast-path ETag entries across size, sortBy, view, and archiveState query options', async () => {
-    await writeTranscript(sessionA, 'alpha', '2026-06-01T00:01:00.000Z');
-    await writeTranscript(sessionB, 'beta', '2026-06-01T00:02:00.000Z');
+  it('isolates fast-path ETag entries across every query key field (size, cursor, archiveState, view, group, sortBy, parentSessionId, sourceType, sourceId, conversationKind)', async () => {
+    const sessionC = '550e8400-e29b-41d4-a716-446655440503';
+    const tOldMtime = new Date('2026-06-01T00:01:00.000Z');
+    const tMidMtime = new Date('2026-06-01T00:02:00.000Z');
+    const tNewMtime = new Date('2026-06-01T00:03:00.000Z');
+
+    // sessionA: older mtime, NEWEST lastUserPromptAt, sourceType=channel, sourceId=src-a
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionA}.jsonl`),
+      [
+        JSON.stringify({
+          uuid: `${sessionA}-u1`,
+          parentUuid: null,
+          sessionId: sessionA,
+          timestamp: '2026-06-01T00:10:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'alpha newest prompt' }] },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${sessionA}-src`,
+          parentUuid: `${sessionA}-u1`,
+          sessionId: sessionA,
+          timestamp: '2026-06-01T00:10:01.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'src-a' },
+          cwd: workspaceCwd,
+        }),
+      ].join('\n') + '\n',
+    );
+    await fs.utimes(
+      path.join(chatsDir, `${sessionA}.jsonl`),
+      tOldMtime,
+      tOldMtime,
+    );
+
+    // sessionB: middle mtime, older prompt, sourceType=channel, sourceId=src-b, parentSessionId=sessionA
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionB}.jsonl`),
+      [
+        JSON.stringify({
+          uuid: `${sessionB}-u1`,
+          parentUuid: null,
+          sessionId: sessionB,
+          timestamp: '2026-06-01T00:02:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'beta child session' }] },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${sessionB}-parent`,
+          parentUuid: `${sessionB}-u1`,
+          sessionId: sessionB,
+          timestamp: '2026-06-01T00:02:01.000Z',
+          type: 'system',
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: sessionA },
+          cwd: workspaceCwd,
+        }),
+        JSON.stringify({
+          uuid: `${sessionB}-src`,
+          parentUuid: `${sessionB}-parent`,
+          sessionId: sessionB,
+          timestamp: '2026-06-01T00:02:02.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'src-b' },
+          cwd: workspaceCwd,
+        }),
+      ].join('\n') + '\n',
+    );
+    await fs.utimes(
+      path.join(chatsDir, `${sessionB}.jsonl`),
+      tMidMtime,
+      tMidMtime,
+    );
+
+    // sessionC: newest mtime, oldest prompt, ungrouped top-level CLI session
+    await writeTranscript(
+      sessionC,
+      'gamma newest mtime',
+      '2026-06-01T00:01:00.000Z',
+    );
+    await fs.utimes(
+      path.join(chatsDir, `${sessionC}.jsonl`),
+      tNewMtime,
+      tNewMtime,
+    );
+
+    const orgService = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd),
+    );
+    const grp = await orgService.createGroup({
+      name: 'Group A',
+      color: 'blue',
+    });
+    await orgService.updateSessionOrganization(sessionA, { groupId: grp.id });
     await new Promise((r) => setTimeout(r, 80));
 
     const { get } = makeApp();
     const base = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions`;
 
-    const defaultPage = await get(`${base}?size=20`).expect(200);
-    const defaultEtag = defaultPage.headers['etag'] as string;
+    async function settleFastEtag(query: string): Promise<{
+      etag: string;
+      body: { sessions: Array<{ sessionId: string }>; nextCursor?: string };
+    }> {
+      const first = await get(`${base}?${query}`).expect(200);
+      const etag = first.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      await get(`${base}?${query}`).set('If-None-Match', etag).expect(304);
+      await new Promise((r) => setTimeout(r, 80));
+      // Confirm fast-304 cache entry is actively armed before testing variants.
+      const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+      try {
+        await get(`${base}?${query}`).set('If-None-Match', etag).expect(304);
+        expect(lookupSpy).not.toHaveBeenCalled();
+      } finally {
+        lookupSpy.mockRestore();
+      }
+      return { etag, body: first.body };
+    }
 
-    // Settle fast ETag entry for `?size=20`.
-    await new Promise((r) => setTimeout(r, 80));
-    await get(`${base}?size=20`).set('If-None-Match', defaultEtag).expect(304);
+    const size1Page = await settleFastEtag('size=1');
+    expect(size1Page.body.nextCursor).toBeDefined();
 
-    // Distinct query parameters must never hit the `?size=20` fast 304 entry.
-    const size1 = await get(`${base}?size=1`)
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(size1.body.sessions).toHaveLength(1);
-    expect(size1.headers['etag']).not.toBe(defaultEtag);
+    // Table-driven single-field isolation: each pair differs in ONLY the named
+    // field while reusing the baseline's actively-settled ETag. Dropping that
+    // field from buildFastEtagCacheKey causes a false 304 here.
+    const singleFieldCases: Array<{
+      field: string;
+      baselineQuery: string;
+      variantQuery: string;
+    }> = [
+      {
+        field: 'size',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=1',
+      },
+      {
+        field: 'cursor',
+        baselineQuery: 'size=1',
+        variantQuery: `size=1&cursor=${encodeURIComponent(size1Page.body.nextCursor!)}`,
+      },
+      {
+        field: 'archiveState',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=20&archiveState=archived',
+      },
+      {
+        field: 'view',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=20&view=organized',
+      },
+      {
+        field: 'group',
+        baselineQuery: 'view=organized&size=20',
+        variantQuery: `view=organized&size=20&group=${encodeURIComponent(grp.id)}`,
+      },
+      {
+        // R3-19: baseline is organized without sortBy; variant adds ONLY sortBy
+        // and reverses order (sessionA has older mtime but newer prompt time).
+        field: 'sortBy',
+        baselineQuery: 'view=organized&size=20',
+        variantQuery: 'view=organized&size=20&sortBy=lastUserPromptAt',
+      },
+      {
+        field: 'parentSessionId',
+        baselineQuery: 'size=20',
+        variantQuery: `size=20&parentSessionId=${encodeURIComponent(sessionA)}`,
+      },
+      {
+        field: 'sourceType',
+        baselineQuery: 'size=20',
+        variantQuery: 'size=20&sourceType=channel',
+      },
+      {
+        field: 'sourceId',
+        baselineQuery: 'size=20&sourceType=channel&sourceId=src-a',
+        variantQuery: 'size=20&sourceType=channel&sourceId=src-b',
+      },
+    ];
 
-    const archived = await get(`${base}?archiveState=archived&size=20`)
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(archived.body.sessions).toHaveLength(0);
-    expect(archived.headers['etag']).not.toBe(defaultEtag);
+    const settledCache = new Map<string, string>();
+    for (const tc of singleFieldCases) {
+      let baseEtag = settledCache.get(tc.baselineQuery);
+      if (baseEtag === undefined) {
+        baseEtag = (await settleFastEtag(tc.baselineQuery)).etag;
+        settledCache.set(tc.baselineQuery, baseEtag);
+      }
+      const res = await get(`${base}?${tc.variantQuery}`)
+        .set('If-None-Match', baseEtag)
+        .expect(200);
+      expect(res.headers['etag'], `field=${tc.field}`).not.toBe(baseEtag);
+    }
 
-    const organized = await get(`${base}?view=organized&size=20`)
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(organized.body.sessions).toHaveLength(2);
-
-    const sorted = await get(
-      `${base}?view=organized&sortBy=lastUserPromptAt&size=20`,
-    )
-      .set('If-None-Match', defaultEtag)
-      .expect(200);
-    expect(sorted.body.sessions).toHaveLength(2);
+    // Programmatic-only field `conversationKind`: must also isolate cache keys.
+    const versions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active',
+    });
+    expect(versions).toBeDefined();
+    const baseCtx = {
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: true,
+      options: { size: 20 },
+    };
+    const capture = await captureSessionListEtagBefore(baseCtx);
+    const progEtag = 'W/"sl-0123456789abcdef01234567"';
+    await recordSessionListResponseEtag(
+      baseCtx,
+      capture,
+      { sessions: [] },
+      progEtag,
+      [],
+      versions,
+    );
+    expect(await tryFastSessionListNotModified(progEtag, baseCtx)).toBe(
+      progEtag,
+    );
+    expect(
+      await tryFastSessionListNotModified(progEtag, {
+        ...baseCtx,
+        options: { size: 20, conversationKind: 'standalone-top-level' },
+      }),
+    ).toBeUndefined();
   });
 
-  it('expires memoized fast 304 entries after UNWATCHED_ETAG_MAX_AGE_MS when no healthy watcher is active', async () => {
+  it('expires memoized fast 304 entries after UNWATCHED_ETAG_MAX_AGE_MS only when no healthy watcher is active (R3-21)', async () => {
     await writeTranscript(sessionA, 'unwatched ttl test');
     await new Promise((r) => setTimeout(r, 80));
 
@@ -749,28 +948,40 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     });
     expect(versions).toBeDefined();
 
-    // Simulate an unwatched slot (e.g. darwin or watcher fallback) via
-    // peekFreshVersion while keeping Date.now controllable.
     const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
-    const peekSpy = vi
-      .spyOn(PersistedSessionListCache.prototype, 'peekFreshVersion')
-      .mockResolvedValue({
+    const peekSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'peekFreshVersion',
+    );
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 500);
+
+    try {
+      // 1. Healthy watcher: stays armed on fast 304 well past 2,000 ms (R3-21).
+      peekSpy.mockResolvedValue({
+        contentVersion: versions!.contentVersion,
+        sidecarVersion: versions!.sidecarVersion,
+        hasHealthyWatcher: true,
+        recordedAt: versions!.recordedAt,
+      });
+      nowSpy.mockReturnValue(baseNow + 10_000);
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 2. Unwatched slot within 2,000 ms window -> fast 304 still hits.
+      peekSpy.mockResolvedValue({
         contentVersion: versions!.contentVersion,
         sidecarVersion: versions!.sidecarVersion,
         hasHealthyWatcher: false,
         recordedAt: versions!.recordedAt,
       });
-    const baseNow = Date.now();
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 500);
-
-    try {
-      // Within 2,000 ms unwatched window -> pre-scan fast 304 skips lookup.
+      nowSpy.mockReturnValue(baseNow + 500);
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etag).expect(304);
       expect(lookupSpy).not.toHaveBeenCalled();
 
-      // Once >= 2,000 ms has elapsed -> unwatched fast 304 expires and falls
-      // back to PersistedSessionListCache.lookup.
+      // 3. Unwatched slot once >= 2,000 ms elapsed -> expires and falls back to lookup.
       nowSpy.mockReturnValue(baseNow + 2_500);
       lookupSpy.mockClear();
       await get(url).set('If-None-Match', etag).expect(304);
@@ -779,6 +990,155 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       nowSpy.mockRestore();
       peekSpy.mockRestore();
       lookupSpy.mockRestore();
+    }
+  });
+
+  it('caps fastEtagEntries at 256 entries and evicts the least-recently-used entry (R3-22)', async () => {
+    await writeTranscript(sessionA, 'lru cap test');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`;
+    const initial = await get(url).expect(200);
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url)
+      .set('If-None-Match', initial.headers['etag'] as string)
+      .expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const versions = getPersistedSessionListCacheVersions({
+      runtimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active',
+    });
+    expect(versions).toBeDefined();
+
+    // Clear the settled route entry so the 256-slot budget starts clean.
+    clearSessionListEtagCache();
+
+    const makeCtx = (cursor: string) => ({
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: true,
+      options: { size: 20, cursor },
+    });
+    const etagFor = (i: number) => `W/"sl-${String(i).padStart(24, '0')}"`;
+
+    // Fill all 256 slots (c-0 .. c-255).
+    for (let i = 0; i < 256; i += 1) {
+      const ctx = makeCtx(`c-${i}`);
+      const capture = await captureSessionListEtagBefore(ctx);
+      await recordSessionListResponseEtag(
+        ctx,
+        capture,
+        { sessions: [] },
+        etagFor(i),
+        [],
+        versions,
+      );
+    }
+
+    // Re-touch c-0 so LRU recency moves c-0 to the tail and c-1 becomes oldest.
+    expect(
+      await tryFastSessionListNotModified(etagFor(0), makeCtx('c-0')),
+    ).toBe(etagFor(0));
+
+    // Inserting the 257th distinct key (c-256) must evict c-1 (LRU), keep c-0
+    // (recently refreshed), and retain c-256.
+    const ctx256 = makeCtx('c-256');
+    const cap256 = await captureSessionListEtagBefore(ctx256);
+    await recordSessionListResponseEtag(
+      ctx256,
+      cap256,
+      { sessions: [] },
+      etagFor(256),
+      [],
+      versions,
+    );
+
+    expect(
+      await tryFastSessionListNotModified(etagFor(1), makeCtx('c-1')),
+    ).toBeUndefined();
+    expect(
+      await tryFastSessionListNotModified(etagFor(0), makeCtx('c-0')),
+    ).toBe(etagFor(0));
+    expect(await tryFastSessionListNotModified(etagFor(256), ctx256)).toBe(
+      etagFor(256),
+    );
+  });
+
+  it('reuses orgStamp across fast-304 misses (<=2 org stats) and skips peekFreshVersion on live/org misses', async () => {
+    await writeTranscript(sessionA, 'org stat reuse test');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const initial = await get(url).expect(200);
+    const etag1 = initial.headers['etag'] as string;
+
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag1).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const orgStorePath = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd).getStorePath(),
+    );
+    const orgService = Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () => new SessionOrganizationService(workspaceCwd),
+    );
+    const fsPromisesObj = (await import('node:fs')).promises;
+    const realStat = fsPromisesObj.stat.bind(fsPromisesObj);
+    let orgStatCalls = 0;
+    const statSpy = vi
+      .spyOn(fsPromisesObj, 'stat')
+      .mockImplementation(async (targetPath, ...rest) => {
+        if (String(targetPath) === orgStorePath) {
+          orgStatCalls += 1;
+        }
+        return realStat(targetPath, ...rest);
+      });
+    const peekSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'peekFreshVersion',
+    );
+
+    try {
+      // 1. Org-store mutation miss: orgStore stat'd at most 2x (reused in
+      // capture, checked once in record), and peekFreshVersion skipped (0x).
+      await orgService.updateSessionOrganization(sessionA, { isPinned: true });
+      orgStatCalls = 0;
+      peekSpy.mockClear();
+      const afterPin = await get(url).set('If-None-Match', etag1).expect(200);
+      expect(orgStatCalls).toBeLessThanOrEqual(2);
+      expect(peekSpy).not.toHaveBeenCalled();
+      const etag2 = afterPin.headers['etag'] as string;
+
+      // 2. Live-session mutation miss: sync liveFingerprint short-circuits
+      // before orgStore stat and peekFreshVersion in tryFast.
+      liveSessions = [
+        {
+          sessionId: 'live-only-stat-test',
+          cwd: workspaceCwd,
+          title: 'Live session',
+          createdAt: '2026-06-01T00:15:00.000Z',
+          updatedAt: '2026-06-01T00:15:00.000Z',
+        } as unknown as BridgeSessionSummary,
+      ];
+      orgStatCalls = 0;
+      peekSpy.mockClear();
+      await get(url).set('If-None-Match', etag2).expect(200);
+      expect(orgStatCalls).toBeLessThanOrEqual(2);
+      expect(peekSpy).not.toHaveBeenCalled();
+    } finally {
+      statSpy.mockRestore();
+      peekSpy.mockRestore();
     }
   });
 });
