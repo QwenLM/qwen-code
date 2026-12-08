@@ -1970,17 +1970,15 @@ export function createSubSessionLauncher(
       ) {
         const parentBridge = remote?.parentBridge ?? bridge;
         const parentWorkspace = remote?.parentWorkspaceCwd ?? boundWorkspace;
-        const ownerClientId = parentBridge.getSessionOwnerClientId?.(
-          info.callerSessionId,
-        );
         if (
-          ownerClientId !== undefined &&
           opts.subSessionPrepare.hasRegistration(
             parentWorkspace,
             info.callerSessionId,
-            ownerClientId,
           )
         ) {
+          const ownerClientId = parentBridge.getSessionOwnerClientId?.(
+            info.callerSessionId,
+          );
           const prepSignals: AbortSignal[] = [stopAc.signal];
           if (dispatchSignal) prepSignals.push(dispatchSignal);
           await opts.subSessionPrepare.prepare({

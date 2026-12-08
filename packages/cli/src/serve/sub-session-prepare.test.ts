@@ -172,13 +172,9 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       .send({});
     expect(ok.status).toBe(200);
     expect(ok.body).toEqual({ ok: true, enabled: true });
-    expect(
-      subSessionPrepare.hasRegistration(
-        '/ws/primary',
-        'parent-1',
-        'client-owner',
-      ),
-    ).toBe(true);
+    expect(subSessionPrepare.hasRegistration('/ws/primary', 'parent-1')).toBe(
+      true,
+    );
 
     const disabled = await request(app)
       .delete('/session/parent-1/sub-session-prepare')
@@ -223,7 +219,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
 
   it('rejects non-owner ack with 403, unknown requestId with 404, and fails closed on stream disconnect', async () => {
     const { app, bridge, subSessionPrepare } = makeHarness();
-    subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+    subSessionPrepare.register('/ws/primary', 'parent-1');
     subSessionPrepare.activeStreamConnect(
       '/ws/primary',
       'parent-1',
@@ -272,7 +268,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
 
   it('immediately rejects in-flight prepare on unregister and handleWorkspaceClosed', async () => {
     const { bridge, subSessionPrepare } = makeHarness();
-    subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+    subSessionPrepare.register('/ws/primary', 'parent-1');
     subSessionPrepare.activeStreamConnect(
       '/ws/primary',
       'parent-1',
@@ -296,8 +292,8 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     expect(unreg).toEqual({ enabled: false, removed: true });
     await expect(pendingUnreg).rejects.toThrow(/unregistered/i);
 
-    subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
-    subSessionPrepare.register('/ws/secondary', 'parent-sec', 'client-sec');
+    subSessionPrepare.register('/ws/primary', 'parent-1');
+    subSessionPrepare.register('/ws/secondary', 'parent-sec');
     const pendingClose = subSessionPrepare.prepare({
       parentBridge: bridge,
       parentWorkspaceCwd: '/ws/primary',
@@ -321,19 +317,11 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     });
     subSessionPrepare.handleWorkspaceClosed('/ws/primary');
     await expect(pendingClose).rejects.toThrow(/workspace closed/i);
+    expect(subSessionPrepare.hasRegistration('/ws/primary', 'parent-1')).toBe(
+      false,
+    );
     expect(
-      subSessionPrepare.hasRegistration(
-        '/ws/primary',
-        'parent-1',
-        'client-owner',
-      ),
-    ).toBe(false);
-    expect(
-      subSessionPrepare.hasRegistration(
-        '/ws/secondary',
-        'parent-sec',
-        'client-sec',
-      ),
+      subSessionPrepare.hasRegistration('/ws/secondary', 'parent-sec'),
     ).toBe(true);
     subSessionPrepare.handleWorkspaceClosed('/ws/secondary');
     await expect(pendingOtherWs).rejects.toThrow(/workspace closed/i);
@@ -356,13 +344,9 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       .send({});
     expect(ok.status).toBe(200);
     expect(ok.body).toEqual({ ok: true, enabled: true });
-    expect(
-      subSessionPrepare.hasRegistration(
-        '/ws/primary',
-        'parent-1',
-        'client-owner',
-      ),
-    ).toBe(true);
+    expect(subSessionPrepare.hasRegistration('/ws/primary', 'parent-1')).toBe(
+      true,
+    );
 
     // R5-28: non-primary workspace-qualified route (/workspaces/ws-2/...)
     const secondaryOk = await request(app)
@@ -394,7 +378,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     } as unknown as AcpSessionBridge;
 
     const coordinator = createSubSessionPrepareCoordinator();
-    coordinator.register('/ws/primary', 'parent-1', 'client-owner');
+    coordinator.register('/ws/primary', 'parent-1');
 
     const pending40 = Array.from({ length: 40 }, (_, i) =>
       coordinator.prepare({
@@ -432,7 +416,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     const capped = createSubSessionPrepareCoordinator({
       maxPendingPerSession: 1,
     });
-    capped.register('/ws/primary', 'parent-1', 'client-owner');
+    capped.register('/ws/primary', 'parent-1');
     const first = capped.prepare({
       parentBridge: bridge,
       parentWorkspaceCwd: '/ws/primary',
@@ -515,8 +499,9 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
         sid === 'parent-1' ? 'parent-owner' : undefined,
     } as unknown as AcpSessionBridge;
 
+    const secondaryClientIds = new Set(['child-direct-client']);
     const secondaryBridge = {
-      knownClientIds: () => new Set(['child-direct-client']),
+      knownClientIds: () => secondaryClientIds,
       isKnownClientId: (sid: string, cid: string) =>
         sid === 'child-sec' && cid === 'child-direct-client',
       getSessionSummary: (sid: string) => {
@@ -562,6 +547,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       bridge: untrustedBridge,
     } as unknown as WorkspaceRuntime;
 
+    let parentRuntime = primaryRuntime;
     const workspaceRegistry = {
       primaryEntry: { state: 'active', current: { runtime: primaryRuntime } },
       listAllEntries: () => [
@@ -571,7 +557,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       ],
       resolveLiveSessionOwner: (sid: string) => {
         if (sid === 'parent-1')
-          return { kind: 'found', runtime: primaryRuntime };
+          return { kind: 'found', runtime: parentRuntime };
         if (sid === 'child-sec')
           return { kind: 'found', runtime: secondaryRuntime };
         if (sid === 'child-untrusted') {
@@ -638,6 +624,18 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       { command: 'node' },
       'parent-owner',
     );
+
+    parentRuntime = { ...untrustedRuntime, bridge: primaryBridge };
+    addChildMcp.mockClear();
+    const requestFromUntrustedParent = () =>
+      request(app)
+        .post('/workspaces/ws-2/session/child-sec/mcp/servers')
+        .set('X-Qwen-Client-Id', 'parent-owner')
+        .send({ name: 'parent-mcp', config: { command: 'node' } });
+    expect((await requestFromUntrustedParent()).status).toBe(400);
+    secondaryClientIds.add('parent-owner');
+    expect((await requestFromUntrustedParent()).status).toBe(403);
+    expect(addChildMcp).not.toHaveBeenCalled();
 
     // Untrusted secondary workspace is rejected with 403 untrusted_workspace.
     const untrustedRes = await request(app)
@@ -739,7 +737,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     }
 
     try {
-      subSessionPrepare.register('/ws/primary', 'parent-1', 'client-owner');
+      subSessionPrepare.register('/ws/primary', 'parent-1');
       const ac = new AbortController();
       const resp = await fetch(
         `http://127.0.0.1:${addr.port}/session/parent-1/events`,
@@ -801,7 +799,7 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
       maxPendingPerSession: 1,
       requireActiveOwnerStream: true,
     });
-    strictCoord.register('/ws/primary', 'parent-1', 'client-owner');
+    strictCoord.register('/ws/primary', 'parent-1');
 
     // Only observer stream exists -> prepare_no_subscriber.
     strictCoord.activeStreamConnect(
@@ -851,12 +849,8 @@ describe('session runtime MCP and sub-session prepare routes (#19254)', () => {
     await expect(p1).rejects.toMatchObject({
       code: 'prepare_client_disconnected',
     });
-    expect(
-      strictCoord.hasRegistration('/ws/primary', 'parent-1', 'client-owner'),
-    ).toBe(true);
+    expect(strictCoord.hasRegistration('/ws/primary', 'parent-1')).toBe(true);
     strictCoord.handleSessionClosed('/ws/primary', 'parent-1');
-    expect(
-      strictCoord.hasRegistration('/ws/primary', 'parent-1', 'client-owner'),
-    ).toBe(false);
+    expect(strictCoord.hasRegistration('/ws/primary', 'parent-1')).toBe(false);
   });
 });

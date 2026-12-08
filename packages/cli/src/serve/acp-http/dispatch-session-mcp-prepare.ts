@@ -372,7 +372,6 @@ export async function handleSessionMcpOrPrepareMethod(opts: {
       const result = ctx.subSessionPrepare.register(
         ctx.boundWorkspace,
         sessionId,
-        clientId,
       );
       assertGenerationOpen?.();
       ctx.replyConn(conn, id, { ok: true, ...result });

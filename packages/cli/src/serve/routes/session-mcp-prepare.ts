@@ -53,6 +53,7 @@ function resolveSessionValidationBridges(
     workspaceRegistry.resolveLiveSessionOwner(parentSessionId);
   if (
     parentOwner.kind === 'found' &&
+    (parentOwner.runtime.primary || parentOwner.runtime.trusted) &&
     parentOwner.runtime.bridge !== runtime.bridge
   ) {
     bridges.push(parentOwner.runtime.bridge);
@@ -77,7 +78,10 @@ function isAuthorizedSessionMcpClient(
   }
   const parentOwner =
     workspaceRegistry.resolveLiveSessionOwner(parentSessionId);
-  if (parentOwner.kind === 'found') {
+  if (
+    parentOwner.kind === 'found' &&
+    (parentOwner.runtime.primary || parentOwner.runtime.trusted)
+  ) {
     return (
       parentOwner.runtime.bridge.getSessionOwnerClientId?.(parentSessionId) ===
       clientId
@@ -309,7 +313,6 @@ export function registerSessionMcpPrepareRoutes(
         const result = subSessionPrepare.register(
           runtime.workspaceCwd,
           sessionId,
-          clientId,
         );
         res.status(200).json({ ok: true, ...result });
       } catch (err) {

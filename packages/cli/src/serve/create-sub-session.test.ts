@@ -5366,8 +5366,8 @@ describe('following up a sub-session', () => {
         callerSourceTypes: { 'caller-standalone': 'standalone' },
       });
       const coordinator = createSubSessionPrepareCoordinator();
-      coordinator.register(WS, 'caller-standalone', 'client-owner');
-      coordinator.register(WS, 'caller', 'client-owner');
+      coordinator.register(WS, 'caller-standalone');
+      coordinator.register(WS, 'caller');
       const prepareSpy = vi.spyOn(coordinator, 'prepare');
       const ownerBridge = Object.assign(fake.bridge, {
         getSessionOwnerClientId: () => 'client-owner',
@@ -5429,10 +5429,15 @@ describe('following up a sub-session', () => {
       expect(prepareSpy).not.toHaveBeenCalled();
     });
 
-    it('invokes prepare before sendPrompt and dispatches turn 1 only after ready ack', async () => {
+    it('prepares before dispatch with the authoritative owner after reconnect', async () => {
       const fake = makeFakeBridge();
-      const coordinator = createSubSessionPrepareCoordinator();
-      coordinator.register(WS, 'caller', 'client-owner');
+      const coordinator = createSubSessionPrepareCoordinator({
+        requireActiveOwnerStream: true,
+      });
+      coordinator.register(WS, 'caller');
+      coordinator.activeStreamConnect(WS, 'caller', 'client-before-reconnect');
+      coordinator.handleClientDetached(WS, 'caller', 'client-before-reconnect');
+      coordinator.activeStreamConnect(WS, 'caller', 'client-owner');
       const order: string[] = [];
       const origSendPrompt = fake.bridge.sendPrompt;
       const addSessionMcp = vi.fn(async () => {
@@ -5518,7 +5523,7 @@ describe('following up a sub-session', () => {
     it('fails closed and rolls back the child session without sending prompt on mid-prepare disconnect or timeout', async () => {
       const fake = makeFakeBridge();
       const coordinator = createSubSessionPrepareCoordinator();
-      coordinator.register(WS, 'caller', 'client-owner');
+      coordinator.register(WS, 'caller');
       const ownerBridge = Object.assign(fake.bridge, {
         getSessionOwnerClientId: (sid: string) =>
           sid === 'caller' ? 'client-owner' : undefined,
@@ -5550,7 +5555,7 @@ describe('following up a sub-session', () => {
       // Also verify fail-closed timeout rollback.
       const fake2 = makeFakeBridge();
       const coordinator2 = createSubSessionPrepareCoordinator();
-      coordinator2.register(WS, 'caller', 'client-owner');
+      coordinator2.register(WS, 'caller');
       const ownerBridge2 = Object.assign(fake2.bridge, {
         getSessionOwnerClientId: () => 'client-owner',
         publishSessionControlEvent: vi.fn(() => 1),
@@ -5578,7 +5583,7 @@ describe('following up a sub-session', () => {
       // 1) Host abort ack rolls back newly spawned child without dispatching prompt.
       const fakeAbort = makeFakeBridge();
       const coordAbort = createSubSessionPrepareCoordinator();
-      coordAbort.register(WS, 'caller', 'client-owner');
+      coordAbort.register(WS, 'caller');
       const abortBridge = Object.assign(fakeAbort.bridge, {
         getSessionOwnerClientId: () => 'client-owner',
         publishSessionControlEvent: vi.fn(
@@ -5621,7 +5626,7 @@ describe('following up a sub-session', () => {
         approvalModes: { 'sub-1': 'default' },
       });
       const crossCoord = createSubSessionPrepareCoordinator();
-      crossCoord.register(WS, 'caller', 'parent-owner-1');
+      crossCoord.register(WS, 'caller');
       const publishedOnParent: Array<Record<string, unknown>> = [];
       const parentBridge = Object.assign(parentFake.bridge, {
         getSessionOwnerClientId: (sid: string) =>
@@ -5690,7 +5695,7 @@ describe('following up a sub-session', () => {
         approvalModes: { caller: 'default', 'sub-1': 'default' },
       });
       const reuseCoord = createSubSessionPrepareCoordinator();
-      reuseCoord.register(WS, 'caller', 'client-owner');
+      reuseCoord.register(WS, 'caller');
       const reusePublish = vi.fn(() => 1);
       const reuseBridge = Object.assign(reuseFake.bridge, {
         getSessionOwnerClientId: () => 'client-owner',
@@ -5720,7 +5725,7 @@ describe('following up a sub-session', () => {
       // R5-25: launcher.stop() aborts an in-flight prepare via stopAc.signal.
       const stopFake = makeFakeBridge();
       const stopCoord = createSubSessionPrepareCoordinator();
-      stopCoord.register(WS, 'caller', 'client-owner');
+      stopCoord.register(WS, 'caller');
       let stopEventDispatched = false;
       const stopBridge = Object.assign(stopFake.bridge, {
         getSessionOwnerClientId: () => 'client-owner',

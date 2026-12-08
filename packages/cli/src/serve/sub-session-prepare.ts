@@ -67,7 +67,7 @@ export interface SubSessionPrepareParams {
   parentBridge: AcpSessionBridge;
   parentWorkspaceCwd: string;
   parentSessionId: string;
-  ownerClientId: string;
+  ownerClientId: string | undefined;
   childSessionId: string;
   childWorkspaceCwd: string;
   timeoutMs?: number;
@@ -76,21 +76,13 @@ export interface SubSessionPrepareParams {
 }
 
 export interface SubSessionPrepareCoordinator {
-  register(
-    workspaceCwd: string,
-    parentSessionId: string,
-    ownerClientId: string,
-  ): { enabled: true };
+  register(workspaceCwd: string, parentSessionId: string): { enabled: true };
   unregister(
     workspaceCwd: string,
     parentSessionId: string,
     ownerClientId: string,
   ): { enabled: false; removed: boolean };
-  hasRegistration(
-    workspaceCwd: string,
-    parentSessionId: string,
-    ownerClientId: string,
-  ): boolean;
+  hasRegistration(workspaceCwd: string, parentSessionId: string): boolean;
   activeStreamConnect(
     workspaceCwd: string,
     sessionId: string,
@@ -117,12 +109,6 @@ export interface SubSessionPrepareCoordinator {
     reason?: string;
   }): SubSessionPrepareAckResult;
   prepare(params: SubSessionPrepareParams): Promise<void>;
-}
-
-interface PrepareRegistration {
-  workspaceCwd: string;
-  parentSessionId: string;
-  ownerClientId: string;
 }
 
 interface PendingPrepare {
@@ -161,7 +147,7 @@ export interface CreateSubSessionPrepareCoordinatorOptions {
 export function createSubSessionPrepareCoordinator(
   coordinatorOpts?: CreateSubSessionPrepareCoordinatorOptions,
 ): SubSessionPrepareCoordinator {
-  const registrations = new Map<string, PrepareRegistration>();
+  const registrations = new Set<string>();
   const pendingByRequestId = new Map<string, PendingPrepare>();
   const pendingBySession = new Map<string, Set<PendingPrepare>>();
   const activeStreams = new Map<string, number>();
@@ -196,19 +182,16 @@ export function createSubSessionPrepareCoordinator(
   };
 
   return {
-    register(workspaceCwd, parentSessionId, ownerClientId) {
-      const key = makeSessionKey(workspaceCwd, parentSessionId);
-      registrations.set(key, { workspaceCwd, parentSessionId, ownerClientId });
+    register(workspaceCwd, parentSessionId) {
+      registrations.add(makeSessionKey(workspaceCwd, parentSessionId));
       return { enabled: true };
     },
 
     unregister(workspaceCwd, parentSessionId, ownerClientId) {
       const key = makeSessionKey(workspaceCwd, parentSessionId);
-      const existing = registrations.get(key);
-      if (!existing || existing.ownerClientId !== ownerClientId) {
+      if (!registrations.delete(key)) {
         return { enabled: false, removed: false };
       }
-      registrations.delete(key);
       rejectSessionPendingForClient(
         workspaceCwd,
         parentSessionId,
@@ -218,11 +201,8 @@ export function createSubSessionPrepareCoordinator(
       return { enabled: false, removed: true };
     },
 
-    hasRegistration(workspaceCwd, parentSessionId, ownerClientId) {
-      const existing = registrations.get(
-        makeSessionKey(workspaceCwd, parentSessionId),
-      );
-      return existing !== undefined && existing.ownerClientId === ownerClientId;
+    hasRegistration(workspaceCwd, parentSessionId) {
+      return registrations.has(makeSessionKey(workspaceCwd, parentSessionId));
     },
 
     activeStreamConnect(workspaceCwd, sessionId, clientId) {
@@ -281,12 +261,12 @@ export function createSubSessionPrepareCoordinator(
     },
 
     handleWorkspaceClosed(workspaceCwd) {
-      for (const [key, reg] of [...registrations.entries()]) {
-        if (reg.workspaceCwd === workspaceCwd) {
+      const prefix = `${workspaceCwd}\0`;
+      for (const key of registrations) {
+        if (key.startsWith(prefix)) {
           registrations.delete(key);
         }
       }
-      const prefix = `${workspaceCwd}\0`;
       for (const key of [...activeStreams.keys()]) {
         if (key.startsWith(prefix)) {
           activeStreams.delete(key);
@@ -363,13 +343,10 @@ export function createSubSessionPrepareCoordinator(
       signal,
     }) {
       const sessionKey = makeSessionKey(parentWorkspaceCwd, parentSessionId);
-      const reg = registrations.get(sessionKey);
-      if (!reg || reg.ownerClientId !== ownerClientId) {
-        return;
-      }
+      if (!registrations.has(sessionKey)) return;
       const currentOwner =
         parentBridge.getSessionOwnerClientId?.(parentSessionId);
-      if (currentOwner !== ownerClientId) {
+      if (ownerClientId === undefined || currentOwner !== ownerClientId) {
         throw new SubSessionPrepareError(
           'prepare_client_disconnected',
           'Originating client is no longer registered on the parent session.',
