@@ -26,7 +26,7 @@ describe('refreshActivePlugins', () => {
           pluginAgents = ['new-agent'];
           return { enabled: [], errors: [] };
         },
-        getMcpClientManager: () => undefined,
+        getSessionMcpManager: () => undefined,
         getHookSystem: () => undefined,
         getAgentRegistry: () =>
           hasRegistry ? { reload: reloadAgents } : undefined,
@@ -50,7 +50,7 @@ function configWithReload(
   return {
     getEnabledPlugins: () => [],
     reloadPlugins: reload,
-    getMcpClientManager: () => undefined,
+    getSessionMcpManager: () => undefined,
     getHookSystem: () => undefined,
     getAgentRegistry: () => undefined,
     reloadAgents: async () => {},
@@ -68,12 +68,12 @@ type PluginStub = {
 function pluginConfig(
   oldPlugins: PluginStub[],
   reloadedPlugins: PluginStub[],
-  mcp: { startPlugin: ReturnType<typeof vi.fn>; stopPlugin: ReturnType<typeof vi.fn> },
+  mcp: { startPlugins: ReturnType<typeof vi.fn>; stopPlugin: ReturnType<typeof vi.fn> },
 ): Config {
   return {
     getEnabledPlugins: () => oldPlugins,
     reloadPlugins: async () => ({ enabled: reloadedPlugins, errors: [] }),
-    getMcpClientManager: () => mcp,
+    getSessionMcpManager: () => mcp,
     getHookSystem: () => undefined,
     getAgentRegistry: () => undefined,
     reloadAgents: async () => {},
@@ -83,7 +83,7 @@ function pluginConfig(
 
 describe('refreshActivePlugins MCP 刷新', () => {
   it('does not wait for plugin MCP connections', async () => {
-    const startPlugin = vi.fn(() => new Promise<void>(() => {}));
+    const startPlugins = vi.fn(() => new Promise<void>(() => {}));
     const stopPlugin = vi.fn(async () => {});
     const plugin: PluginStub = {
       name: 'slow',
@@ -94,19 +94,18 @@ describe('refreshActivePlugins MCP 刷新', () => {
 
     await expect(
       refreshActivePlugins({
-        config: pluginConfig([], [plugin], { startPlugin, stopPlugin }),
+        config: pluginConfig([], [plugin], { startPlugins, stopPlugin }),
         reason: 'sync-install',
       }),
     ).resolves.toBeDefined();
 
-    expect(startPlugin).toHaveBeenCalledWith(
+    expect(startPlugins).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'slow' }),
-      { waitForConnections: false },
-    );
+    ]);
   });
 
   it('does not restart a plugin whose MCP config is unchanged but reordered', async () => {
-    const startPlugin = vi.fn(async () => {});
+    const startPlugins = vi.fn(async () => {});
     const stopPlugin = vi.fn(async () => {});
     const oldPlugin: PluginStub = {
       name: 'stable',
@@ -127,13 +126,13 @@ describe('refreshActivePlugins MCP 刷新', () => {
 
     await refreshActivePlugins({
       config: pluginConfig([oldPlugin], [reloaded], {
-        startPlugin,
+        startPlugins,
         stopPlugin,
       }),
       reason: 'reload-command',
     });
 
-    expect(startPlugin).not.toHaveBeenCalled();
+    expect(startPlugins).not.toHaveBeenCalled();
     expect(stopPlugin).not.toHaveBeenCalled();
   });
 });

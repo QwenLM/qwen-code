@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManagedSchemaTimeContractTest {
     private static final List<String> TIMESTAMPS = List.of(
-            "ma_session=gmt_create,gmt_modified,deleted_at,retired_at",
+            "ma_session=gmt_create,gmt_modified,deleted_at,retired_at,"
+                    + "harness_claim_requested_at,harness_claim_reserved_until",
             "ma_turn=dispatch_lease_until,gmt_create,gmt_modified,completed_at,retry_after",
             "ma_session_head=writer_lease_until,gmt_create,gmt_modified,"
                     + "activation_expires_at,claim_lease_until,wake_retry_at",
@@ -55,7 +56,14 @@ class ManagedSchemaTimeContractTest {
             "ma_schedule_occurrence=slot,next_retry_at,gmt_create,gmt_modified",
             "ma_client_files_binding=expires_at,gmt_create,gmt_modified",
             "ma_client_files_request=expires_at,gmt_create,gmt_modified",
-            "ma_terminal_ticket=expires_at,gmt_create");
+            "ma_terminal_ticket=expires_at,gmt_create",
+            "ma_harness_request=deadline,delivered_at,gmt_create,gmt_modified",
+            "ma_harness_contract=lease_until,gmt_create,gmt_modified",
+            "ma_acp_connection=control_lease_until,closed_at,expires_at,gmt_create,gmt_modified",
+            "ma_acp_session_binding=stream_lease_until,stream_closed_at,prompt_admitted_at,gmt_create,gmt_modified",
+            "ma_acp_control_request=gmt_create,gmt_modified",
+            "ma_hosted_cleanup_retry=claim_lease_until,gmt_create,gmt_modified",
+            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -81,7 +89,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(90, count);
+        assertEquals(117, count);
         assertAll(checks);
     }
 

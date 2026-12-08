@@ -14,7 +14,7 @@ import type {
   AttachmentToolUseContext,
 } from '../types.js';
 import { AGENT_TOOL_NAME } from '../../tools/tool-names.js';
-import { systemReminder } from '../message-helpers.js';
+import { systemReminder, userMessage } from '../message-helpers.js';
 import type { SubagentProgressEntry } from '../types.js';
 
 /**
@@ -177,5 +177,24 @@ export class TeamContextAttachment extends BaseAttachment {
       .map((a) => `${a.agentName} [${a.state ?? 'unknown'}]`)
       .join('\n');
     return [systemReminder(`<team_context>\n${agentLines}\n</team_context>`)];
+  }
+}
+
+/**
+ * Unread teammate mailbox messages delivered mid-turn to an AgentTeam member.
+ * Preserves the exact formatted <teammate-message> payload without extra wrapping.
+ */
+export class TeammateMailboxAttachment extends BaseAttachment {
+  readonly type = 'teammate_mailbox' as const;
+  declare content: string;
+
+  constructor(data: AttachmentData<TeammateMailboxAttachment>) {
+    super(data);
+  }
+
+  override toUserMessages(): ModelStreamUserMessage[] {
+    return this.content && this.content.trim()
+      ? [userMessage(this.content)]
+      : [];
   }
 }

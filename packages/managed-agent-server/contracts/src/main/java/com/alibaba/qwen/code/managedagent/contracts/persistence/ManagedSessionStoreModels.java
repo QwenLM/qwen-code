@@ -10,12 +10,14 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public final class ManagedSessionStoreModels {
     public static final String WRITER_TOKEN_HEADER =
             "X-Qwen-Managed-Writer-Token";
     public static final int MAX_INLINE_RESOURCE_BYTES = 64 * 1024;
+    public static final int MAX_MESSAGE_READ_BATCH = 32;
     public static final int MAX_ATTACHMENT_INPUT_BYTES = 8 * 1024 * 1024;
     public static final int MAX_MODEL_REQUEST_BYTES = 32 * 1024 * 1024;
     public static final int MAX_INLINE_RESOURCE_BASE64_CHARS = ((MAX_MODEL_REQUEST_BYTES + 2) / 3) * 4;
@@ -49,6 +51,8 @@ public final class ManagedSessionStoreModels {
             "managed_session_resource_missing";
     public static final String ERROR_RESOURCE_NOT_FOUND =
             "managed_session_resource_not_found";
+    public static final String ERROR_MESSAGE_READ_BATCH_UNSUPPORTED =
+            "managed_session_message_read_batch_unsupported";
     public static final String ERROR_WRITER_CREDENTIAL_INVALID =
             "writer_credential_invalid";
     public static final String ERROR_OSS_DISABLED =
@@ -63,6 +67,17 @@ public final class ManagedSessionStoreModels {
             "managed_session_head_corrupt";
     public static final String ERROR_RECOVERY_CONFLICT =
             "managed_session_recovery_conflict";
+    public static final String ERROR_INGEST_CURSOR_MISMATCH =
+            "managed_event_ingest_cursor_mismatch";
+    public static final String ERROR_INGEST_NOT_READY =
+            "managed_event_ingest_not_ready";
+    public static final String ERROR_INGEST_NOT_OWNER =
+            "managed_event_ingest_not_owner";
+    public static final String ERROR_INGEST_END_REFUSED =
+            "managed_event_ingest_end_refused";
+    public static final int MAX_INGEST_EVENTS = 64;
+    public static final String INGEST_END_PARKED = "parked";
+    public static final String INGEST_END_RECOVERY_BLOCKED = "recovery_blocked";
     private static final String DIGEST_PATTERN = "^[0-9a-f]{64}$";
 
     private ManagedSessionStoreModels() {
@@ -323,6 +338,28 @@ public final class ManagedSessionStoreModels {
             boolean replayed) {
     }
 
+    /**
+     * Committed event envelopes of one Harness-owned Turn, in journal order,
+     * covering {@code (afterSequence, throughSequence]}. The writer ID is the
+     * Harness boot that owns the Turn.
+     */
+    public record IngestEventsRequest(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotBlank @Size(max = 128) String writerId,
+            @Min(1) @Max(MAX_SAFE_COUNTER) long writerGeneration,
+            @NotBlank @Size(max = 64) String eventEpoch,
+            @NotBlank @Size(max = 64) String turnId,
+            @NotBlank @Size(max = 64) String promptId,
+            @Min(0) @Max(MAX_SAFE_COUNTER) long afterSequence,
+            @Min(0) @Max(MAX_SAFE_COUNTER) long throughSequence,
+            @NotNull @Size(max = MAX_INGEST_EVENTS) List<Map<String, Object>> events,
+            @Pattern(regexp = INGEST_END_PARKED + "|" + INGEST_END_RECOVERY_BLOCKED) String end) {
+    }
+
+    /** {@code terminal} means the request recorded the Turn's terminal event. */
+    public record IngestReceipt(long cursor, long leaseRenewAfterMillis, boolean terminal) {
+    }
+
     public record CommitResource(
             @NotBlank @Size(max = 512) String resourceId,
             @NotBlank @Size(max = 512) String kind,
@@ -426,5 +463,10 @@ public final class ManagedSessionStoreModels {
     public record StoredResource(String resourceId, String kind,
             int schemaVersion, long byteLength, String digest,
             byte[] bytes) {
+    }
+
+    public record ReadMessageBatchRequest(
+            @NotBlank @Size(max = 512) String workspaceId,
+            @NotNull @Size(min = 1, max = MAX_MESSAGE_READ_BATCH) List<@NotBlank @Size(max = 512) String> resourceIds) {
     }
 }

@@ -34,7 +34,7 @@ and clipped; never replace it with the parent config or merge preferences again.
 Keep the host's `createCompactRequestResolver()` and manual `prepareParent()`
 policy behavior behind the narrow `resolveCompactSelection` adapter. Preserve
 SDK 404 recovery, explicit model intent, identity/abort guards, policy labels
-and diagnostic source. Without an adapter, select `purpose: 'compact'` with the
+and telemetry source. Without an adapter, select `purpose: 'compact'` with the
 parent selection and workdirs, protected by a request guard and abort race.
 Do not restore legacy ModelRouter selection in the compression pipeline.
 
@@ -43,7 +43,7 @@ with the compact / partial-compact label. The summary query uses `purpose: compa
 only this purpose may reuse the prepared compact selection.
 This preserves final reasoning/sampling/window settings and Provider-owned BYOK
 material without another main-purpose selection or old credential projection.
-Keep completion billing/usage callbacks and trigger-time usage snapshots.
+Keep completion billing/usage callbacks and trigger-time telemetry snapshots.
 Provider `select/inference` interfaces and model definitions remain unchanged.
 
 ## Synchronous segmentation and handoff restoration

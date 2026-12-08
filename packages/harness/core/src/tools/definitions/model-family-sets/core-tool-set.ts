@@ -64,6 +64,7 @@ import {
   ASK_USER_PARAM_QUESTIONS,
   ASK_USER_PARAM_ANSWERS,
   ASK_USER_PARAM_ANNOTATIONS,
+  ASK_USER_PARAM_METADATA,
   ASK_USER_QUESTION_PARAM_QUESTION,
   ASK_USER_QUESTION_PARAM_HEADER,
   ASK_USER_QUESTION_PARAM_OPTIONS,
@@ -71,6 +72,7 @@ import {
   ASK_USER_OPTION_PARAM_LABEL,
   ASK_USER_OPTION_PARAM_DESCRIPTION,
   ASK_USER_OPTION_PARAM_PREVIEW,
+  ASK_USER_OPTION_PARAM_RECOMMENDED,
   PLAN_MODE_PARAM_REASON,
 } from '../base-declarations.js';
 import {
@@ -142,6 +144,11 @@ const ASK_USER_QUESTIONS_SCHEMA = {
               type: 'string',
               description:
                 'Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.',
+            },
+            [ASK_USER_OPTION_PARAM_RECOMMENDED]: {
+              type: 'boolean',
+              description:
+                'Set true on the recommended option; the UI renders a localized badge.',
             },
           },
         },
@@ -525,6 +532,18 @@ The agent did not use the todo list because this task could be completed by a ti
                 description:
                   'Free-text notes the user added to their selection.',
               },
+            },
+          },
+        },
+        [ASK_USER_PARAM_METADATA]: {
+          type: 'object',
+          description:
+            'Optional metadata for tracking and analytics purposes. Not displayed to user.',
+          properties: {
+            source: {
+              type: 'string',
+              description:
+                'Optional identifier for the source of this question (e.g., "remember" for /remember command). Used for analytics tracking.',
             },
           },
         },

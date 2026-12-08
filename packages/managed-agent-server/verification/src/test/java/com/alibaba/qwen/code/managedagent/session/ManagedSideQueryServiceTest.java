@@ -39,7 +39,7 @@ class ManagedSideQueryServiceTest {
         properties.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
         properties.getHarness().setToken("harness-token");
         when(harness.supportsSideQueries()).thenReturn(true);
-        when(harness.prepareSideQuery()).thenReturn(target);
+        when(harness.prepareSideQuery("tenant", "session")).thenReturn(target);
         when(target.instanceId()).thenReturn("instance");
         when(target.bootId()).thenReturn("boot");
         when(target.submit(any())).thenReturn(Map.of("queryId", "query", "active", true));
@@ -76,7 +76,29 @@ class ManagedSideQueryServiceTest {
         when(queries.admit("tenant", "actor", "session", request, true))
                 .thenReturn(new Admission(query("running"), true, false));
         service.create("tenant", "actor", "session", request);
-        verify(harness, never()).prepareSideQuery();
+        verify(harness, never()).prepareSideQuery(any(), any());
+    }
+
+    @Test
+    void preparationRunsOnTheExecutorWithTheQuerysSession() {
+        doNothing().when(executor).execute(any());
+        service.create("tenant", "actor", "session", request);
+        verify(harness, never()).prepareSideQuery(any(), any());
+
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(executor).execute(task.capture());
+        task.getValue().run();
+        verify(harness).prepareSideQuery("tenant", "session");
+        verify(target).submit(any());
+    }
+
+    @Test
+    void aSessionThatNoPollerClaimsInterruptsTheQuery() {
+        when(harness.prepareSideQuery("tenant", "session"))
+                .thenThrow(new ManagedAgentException(409, "harness_placement_released", "waiting"));
+        service.create("tenant", "actor", "session", request);
+        verify(queries, never()).claim(any(), any(), any(), any(), any());
+        verify(queries).interrupt("tenant", "session", "query", "side_query_dispatch_interrupted");
     }
 
     @Test
@@ -108,15 +130,16 @@ class ManagedSideQueryServiceTest {
                 .thenReturn(new Admission(query("completed"), true, false));
         service.create("tenant", "actor", "session", request);
         verify(queries).admit("tenant", "actor", "session", request, false);
-        verify(harness, never()).prepareSideQuery();
+        verify(harness, never()).prepareSideQuery(any(), any());
     }
 
     @Test
-    void rejectedDispatchReleasesAndRemovesItsExecution() {
+    void rejectedDispatchInterruptsWithoutPreparingATarget() {
         doThrow(new RejectedExecutionException()).when(executor).execute(any());
         service.create("tenant", "actor", "session", request);
         service.close();
-        verify(target, times(1)).close();
+        verify(harness, never()).prepareSideQuery(any(), any());
+        verify(target, never()).close();
         verify(target, never()).submit(any());
         verify(target, never()).status(any(), any());
         verify(target, never()).cancel(any(), any());
@@ -170,6 +193,44 @@ class ManagedSideQueryServiceTest {
         verify(queries, never()).interrupt(any(), any(), any(), any());
         verify(target, never()).close();
         verify(target, never()).cancel(any(), any());
+    }
+
+    @Test
+    void crossReplicaCancelForwardsPersistedClaimToHarness() {
+        when(queries.cancel("tenant", "actor", "session", "remote-query")).thenReturn(query("cancelled"));
+        when(queries.claimOf("tenant", "session", "remote-query")).thenReturn(claim);
+
+        Query cancelled = service.cancel("tenant", "actor", "session", "remote-query");
+        assertThat(cancelled.status()).isEqualTo("cancelled");
+        verify(harness).cancelSideQuery("tenant", "session", "remote-query", "instance", "boot",
+                Map.of("instanceId", "instance", "bootId", "boot", "generation", 1L, "token", "claim-token"));
+
+        // Already-completed queries do not look up a claim or contact the Harness.
+        when(queries.cancel("tenant", "actor", "session", "done-query")).thenReturn(query("completed"));
+        assertThat(service.cancel("tenant", "actor", "session", "done-query").status()).isEqualTo("completed");
+        verify(queries, never()).claimOf("tenant", "session", "done-query");
+
+        // Unclaimed or unbound queries return null from claimOf and safely no-op.
+        when(queries.cancel("tenant", "actor", "session", "unclaimed-query")).thenReturn(query("cancelled"));
+        when(queries.claimOf("tenant", "session", "unclaimed-query")).thenReturn(null);
+        service.cancel("tenant", "actor", "session", "unclaimed-query");
+        verify(harness, never()).cancelSideQuery(eq("tenant"), eq("session"), eq("unclaimed-query"), any(), any(), any());
+    }
+
+    @Test
+    void crossReplicaCancelFallsBackInlineOnExecutorRejectionAndSwallowsRemoteErrors() {
+        doThrow(new RejectedExecutionException()).when(executor).execute(any());
+        when(queries.cancel("tenant", "actor", "session", "remote-query")).thenReturn(query("cancelled"));
+        when(queries.claimOf("tenant", "session", "remote-query")).thenReturn(claim);
+        doThrow(new IllegalStateException("holder unreachable"))
+                .when(harness).cancelSideQuery(any(), any(), any(), any(), any(), any());
+
+        assertThat(service.cancel("tenant", "actor", "session", "remote-query").status()).isEqualTo("cancelled");
+        verify(harness).cancelSideQuery("tenant", "session", "remote-query", "instance", "boot",
+                Map.of("instanceId", "instance", "bootId", "boot", "generation", 1L, "token", "claim-token"));
+
+        when(queries.claimOf("tenant", "session", "remote-query")).thenThrow(new IllegalStateException("db hiccup"));
+        assertThat(service.cancel("tenant", "actor", "session", "remote-query").status()).isEqualTo("cancelled");
     }
 
     private Query query(String state) {

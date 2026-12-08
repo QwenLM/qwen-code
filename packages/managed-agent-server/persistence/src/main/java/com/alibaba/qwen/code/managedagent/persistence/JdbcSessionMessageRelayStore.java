@@ -71,26 +71,26 @@ public class JdbcSessionMessageRelayStore
                     + " ORDER BY r.gmt_create, r.session_id, r.first_sequence,"
                     + " r.record_id LIMIT ?";
 
-    // The entries handed over and waiting for their target to read them,
-    // driven from the ledger's own (state, next_retry_at) index, so the
-    // accepted entries that will never move again cost the scan nothing
-    // and the waiting ones never crowd a new handover off the page. A row
-    // still `relaying` over an accepted entry lost its advance after the
-    // sender's step committed; it waits like a `delivered` one.
-    private static final String AWAITING_SQL =
+    // Start from open ledger rows so a recovered sender can finish its
+    // relay even after its journal has advanced past handover. A receipt
+    // in the target Session has no matching source ledger row.
+    private static final String OPEN_LEDGER_SQL =
             "SELECT r.tenant_id, r.session_id, r.record_id, r.domain, r.delivery_state,"
                     + " r.record_resource_id"
                     + " FROM ma_delivery l"
+                    + " CROSS JOIN (SELECT 'session_message' AS domain UNION ALL SELECT 'session_command') d"
                     + " JOIN ma_session_record r"
                     + " ON r.tenant_id = l.tenant_id"
                     + " AND r.session_id = l.source_session_id"
-                    + " AND r.domain = 'session_message'"
+                    + " AND r.domain = d.domain"
                     + " AND r.record_id = l.delivery_id"
                     + " WHERE l.delivery_kind = 'SESSION_MESSAGE' AND l.transport_state IN ('relaying', 'delivered')"
                     + " AND l.available_at <= ?"
                     + " AND (l.claim_until IS NULL OR l.claim_until <= ?"
                     + " OR l.claim_owner = ?)"
-                    + " AND r.delivery_state = 'accepted'"
+                    + " AND ((r.domain = 'session_message' AND r.delivery_state = 'accepted')"
+                    + " OR (r.domain = 'session_command' AND r.delivery_state IN"
+                    + " ('accepted', 'consumed', 'cancelled', 'rejected')))"
                     + " ORDER BY l.available_at, l.source_session_id,"
                     + " l.delivery_id LIMIT ?";
 
@@ -100,15 +100,14 @@ public class JdbcSessionMessageRelayStore
         this.jdbc = jdbc;
     }
 
-    /** The owed-work page for one worker: due, not terminal, and never
-     * leased to another worker. Messages take their accepted reads from
-     * the awaiting queue; commands never — their pass ends at answered. */
+    /** Due handovers, messages awaiting consumption, and settled commands
+     * whose ledger row still needs classification. */
     public List<PendingMessage> findPendingMessages(String workerId, long now,
             int limit) {
         List<PendingMessage> page = new ArrayList<>(jdbc.query(
                 HANDOVER_SQL, this::pending, "session_message", now, now,
                 workerId, limit));
-        page.addAll(jdbc.query(AWAITING_SQL, this::pending, now, now,
+        page.addAll(jdbc.query(OPEN_LEDGER_SQL, this::pending, now, now,
                 workerId, limit));
         page.addAll(jdbc.query(HANDOVER_SQL, this::pending,
                 "session_command", now, now, workerId, limit));

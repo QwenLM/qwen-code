@@ -11,6 +11,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import {
+  getAgentMetaPath,
+  writeAgentMeta,
+} from '../agents/agent-transcript.js';
+import { runWithAgentLaunchPromptId } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { ApiResponseEvent } from '../telemetry/types.js';
 import { EVENT_API_RESPONSE } from '../telemetry/constants.js';
@@ -28,7 +33,10 @@ import {
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
 } from './session-writer-lease.js';
-import { parseMessageGroupTranscript } from '../utils/message-group-deletion.js';
+import {
+  getTranscriptMessageGroups,
+  parseMessageGroupTranscript,
+} from '../utils/message-group-deletion.js';
 import { prepareTranscriptRecords } from '../utils/transcript-records.js';
 import { computeInitialTurnFromHistory } from './session-turn-state.js';
 
@@ -58,6 +66,7 @@ async function fixture() {
   const lease = await SessionWriterLease.acquire(options);
   cleanups.push(() => lease.release());
   const config = {
+    storage: { getProjectDir: () => root },
     getSessionId: () => 'session',
     getResumedSessionData: () => undefined,
     getProjectRoot: () => root,
@@ -81,6 +90,40 @@ async function fixture() {
 }
 
 describe('recorded message deletion', () => {
+  it.each([
+    ['latest', 2],
+    ['middle', 1],
+  ] as const)(
+    'invalidates prompt time after persisting deletion of the %s turn',
+    async (_turn, index) => {
+      const { recorder, transcriptPath } = await fixture();
+      for (const text of ['second question', 'third question']) {
+        recorder.recordAssistantTurn({
+          model: 'model',
+          message: [{ text: 'reply' }],
+        });
+        recorder.recordUserMessage(text);
+      }
+      await recorder.flush();
+      const { groups, snapshot } = await recorder.getMessageGroups();
+      expect(groups).toHaveLength(3);
+      const notify = vi.fn(() =>
+        getTranscriptMessageGroups(
+          parseMessageGroupTranscript(
+            nodeFs.readFileSync(transcriptPath, 'utf8'),
+          ),
+        ),
+      );
+      recorder.setLastUserPromptRecordedCallback(notify);
+      const deleted = groups[index]!;
+      await recorder.deleteMessageGroups({ snapshot, groupIds: [deleted.id] });
+      expect(notify).toHaveBeenCalledExactlyOnceWith(undefined, 'session');
+      expect(notify).toHaveReturnedWith(
+        groups.filter((group) => group.id !== deleted.id),
+      );
+    },
+  );
+
   it('upgrades a default legacy recorder to a writer lease, deletes, appends and releases ownership', async () => {
     const root = await fs.mkdtemp(
       path.join(os.tmpdir(), 'qwen-delete-default-'),
@@ -162,6 +205,10 @@ describe('recorded message deletion', () => {
       await fs.readFile(transcriptPath, 'utf8'),
     );
     expect(records).toHaveLength(2);
+    expect(records[0]?.deletedTelemetryPromptIds).toEqual([
+      'api-first',
+      'daemon-first',
+    ]);
     expect(records[1]?.parentUuid).toBe(records[0]?.uuid);
     expect(prepareTranscriptRecords(records).gaps).toEqual([]);
     await recorder.close();
@@ -187,6 +234,8 @@ describe('recorded message deletion', () => {
       'daemon-second',
     );
     await recorder.flush();
+    const notify = vi.fn();
+    recorder.setLastUserPromptRecordedCallback(notify);
     const unchanged = await fs.readFile(transcriptPath, 'utf8');
     await expect(
       recorder.deleteMessageGroups({
@@ -194,6 +243,7 @@ describe('recorded message deletion', () => {
         groupIds: [before.groups[0]!.id],
       }),
     ).rejects.toMatchObject({ code: 'conflict' });
+    expect(notify).not.toHaveBeenCalled();
     expect(await fs.readFile(transcriptPath, 'utf8')).toBe(unchanged);
     expect((await recorder.getMessageGroups()).groups).toHaveLength(2);
   });
@@ -262,10 +312,215 @@ describe('recorded message deletion', () => {
     ).toEqual([]);
   });
 
+  it('removes nested permission classifier telemetry and discards late rows for the deleted launch', async () => {
+    const { root, transcriptPath, recorder } = await fixture();
+    recorder.recordAssistantTurn({
+      model: 'model',
+      message: [{ functionCall: { id: 'launch', name: 'agent', args: {} } }],
+    });
+    for (const entry of [
+      { agentId: 'root-agent', toolUseId: 'launch', parentAgentId: null },
+      {
+        agentId: 'child-agent',
+        toolUseId: 'child-launch',
+        parentAgentId: 'root-agent',
+      },
+    ]) {
+      writeAgentMeta(getAgentMetaPath(root, 'session', entry.agentId), {
+        ...entry,
+        agentType: 'test',
+        description: 'test agent',
+        parentSessionId: 'session',
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const classify = (responseId: string, child: boolean) =>
+      recorder.recordUiTelemetryEvent({
+        ...new ApiResponseEvent(
+          responseId,
+          'model',
+          100,
+          child ? 'session#child-agent#0' : 'api-kept',
+        ),
+        'event.name': EVENT_API_RESPONSE,
+        permission_classifier: true,
+        call_id: 'same-shell-call-id',
+        ...(child ? { subagent_id: 'child-agent' } : {}),
+      } as UiEvent);
+    classify('deleted-classifier', true);
+    recorder.recordUserMessage('keep-me', undefined, undefined, 'api-kept');
+    classify('retained-classifier', false);
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    classify('late-classifier', true);
+    await recorder.flush();
+
+    const saved = await fs.readFile(transcriptPath, 'utf8');
+    expect(saved).toContain('retained-classifier');
+    expect(saved).not.toContain('deleted-classifier');
+    expect(saved).not.toContain('late-classifier');
+  });
+
+  it('keeps fresh classifier metrics when a deleted turn’s call ID is reused', async () => {
+    const { recorder, transcriptPath } = await fixture();
+    const launch = () =>
+      recorder.recordAssistantTurn({
+        model: 'model',
+        message: [{ functionCall: { id: 'same-id', name: 'agent', args: {} } }],
+      });
+    const classify = (responseId: string, promptId: string, isChild: boolean) =>
+      recorder.recordUiTelemetryEvent({
+        ...new ApiResponseEvent(responseId, 'model', 100, promptId),
+        'event.name': EVENT_API_RESPONSE,
+        permission_classifier: true,
+        call_id: isChild ? 'shell-id' : 'same-id',
+        ...(isChild ? { subagent_id: 'agent-same-id' } : {}),
+      } as UiEvent);
+
+    launch();
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    recorder.recordUserMessage('keep-me', undefined, undefined, 'api-next');
+    launch();
+    classify('new-main-classifier', 'api-next', false);
+    await runWithAgentLaunchPromptId('session', 'api-next', async () => {
+      classify('new-child-classifier', 'session#agent-same-id#0', true);
+    });
+    await runWithAgentLaunchPromptId('session', 'api-first', async () => {
+      classify('old-late-classifier', 'session#agent-same-id#0', true);
+    });
+    await recorder.flush();
+
+    const records = parseMessageGroupTranscript(
+      await fs.readFile(transcriptPath, 'utf8'),
+    );
+    const retained = new Set(
+      (await recorder.getMessageGroups()).groups[0]!.recordIds,
+    );
+    const saved = JSON.stringify(
+      records.filter(
+        (record) =>
+          record.subtype === 'ui_telemetry' && retained.has(record.uuid),
+      ),
+    );
+    expect(saved).toContain('new-main-classifier');
+    expect(saved).toContain('new-child-classifier');
+    expect(JSON.stringify(records)).not.toContain('old-late-classifier');
+  });
+
+  it('retains the deleted legacy launch identity across recorder restart', async () => {
+    const { root, transcriptPath, options, recorder, config } = await fixture();
+    const launch = (writer: ChatRecordingService) =>
+      writer.recordAssistantTurn({
+        model: 'model',
+        message: [{ functionCall: { id: 'same-id', name: 'agent', args: {} } }],
+      });
+    const setLegacyLaunchTime = (createdAt: number) =>
+      writeAgentMeta(getAgentMetaPath(root, 'session', 'agent-same-id'), {
+        agentId: 'agent-same-id',
+        agentType: 'test',
+        description: 'legacy agent',
+        parentSessionId: 'session',
+        parentAgentId: null,
+        toolUseId: 'same-id',
+        createdAt: new Date(createdAt).toISOString(),
+      });
+    launch(recorder);
+    setLegacyLaunchTime(Date.now() + 1_000);
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    await recorder.close();
+
+    const records = parseMessageGroupTranscript(
+      await fs.readFile(transcriptPath, 'utf8'),
+    );
+    const deletion = records.at(-1)!;
+    expect(deletion.deletedTelemetryAgentLaunchIds).toHaveLength(1);
+    const lease = await SessionWriterLease.acquire(options);
+    const reopened = new ChatRecordingService(config, undefined, true);
+    reopened.activate(lease, undefined, undefined, {
+      lastCompletedUuid: deletion.uuid,
+      turnParentUuids: [],
+      deletedTelemetryPromptIds: deletion.deletedTelemetryPromptIds,
+      deletedTelemetryAgentLaunchIds: deletion.deletedTelemetryAgentLaunchIds,
+    });
+    cleanups.push(() => reopened.close());
+    const classify = (responseId: string) =>
+      reopened.recordUiTelemetryEvent({
+        ...new ApiResponseEvent(responseId, 'model', 100, 'session#agent#0'),
+        'event.name': EVENT_API_RESPONSE,
+        permission_classifier: true,
+        call_id: 'shell-id',
+        subagent_id: 'agent-same-id',
+      } as UiEvent);
+
+    classify('old-legacy-classifier');
+    reopened.recordUserMessage('keep-me', undefined, undefined, 'api-next');
+    launch(reopened);
+    setLegacyLaunchTime(Date.now() + 2_000);
+    classify('fresh-legacy-classifier');
+    await reopened.flush();
+
+    const saved = await fs.readFile(transcriptPath, 'utf8');
+    expect(saved).not.toContain('old-legacy-classifier');
+    expect(saved).toContain('fresh-legacy-classifier');
+  });
+
+  it('groups classifier rows from older workflow sidecars with their launch', async () => {
+    const { root, recorder, transcriptPath } = await fixture();
+    const agentId = 'workflow-agent-0123456789abcdef-workflow-call';
+    recorder.recordAssistantTurn({
+      model: 'model',
+      message: [
+        { functionCall: { id: 'workflow-call', name: 'workflow', args: {} } },
+      ],
+    });
+    writeAgentMeta(getAgentMetaPath(root, 'session', agentId), {
+      agentId,
+      agentType: 'workflow-agent',
+      description: 'test workflow',
+      parentSessionId: 'session',
+      parentAgentId: null,
+      createdAt: new Date().toISOString(),
+      workflowOwner: { pid: 1, hostname: 'test' },
+    });
+    recorder.recordUiTelemetryEvent({
+      ...new ApiResponseEvent(
+        'workflow-classifier',
+        'model',
+        100,
+        `session#${agentId}#0`,
+      ),
+      'event.name': EVENT_API_RESPONSE,
+      permission_classifier: true,
+      call_id: 'shell-id',
+      subagent_id: agentId,
+    } as UiEvent);
+    const before = await recorder.getMessageGroups();
+    await recorder.deleteMessageGroups({
+      snapshot: before.snapshot,
+      groupIds: [before.groups[0]!.id],
+    });
+    expect(await fs.readFile(transcriptPath, 'utf8')).not.toContain(
+      'workflow-classifier',
+    );
+  });
+
   it('does not alter the original file when atomic replacement fails', async () => {
     const { transcriptPath, recorder } = await fixture();
     const before = await recorder.getMessageGroups();
     const unchanged = await fs.readFile(transcriptPath, 'utf8');
+    const notify = vi.fn();
+    recorder.setLastUserPromptRecordedCallback(notify);
     vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('rename failed'));
     await expect(
       recorder.deleteMessageGroups({
@@ -273,6 +528,7 @@ describe('recorded message deletion', () => {
         groupIds: [before.groups[0]!.id],
       }),
     ).rejects.toThrow();
+    expect(notify).not.toHaveBeenCalled();
     expect(await fs.readFile(transcriptPath, 'utf8')).toBe(unchanged);
     expect(recorder.supportsMessageGroupDeletion()).toBe(true);
     expect(recorder.hasWriteOwnership()).toBe(true);

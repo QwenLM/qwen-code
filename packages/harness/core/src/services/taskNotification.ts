@@ -13,6 +13,7 @@
 import {
   TASK_NOTIFICATION_TAG,
   TASK_ID_TAG,
+  AGENT_ID_TAG,
   TOOL_USE_ID_TAG,
   OUTPUT_FILE_TAG,
   STATUS_TAG,
@@ -41,6 +42,8 @@ export type TaskNotificationStatus = 'completed' | 'failed' | 'killed' | 'stoppe
 
 export interface TaskNotificationParams {
   taskId: string | number;
+  /** Stable SendMessage address across runs of a local agent. */
+  agentId?: string;
   outputPath: string;
   /** Omit to produce a statusless notification (e.g. stall pings). */
   status?: TaskNotificationStatus;
@@ -57,6 +60,7 @@ export interface TaskNotificationParams {
 
 export interface ParsedTaskNotification {
   taskId: string;
+  agentId?: string;
   toolUseId?: string;
   outputFile: string;
   status?: TaskNotificationStatus;
@@ -97,6 +101,10 @@ export function buildMonitorEventNotificationXml(params: {
 export function buildTaskNotificationXml(
   params: TaskNotificationParams,
 ): string {
+  const agentIdLine = params.agentId
+    ? `\n<${AGENT_ID_TAG}>${escapeXml(params.agentId)}</${AGENT_ID_TAG}>`
+    : '';
+
   const toolUseIdLine = params.toolUseId
     ? `\n<${TOOL_USE_ID_TAG}>${params.toolUseId}</${TOOL_USE_ID_TAG}>`
     : '';
@@ -114,7 +122,7 @@ export function buildTaskNotificationXml(
     : '';
 
   return `<${TASK_NOTIFICATION_TAG}>
-<${TASK_ID_TAG}>${params.taskId}</${TASK_ID_TAG}>${toolUseIdLine}
+<${TASK_ID_TAG}>${escapeXml(String(params.taskId))}</${TASK_ID_TAG}>${agentIdLine}${toolUseIdLine}
 <${OUTPUT_FILE_TAG}>${escapeXml(params.outputPath)}</${OUTPUT_FILE_TAG}>${statusLine}
 <${SUMMARY_TAG}>${escapeXml(params.summary)}</${SUMMARY_TAG}>${resultLine}${usageLine}
 </${TASK_NOTIFICATION_TAG}>`;
@@ -167,8 +175,11 @@ export function parseTaskNotificationXml(
         }
       : undefined;
 
+  const agentId = readTag(AGENT_ID_TAG);
+
   return {
     taskId,
+    ...(agentId ? { agentId } : {}),
     toolUseId: readTag(TOOL_USE_ID_TAG),
     outputFile,
     status,

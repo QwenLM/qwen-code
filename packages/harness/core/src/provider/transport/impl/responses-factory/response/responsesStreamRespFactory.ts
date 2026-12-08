@@ -77,7 +77,7 @@ class ResponsesStreamState {
   consume(frame: ResponseStreamEvent): ModelStreamEvent[] {
     if (frame.type === 'error') {
       throw new ClientError(
-        `Responses 流内错误：${[frame.code, frame.message].filter(Boolean).join(': ')}`,
+        `Responses stream error: ${[frame.code, frame.message].filter(Boolean).join(': ')}`,
         { code: frame.code ?? undefined, responseBody: JSON.stringify(frame) },
       );
     }

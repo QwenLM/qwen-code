@@ -278,7 +278,7 @@ describe('EditTool', () => {
       expect(fs.readFileSync(file, 'utf8')).toBe(text);
     },
   );
-  it('honors new Read deny on a valid baseline and preserves explicit ask even in Yolo', async () => {
+  it('honors a Read deny and allows an unread Edit with Read ask in Yolo', async () => {
     const file = path.join(rootDir, 'denied.txt');
     fs.writeFileSync(file, 'old');
     seedFileStateCache(file, 'old');
@@ -311,36 +311,16 @@ describe('EditTool', () => {
           new_string: 'new',
         }).executeWithContext!(ask)
       ).error,
-    ).toBeDefined();
-    seedFileStateCache(file, 'old');
-    expect(
-      (
-        await tool.build({
-          file_path: file,
-          old_string: 'old',
-          new_string: 'new',
-        }).executeWithContext!(ask)
-      ).error,
     ).toBeUndefined();
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
   });
-  it('does not internally recover without the actual Read tool but accepts a valid record', async () => {
+  it('allows an exact unread edit when the Read tool is unavailable', async () => {
     const file = path.join(rootDir, 'no-read.txt');
     fs.writeFileSync(file, 'old');
     const ctx = recoveryContext();
     vi.spyOn(ctx.agentLoopContext!.toolRegistry, 'getTool').mockReturnValue(
       undefined,
     );
-    expect(
-      (
-        await tool.build({
-          file_path: file,
-          old_string: 'old',
-          new_string: 'new',
-        }).executeWithContext!(ctx)
-      ).error,
-    ).toBeDefined();
-    expect(fs.readFileSync(file, 'utf8')).toBe('old');
-    seedFileStateCache(file, 'old');
     expect(
       (
         await tool.build({
@@ -504,6 +484,8 @@ describe('EditTool', () => {
           ToolErrorType.FILE_UNEXPECTEDLY_MODIFIED,
         );
         expect(fs.readFileSync(filePath, 'utf8')).toBe(content);
+        expect(JSON.parse(String(result.data?.['tool_observation_json']))
+          .namespaces.file_mutation.guard_reason).toBe('stale_read');
       },
     );
   });
@@ -694,13 +676,13 @@ describe('EditTool', () => {
       fs.utimesSync(filePath, new Date(), new Date(timestamp + 2000));
     }
 
-    async function edit(replace_all = false) {
+    async function edit(replace_all = false, context = recoveryCtx) {
       return tool.build({
         file_path: filePath,
         old_string: 'hello',
         new_string: 'goodbye',
         replace_all,
-      }).executeWithContext!(recoveryCtx);
+      }).executeWithContext!(context);
     }
 
     it('recovers a unique exact edit while preserving unrelated external changes', async () => {
@@ -711,8 +693,23 @@ describe('EditTool', () => {
       );
     });
 
-    it('allows an exact edit without a previous Read only when Read is allowed', async () => {
-      expect((await edit()).error).toBeUndefined();
+    it('allows an exact edit without a previous Read when Read is allowed', async () => {
+      expect(
+        (await edit(false, { ...recoveryCtx, modelKey: 'claude-sonnet-4-6' }))
+          .error,
+      ).toBeUndefined();
+      expect(fs.readFileSync(filePath, 'utf8')).toBe(
+        'goodbye world\noriginal footer',
+      );
+    });
+
+    it('allows an unread Edit for an older model when Read requires confirmation', async () => {
+      rules.ask = { session: ['Read'] };
+      const result = await edit(false, {
+        ...recoveryCtx,
+        modelKey: 'claude-opus-4-6[1m]',
+      });
+      expect(result.error).toBeUndefined();
       expect(fs.readFileSync(filePath, 'utf8')).toBe(
         'goodbye world\noriginal footer',
       );
@@ -1176,7 +1173,7 @@ describe('EditTool', () => {
       );
     });
 
-    it('rejects editing an existing unread file', async () => {
+    it('edits an existing unread file', async () => {
       fs.writeFileSync(filePath, 'Some content.', 'utf8');
 
       const params: EditToolParams = {
@@ -1188,11 +1185,11 @@ describe('EditTool', () => {
       const invocation = tool.build(params);
       const result = await invocation.execute(new AbortController().signal);
 
-      expect(result.error?.type).toBe(ToolErrorType.FILE_UNEXPECTEDLY_MODIFIED);
-      expect(result.llmContent).toMatch(/File has not been read yet/);
+      expect(result.error).toBeUndefined();
+      expect(fs.readFileSync(filePath, 'utf8')).toBe('Other content.');
     });
 
-    it('rejects an unread file during pre-permission validation', async () => {
+    it('passes pre-permission validation for an unread file', async () => {
       fs.writeFileSync(filePath, 'Some content.', 'utf8');
       const invocation = tool.build({
         file_path: filePath,
@@ -1206,10 +1203,7 @@ describe('EditTool', () => {
         fileReadState,
       });
 
-      expect(result?.error?.type).toBe(
-        ToolErrorType.FILE_UNEXPECTEDLY_MODIFIED,
-      );
-      expect(result?.llmContent).toMatch(/File has not been read yet/);
+      expect(result).toBeUndefined();
       expect(execute).not.toHaveBeenCalled();
       expect(fs.readFileSync(filePath, 'utf8')).toBe('Some content.');
     });
@@ -1233,7 +1227,7 @@ describe('EditTool', () => {
       expect(fs.readFileSync(filePath, 'utf8')).toBe(initialContent);
     });
 
-    it('rejects ambiguous matches before permission', async () => {
+    it('observes ambiguous matches rejected before permission', async () => {
       fs.writeFileSync(filePath, 'same same');
       seedFileStateCache(filePath, 'same same');
       const result = await tool.build({ file_path: filePath, old_string: 'same', new_string: 'other' })
@@ -1241,6 +1235,8 @@ describe('EditTool', () => {
       expect(result?.error?.type).toBe(ToolErrorType.EDIT_EXPECTED_OCCURRENCE_MISMATCH);
       expect(result?.llmContent).toContain('include enough surrounding context');
       expect(result?.llmContent).toContain('set replace_all to true');
+      expect(JSON.parse(result!.data!['tool_observation_json'] as string).namespaces.edit)
+        .toMatchObject({ match_count: 2, applied_count: 0, allow_multiple: false, outcome: 'match_rejected' });
     });
 
     it.each([false, true])(

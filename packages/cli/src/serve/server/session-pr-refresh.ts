@@ -16,8 +16,9 @@ import { existsSync } from 'node:fs';
 import {
   fetchGitHubPullRequestIssues,
   fetchGitHubPullRequests,
-  readSessionPrs,
+  readSessionPrsDetailed,
   updateSessionPrStates,
+  type SessionPrActivity,
   type SessionPrIssue,
   type SessionPrState,
 } from '@qwen-code/qwen-code-core';
@@ -40,14 +41,25 @@ import {
 import { invalidateWorkspaceSessionListCache } from './session-list.js';
 import { pullRequestKey, samePullRequest } from './session-pr-url.js';
 import {
-  claimPrWatchOwnershipSync,
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  claimPrWatchOwnership,
+  isPrWatchTransitionSuppressed,
+  listPrWatchStateFiles,
+  PR_WATCH_SUPPRESS_ALL,
   prWatchFileKey,
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  prWatchStateFileStem,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  writePrWatchState,
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
   type PrWatchIdentity,
+  type PrWatchState,
 } from './pr-watch-store.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -60,10 +72,12 @@ import {
 } from './pr-watch-observation.js';
 import {
   scanWorkspaceBindings,
+  warnDroppedSessionPrSnapshots,
   type SessionPrBindingSummary,
 } from '../routes/session-pr-bindings.js';
 import {
   createPrWatchDrainState,
+  PR_WATCH_SHUTDOWN_WAIT_MS,
   runPrWatchDrainTick,
   stopPrWatch,
   type PrWatchDrainDeps,
@@ -114,6 +128,8 @@ export interface SessionPrRefreshOptions {
   sweepStart?: number;
   /** Injectable clock for the aggregate view budget (tests substitute). */
   now?: () => number;
+  /** Daemon log sink for deduped warnings when malformed sidecar fields are dropped. */
+  daemonLog?: DaemonLogger;
   /**
    * The PR watch's storage seam. Present only when the watch is enabled, so
    * the listing records each listed PR's state in its watch file and returns
@@ -140,8 +156,15 @@ export interface SessionPrRefreshOptions {
     eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
     /** The language the listing write persists its summaries in. */
     language?: BoundPromptLanguage;
+    /**
+     * State-file stems still holding a pre-switch baseline, shared with the
+     * observation so whichever producer refreshes a key first retires it.
+     */
+    suppressTransitionFiles?: Set<string>;
     log?: (message: string) => void;
   };
+  /** Cancels in-flight `gh` subprocesses and skips further network fetches. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -223,6 +246,7 @@ async function recordListedPrStates(
   const keys = new Set<string>();
   const rows: Array<{
     identity: PrWatchIdentity;
+    stem: string;
     state: 'open' | 'merged' | 'closed';
     events?: ReadonlySet<PrTransitionType>;
   }> = [];
@@ -239,26 +263,28 @@ async function recordListedPrStates(
     // delivers `pending` with no host check of its own — so writing a
     // transition for one would deliver an event the watch may not observe.
     if (!prWatch.allowedHosts.has(normalizeWatchHost(identity.host))) continue;
-    const events =
-      prWatch.eventsForHost?.(normalizeWatchHost(identity.host)) ??
-      prWatch.events;
-    // Under the alias, a host no channel covers subscribes nothing: record
-    // no baseline at all rather than advancing one for an unwatched PR.
-    if (events !== undefined && events.size === 0) continue;
+    const stem = prWatchStateFileStem(identity);
+    const events = isPrWatchTransitionSuppressed(
+      prWatch.suppressTransitionFiles,
+      stem,
+    )
+      ? new Set<PrTransitionType>()
+      : (prWatch.eventsForHost?.(normalizeWatchHost(identity.host)) ??
+        prWatch.events);
     // The watch snapshot has no 'draft' variant — a draft is still open.
     const state = pr.state === 'draft' ? 'open' : pr.state;
-    rows.push({ identity, state, events });
+    rows.push({ identity, stem, state, events });
   }
   if (rows.length === 0) return keys;
   const log = prWatch.log ?? (() => {});
-  if (claimPrWatchOwnershipSync(prWatch.watchDir, log).kind === 'blocked') {
+  if ((await claimPrWatchOwnership(prWatch.watchDir, log)).kind === 'blocked') {
     return keys;
   }
   // This advances the same baseline the observation's slow-view guard reads.
   // Safe because the listing runs after the observation within a tick and
   // ticks never overlap, so it is always the newer observation of the two.
   const observedAt = new Date(now()).toISOString();
-  for (const { identity, state, events } of rows) {
+  for (const { identity, stem, state, events } of rows) {
     try {
       assertGenerationOpen();
       // This ladder mirrors the one in observeWorkspacePrBindings, which owns
@@ -272,7 +298,7 @@ async function recordListedPrStates(
       await prWatch.locks.runExclusive(
         prWatchFilePath(prWatch.watchDir, identity),
         async () => {
-          const existing = readPrWatchStateSync(prWatch.watchDir, identity);
+          const existing = await readPrWatchState(prWatch.watchDir, identity);
           if (existing.kind === 'error') {
             log(
               `PR watch: read error for ${existing.filePath}; listing write skipped: ${String(existing.error)}`,
@@ -325,7 +351,7 @@ async function recordListedPrStates(
               `PR watch: pending overflow for ${identity.repo}#${identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
             );
           }
-          writePrWatchStateSync(prWatch.watchDir, identity, {
+          await writePrWatchState(prWatch.watchDir, identity, {
             ...base,
             state,
             observedAt,
@@ -333,6 +359,15 @@ async function recordListedPrStates(
               ? { pending: detection.state.pending }
               : {}),
           });
+          // A listing is a partial observation: it carries headSha/checks
+          // forward, so it only establishes a baseline when the file had none.
+          // Retiring suppression on a carried-forward baseline would let the
+          // next view compare the pre-switch head against the current one and
+          // replay the gap. Leave that retirement to the view path, which
+          // persists the detector's whole state.
+          if (base.headSha === undefined) {
+            prWatch.suppressTransitionFiles?.delete(stem);
+          }
         },
       );
     } catch (error) {
@@ -342,6 +377,81 @@ async function recordListedPrStates(
     }
   }
   return keys;
+}
+
+function activityFromWatchState(
+  state: PrWatchState,
+): SessionPrActivity | undefined {
+  if (state.detailObservedAt === undefined) return undefined;
+  // Never project historical attention snapshots once the watch itself has
+  // observed the PR merged or closed.
+  if (state.state !== undefined && state.state !== 'open') return undefined;
+  return {
+    observedAt: state.detailObservedAt,
+    ...(state.commentsObservedAt !== undefined
+      ? { commentsObservedAt: state.commentsObservedAt }
+      : {}),
+    ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.mergeableObserved !== undefined
+      ? { mergeable: state.mergeableObserved }
+      : {}),
+    ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(state.failingChecks !== undefined
+      ? { failingChecks: [...state.failingChecks] }
+      : {}),
+    ...(state.failingChecksTotal !== undefined
+      ? { failingChecksTotal: state.failingChecksTotal }
+      : {}),
+    ...(state.reviewDecision !== undefined
+      ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.latestComment !== undefined
+      ? { latestComment: { ...state.latestComment } }
+      : {}),
+  };
+}
+
+interface WatchBindingProjection {
+  state?: SessionPrState;
+  activity?: SessionPrActivity;
+}
+
+/**
+ * Projects a watch snapshot onto a binding, never backwards. After a runtime
+ * watch-dir switch the newly selected directory can hold a snapshot older than
+ * the sidecar's (a key past the view cap, past the shared deadline, or whose
+ * view failed is not re-observed on the switch tick), and publishing it would
+ * regress `activity.observedAt`, the latest comment and the head — which the
+ * badge then reads as an unacknowledgeable remote update.
+ */
+async function watchProjectionForBinding(
+  url: string,
+  prWatch: SessionPrRefreshOptions['prWatch'] | undefined,
+  sidecarObservedAt?: string,
+): Promise<WatchBindingProjection | undefined> {
+  if (!prWatch) return undefined;
+  const identity = prWatchIdentityFromUrl(url);
+  if (!identity) return undefined;
+  const sidecarAt = sidecarObservedAt ? Date.parse(sidecarObservedAt) : NaN;
+  return prWatch.locks.runExclusive(
+    prWatchFilePath(prWatch.watchDir, identity),
+    async () => {
+      const read = await readPrWatchState(prWatch.watchDir, identity);
+      if (read.kind !== 'state') return undefined;
+      const snapshotTime = read.state.detailObservedAt ?? read.state.observedAt;
+      if (Number.isFinite(sidecarAt) && snapshotTime !== undefined) {
+        const snapshotAt = Date.parse(snapshotTime);
+        if (Number.isFinite(snapshotAt) && snapshotAt < sidecarAt) {
+          return undefined;
+        }
+      }
+      const activity = activityFromWatchState(read.state);
+      return {
+        ...(read.state.state !== undefined ? { state: read.state.state } : {}),
+        ...(activity ? { activity } : {}),
+      };
+    },
+  );
 }
 
 /**
@@ -377,7 +487,23 @@ export async function refreshWorkspaceSessionPrStates(
     /** Every stored URL per pending number — the Aone refreshability filter. */
     urls: Map<number, string[]>;
     /** GitHub only: bindings whose issue snapshot is refreshed this sweep. */
-    issueEntries: Array<{ number: number; url: string; merged: boolean }>;
+    issueEntries: Array<{
+      number: number;
+      url: string;
+      merged: boolean;
+      /**
+       * The entry's persisted `issuesDropped` marker: `issues` is absent
+       * because a malformed snapshot was dropped, not because it was never
+       * fetched. Survives sibling writes, and vetoes terminal `issues: []`
+       * convergence when the lookup could not answer authoritatively
+       * (`cli_unavailable` / `not_a_repo` / `repo_unresolved` / `failed`) or
+       * the binding points at a foreign repository. Never on Aone: it has no
+       * closing-issues lookup, so its converge branch retires the entry anyway.
+       */
+      issuesDropped?: boolean;
+      /** The sidecar's own snapshot time, so a watch projection never regresses it. */
+      activity?: { observedAt: string };
+    }>;
   }> = [];
   let scanned = 0;
   for (const archiveState of ['active', 'archived'] as const) {
@@ -402,13 +528,21 @@ export async function refreshWorkspaceSessionPrStates(
         sessionId,
         archiveState,
       );
-      let prs: Awaited<ReturnType<typeof readSessionPrs>>;
+      let sidecar: Awaited<ReturnType<typeof readSessionPrsDetailed>>;
       try {
-        prs = await readSessionPrs(prPath);
+        sidecar = await readSessionPrsDetailed(prPath);
       } catch {
         continue;
       }
-      if (!prs) continue;
+      if (sidecar.status !== 'ok') continue;
+      warnDroppedSessionPrSnapshots(
+        options.daemonLog,
+        sessionId,
+        sidecar.droppedSnapshots,
+        `${archiveState}:${sessionId}`,
+        archiveState,
+      );
+      const prs = sidecar.prs;
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
@@ -419,10 +553,16 @@ export async function refreshWorkspaceSessionPrStates(
       // still needs one lookup when it predates the issue snapshot.
       const issueEntries = prs
         .filter((p) => p.state !== 'merged' || p.issues === undefined)
-        .map(({ number, url, state }) => ({
+        .map(({ number, url, state, activity, issuesDropped }) => ({
           number,
           url,
           merged: state === 'merged',
+          // Read from the entry, not from this read's drop list: the marker is
+          // persisted, so it survives a sibling entry's whole-list write.
+          ...(issuesDropped ? { issuesDropped: true } : {}),
+          ...(activity?.observedAt
+            ? { activity: { observedAt: activity.observedAt } }
+            : {}),
         }));
       if (pending.length > 0 || issueEntries.length > 0) {
         const urls = new Map<number, string[]>();
@@ -442,6 +582,7 @@ export async function refreshWorkspaceSessionPrStates(
     }
   }
   if (pendingNumbers.length === 0) return { scanned, updated: 0 };
+  if (options.signal?.aborted) return { scanned, updated: 0 };
 
   assertGenerationOpen();
   // The url rides along with the snapshot: the map is keyed by number, but a
@@ -458,6 +599,12 @@ export async function refreshWorkspaceSessionPrStates(
   // git root), or the platform has no closing references at all (Aone).
   // A transient failure never converges — the PR may well have references.
   let convergeMerged = false;
+  // Set only when the GitHub closing-issues lookup actually answered
+  // (`kind === 'ok'`), distinguishing an authoritative NOT_FOUND (converge
+  // even a dropped snapshot so a deleted PR does not re-query forever) from
+  // unavailable-lookup convergence (`cli_unavailable` / `not_a_repo` /
+  // `repo_unresolved` / Aone).
+  let lookupAnswered = false;
   // The repository the list query resolved, as a `host/owner/repo` key. A
   // binding outside it (another repository's same-numbered PR) can never
   // resolve here, so it stays out of the lookup — the GitHub twin of the
@@ -466,6 +613,24 @@ export async function refreshWorkspaceSessionPrStates(
   let repoKey: string | undefined;
   const isForeign = (url: string): boolean =>
     repoKey !== undefined && pullRequestKey(url)?.repo !== repoKey;
+  // The repository the closing-issues lookup answered about. gh resolves ONE
+  // repo per checkout and uses it for `repo view`, `pr list` and the GraphQL
+  // query alike, preferring `upstream` when present: a fork+upstream checkout
+  // resolves the parent and reports no `parent` key at all. Only an origin-only
+  // fork resolves a repo that is itself a fork, and there the queries cover
+  // that fork too. So `resolved` IS the lookup's repo in every layout, while
+  // preferring `parent` would attest a repo no query covered. Measured with
+  // real gh across all four remote layouts. Resolved lazily: only a marked
+  // merged binding needs it.
+  let lookupRepoKey: string | undefined;
+  // Repo identity alone cannot authorize a terminal stamp: the number must
+  // also have been part of the query that answered. An entry filtered out as
+  // foreign was never asked about, whatever its repo matches.
+  let queriedIssueNumbers: ReadonlySet<number> = new Set<number>();
+  const isAttestedSameRepo = (url: string, number: number): boolean =>
+    lookupRepoKey !== undefined &&
+    queriedIssueNumbers.has(number) &&
+    pullRequestKey(url)?.repo === lookupRepoKey;
   const aoneRepo = await resolveAoneWorkspaceRepo(
     runtime.workspaceCwd,
     runtime.env.effectiveEnv,
@@ -514,15 +679,17 @@ export async function refreshWorkspaceSessionPrStates(
       // Aggregate budget: stop STARTING views once spent (the view in
       // flight may still finish out its own per-call timeout); the
       // remainder degrades like a per-number failure.
-      if (now() > deadline) break;
+      if (options.signal?.aborted || now() > deadline) break;
       consumed += 1;
       try {
         const view = await backend.view(aoneRepo.repoPath, number);
+        if (options.signal?.aborted) break;
         numberToFetch.set(view.number, { state: view.state, url: view.url });
       } catch {
         // Skip this entry; the rotation retries it on a later sweep.
       }
     }
+    if (options.signal?.aborted) return { scanned, updated: 0 };
     // Report how far the window got: the timer advances the rotation by
     // this, so a budget-truncated sweep's tail is picked up next sweep
     // instead of falling in the gap between fixed-cap windows.
@@ -532,12 +699,19 @@ export async function refreshWorkspaceSessionPrStates(
     // sweep) forever.
     convergeMerged = true;
   } else {
+    if (options.signal?.aborted) return { scanned, updated: 0 };
     if (pendingNumbers.some((target) => target.numbers.length > 0)) {
       const result = await fetchPullRequests(
         runtime.workspaceCwd,
         runtime.env.effectiveEnv,
-        { state: 'all', limit: 500, slim: true },
+        {
+          state: 'all',
+          limit: 500,
+          slim: true,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
       );
+      if (options.signal?.aborted) return { scanned, updated: 0 };
       if (result.kind === 'ok') {
         for (const pr of result.pullRequests) {
           // The sidecar snapshot has no 'draft' variant — a draft is still
@@ -594,15 +768,45 @@ export async function refreshWorkspaceSessionPrStates(
         ),
       ),
     ];
-    if (issueNumbers.length > 0) {
+    if (issueNumbers.length > 0 && !options.signal?.aborted) {
       assertGenerationOpen();
-      const issuesResult = await fetchGitHubPullRequestIssues(
-        runtime.workspaceCwd,
-        runtime.env.effectiveEnv,
-        issueNumbers,
-      );
+      const issuesResult = options.signal
+        ? await fetchGitHubPullRequestIssues(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+            issueNumbers,
+            { signal: options.signal },
+          )
+        : await fetchGitHubPullRequestIssues(
+            runtime.workspaceCwd,
+            runtime.env.effectiveEnv,
+            issueNumbers,
+          );
+      if (options.signal?.aborted) return { scanned, updated: 0 };
       if (issuesResult.kind === 'ok') {
         convergeMerged = true;
+        lookupAnswered = true;
+        // Only a marked merged binding needs the attestation, so the extra
+        // resolution stays off the common path.
+        if (
+          pendingNumbers.some((target) =>
+            target.issueEntries.some((e) => e.merged && e.issuesDropped),
+          )
+        ) {
+          const keys = options.signal
+            ? await fetchAttributionRepoKeys(
+                runtime.workspaceCwd,
+                runtime.env.effectiveEnv,
+                { signal: options.signal },
+              )
+            : await fetchAttributionRepoKeys(
+                runtime.workspaceCwd,
+                runtime.env.effectiveEnv,
+              );
+          if (options.signal?.aborted) return { scanned, updated: 0 };
+          lookupRepoKey = keys.resolved;
+          queriedIssueNumbers = new Set(issueNumbers);
+        }
         for (const [number, { url, issues }] of issuesResult.pullRequests) {
           // Both queries resolve the same repository, so a number present
           // in both names one PR; the state (if any) stays from the list
@@ -626,7 +830,12 @@ export async function refreshWorkspaceSessionPrStates(
   for (const target of pendingNumbers) {
     const states = new Map<
       number,
-      { state?: SessionPrState; url: string; issues?: SessionPrIssue[] }
+      {
+        state?: SessionPrState;
+        url: string;
+        issues?: SessionPrIssue[];
+        activity?: SessionPrActivity;
+      }
     >();
     for (const number of target.numbers) {
       const fetched = numberToFetch.get(number);
@@ -636,24 +845,100 @@ export async function refreshWorkspaceSessionPrStates(
       // 'closed' after a reopen.
       if (fetched !== undefined) states.set(number, fetched);
     }
+    const extraForeignStates: Array<{
+      number: number;
+      entry: {
+        state?: SessionPrState;
+        url: string;
+        issues?: SessionPrIssue[];
+        activity?: SessionPrActivity;
+      };
+    }> = [];
     for (const entry of target.issueEntries) {
       const fetched = numberToFetch.get(entry.number);
       if (fetched !== undefined && samePullRequest(fetched.url, entry.url)) {
         // Written under the entry's own url: the sidecar's canonical gate
         // would drop a `/files`-spelled binding's state or snapshot
         // otherwise — the state too, so a lookup outage never leaves such
-        // a binding's badge stale.
-        states.set(entry.number, { ...fetched, url: entry.url });
-      } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
+        // a binding's badge stale. When `fetched` came only from closing-issues
+        // for a beyond-window PR (`fetched.state === undefined`), fall back to
+        // the watch snapshot's lifecycle state and activity as well.
+        const watchProjection = !aoneRepo
+          ? await watchProjectionForBinding(
+              entry.url,
+              options.prWatch,
+              entry.activity?.observedAt,
+            )
+          : undefined;
+        const resolvedState = fetched.state ?? watchProjection?.state;
+        const resolvedActivity =
+          resolvedState === undefined || resolvedState === 'open'
+            ? watchProjection?.activity
+            : undefined;
+        states.set(entry.number, {
+          ...fetched,
+          url: entry.url,
+          ...(resolvedState !== undefined ? { state: resolvedState } : {}),
+          ...(resolvedActivity ? { activity: resolvedActivity } : {}),
+        });
+      } else if (
+        entry.merged &&
+        (convergeMerged || isForeign(entry.url)) &&
+        !(
+          entry.issuesDropped &&
+          // Aone has no closing-issues lookup at all; its converge branch
+          // exists to retire merged bindings, so the marker must not veto it.
+          aoneRepo === undefined &&
+          (!lookupAnswered || !isAttestedSameRepo(entry.url, entry.number))
+        )
+      ) {
         // No lookup will ever snapshot this merged binding; an empty
-        // snapshot (renders as none) retires it from the sweep. Open ones
-        // stay pending for their state anyway.
+        // snapshot (renders as none) retires it from the sweep. An entry
+        // carrying the persisted dropped-issues marker skips that terminal
+        // stamp whenever the lookup did not answer authoritatively or the URL
+        // is foreign — but still converges when `kind === 'ok'` confirms the
+        // repo has no such PR, avoiding endless 5-minute GraphQL lookups.
+        // Open ones stay pending for their state anyway.
         states.set(entry.number, { url: entry.url, issues: [] });
+      } else if (!entry.merged && !aoneRepo) {
+        // Foreign-repo or beyond-limit GitHub PR (including when this
+        // workspace's repo also has a different PR sharing the same number).
+        // Propagate whatever lifecycle state the watch observed — including
+        // `open` after a reopen — and attach activity only when open.
+        const watchProjection = await watchProjectionForBinding(
+          entry.url,
+          options.prWatch,
+          entry.activity?.observedAt,
+        );
+        if (
+          watchProjection &&
+          (watchProjection.state !== undefined ||
+            watchProjection.activity !== undefined)
+        ) {
+          const isOpen =
+            watchProjection.state === undefined ||
+            watchProjection.state === 'open';
+          const update = {
+            url: entry.url,
+            ...(watchProjection.state !== undefined
+              ? { state: watchProjection.state }
+              : {}),
+            ...(isOpen && watchProjection.activity
+              ? { activity: watchProjection.activity }
+              : {}),
+          };
+          const occupied = states.get(entry.number);
+          if (occupied && !samePullRequest(occupied.url, entry.url)) {
+            extraForeignStates.push({ number: entry.number, entry: update });
+          } else {
+            states.set(entry.number, update);
+          }
+        }
       }
     }
-    if (states.size === 0) continue;
-    const commit = (): Promise<number> =>
-      updateSessionPrStates(target.prPath, states, {
+    if (states.size === 0 && extraForeignStates.length === 0) continue;
+    const commit = async (): Promise<number> => {
+      const commitOpts = {
         assertCanCommit: () => {
           assertGenerationOpen();
           // Belt and braces under the archive lane: a sidecar that vanished
@@ -665,7 +950,20 @@ export async function refreshWorkspaceSessionPrStates(
             );
           }
         },
-      });
+      };
+      let count = 0;
+      if (states.size > 0) {
+        count += await updateSessionPrStates(target.prPath, states, commitOpts);
+      }
+      for (const extra of extraForeignStates) {
+        count += await updateSessionPrStates(
+          target.prPath,
+          new Map([[extra.number, extra.entry]]),
+          commitOpts,
+        );
+      }
+      return count;
+    };
     try {
       // The archive lane is what makes the existence check above sufficient:
       // archive/delete hold the session's exclusive lane across their
@@ -712,6 +1010,7 @@ export async function refreshWorkspaceSessionPrStates(
  */
 export function startSessionPrRefreshTimer(deps: {
   workspaceRegistry: WorkspaceRegistry;
+  daemonLog?: DaemonLogger;
   env?: Readonly<Record<string, string | undefined>>;
   /**
    * Resolved per tick (not at start) because the daemon parks the
@@ -731,29 +1030,37 @@ export function startSessionPrRefreshTimer(deps: {
    */
   now?: () => number;
   /**
-   * Resolved per tick for the daemon PR-state watch observation. The daemon
-   * parks the watch dir, lock registry, allowed hosts and the operator's
-   * subscription on the serve app, and returns nothing when no event is
-   * subscribed — so deps presence IS the enablement gate (master §6).
+   * Resolved per tick for the daemon PR-state watch observation. Once the watch
+   * modules load, `resolvePrWatchDeps` always provides observation deps (using
+   * an isolated `pr-watch-ui/` directory with an empty event set when no prompt
+   * events are subscribed, and the shared `pr-watch/` directory when prompt
+   * delivery is active). `drainEnabled` and `getPrDrainDeps` gate prompt
+   * delivery independently.
    */
   getPrWatchDeps?: () => PrWatchObservationTickDeps | undefined;
   /**
    * Resolved per tick for the daemon PR-state watch delivery drain (master
    * §4/§5). The daemon parks the admission, restore, bindings-scan and
-   * self-push access on the serve app. Unpopulated, the drain is inert.
+   * self-push access on the serve app; returns undefined when `drainEnabled` is
+   * false so unsubscribed daemons never drain or wake sessions.
    */
   getPrDrainDeps?: () => PrWatchDrainDeps | undefined;
   /**
-   * Test seam forcing the watch off (`false`). Absent or `true` leaves
-   * enablement to deps presence, which the daemon derives from the operator's
-   * subscription: an empty subscription builds no deps, so the watch stays
-   * inert without a second gate that could drift from the first.
+   * Test seam forcing the watch off (`false`). Absent or `true` runs UI
+   * observation whenever `getPrWatchDeps` provides deps, while prompt delivery
+   * remains independently gated by `drainEnabled` / `getPrDrainDeps`.
    */
   observationEnabled?: boolean;
+  /**
+   * Optional lightweight lifecycle hook for attributing background ticks in
+   * daemon event-loop stall diagnostics.
+   */
+  trackBackgroundTask?: (name: string) => () => void;
 }):
   | {
       dispose(): void;
       stopWatch(): Promise<void>;
+      whenIdle(): Promise<void>;
       drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
     }
   | undefined {
@@ -785,13 +1092,24 @@ export function startSessionPrRefreshTimer(deps: {
   // drain, kept across ticks (master §4/§5).
   const prDrainState = createPrWatchDrainState();
   // Set only once a gated path actually claimed the watch — the tick's
-  // observation block or an on-demand drain — so shutdown never reads a watch
-  // seam while no deps are provisioned (unprovisioned parity).
+  // observation block (when `claimed === true`) or an on-demand drain — so
+  // shutdown and dir-switch cleanup never target a directory owned by another
+  // daemon or touch a watch seam while no deps are provisioned.
   let activeWatchDir: string | undefined;
+  let lastWatchDir: string | undefined;
+  // State-file stems that still hold a pre-switch baseline after a runtime
+  // watchDir switch. Suppression is per key, not per tick: a view cap, the
+  // shared deadline or a failed view can leave keys unrefreshed on the switch
+  // tick, and those keys must stay silent until their own first refresh.
+  let pendingSwitchFiles: Set<string> | undefined;
+  /** The directory `pendingSwitchFiles` was computed for; undefined = unbound. */
+  let pendingSwitchDir: string | undefined;
   let running = false;
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
   let stopped = false;
+  let stopWatchPromise: Promise<void> | undefined;
+  const shutdownController = new AbortController();
   // The observation holds the owner record for the whole tick, and the drain
   // state cannot see that phase, so shutdown waits on the tick itself too.
   const tickWaiters = new Set<() => void>();
@@ -803,9 +1121,25 @@ export function startSessionPrRefreshTimer(deps: {
       }
       tickWaiters.add(resolve);
     });
+  const waitTickBounded = async (timeoutMs: number): Promise<void> => {
+    if (!running) return;
+    let timerHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        tickIdle(),
+        new Promise<void>((resolve) => {
+          timerHandle = setTimeout(resolve, timeoutMs);
+          timerHandle.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timerHandle !== undefined) clearTimeout(timerHandle);
+    }
+  };
   const tick = async (): Promise<void> => {
-    if (running) return;
+    if (running || shutdownController.signal.aborted) return;
     running = true;
+    const endTask = deps.trackBackgroundTask?.('pr-refresh-tick');
     try {
       // Anchor the watch deadline at the tick start (master §1).
       const tickStart = (deps.now ?? Date.now)();
@@ -819,29 +1153,87 @@ export function startSessionPrRefreshTimer(deps: {
       // the state refresh so the observation gets the tick-start deadline
       // window even when the refresh is slow: a refresh that outruns half the
       // interval would otherwise leave the observation no time and starve
-      // every workspace's views. Enablement is deps presence: the daemon
-      // builds no deps when the operator subscribes no event, so this block
-      // is then inert — no gh pr view, no watch-file write, no ownership
-      // claim — and the refresh below is unchanged. The workspace order
-      // rotates per tick so a persistent deadline overrun starves no
-      // workspace; the untrusted primary is included for views only (its env
-      // resolver runs no gh in the checkout).
+      // every workspace's views. UI observation runs whenever `getPrWatchDeps`
+      // provides deps (including when no prompt transition events are
+      // subscribed, in which case `drainEnabled` is false, observation uses a
+      // workspace-scoped directory `serve/pr-watch-ui/<hash>`, and no
+      // transitions are recorded or delivered). The workspace order rotates per tick so a
+      // persistent deadline overrun starves no workspace; the untrusted
+      // primary is included for views only (its env resolver runs no gh in
+      // the checkout).
       if (deps.observationEnabled !== false) {
         const watchDeps = deps.getPrWatchDeps?.();
         if (watchDeps) {
-          activeWatchDir = watchDeps.watchDir;
+          const dirSwitched =
+            lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir;
+          if (
+            dirSwitched &&
+            activeWatchDir !== undefined &&
+            activeWatchDir !== watchDeps.watchDir
+          ) {
+            const dirToRelease = activeWatchDir;
+            activeWatchDir = undefined;
+            await releaseOwnedPrWatch(
+              dirToRelease,
+              () =>
+                activeWatchDir !== dirToRelease &&
+                deps.getPrWatchDeps?.()?.watchDir !== dirToRelease,
+            );
+          }
+          // The pending set belongs to ONE directory. Recompute whenever the
+          // selected directory is not the one it was computed for — including
+          // switching back after a failed enumeration, where `lastWatchDir`
+          // never advanced and `dirSwitched` alone would leave the previous
+          // directory's wildcard swallowing every key here.
+          if (
+            (dirSwitched || pendingSwitchFiles !== undefined) &&
+            pendingSwitchDir !== watchDeps.watchDir
+          ) {
+            // Every file already in the new directory carries a baseline this
+            // daemon did not observe, so each one owes a silent refresh. Files
+            // created after the switch baseline fresh and need no suppression.
+            try {
+              pendingSwitchFiles = new Set(
+                (await listPrWatchStateFiles(watchDeps.watchDir)).map((name) =>
+                  name.slice(0, -'.json'.length),
+                ),
+              );
+              pendingSwitchDir = watchDeps.watchDir;
+            } catch (error) {
+              // An unreadable directory must neither crash the tick nor fall
+              // open: suppress every key here, and leave the set unbound so the
+              // next tick retries this directory and any switch recomputes.
+              pendingSwitchFiles = new Set([PR_WATCH_SUPPRESS_ALL]);
+              pendingSwitchDir = undefined;
+              process.stderr.write(
+                `[serve] PR watch: failed to list ${watchDeps.watchDir} after a watch-dir switch; suppressing transitions until it can be listed: ${String(error)}\n`,
+              );
+            }
+          }
+          lastWatchDir = watchDeps.watchDir;
           watchSeam = {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,
             allowedHosts: watchDeps.allowedHosts,
             eventsForHost: watchDeps.eventsForHost,
             ...(watchDeps.language ? { language: watchDeps.language } : {}),
+            ...(pendingSwitchFiles
+              ? { suppressTransitionFiles: pendingSwitchFiles }
+              : {}),
             // Without this the seam's `log` is a declared-and-read field with
             // no setter, and every listing-write refusal stays silent — the
             // claim's contract is that a blocked outcome is always logged.
             ...(watchDeps.log ? { log: watchDeps.log } : {}),
           };
           const watchWorkspaces = live.filter((r) => r.trusted || r.primary);
+          // `listAll()` omits every non-active entry, so a draining or
+          // transitioning workspace's bindings are unknown, not absent. Share
+          // the same coverage guard between observation-only pruning and drain.
+          const coveragePartial = deps.workspaceRegistry
+            .listAllEntries()
+            .some(
+              (entry) => entry.state !== 'active' || !entry.current?.runtime,
+            );
           const rotation = watchTickCount % Math.max(watchWorkspaces.length, 1);
           const ordered = [
             ...watchWorkspaces.slice(rotation),
@@ -855,6 +1247,14 @@ export function startSessionPrRefreshTimer(deps: {
               listedKeysByWorkspace,
               viewFailures: prWatchViewFailures,
               deadline: tickStart + intervalMs / 2,
+              coveragePartial,
+              ...(pendingSwitchFiles
+                ? { suppressTransitionFiles: pendingSwitchFiles }
+                : {}),
+              onClaimed: () => {
+                activeWatchDir = watchDeps.watchDir;
+              },
+              signal: shutdownController.signal,
             });
           } catch (error) {
             if (error instanceof DaemonDrainingError) return;
@@ -866,6 +1266,7 @@ export function startSessionPrRefreshTimer(deps: {
               `[serve] PR watch observation tick failed: ${String(error)}\n`,
             );
           }
+          if (shutdownController.signal.aborted) return;
           for (const cwd of [...githubSweepOffsets.keys()]) {
             if (!liveCwds.has(cwd)) githubSweepOffsets.delete(cwd);
           }
@@ -878,14 +1279,6 @@ export function startSessionPrRefreshTimer(deps: {
           // is inert. Restores run off-tick inside the drain.
           const drainDeps = deps.getPrDrainDeps?.();
           if (drainDeps) {
-            // `listAll()` omits every non-active entry, so a draining or
-            // transitioning workspace's bindings are unknown, not absent.
-            // Tell the drain before it makes a complete-scan deletion.
-            const coveragePartial = deps.workspaceRegistry
-              .listAllEntries()
-              .some(
-                (entry) => entry.state !== 'active' || !entry.current?.runtime,
-              );
             try {
               await runPrWatchDrainTick(
                 ordered,
@@ -903,6 +1296,7 @@ export function startSessionPrRefreshTimer(deps: {
         }
       }
       for (const runtime of live) {
+        if (shutdownController.signal.aborted) return;
         if (!runtime.trusted) continue;
         const sweepStart = aoneSweepOffsets.get(runtime.workspaceCwd) ?? 0;
         try {
@@ -914,6 +1308,8 @@ export function startSessionPrRefreshTimer(deps: {
               sweepStart,
               aoneBackend: deps.aoneBackend,
               now: deps.now,
+              daemonLog: deps.daemonLog,
+              signal: shutdownController.signal,
               ...(watchSeam ? { prWatch: watchSeam } : {}),
             },
           );
@@ -948,6 +1344,7 @@ export function startSessionPrRefreshTimer(deps: {
         if (!liveCwds.has(cwd)) aoneSweepOffsets.delete(cwd);
       }
     } finally {
+      endTask?.();
       running = false;
       for (const resolve of tickWaiters) resolve();
       tickWaiters.clear();
@@ -957,31 +1354,58 @@ export function startSessionPrRefreshTimer(deps: {
   first.unref();
   const timer = setInterval(() => void tick(), intervalMs);
   timer.unref();
-  const dispose = (): void => {
+  const stopTimers = (): void => {
     clearTimeout(first);
     clearInterval(timer);
   };
+  const dispose = (): void => {
+    stopTimers();
+  };
   return {
     dispose,
+    whenIdle(): Promise<void> {
+      return tickIdle();
+    },
     /**
      * Stop the PR watch in the order master §2 requires: stop the timer, let
      * the in-flight observation, restores and admissions settle, then release
      * the owner record. A daemon that never ran the gated block has nothing to
      * stop and reads no seam, so the off state stays inert through shutdown too.
+     * Any refresh tick still running after the graceful wait is aborted and its
+     * `gh` subprocesses are terminated and reaped so nothing survives across a
+     * daemon shutdown or `execve()` restart.
      */
-    async stopWatch(): Promise<void> {
+    stopWatch(): Promise<void> {
+      if (stopWatchPromise) return stopWatchPromise;
       stopped = true;
-      if (activeWatchDir === undefined) {
-        dispose();
-        return;
-      }
-      await stopPrWatch({
-        state: prDrainState,
-        watchDir: activeWatchDir,
-        stopTimer: dispose,
-        waitForTick: tickIdle,
-        log: (message) => process.stderr.write(`[serve] ${message}\n`),
-      });
+      stopWatchPromise = (async () => {
+        const hasWatchWork =
+          activeWatchDir !== undefined ||
+          (prDrainState.isBusy?.() ?? false) ||
+          (running &&
+            deps.observationEnabled !== false &&
+            deps.getPrWatchDeps !== undefined);
+        if (!hasWatchWork) {
+          stopTimers();
+          shutdownController.abort();
+          await waitTickBounded(PR_WATCH_SHUTDOWN_WAIT_MS);
+          await terminateAndReapActiveGhSubprocesses();
+          return;
+        }
+        await stopPrWatch({
+          state: prDrainState,
+          watchDir: () => activeWatchDir,
+          stopTimer: stopTimers,
+          waitForTick: tickIdle,
+          log: (message) => process.stderr.write(`[serve] ${message}\n`),
+        });
+        shutdownController.abort();
+        if (running) {
+          await waitTickBounded(2_000);
+        }
+        await terminateAndReapActiveGhSubprocesses();
+      })();
+      return stopWatchPromise;
     },
     /**
      * Deliver a just-restored session's pending transitions without waiting for
@@ -998,9 +1422,10 @@ export function startSessionPrRefreshTimer(deps: {
      * fire for a workspace the tick still sees.
      */
     async drainNow(workspaceCwd: string, sessionId?: string): Promise<void> {
-      // Same gate as the tick: enablement is deps presence, so with no
-      // subscription the watch is inert and a resume must not deliver from
-      // watch files a previous owner left behind.
+      // Prompt drain stays gated by explicit subscription (`getPrDrainDeps`
+      // returns undefined when `drainEnabled` is false), so with no
+      // subscription a resume never delivers from watch files a previous
+      // owner left behind.
       if (deps.observationEnabled === false) return;
       const drainDeps = deps.getPrDrainDeps?.();
       if (!drainDeps) return;
@@ -1016,9 +1441,10 @@ export function startSessionPrRefreshTimer(deps: {
       // stopWatch takes its "nothing to stop" return, never waits for the
       // restores dispatched below, and leaves a record a successor reads as
       // held by a live pid — its whole watch stays inert until this process
-      // dies. No await separates the latch check from the assignment.
+      // dies. `runPrWatchDrainTick` increments `activeTicks` synchronously
+      // before awaiting the claim, so `stopWatch`'s `isBusy` guard covers the
+      // window until `onClaimed` assigns `activeWatchDir`.
       if (stopped) return;
-      activeWatchDir = drainDeps.watchDir;
       // This session was just restored, so a Gone mark an earlier archive or
       // worktree loss left for it is stale. Without clearing it the drain keeps
       // filtering the recipient out until the rejoin horizon expires, and the
@@ -1035,7 +1461,23 @@ export function startSessionPrRefreshTimer(deps: {
       const watched = deps.workspaceRegistry
         .listAll()
         .filter((candidate) => candidate.trusted || candidate.primary);
-      await runPrWatchDrainTick(watched, drainDeps, prDrainState, true);
+      const endTask = deps.trackBackgroundTask?.('pr-watch-drain');
+      try {
+        await runPrWatchDrainTick(
+          watched,
+          drainDeps,
+          prDrainState,
+          true,
+          () => {
+            // Record ownership once the async claim succeeds (mirrors
+            // observation's onClaimed guard; `stopWatch` relies on `isBusy`
+            // while the claim is in flight and reads `activeWatchDir` after).
+            activeWatchDir = drainDeps.watchDir;
+          },
+        );
+      } finally {
+        endTask?.();
+      }
     },
   };
 }

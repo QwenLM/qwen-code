@@ -20,3 +20,14 @@ export function resolvePath(p: string): string {
   }
   return path.normalize(expandedPath);
 }
+
+export function resolveAdditionalDirectories(
+  cwd: string,
+  ...sources: ReadonlyArray<readonly string[] | undefined>
+): string[] {
+  return sources.flatMap((directories) =>
+    (directories ?? []).map((directory) =>
+      path.resolve(cwd, resolvePath(directory)),
+    ),
+  );
+}

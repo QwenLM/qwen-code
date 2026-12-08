@@ -531,6 +531,10 @@ class WorkspaceRuntimeTest {
         assertThat(request.getIsolationKey()).isNull();
         assertThat(request.getStorageId()).isEqualTo("storage");
         assertThat(request.getScope()).isEqualTo(resolved.scope());
+        var binding = new RuntimeBindingRecord("binding-forget", request, 1,
+                RuntimeBindingRecord.State.RELEASED, null, true, null, null, 0, 1, null, Instant.now());
+        provisioner.forgetPlacement(binding);
+        org.mockito.Mockito.verify(local).forgetPlacement(binding);
     }
 
     @Test

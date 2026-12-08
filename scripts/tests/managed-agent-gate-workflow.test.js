@@ -277,7 +277,6 @@ describe('Managed Agent gate triggers', () => {
       with: {
         ref: '${{ needs.scope.outputs.sha }}',
         tier: '${{ needs.scope.outputs.tier }}',
-        coverage: '${{ needs.scope.outputs.coverage }}',
       },
     });
   });
@@ -593,7 +592,7 @@ describe('Managed Agent gate tier selection', () => {
   it.each(['pull_request', 'push', 'merge_group'])(
     'runs only the selected fast tier for %s',
     (event) => {
-      for (const coverage of ['java', 'daemon', 'both']) {
+      for (const coverage of ['java', 'both']) {
         expect(
           tier({
             EVENT_NAME: event,
@@ -602,7 +601,7 @@ describe('Managed Agent gate tier selection', () => {
           }),
         ).toBe('tier=fast');
       }
-      for (const coverage of ['none', 'background']) {
+      for (const coverage of ['none', 'background', 'daemon']) {
         expect(tier({ EVENT_NAME: event, COVERAGE: coverage })).toBe(
           'tier=none',
         );
@@ -740,31 +739,22 @@ describe('SDK Java fast tier', () => {
     expect(legs('fast')).toEqual([{ os: 'ubuntu-latest', java: '21' }]);
   });
 
-  it.each(['full', undefined])('runs all five legs for tier %j', (tier) => {
+  it.each(['full', undefined])('runs three JDK 21 legs for tier %j', (tier) => {
     expect(legs(tier)).toEqual([
-      { os: 'ubuntu-latest', java: '11' },
-      { os: 'ubuntu-latest', java: '17' },
       { os: 'ubuntu-latest', java: '21' },
       { os: 'macos-latest', java: '21' },
       { os: 'windows-latest', java: '21' },
     ]);
   });
 
-  it.each([
-    ['java', ['test', 'flyway-migrations']],
-    ['daemon', ['daemon-e2e']],
-    ['both', ['test', 'flyway-migrations', 'daemon-e2e']],
-  ])('runs only the requested fast checks for %s', (coverage, expected) => {
+  it('runs the Linux SDK tests and Flyway check on the fast tier', () => {
     const selected = Object.entries(sdkJava.jobs)
       .filter(
-        ([, job]) =>
-          !job.if ||
-          evaluate(job.if, {
-            inputs: { tier: 'fast', coverage },
-          }),
+        ([, job]) => !job.if || evaluate(job.if, { inputs: { tier: 'fast' } }),
       )
       .map(([id]) => id);
-    expect(selected).toEqual(expected);
+    expect(selected).toEqual(['test', 'flyway-migrations']);
+    expect(sdkJava.jobs).not.toHaveProperty('daemon-e2e');
   });
 
   it.each(['full', undefined])('keeps every background job for %j', (tier) => {
@@ -772,7 +762,7 @@ describe('SDK Java fast tier', () => {
       expect(
         !job.if ||
           evaluate(job.if, {
-            inputs: { tier, coverage: 'daemon' },
+            inputs: { tier },
           }),
         id,
       ).toBe(true);

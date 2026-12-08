@@ -6,6 +6,7 @@
  */
 
 import React from 'react';
+import { withModelSwitchFixture } from '@qwen-code/core/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Model } from '@qwen-code/core';
 import type { CommandContext } from './types.js';
@@ -31,11 +32,11 @@ function createLocalConfig(setModel = vi.fn().mockResolvedValue(true)) {
   let currentModel = 'auto';
   const manager = {
     listModels: vi.fn(async () => [localModel]),
-    getModel: async () => localModel,
+    getModel: async (key: string) => ({ ...localModel, key }),
     getModelConfig: () => undefined,
     setModelConfig: vi.fn(() => true),
   };
-  return {
+  return withModelSwitchFixture({
     getModelProviderManager: () => manager,
     getCustomProviderRegistry: () => ({
       getPublicModels: () => [],
@@ -49,7 +50,7 @@ function createLocalConfig(setModel = vi.fn().mockResolvedValue(true)) {
       return saved;
     }),
     getModel: () => currentModel,
-  };
+  });
 }
 
 const providerModel = {
@@ -74,6 +75,7 @@ function withProviderModel(config: ReturnType<typeof createLocalConfig>) {
   vi.spyOn(config, 'getModelProviderManager').mockReturnValue({
     ...manager,
     listModels: async () => [providerModel],
+    getModel: async () => providerModel,
   } as never);
   vi.spyOn(config, 'getCustomProviderRegistry').mockReturnValue({
     getPublicModels: () => [],
@@ -125,13 +127,15 @@ describe('modelCommand local fallback', () => {
 
   it('resolves a local provider display name case-insensitively', async () => {
     const setModel = vi.fn();
-    context.services.agentContext = {
-      config: createLocalConfig(setModel),
-    } as never;
+    const config = createLocalConfig(setModel);
+    context.services.agentContext = { config } as never;
 
     await run('gpt test --session-only');
 
     expect(setModel).toHaveBeenCalledWith('local/gpt-test', true);
+    expect(config.setModel).toHaveBeenCalledExactlyOnceWith(
+      'local/gpt-test', true,
+    );
   });
 
   it('includes provider-manager models in completion', async () => {
@@ -151,6 +155,9 @@ describe('modelCommand local fallback', () => {
     await run('qwen3.8-max');
 
     expect(setModel).toHaveBeenCalledWith('qmodel_38max', false);
+    expect(config.setModel).toHaveBeenCalledExactlyOnceWith(
+      'qmodel_38max', false,
+    );
   });
 
   it('switches to a provider-manager model by key', async () => {
@@ -161,6 +168,19 @@ describe('modelCommand local fallback', () => {
     await run('qmodel_38max');
 
     expect(setModel).toHaveBeenCalledWith('qmodel_38max', false);
+  });
+
+  it('routes canonical selection through the session facade without redundant origin data', async () => {
+    const setModel = vi.fn(async () => true);
+    const config = withProviderModel(createLocalConfig(setModel));
+    context.services.agentContext = { config } as never;
+
+    await run('qmodel_38max');
+
+    expect(config.setModel).toHaveBeenCalledExactlyOnceWith(
+      'qmodel_38max',
+      false,
+    );
   });
 
   it('passes the provider catalog into the open-source selector', async () => {

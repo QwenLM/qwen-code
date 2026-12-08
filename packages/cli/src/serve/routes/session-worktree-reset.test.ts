@@ -288,8 +288,13 @@ function makeFixture(
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: true,
     trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge: fake.bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const app = express();
   app.use(express.json());
   // Registered before the routes so a case can hold the live response and
@@ -2266,5 +2271,35 @@ describe('POST /session/:id/load worktree classifications', () => {
     expect(response.body.code).toBe('worktree_restore_unavailable');
     expect(fixture.fake.spawnOrAttach).not.toHaveBeenCalled();
     expect(fixture.fake.clearSessionResetPending).not.toHaveBeenCalled();
+  });
+
+  it('skips post-spawn changeSessionCwd when spawnOrAttach applies initialCwd during worktree-reset', async () => {
+    const fixture = makeFixture();
+    const oldId = randomUUID();
+    fixture.writeTranscript(oldId);
+    await fixture.writeSidecar(oldId);
+    await fixture.createMarker(oldId);
+    fixture.fake.spawnOrAttach.mockImplementationOnce(async () => ({
+      sessionId: randomUUID(),
+      attached: false,
+      currentCwd: fixture.realTarget,
+    }));
+
+    const response = await request(fixture.app)
+      .post(`/session/${oldId}/worktree-reset`)
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialCwd: {
+          path: fixture.realTarget,
+          allowedRoots: [
+            path.join(realpathSync(fixture.workspaceDir), '.qwen', 'worktrees'),
+          ],
+        },
+      }),
+    );
+    expect(fixture.fake.changeSessionCwd).not.toHaveBeenCalled();
   });
 });

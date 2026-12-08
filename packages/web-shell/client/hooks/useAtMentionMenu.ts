@@ -19,11 +19,14 @@ import {
   ITEM_LIMIT,
   MCP_RESOURCES_PROVIDER_ID,
   SAFE_DISPLAY_FALLBACK,
+  SESSION_PROVIDER_ID,
+  SESSION_REFERENCE_PREFIX,
   createBuiltinProviderCache,
   createComposerTagForItem,
   createExtensionProvider,
   createFileProvider,
   createMcpResourcesProvider,
+  createSessionProvider,
   escapeAtReferenceText,
   fileSearchGlobPattern,
   getCached,
@@ -95,6 +98,7 @@ export interface UseAtMentionMenuOptions {
   shellModeRef: RefObject<boolean>;
   workspaceActionsRef: RefObject<AtMentionWorkspaceActions | undefined>;
   workspaceKey?: string;
+  workspaceClient?: object;
   builtinProviders?: WebShellBuiltinAtProvidersConfig;
   providers?: readonly WebShellAtProvider[];
   createInlineTagEffect?: (range: {
@@ -161,13 +165,17 @@ function equalProviderViews(
   );
 }
 
-function isBuiltinProviderId(providerId: string): boolean {
+function isBuiltinProviderId(
+  providerId: string,
+  sessionProviderEnabled: boolean,
+): boolean {
+  if (providerId === SESSION_PROVIDER_ID) return sessionProviderEnabled;
   return BUILTIN_PROVIDER_IDS.includes(
     providerId as WebShellBuiltinAtProviderId,
   );
 }
 
-function isBuiltinProviderEnabled(
+export function isBuiltinProviderEnabled(
   providerId: WebShellBuiltinAtProviderId,
   config: WebShellBuiltinAtProvidersConfig | undefined,
 ): boolean {
@@ -190,8 +198,10 @@ function isBuiltinProviderEnabled(
 
 function getRegisteredCustomProviders(
   customProviders: readonly WebShellAtProvider[],
+  sessionProviderEnabled: boolean,
 ): WebShellAtProvider[] {
   const registeredIds = new Set<string>(BUILTIN_PROVIDER_IDS);
+  if (sessionProviderEnabled) registeredIds.add(SESSION_PROVIDER_ID);
   const accepted: WebShellAtProvider[] = [];
   for (const provider of customProviders) {
     if (registeredIds.has(provider.id)) {
@@ -236,12 +246,19 @@ function splitInsertedReferenceQuery(
   query: string,
   lastSelectedProviderId: string | null,
   lastSelectedMcpServerName: string | null,
+  sessionProviderEnabled: boolean,
 ): {
   providerId: string;
   serverName?: string;
   itemQuery: string;
   validateServer?: boolean;
 } | null {
+  if (sessionProviderEnabled && query.startsWith(SESSION_REFERENCE_PREFIX)) {
+    return {
+      providerId: SESSION_PROVIDER_ID,
+      itemQuery: query.slice(SESSION_REFERENCE_PREFIX.length),
+    };
+  }
   const unescapedQuery = unescapeAtReferenceText(query);
   if (
     lastSelectedProviderId === MCP_RESOURCES_PROVIDER_ID &&
@@ -273,8 +290,16 @@ function splitInsertedReferenceQuery(
 function getProviderQueryFromMention(
   providerId: string,
   parsedQuery: string,
+  sessionProviderEnabled: boolean,
   mcpServerName?: string,
 ): string {
+  if (
+    sessionProviderEnabled &&
+    providerId === SESSION_PROVIDER_ID &&
+    parsedQuery.startsWith(SESSION_REFERENCE_PREFIX)
+  ) {
+    return parsedQuery.slice(SESSION_REFERENCE_PREFIX.length);
+  }
   if (providerId === EXTENSIONS_PROVIDER_ID && parsedQuery.startsWith('ext:')) {
     return parsedQuery.slice('ext:'.length);
   }
@@ -293,7 +318,7 @@ function getProviderQueryFromMention(
     return unescapedQuery.slice(mcpServerName.length + 1);
   }
   if (
-    !isBuiltinProviderId(providerId) &&
+    !isBuiltinProviderId(providerId, sessionProviderEnabled) &&
     parsedQuery.startsWith(`${providerId}:`)
   ) {
     return parsedQuery.slice(providerId.length + 1);
@@ -367,6 +392,7 @@ export function useAtMentionMenu({
   shellModeRef,
   workspaceActionsRef,
   workspaceKey,
+  workspaceClient,
   builtinProviders,
   providers = EMPTY_PROVIDERS,
   createInlineTagEffect,
@@ -386,6 +412,10 @@ export function useAtMentionMenu({
   const lastSelectedMcpServerNameRef = useRef<string | null>(null);
   const preserveProviderSelectionRef = useRef(false);
 
+  const sessionProviderEnabled =
+    Boolean(workspaceActionsRef.current?.listSessionReferences) &&
+    isBuiltinProviderEnabled(SESSION_PROVIDER_ID, builtinProviders);
+  const currentSessionId = workspaceActionsRef.current?.currentSessionId;
   const allProviders = useMemo(() => {
     const builtinAtProviders = [
       createFileProvider(
@@ -418,6 +448,16 @@ export function useAtMentionMenu({
         t('at.category.mcpResources.description'),
         (count) => t('mcp.resourceCount', { count }),
       ),
+      ...(sessionProviderEnabled
+        ? [
+            createSessionProvider(
+              () => workspaceActionsRef.current,
+              () => builtinCacheRef.current,
+              t('at.category.sessions'),
+              t('at.category.sessions.description'),
+            ),
+          ]
+        : []),
     ].filter((provider) =>
       isBuiltinProviderEnabled(
         provider.id as WebShellBuiltinAtProviderId,
@@ -426,9 +466,16 @@ export function useAtMentionMenu({
     );
     return [
       ...builtinAtProviders,
-      ...getRegisteredCustomProviders(providers),
+      ...getRegisteredCustomProviders(providers, sessionProviderEnabled),
     ].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  }, [builtinProviders, providers, t, workspaceActionsRef, onUploadRequest]);
+  }, [
+    builtinProviders,
+    providers,
+    t,
+    workspaceActionsRef,
+    onUploadRequest,
+    sessionProviderEnabled,
+  ]);
   const allProvidersRef = useRef(allProviders);
   allProvidersRef.current = allProviders;
 
@@ -476,7 +523,7 @@ export function useAtMentionMenu({
     builtinCacheRef.current = createBuiltinProviderCache();
     stateRef.current = null;
     setState(null);
-  }, [workspaceKey]);
+  }, [workspaceKey, workspaceClient, currentSessionId, sessionProviderEnabled]);
 
   const clearPendingLoad = useCallback(() => {
     abortRef.current?.abort();
@@ -570,7 +617,10 @@ export function useAtMentionMenu({
       ) {
         return [];
       }
-      if (current.query !== query && !isBuiltinProviderId(providerId)) {
+      if (
+        current.query !== query &&
+        !isBuiltinProviderId(providerId, sessionProviderEnabled)
+      ) {
         return [];
       }
       if (
@@ -582,7 +632,7 @@ export function useAtMentionMenu({
       }
       return current.items;
     },
-    [],
+    [sessionProviderEnabled],
   );
 
   const hasCachedProviderData = useCallback(
@@ -607,6 +657,9 @@ export function useAtMentionMenu({
       }
       if (providerId === EXTENSIONS_PROVIDER_ID) {
         return cache.extensionsStatus !== undefined;
+      }
+      if (providerId === SESSION_PROVIDER_ID) {
+        return cache.sessionReferences !== undefined;
       }
       if (providerId === MCP_RESOURCES_PROVIDER_ID) {
         return cache.mcpStatus !== undefined;
@@ -671,7 +724,10 @@ export function useAtMentionMenu({
               ...prev,
               items: items.slice(0, maxItems).map((item) =>
                 sanitizeAtMentionItem(item, {
-                  customProvider: !isBuiltinProviderId(providerId),
+                  customProvider: !isBuiltinProviderId(
+                    providerId,
+                    sessionProviderEnabled,
+                  ),
                 }),
               ),
               selectedIndex: 0,
@@ -698,7 +754,7 @@ export function useAtMentionMenu({
           });
         });
     },
-    [getPreviousProviderItems, setMenu],
+    [getPreviousProviderItems, sessionProviderEnabled, setMenu],
   );
 
   const scheduleLoadItems = useCallback(
@@ -906,6 +962,9 @@ export function useAtMentionMenu({
         return false;
       }
       const current = stateRef.current;
+      const typedSessionReference =
+        sessionProviderEnabled &&
+        parsed.query.startsWith(SESSION_REFERENCE_PREFIX);
       const keepItemsLevel =
         current?.level === 'items' &&
         current.from === parsed.from &&
@@ -913,6 +972,9 @@ export function useAtMentionMenu({
           (current.inputMode === 'search' && parsed.to >= current.to) ||
           (current.inputMode === 'context' && parsed.to >= current.to)) &&
         current.selectedProviderId !== undefined &&
+        (!typedSessionReference ||
+          current.inputMode === 'search' ||
+          current.selectedProviderId === SESSION_PROVIDER_ID) &&
         providerViewsRef.current.some(
           (provider) => provider.id === current.selectedProviderId,
         );
@@ -924,6 +986,7 @@ export function useAtMentionMenu({
             ? getProviderQueryFromMention(
                 providerId,
                 parsed.query,
+                sessionProviderEnabled,
                 current.mcpServerName,
               )
             : current.query;
@@ -963,10 +1026,9 @@ export function useAtMentionMenu({
       }
       const filteredProviders = providerViewsRef.current
         .filter((provider) => {
-          return matchesQuery(
-            parsed.query,
-            provider.textValue,
-            provider.description,
+          return (
+            !typedSessionReference &&
+            matchesQuery(parsed.query, provider.textValue, provider.description)
           );
         })
         .slice(0, ITEM_LIMIT);
@@ -984,6 +1046,7 @@ export function useAtMentionMenu({
           parsed.query,
           lastSelectedProviderIdRef.current,
           lastSelectedMcpServerNameRef.current,
+          sessionProviderEnabled,
         );
         if (
           insertedReference &&
@@ -1041,7 +1104,7 @@ export function useAtMentionMenu({
         }
         const prefixedProvider = providerViewsRef.current.find(
           (provider) =>
-            !isBuiltinProviderId(provider.id) &&
+            !isBuiltinProviderId(provider.id, sessionProviderEnabled) &&
             parsed.query.startsWith(`${provider.id}:`),
         );
         if (prefixedProvider) {
@@ -1063,7 +1126,7 @@ export function useAtMentionMenu({
         }
         const claimingProvider = providerViewsRef.current.find(
           (view) =>
-            !isBuiltinProviderId(view.id) &&
+            !isBuiltinProviderId(view.id, sessionProviderEnabled) &&
             view.provider.claimsTypedQuery?.(parsed.query),
         );
         if (claimingProvider) {
@@ -1122,6 +1185,7 @@ export function useAtMentionMenu({
       disabledRef,
       scheduleLoadItems,
       scheduleLoadMcpResourceItems,
+      sessionProviderEnabled,
       setMenu,
       shellModeRef,
     ],

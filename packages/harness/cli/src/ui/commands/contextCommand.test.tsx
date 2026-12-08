@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isValidElement, type ReactElement } from 'react';
 import { testListedModel } from '../../../../core/src/test-utils/listed-model.js';
 import {
-  sessionStatsService,
+  uiTelemetryService,
   createUserMessage,
   type Message,
   type Config,
@@ -85,7 +85,7 @@ async function getContextDialogProps(
 
 describe('contextCommand', () => {
   afterEach(() => {
-    sessionStatsService.clear('context-command-test');
+    uiTelemetryService.clear('context-command-test');
   });
 
   it('reads model and effective window through the session config without command-specific branching', async () => {
@@ -140,8 +140,8 @@ describe('contextCommand', () => {
     expect(localManager.getModel).not.toHaveBeenCalled();
   });
 
-  it('re-estimates resumed history instead of using stale status-line usage', async () => {
-    sessionStatsService.setLastPromptTokenCount(45_000);
+  it('re-estimates resumed history instead of using stale status-line telemetry', async () => {
+    uiTelemetryService.setLastPromptTokenCount(45_000);
 
     const props = await getContextDialogProps([
       createUserMessage('resumed transcript without assistant usage'),

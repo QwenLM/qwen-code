@@ -36,6 +36,7 @@ import { HookStoppedContinuationAttachment } from '../models/hook-attachments.js
 import { HookOutputAttachment } from '../models/hook-attachments.js';
 import { HookEventName, type PendingHookOutput } from '../../hooks/types.js';
 import { sessionStartHookOutputFingerprint } from '../restore-context-helpers.js';
+import type { Config } from '../../config/config.js';
 import type { Attachment, AttachmentToolUseContext } from '../types.js';
 
 /**
@@ -66,8 +67,27 @@ export function enqueueHookOutput(
  */
 export function drainHookOutputAttachments(
   ctx: AttachmentToolUseContext,
+  config?: Config,
 ): Attachment[] {
   const result: Attachment[] = [];
+
+  // Pull completed background (async) hook responses (main agent only) and
+  // AgentTeam mailbox messages first so any side-effect outputs queued during
+  // callbacks are also drained in the same pass.
+  const asyncHookResponses =
+    ctx.isMainAgent !== false
+      ? (config ?? ctx.config)
+          ?.getHookSystem?.()
+          ?.drainPendingAsyncHookAttachments?.()
+      : undefined;
+  if (asyncHookResponses && asyncHookResponses.length > 0) {
+    result.push(...asyncHookResponses);
+  }
+
+  const mailboxAttachments = ctx.drainTeammateMailbox?.();
+  if (mailboxAttachments && mailboxAttachments.length > 0) {
+    result.push(...mailboxAttachments);
+  }
 
   if (ctx.pendingHookOutputs.length > 0) {
     const outputs = ctx.pendingHookOutputs.splice(0);

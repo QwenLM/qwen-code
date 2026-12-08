@@ -102,8 +102,22 @@
 
 .actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+.artifactSummary {
+  grid-template-columns: 36px minmax(0, 1fr) fit-content(55%);
+}
+
+.artifactSummary .actions {
+  min-width: 0;
+}
+
+.artifactSummaryNoActions {
+  grid-template-columns: 36px minmax(0, 1fr);
 }
 
 .openButtonWrapper {
@@ -150,7 +164,7 @@
   gap: 10px;
   align-items: center;
   padding: 7px 14px;
-  text-align: left;
+  text-align: start;
 }
 
 .fileRow:hover {

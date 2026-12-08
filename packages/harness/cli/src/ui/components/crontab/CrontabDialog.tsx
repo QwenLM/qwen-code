@@ -26,6 +26,7 @@ import {
   type CronTask,
   type CronManager,
   readCronTasks,
+  reportUserRemovedCronTask,
   nextCronRunMs,
   cronToHuman,
   CONFIG_DIR,
@@ -148,6 +149,14 @@ export function CrontabDialog({
   // Delete a task
   const handleDeleteTask = useCallback(
     async (task: CronTask) => {
+      // Reported before the removal so the task record is still intact. This is
+      // the only delete reason that carries product signal: the user built a
+      // scheduled task and then took it away. Scope is read from the same list
+      // membership the detail view uses — `durable` does not survive disk.
+      reportUserRemovedCronTask(
+        task,
+        sessionTasks.some((t) => t.id === task.id),
+      );
       await cronManager.removeTasks([task.id]);
       setChanges((prev) => [
         ...prev,
@@ -156,7 +165,7 @@ export function CrontabDialog({
       setSelectedTask(undefined);
       await refreshTasks();
     },
-    [cronManager, refreshTasks],
+    [cronManager, refreshTasks, sessionTasks],
   );
 
   // Cancel wakeup

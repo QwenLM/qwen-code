@@ -19,7 +19,7 @@ describe('createMcpResourceAttachmentSource', () => {
     const findResourceByUri = vi.fn();
     const canUseMcpServer = vi.fn(() => false);
     const config = {
-      getMcpClientManager: () => ({
+      getSessionMcpManager: () => ({
         findResourceByUri,
         getClient,
         canUseMcpServer,
@@ -44,7 +44,7 @@ describe('createMcpResourceAttachmentSource', () => {
     async (status) => {
       const readResource = vi.fn();
       const source = createMcpResourceAttachmentSource({
-        getMcpClientManager: () => ({
+        getSessionMcpManager: () => ({
           getClient: () => ({ getStatus: () => status, readResource }),
         }),
       } as unknown as Config);
@@ -61,7 +61,7 @@ describe('createMcpResourceAttachmentSource', () => {
 
   it('skips resources when their client is unavailable', async () => {
     const source = createMcpResourceAttachmentSource({
-      getMcpClientManager: () => ({ getClient: () => undefined }),
+      getSessionMcpManager: () => ({ getClient: () => undefined }),
     } as unknown as Config);
     expect(
       await source.readResource(

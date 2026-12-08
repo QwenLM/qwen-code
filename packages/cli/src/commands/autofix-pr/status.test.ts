@@ -135,7 +135,7 @@ describe('runStatus', () => {
         pushTarget: 'origin',
         headSha: HEAD,
         pushes: 3,
-        maxPushes: 10,
+        maxPushes: 20,
         session: 'session-a',
         preparedAt: '2026-10-01T00:00:00.000Z',
         thisSession: true,
@@ -440,6 +440,66 @@ describe('runStatus', () => {
       // An explicit root still scans just that one worktree.
       expect(runStatus({ root: repo, work: false }).watches).toEqual([]);
     } finally {
+      execFileSync('git', ['worktree', 'remove', '--force', linked], {
+        cwd: repo,
+      });
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('lists the clone watch from a sibling checkout, which the session menu scope test relies on', () => {
+    // Mirror of the case above: the watch is rooted in the MAIN checkout and the
+    // session sits in the linked one. The Web Shell menu compares clone identity
+    // rather than cwd, so this direction must be reachable too.
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.email=t@example.com',
+        '-c',
+        'user.name=t',
+        'commit',
+        '-q',
+        '--allow-empty',
+        '-m',
+        'base',
+      ],
+      { cwd: repo },
+    );
+    const linked = `${repo}-sibling`;
+    execFileSync('git', ['worktree', 'add', '-q', '--detach', linked], {
+      cwd: repo,
+    });
+    const cwdBefore = process.cwd();
+    try {
+      const paths = autofixPrPaths(repo, 7);
+      mkdirSync(dirname(paths.statePath), { recursive: true });
+      writeState(paths.statePath, {
+        version: 1,
+        sessionId: 'session-a',
+        host: 'github.com',
+        owner: 'o',
+        repo: 'r',
+        prNumber: 7,
+        remote: 'origin',
+        pushTarget: 'origin',
+        headRefName: 'feat-7',
+        baseRefName: 'main',
+        branch: paths.branch,
+        worktreePath: paths.worktreePath,
+        viewer: 'me',
+        prAuthor: 'me',
+        lastKnownHeadSha: HEAD,
+        pushedShas: [],
+        handledCommentIds: [],
+        postedCommentIds: [],
+      });
+      process.chdir(linked);
+      const { watches } = runStatus({ work: false });
+      expect(watches.map(({ pr }) => pr)).toEqual([7]);
+      expect(watches[0]!.worktreePath).toBe(paths.worktreePath);
+    } finally {
+      process.chdir(cwdBefore);
       execFileSync('git', ['worktree', 'remove', '--force', linked], {
         cwd: repo,
       });
@@ -856,5 +916,29 @@ describe('runStatus', () => {
     expect(runStatus({}).watches[0]!.worktreeWork).toBe(
       'it has uncommitted changes',
     );
+  });
+
+  it('exposes lastWatch preserved by cleanup on an ended watch alongside watch: null', () => {
+    commitBase();
+    write(7, {
+      ended: { at: '2026-12-06T00:00:00.000Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      },
+    });
+    expect(runStatus({ pr: 7, work: false }).watches[0]).toMatchObject({
+      pr: 7,
+      watch: null,
+      ended: { at: '2026-12-06T00:00:00.000Z', reason: 'branch held' },
+      lastWatch: {
+        every: 10,
+        reply: false,
+        resolve: false,
+        instructions: 'keep the API',
+      },
+    });
   });
 });

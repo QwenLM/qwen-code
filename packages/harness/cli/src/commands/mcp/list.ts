@@ -19,6 +19,8 @@ import {
   mcpServerRequiresOAuth,
   isAuthenticationError,
   McpAuthorizationRequiredError,
+  canLoadServer,
+  normalizeServerId,
 } from '@qwen-code/core';
 import { ProtocolErrorCode, ProtocolError } from '@modelcontextprotocol/client';
 import type { MCPServerConfig } from '@qwen-code/core';
@@ -43,7 +45,7 @@ export async function getMcpServersFromConfig(
   }
 
   const { loadProjectMcpJson } = await import(
-    '../../config/mcp/projectMcpJson.js'
+    '@qwen-code/core'
   );
   const projectMcpServers = loadProjectMcpJson(process.cwd(), validator);
   const mcpServers = { ...settings.mcpServers, ...projectMcpServers };
@@ -203,22 +205,15 @@ export async function getServerStatus(
   isTrusted: boolean,
   activeSettings: MergedSettings,
 ): Promise<MCPServerStatus> {
-  const { canLoadServer, McpServerEnablementManager, normalizeServerId } =
-    await import('../../config/mcp/index.js');
-  const mcpEnablementManager = McpServerEnablementManager.getInstance();
+  const mergedDisabled = Object.entries(activeSettings.mcpServers ?? {}).some(
+    ([name, config]) =>
+      normalizeServerId(name) === normalizeServerId(serverName) &&
+      config.disabled === true,
+  );
   const loadResult = await canLoadServer(serverName, {
     allowedList: activeSettings.mcp?.allowed,
     excludedList: activeSettings.mcp?.excluded,
-    enablement: {
-      isSessionDisabled: (id) => mcpEnablementManager.isSessionDisabled(id),
-      isFileEnabled: async (id) => {
-        const configured = Object.entries(activeSettings.mcpServers).find(
-          ([name]) => normalizeServerId(name) === normalizeServerId(id),
-        );
-        return configured?.[1].disabled !== true;
-      },
-    },
-    serverDisabled: server.disabled,
+    serverDisabled: server.disabled === true || mergedDisabled,
   });
 
   if (!loadResult.allowed) {

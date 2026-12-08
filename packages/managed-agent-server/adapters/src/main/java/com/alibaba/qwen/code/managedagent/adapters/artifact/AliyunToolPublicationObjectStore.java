@@ -12,12 +12,21 @@ import com.aliyun.oss.common.comm.ResponseMessage;
 import com.aliyun.oss.common.comm.RetryStrategy;
 import com.aliyun.oss.model.BucketVersioningConfiguration;
 import com.aliyun.oss.model.CannedAccessControlList;
+import com.aliyun.oss.model.GeneratePresignedUrlRequest;
 import com.aliyun.oss.model.GetObjectRequest;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.oss.model.PutObjectRequest;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Date;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -85,11 +94,22 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
 
     @Override
     public void putIfAbsent(String key, byte[] bytes) {
+        put(key, new ByteArrayInputStream(bytes), bytes.length);
+    }
+
+    @Override
+    public void putIfAbsent(String key, Path file) throws IOException {
+        try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            put(key, input, Files.size(file));
+        }
+    }
+
+    private void put(String key, InputStream content, long length) {
         validateConfiguration();
         ObjectMetadata metadata = new ObjectMetadata();
-        metadata.setContentLength(bytes.length);
+        metadata.setContentLength(length);
         metadata.setHeader("x-oss-forbid-overwrite", "true");
-        PutObjectRequest request = new PutObjectRequest(bucket, key, new ByteArrayInputStream(bytes));
+        PutObjectRequest request = new PutObjectRequest(bucket, key, content);
         request.setMetadata(metadata);
         try {
             client.putObject(request);
@@ -99,6 +119,25 @@ public final class AliyunToolPublicationObjectStore implements ToolPublicationOb
             }
         } catch (ClientException error) {
             throw storageFailure(error);
+        }
+    }
+
+    @Override
+    public URI presign(String key, String method, Instant expiresAt) {
+        if (!"GET".equals(method) && !"PUT".equals(method)) {
+            throw new IllegalArgumentException("Unsupported signed object method");
+        }
+        GeneratePresignedUrlRequest request = new GeneratePresignedUrlRequest(bucket, key, HttpMethod.valueOf(method));
+        request.setExpiration(Date.from(expiresAt));
+        if ("PUT".equals(method)) {
+            request.setContentType("application/octet-stream");
+        }
+        try {
+            return client.generatePresignedUrl(request).toURI();
+        } catch (ClientException error) {
+            throw storageFailure(error);
+        } catch (URISyntaxException error) {
+            throw new IllegalStateException("OSS signed an invalid URL", error);
         }
     }
 

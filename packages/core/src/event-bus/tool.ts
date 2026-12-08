@@ -50,6 +50,7 @@ export class ToolHandler {
     calls: ToolCallRequestInfo[],
     round: number,
   ): Promise<void> {
+    state.batch = 'running';
     const isFinished = () =>
       state.finished !== undefined || this.store.get(state.runId) !== state;
     const batch = await runToolBatch(calls, {

@@ -7,12 +7,20 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  collectArtifactScanBatchCandidates,
+  hasArtifactScanHelper,
+  isRustArtifactScanDisabled,
+  runWithArtifactScanBatch,
+  startArtifactScanBatch,
+} from '@qwen-code/qwen-code-core/services/session-artifact-scanner.js';
 import type { SessionListItem } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionNotFoundError,
   type BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   readPersistedWorkspaceArtifactLibrary,
   readPersistedWorkspaceSessionMetadata,
@@ -146,6 +154,123 @@ export class WorkspaceArtifactCache {
     return [...ids];
   }
 
+  private readSessionFingerprint(sessionId: string): Promise<string> {
+    const files = this.directories.map((directory) =>
+      path.join(directory, `${sessionId}.jsonl`),
+    );
+    return Promise.all([
+      fingerprint(files, false),
+      fingerprint([this.storage.getRuntimeStatusPath(sessionId)]),
+    ]).then((parts) => JSON.stringify(parts));
+  }
+
+  async runBatchRead<T>(
+    sessionIds: readonly string[],
+    fn: () => Promise<T>,
+    options: {
+      cancelOnClose?: {
+        once(event: 'close', listener: () => void): unknown;
+        off(event: 'close', listener: () => void): unknown;
+        writableEnded?: boolean;
+        destroyed?: boolean;
+      };
+      canPrefetchSession?: (sessionId: string) => boolean;
+    } = {},
+  ): Promise<T> {
+    if (
+      sessionIds.length < 2 ||
+      (options.cancelOnClose?.destroyed &&
+        !options.cancelOnClose.writableEnded) ||
+      isRustArtifactScanDisabled() ||
+      !hasArtifactScanHelper()
+    ) {
+      return await fn();
+    }
+    const closeController = options.cancelOnClose
+      ? new AbortController()
+      : undefined;
+    const onClose = closeController
+      ? () => {
+          if (!options.cancelOnClose?.writableEnded) {
+            closeController.abort();
+          }
+        }
+      : undefined;
+    if (options.cancelOnClose && onClose) {
+      options.cancelOnClose.once('close', onClose);
+    }
+    const batchSignal = closeController?.signal;
+
+    try {
+      let eligibleIds: string[];
+      if (options.canPrefetchSession) {
+        const canPrefetch = options.canPrefetchSession;
+        eligibleIds = sessionIds.filter((sessionId) => {
+          try {
+            return canPrefetch(sessionId);
+          } catch {
+            // Defer per-session ownership lookup errors to the authoritative
+            // per-session handler so one failing session never aborts the batch.
+            return false;
+          }
+        });
+      } else {
+        let liveIds: Set<string>;
+        try {
+          liveIds = new Set(
+            this.runtime.bridge
+              .listWorkspaceSessions(this.runtime.workspaceCwd)
+              .map((item) => item.sessionId.toLowerCase()),
+          );
+        } catch {
+          return await fn();
+        }
+        eligibleIds = sessionIds.filter(
+          (sessionId) => !liveIds.has(sessionId.toLowerCase()),
+        );
+      }
+      if (eligibleIds.length === 0) return await fn();
+
+      const service = createWorkspaceRuntimeSessionService(this.runtime);
+      const candidates = await collectArtifactScanBatchCandidates(
+        eligibleIds,
+        async (sessionId) => {
+          const cached = this.entries.get(sessionId);
+          if (cached?.kind === 'cold') {
+            try {
+              if (
+                cached.fingerprint ===
+                (await this.readSessionFingerprint(sessionId))
+              ) {
+                return undefined;
+              }
+            } catch {
+              return undefined;
+            }
+          }
+          return await service.resolveArtifactScanCandidate(sessionId);
+        },
+        {
+          ...(batchSignal ? { signal: batchSignal } : {}),
+        },
+      );
+      const batch = startArtifactScanBatch(candidates, {
+        ...(batchSignal ? { signal: batchSignal } : {}),
+      });
+      if (!batch) return await fn();
+      try {
+        return await runWithArtifactScanBatch(batch.lookup, fn);
+      } finally {
+        batch.dispose();
+      }
+    } finally {
+      if (options.cancelOnClose && onClose) {
+        options.cancelOnClose.off('close', onClose);
+      }
+      closeController?.abort();
+    }
+  }
+
   async read(sessionId: string): Promise<WorkspaceSessionArtifactsEnvelope> {
     let live: BridgeSessionSummary | undefined;
     try {
@@ -157,16 +282,7 @@ export class WorkspaceArtifactCache {
       if (live) return this.readLive(live);
       throw new SessionNotFoundError(sessionId);
     }
-    const files = this.directories.map((directory) =>
-      path.join(directory, `${sessionId}.jsonl`),
-    );
-    const readFingerprint = async () =>
-      JSON.stringify(
-        await Promise.all([
-          fingerprint(files, false),
-          fingerprint([this.storage.getRuntimeStatusPath(sessionId)]),
-        ]),
-      );
+    const readFingerprint = () => this.readSessionFingerprint(sessionId);
     const version = await readFingerprint();
     let cached = this.entries.get(sessionId);
     if (

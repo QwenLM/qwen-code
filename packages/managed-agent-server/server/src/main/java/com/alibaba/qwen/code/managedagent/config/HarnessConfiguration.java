@@ -1,8 +1,8 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
-import com.alibaba.qwen.code.managedagent.harness.HarnessDiscovery;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
 import com.alibaba.qwen.code.managedagent.harness.QwenHostedHarnessConnector;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary;
@@ -17,16 +17,21 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.binder.MeterBinder;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-import java.net.URI;
-import java.util.ArrayList;
-import java.util.HashSet;
+import java.time.Duration;
 
 @Configuration
 public class HarnessConfiguration {
@@ -46,44 +51,48 @@ public class HarnessConfiguration {
             JdbcWorkspaceExecutionStore workspaceExecution,
             JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
+            HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
-            JdbcManagedExtensionRecordStore extensionRecords) {
-        BrokerSecurity.checkHarnessTransport(properties, new ArrayList<>());
-        var pool = properties.getHarness().getPool();
-        if (pool.isEnabled()) {
-            HarnessDiscovery discovery;
-            if ("static".equals(pool.getDiscovery())) {
-                if (pool.getInstances().isEmpty() || pool.getInstances().size() > 256) {
-                    throw new IllegalStateException("Static Harness pool requires 1..256 instances");
-                }
-                var identities = new HashSet<String>();
-                var endpoints = pool.getInstances().stream().map(instance -> {
-                    if (!identities.add(instance.getInstanceId())) {
-                        throw new IllegalStateException("Duplicate Harness instance identity");
-                    }
-                    return new HarnessDiscovery.Endpoint(instance.getInstanceId(), URI.create(instance.getBaseUrl()), true);
-                }).toList();
-                discovery = () -> new HarnessDiscovery.Snapshot(endpoints, true);
-            } else {
-                throw new IllegalStateException("Harness pool discovery must be static");
+            JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects) {
+        BrokerSecurity.checkHarnessTransport(properties);
+        var pooled = new HarnessPoolConnector(properties, placements, requests,
+                () -> {
+                    var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution,
+                            actions, definitions, resources, ssh);
+                    connector.configureExtensionResources(extensionRecords, json);
+                    return connector;
+                }, skills);
+        ToolPublicationObjectStore store = objects.getIfAvailable();
+        if (store != null) {
+            Duration claimDeadline = properties.getHarness().getClaimDeadline();
+            Duration deadline = claimDeadline == null ? Duration.ofSeconds(120) : claimDeadline;
+            if (deadline.isNegative() || deadline.isZero()) {
+                throw new IllegalStateException("Hosted Harness claim deadline must be positive");
             }
-            try {
-                return new SdkHarnessBoundary(new HarnessPoolConnector(properties, placements, discovery,
-                        endpoint -> {
-                            var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution,
-                                    actions, definitions, resources, ssh);
-                            connector.configureExtensionResources(extensionRecords, json);
-                            return connector;
-                        }, skills));
-            } catch (RuntimeException error) {
-                discovery.close();
-                throw error;
-            }
+            pooled.usePackagePreparationLinks(store, deadline.toMillis());
         }
-        var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution, actions, definitions, resources, ssh);
-        connector.configureSessionSkills(skills);
-        connector.configureExtensionResources(extensionRecords, json);
-        return new SdkHarnessBoundary(connector);
+        return new SdkHarnessBoundary(pooled);
+    }
+
+    /** {@code harnessContract}: deployments include it in their readiness group. Actuator is optional. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class ContractHealth {
+        @Bean
+        HealthIndicator harnessContractHealthIndicator(HarnessConnector harness) {
+            return () -> harness.awaitsContract() ? Health.down().build() : Health.up().build();
+        }
+    }
+
+    /** Claim demand gauges for scaling Hosted Harness pollers. Micrometer is optional, like the actuator. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.harness", name = "enabled", havingValue = "true")
+    static class ClaimDemandGauges {
+        @Bean
+        MeterBinder harnessClaimDemandGauges(HarnessPlacementStore placements) {
+            return new HarnessClaimDemandGauges(placements);
+        }
     }
 
     @Bean

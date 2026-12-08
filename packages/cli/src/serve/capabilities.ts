@@ -50,6 +50,7 @@ export interface AdvertiseFeatureToggles {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   persistSettingAvailable?: boolean;
+  modelPreferencesAvailable?: boolean;
   userSkillActivationAvailable?: boolean;
   voiceTranscriptionAvailable?: boolean;
   sessionShellCommandEnabled?: boolean;
@@ -58,6 +59,7 @@ export interface AdvertiseFeatureToggles {
   sessionBtwStreamAvailable?: boolean;
   currentSessionSchedulingAvailable?: boolean;
   workspaceGenerationAvailable?: boolean;
+  workspaceGenerationOptionsAvailable?: boolean;
   rateLimit?: boolean;
   reloadAvailable?: boolean;
   /**
@@ -199,6 +201,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['workspace_settings', (toggles) => toggles.persistSettingAvailable === true],
   [
+    'workspace_model_preferences',
+    (toggles) => toggles.modelPreferencesAvailable === true,
+  ],
+  [
     'user_skill_activation',
     (toggles) => toggles.userSkillActivationAvailable === true,
   ],
@@ -251,6 +257,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'workspace_generation',
     (toggles) => toggles.workspaceGenerationAvailable === true,
+  ],
+  [
+    'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
   ['workspace_reload', (toggles) => toggles.reloadAvailable === true],

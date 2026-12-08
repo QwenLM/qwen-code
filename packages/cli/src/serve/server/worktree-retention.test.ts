@@ -62,9 +62,11 @@ import {
   preclassifyWorktreeCleanup,
   verifyWorktreeCleanupOwnership,
 } from './worktree-orphan-cleanup.js';
+import * as worktreeOwnership from './worktree-ownership-op.js';
 import {
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
+  type RetentionFailureBackoff,
 } from './worktree-retention.js';
 import {
   configureRetention,
@@ -82,6 +84,7 @@ const captureGate = vi.hoisted(() => ({
   barrier: undefined as
     | { captured: () => void; release: Promise<void> }
     | undefined,
+  fails: false,
 }));
 const appearingDirectory = vi.hoisted(() => ({
   worktreePath: undefined as string | undefined,
@@ -141,6 +144,9 @@ vi.mock(
         async (
           options: Parameters<typeof actual.captureWorktreeSnapshot>[0],
         ) => {
+          if (captureGate.fails) {
+            throw new Error('injected capture failure');
+          }
           const result = await capture(options);
           if (captureGate.barrier) {
             captureGate.barrier.captured();
@@ -210,6 +216,7 @@ let coordinator: SessionArchiveCoordinator;
 
 beforeEach(() => {
   captureGate.barrier = undefined;
+  captureGate.fails = false;
   appearingDirectory.worktreePath = undefined;
   captureInit.worktreePath = undefined;
   captureInit.home = undefined;
@@ -242,9 +249,16 @@ function snapshotFiles(directory: string, sessionId: string): string[] {
 async function sweep(
   runtime: RetentionTestRuntime,
   registry = createWorkspaceRegistry([runtime.runtime]),
+  failureBackoff?: Map<string, RetentionFailureBackoff>,
 ) {
   return runWithWorkspaceRuntimeStorage(runtime.runtime, () =>
-    sweepWorktreeRetentionOnce(runtime.runtime, registry, coordinator),
+    sweepWorktreeRetentionOnce(
+      runtime.runtime,
+      registry,
+      coordinator,
+      () => true,
+      failureBackoff,
+    ),
   );
 }
 
@@ -617,6 +631,269 @@ describe('worktree retention with real repositories', () => {
       await expectRetainedSnapshot(target, session);
     }
     expect(fs.existsSync(newest.worktreePath)).toBe(true);
+  });
+
+  it('backs off a candidate whose capture fails instead of retrying every sweep', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'failing-capture',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'failing-capture-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    const first = await sweep(target, undefined, backoff);
+    expect(first.removed).toEqual([]);
+    expect(first.skipped).toEqual([failing.id]);
+    expect(fs.existsSync(failing.worktreePath)).toBe(true);
+    const record = backoff.get(failing.id);
+    expect(record?.failures).toBe(1);
+    expect(record?.retryAt).toBeGreaterThan(Date.now());
+
+    // The next sweep inside the backoff window skips the candidate without
+    // re-attempting the capture.
+    const second = await sweep(target, undefined, backoff);
+    expect(second.removed).toEqual([]);
+    expect(second.skipped).toEqual([]);
+    expect(second.issues).toEqual([]);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+
+    // Once the window expires the candidate is retried, and a successful
+    // removal clears the failure record.
+    vi.spyOn(Date, 'now').mockReturnValue(record!.retryAt);
+    captureGate.fails = false;
+    const third = await sweep(target, undefined, backoff);
+    expect(third.removed).toEqual([failing.id]);
+    expect(backoff.has(failing.id)).toBe(false);
+    await expectRetainedSnapshot(target, failing);
+  });
+
+  it('grows the backoff delay exponentially and saturates at the maximum', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'backoff-ladder',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'backoff-ladder-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    // failures 1→2→3 double the window: 60 s, 120 s, 240 s.
+    for (const [expected, delay] of [
+      [1, 60_000],
+      [2, 120_000],
+      [3, 240_000],
+    ] as const) {
+      await sweep(target, undefined, backoff);
+      const record = backoff.get(failing.id)!;
+      expect(record.failures).toBe(expected);
+      expect(record.retryAt - now).toBe(delay);
+      now = record.retryAt;
+    }
+
+    // failures 4→5 keep doubling; 6→7 hit the 30-minute cap and stay there.
+    for (const delay of [480_000, 960_000, 1_800_000, 1_800_000]) {
+      await sweep(target, undefined, backoff);
+      const record = backoff.get(failing.id)!;
+      expect(record.retryAt - now).toBe(delay);
+      now = record.retryAt;
+    }
+  });
+
+  it('logs each backoff escalation but stays silent while suppressed', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'backoff-log',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'backoff-log-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    const stderrWrite = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    const escalationLines = () =>
+      stderrWrite.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.includes('backed off'));
+
+    await sweep(target, undefined, backoff);
+    const first = escalationLines();
+    expect(first).toHaveLength(1);
+    expect(first[0]).toContain(failing.id);
+    expect(first[0]).toContain('failures=1');
+
+    // The in-window sweep is suppressed and must not emit another notice.
+    stderrWrite.mockClear();
+    await sweep(target, undefined, backoff);
+    expect(escalationLines()).toHaveLength(0);
+
+    stderrWrite.mockRestore();
+  });
+
+  it('backs off a checkout whose removal keeps failing', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'failing-removal',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'failing-removal-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    vi.spyOn(
+      GitWorktreeService.prototype,
+      'removeUserWorktree',
+    ).mockImplementation(async () => ({
+      success: false,
+      error: 'injected removal failure',
+    }));
+    const backoff = new Map<string, RetentionFailureBackoff>();
+
+    const first = await sweep(target, undefined, backoff);
+    expect(first.removed).toEqual([]);
+    expect(first.skipped).toEqual([failing.id]);
+    expect(fs.existsSync(failing.worktreePath)).toBe(true);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+    expect(backoff.get(failing.id)?.retryAt).toBeGreaterThan(Date.now());
+
+    // The next in-window sweep must not re-capture the still-present checkout.
+    const second = await sweep(target, undefined, backoff);
+    expect(second.removed).toEqual([]);
+    expect(second.skipped).toEqual([]);
+    expect(second.issues).toEqual([]);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+  });
+
+  it('keeps a backoff entry when a candidate is only transiently ineligible', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'transiently-ineligible',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'transiently-ineligible-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    await sweep(target, undefined, backoff);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+
+    // A pinned session leaves candidates for one sweep without its sidecar
+    // disappearing; the accumulated backoff must survive that sweep.
+    const isPinned = SessionOrganizationService.prototype.isSessionPinnedStrict;
+    const pinSpy = vi
+      .spyOn(SessionOrganizationService.prototype, 'isSessionPinnedStrict')
+      .mockImplementation(async function (
+        this: SessionOrganizationService,
+        sessionId: string,
+      ) {
+        if (sessionId === failing.id) return true;
+        return isPinned.call(this, sessionId);
+      });
+    try {
+      const pinned = await sweep(target, undefined, backoff);
+      expect(pinned.removed).toEqual([]);
+      expect(backoff.get(failing.id)?.failures).toBe(1);
+    } finally {
+      pinSpy.mockRestore();
+    }
+
+    // Once eligible again, the in-window sweep is still suppressed.
+    const restored = await sweep(target, undefined, backoff);
+    expect(restored.removed).toEqual([]);
+    expect(restored.skipped).toEqual([]);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+  });
+
+  it('sheds a backoff entry once its session sidecar disappears', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'sidecar-gone',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'sidecar-gone-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    await sweep(target, undefined, backoff);
+    expect(backoff.get(failing.id)?.failures).toBe(1);
+
+    // Remove the sidecar out of band; the now-orphaned entry must be shed.
+    fs.rmSync(failing.sidecarPath);
+    await sweep(target, undefined, backoff);
+    expect(backoff.has(failing.id)).toBe(false);
+  });
+
+  it('sheds a backoff entry once its retry window exceeds the maximum', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const failing = await makeRetainedSession(target, {
+      slug: 'stale-backoff',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'stale-backoff-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    captureGate.fails = true;
+
+    await sweep(target, undefined, backoff);
+    const record = backoff.get(failing.id);
+    expect(record?.failures).toBe(1);
+
+    // Pin the session so the sweep does not re-attempt (and re-record) the
+    // failure; a still-eligible candidate would be retried and re-added.
+    const isPinned = SessionOrganizationService.prototype.isSessionPinnedStrict;
+    const pinSpy = vi
+      .spyOn(SessionOrganizationService.prototype, 'isSessionPinnedStrict')
+      .mockImplementation(async function (
+        this: SessionOrganizationService,
+        sessionId: string,
+      ) {
+        if (sessionId === failing.id) return true;
+        return isPinned.call(this, sessionId);
+      });
+    try {
+      // RETENTION_FAILURE_BACKOFF_MAX_MS (worktree-retention.ts:67) is 30 min.
+      vi.spyOn(Date, 'now').mockReturnValue(record!.retryAt + 30 * 60_000);
+      await sweep(target, undefined, backoff);
+      expect(backoff.has(failing.id)).toBe(false);
+    } finally {
+      pinSpy.mockRestore();
+    }
   });
 
   it.each(['another-session', 'missing'] as const)(
@@ -1600,7 +1877,8 @@ describe('worktree retention with real repositories', () => {
     );
     failedJsonWrite.filePath = old.sidecarPath;
 
-    const outcome = await sweep(target);
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    const outcome = await sweep(target, undefined, backoff);
     expect(outcome.removed).toEqual([]);
     expect(
       outcome.issues.some((message) =>
@@ -1609,6 +1887,15 @@ describe('worktree retention with real repositories', () => {
     ).toBe(true);
     expect(removal).not.toHaveBeenCalled();
     expect(fs.existsSync(old.worktreePath)).toBe(true);
+    // A thrown binding-persistence failure backs off the candidate; without
+    // that the next tick re-runs the capture at full cost.
+    expect(backoff.get(old.id)?.failures).toBe(1);
+    expect(backoff.get(old.id)?.retryAt).toBeGreaterThan(Date.now());
+
+    const second = await sweep(target, undefined, backoff);
+    expect(second.removed).toEqual([]);
+    expect(second.issues).toEqual([]);
+    expect(backoff.get(old.id)?.failures).toBe(1);
     const current = await readWorktreeSessionStrict(old.sidecarPath);
     expect(current.state).toBe('valid');
     if (current.state === 'valid') {
@@ -2141,14 +2428,84 @@ describe('worktree retention with real repositories', () => {
       target.runtime,
       { ...shared.runtime, workspaceCwd: nested },
     ]);
-    expect((await sweep(target, sharedRegistry)).skipped).toContain(
-      'retention settings cannot be read for this root',
+    const sharedReport = await sweep(target, sharedRegistry);
+    expect(sharedReport.skipped).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          'retention settings cannot be read for this root:',
+        ),
+      ]),
     );
     expect(fs.existsSync(newest.worktreePath)).toBe(true);
     expect(fs.existsSync(sharedCandidate.worktreePath)).toBe(true);
     expect(snapshotFiles(path.dirname(newest.sidecarPath), newest.id)).toEqual(
       [],
     );
+  });
+
+  it('wires the scheduler backoff so a failing capture is not retried every tick', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    await makeRetainedSession(target, {
+      slug: 'scheduler-failing',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'scheduler-failing-newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const snapshotService = await import(
+      '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
+    );
+    let captures = 0;
+    const captureSpy = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async () => {
+        captures += 1;
+        throw new Error('injected capture failure');
+      });
+
+    const controller = startWorktreeRetention(
+      target.runtime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      // The first tick captures once and records the backoff.
+      await vi.waitFor(() => {
+        expect(captures).toBe(1);
+      });
+      // Ticks are serialized by `inFlight`, so a second capture can only
+      // happen after the first sweep finishes. Wait for the first sweep to
+      // finish, then for a second sweep to start and finish, before asserting:
+      // without the wired backoff map the second sweep re-captures the failing
+      // checkout, so a slow first sweep cannot mask a missing wire.
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(true);
+        },
+        { interval: 10 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(controller.activeWork).toBe(false);
+        },
+        { interval: 10 },
+      );
+      expect(captures).toBe(1);
+    } finally {
+      await controller.stop();
+      captureSpy.mockRestore();
+    }
   });
 
   it('drains real retention filesystem work before stop resolves', async () => {
@@ -2859,6 +3216,63 @@ describe('worktree retention with real repositories', () => {
     }
   });
 
+  it('backs off an errored preserve whose binding cannot be cleared', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const session = await makeRetainedSession(target, {
+      slug: 'errored-preserve-stuck-binding',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'errored-preserve-stuck-binding-newer',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const isPinned = SessionOrganizationService.prototype.isSessionPinnedStrict;
+    const removeSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'removeUserWorktree',
+    );
+    let threwAfterBinding = false;
+    vi.spyOn(
+      SessionOrganizationService.prototype,
+      'isSessionPinnedStrict',
+    ).mockImplementation(async function (
+      this: SessionOrganizationService,
+      sessionId: string,
+    ) {
+      if (!threwAfterBinding && sessionId === session.id) {
+        const state = await readWorktreeSessionStrict(session.sidecarPath);
+        if (
+          state.state === 'valid' &&
+          state.session.worktreeRemoved !== undefined
+        ) {
+          threwAfterBinding = true;
+          // The post-binding guard errored; drop the marker so the binding
+          // clear's ownership re-check fails and it returns false instead of
+          // clearing the persisted binding.
+          fs.rmSync(path.join(session.worktreePath, WORKTREE_SESSION_FILE));
+          throw new Error('injected post-binding guard exception');
+        }
+      }
+      return isPinned.call(this, sessionId);
+    });
+
+    const backoff = new Map<string, RetentionFailureBackoff>();
+    const outcome = await sweep(target, undefined, backoff);
+
+    expect(threwAfterBinding).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(session.worktreePath)).toBe(true);
+    // The errored preserve is classified 'failed' rather than 'skipped' even
+    // though the binding could not be cleared. The persisted binding itself
+    // removes the session from the next sweep's candidates, so no re-capture
+    // follows regardless of the label.
+    expect(backoff.get(session.id)?.failures).toBe(1);
+    expect(backoff.get(session.id)?.retryAt).toBeGreaterThan(Date.now());
+  });
+
   it('clears a persisted attempt binding when post-write verification throws inside beforeRemoval', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 1);
@@ -2934,6 +3348,210 @@ describe('worktree retention with real repositories', () => {
       expect(report.removed).toEqual([]);
       expect(report.skipped).toContain('management root is shared');
       expect(fs.existsSync(old.worktreePath)).toBe(true);
+    },
+  );
+
+  it('stops an in-flight sweep when maxRetained becomes 0 instead of capturing every remaining candidate', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    configureRetention(primary, 1);
+    const oldest = await makeRetainedSession(primary, {
+      slug: 'disabled-mid-sweep-oldest',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const middle = await makeRetainedSession(primary, {
+      slug: 'disabled-mid-sweep-middle',
+      dirty: true,
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    await makeRetainedSession(primary, {
+      slug: 'disabled-mid-sweep-newest',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+    // Disabling retention is the reported emergency mitigation. It must take
+    // effect before the NEXT candidate's capture: on a large checkout each
+    // capture is minutes of compression and hashing, and the sweep used to
+    // run it only to refuse removal afterwards in beforePhysicalRemoval.
+    const snapshotService = await import(
+      '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
+    );
+    let captures = 0;
+    const spy = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async () => {
+        captures += 1;
+        if (captures >= 1) configureRetention(primary, 0);
+        return {
+          snapshotPath: path.join(root, `injected-${captures}.tar.gz`),
+          metaPath: path.join(root, `injected-${captures}.json`),
+          checkoutMatchesCapture: true,
+        };
+      });
+
+    try {
+      const report = await sweep(primary);
+
+      expect(captures).toBe(1);
+      expect(report.removed).toEqual([]);
+      expect(report.skipped).toContain('retention disabled during sweep');
+      expect(fs.existsSync(oldest.worktreePath)).toBe(true);
+      expect(fs.existsSync(middle.worktreePath)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('stops an in-flight sweep when maxRetained is raised instead of deleting remaining candidates against a stale plan (R1-2)', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    configureRetention(primary, 1);
+    const oldest = await makeRetainedSession(primary, {
+      slug: 'raised-mid-sweep-oldest',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const middle = await makeRetainedSession(primary, {
+      slug: 'raised-mid-sweep-middle',
+      dirty: true,
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const newest = await makeRetainedSession(primary, {
+      slug: 'raised-mid-sweep-newest',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+
+    const snapshotService = await import(
+      '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
+    );
+    const actualSnapshotService = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
+    >('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js');
+    let captures = 0;
+    const spy = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async (...args) => {
+        captures += 1;
+        const result = await actualSnapshotService.captureWorktreeSnapshot(
+          ...args,
+        );
+        if (captures >= 1) configureRetention(primary, 5);
+        return result;
+      });
+    try {
+      const report = await sweep(primary);
+      expect(captures).toBe(1);
+      expect(report.removed).toEqual([oldest.id]);
+      expect(report.skipped).toContain('retention limit changed during sweep');
+      expect(fs.existsSync(oldest.worktreePath)).toBe(false);
+      expect(fs.existsSync(middle.worktreePath)).toBe(true);
+      expect(fs.existsSync(newest.worktreePath)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    { nextLimit: 0, reason: 'retention disabled during sweep' },
+    { nextLimit: 5, reason: 'retention limit changed during sweep' },
+  ] as const)(
+    'aborts before capturing when maxRetained changes to $nextLimit while waiting on the cleanup lock',
+    async ({ nextLimit, reason }) => {
+      const primary = makeRetentionRepo(root, 'primary');
+      configureRetention(primary, 1);
+      const oldest = await makeRetainedSession(primary, {
+        slug: `lock-wait-limit-${nextLimit}-oldest`,
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      const middle = await makeRetainedSession(primary, {
+        slug: `lock-wait-limit-${nextLimit}-middle`,
+        dirty: true,
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+      const newest = await makeRetainedSession(primary, {
+        slug: `lock-wait-limit-${nextLimit}-newest`,
+        activity: '2026-01-03T00:00:00.000Z',
+      });
+
+      const plan = await preclassifyWorktreeCleanup(primary.service, oldest.id);
+      expect(plan).toBeDefined();
+
+      const snapshotService = await import(
+        '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js'
+      );
+      let captures = 0;
+      const captureSpy = vi
+        .spyOn(snapshotService, 'captureWorktreeSnapshot')
+        .mockImplementation(async () => {
+          captures += 1;
+          return {
+            snapshotPath: path.join(root, `unexpected-${captures}.tar.gz`),
+            metaPath: path.join(root, `unexpected-${captures}.json`),
+            checkoutMatchesCapture: true,
+          };
+        });
+
+      const origAcquire = worktreeOwnership.acquireWorktreeOwnershipOp;
+      let callsForOldest = 0;
+      let blockerPromise: Promise<() => void> | undefined;
+      let releaseBlocker: (() => void) | undefined;
+      let notifyQueued!: () => void;
+      const queuedOnRemovalLock = new Promise<void>((resolve) => {
+        notifyQueued = resolve;
+      });
+      const acquireSpy = vi
+        .spyOn(worktreeOwnership, 'acquireWorktreeOwnershipOp')
+        .mockImplementation(async (key) => {
+          if (key === plan!.lockKey) {
+            callsForOldest += 1;
+            if (callsForOldest === 1) {
+              // Call #1 happens during `collectEligible`. As soon as it
+              // releases, take the real ownership lock so `removeRetainedCheckout`
+              // (call #2, after the pre-lock `sweepLimit` check) genuinely waits
+              // in the lock queue.
+              const releaseCollect = await origAcquire(key);
+              return () => {
+                blockerPromise = origAcquire(key);
+                releaseCollect();
+              };
+            }
+            if (callsForOldest === 2) {
+              const queued = origAcquire(key);
+              notifyQueued();
+              return queued;
+            }
+          }
+          return origAcquire(key);
+        });
+
+      let released = false;
+      const sweepPromise = sweep(primary);
+      try {
+        await queuedOnRemovalLock;
+        releaseBlocker = await blockerPromise!;
+        configureRetention(primary, nextLimit);
+        releaseBlocker();
+        released = true;
+
+        const report = await sweepPromise;
+        expect(captures).toBe(0);
+        expect(report.removed).toEqual([]);
+        expect(report.issues).toEqual([]);
+        expect(report.skipped).toContain(reason);
+        expect(fs.existsSync(oldest.worktreePath)).toBe(true);
+        expect(fs.existsSync(middle.worktreePath)).toBe(true);
+        expect(fs.existsSync(newest.worktreePath)).toBe(true);
+        const archives = fs
+          .readdirSync(path.dirname(oldest.sidecarPath))
+          .filter((f) => f.endsWith('.worktree-snapshot.tar.gz'));
+        expect(archives).toHaveLength(0);
+      } finally {
+        if (!released && blockerPromise) {
+          (await blockerPromise)();
+        }
+        await sweepPromise.catch(() => undefined);
+        captureSpy.mockRestore();
+        acquireSpy.mockRestore();
+      }
     },
   );
 

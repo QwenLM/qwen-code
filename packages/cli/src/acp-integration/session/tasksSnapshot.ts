@@ -4,21 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  AgentTask,
+  Config,
+  MonitorTask,
+  ShellTask,
+  WorkflowSnapshot,
+  WorkflowTask,
+} from '@qwen-code/qwen-code-core';
 import {
   buildBackgroundEntryLabel,
+  MAX_RETAINED_TERMINAL_AGENTS,
+} from '@qwen-code/qwen-code-core/agents/background-tasks.js';
+import {
   getSubagentSessionDir,
   MAX_AGENT_TRACE_NODES,
-  MAX_RETAINED_TERMINAL_AGENTS,
   readAgentMetaAsync,
   sanitizeFilenameComponent,
-  snapshotArgsUnavailable,
-  type AgentTask,
-  type Config,
-  type MonitorTask,
-  type ShellTask,
-  type WorkflowSnapshot,
-  type WorkflowTask,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import {
+  nextCronJobFireMs,
+  type CronJob,
+} from '@qwen-code/qwen-code-core/services/cronScheduler.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import pLimit from 'p-limit';
@@ -27,6 +35,7 @@ import {
   type ServeSessionAgentsStatus,
   type ServeSessionAgentTaskStatus,
   type ServeSessionMonitorTaskStatus,
+  type ServeSessionScheduledTaskStatus,
   type ServeSessionShellTaskStatus,
   type ServeSessionTaskStatus,
   type ServeSessionTasksStatus,
@@ -140,14 +149,28 @@ function serializeAgentTask(
   };
 }
 
-function serializeShellTask(
-  entry: ShellTask,
+export function serializeShellTask(
+  entry: Pick<
+    ShellTask,
+    | 'id'
+    | 'description'
+    | 'status'
+    | 'startTime'
+    | 'endTime'
+    | 'outputFile'
+    | 'command'
+    | 'cwd'
+    | 'pid'
+    | 'exitCode'
+    | 'error'
+    | 'toolUseId'
+  >,
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
     id: entry.id,
-    label: entry.command,
+    label: entry.description || entry.command,
     description: entry.description,
     status: entry.status,
     startTime: entry.startTime,
@@ -159,6 +182,7 @@ function serializeShellTask(
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
     ...optionalField('error', entry.error),
+    ...optionalField('toolUseId', entry.toolUseId),
   };
 }
 
@@ -327,6 +351,25 @@ function serializeWorkflowSnapshot(
   };
 }
 
+function serializeSessionScheduledTask(
+  job: CronJob,
+  schedulerDisabled: boolean,
+): ServeSessionScheduledTaskStatus {
+  return {
+    id: job.id,
+    source: job.cronExpr === '@wakeup' ? 'wakeup' : 'cron',
+    cronExpr: job.cronExpr,
+    prompt: job.prompt,
+    recurring: job.recurring,
+    createdAt: job.createdAt,
+    expiresAt: Number.isFinite(job.expiresAt) ? job.expiresAt : null,
+    lastFiredAt: job.lastFiredAt ?? null,
+    nextRunAt: nextCronJobFireMs(job),
+    enabled: !schedulerDisabled,
+    ...optionalField('gate', job.gate),
+  };
+}
+
 export function buildSessionTasksStatus(
   sessionId: string,
   config: Config,
@@ -364,11 +407,24 @@ export function buildSessionTasksStatus(
       : []),
   ].sort((a, b) => a.startTime - b.startTime);
 
+  const scheduler = config.isCronEnabled?.()
+    ? config.getCronScheduler?.()
+    : undefined;
+  const scheduledTasks: ServeSessionScheduledTaskStatus[] = (
+    scheduler?.list() ?? []
+  )
+    .filter((job) => !job.durable)
+    .map((job) =>
+      serializeSessionScheduledTask(job, scheduler?.disabled === true),
+    )
+    .sort((a, b) => a.createdAt - b.createdAt);
+
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
+    scheduledTasks,
   };
 }
 

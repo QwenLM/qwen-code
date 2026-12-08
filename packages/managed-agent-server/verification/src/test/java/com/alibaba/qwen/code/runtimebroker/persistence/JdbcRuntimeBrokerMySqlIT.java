@@ -44,6 +44,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JdbcRuntimeBrokerMySqlIT {
     @Test
+    void externalFileHistoryReachesTheOriginalRuntimeAcrossBrokerReplicas() throws Exception {
+        inIsolatedSchema("broker_file_history_",
+                RuntimeBrokerHttpControllerTest::verifyExternalFileHistoryAcrossBrokerReplicas);
+    }
+
+    @Test
     void physicalAliasesReleaseOnlyTheirMatchingHolder() throws Exception {
         inIsolatedSchema("broker_physical_", JdbcPhysicalStorageReleaseTest::verify);
     }

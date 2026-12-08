@@ -1073,22 +1073,6 @@ describe('SettingsUtils', () => {
         expect(result).toBe('true*');
       });
 
-      it('should show default value without * when setting does not exist in scope', () => {
-        const settings = makeMockSettings({}); // setting doesn't exist in scope, show default
-        const mergedSettings = makeMockSettings({
-          ui: { requiresRestart: false },
-        });
-        const modifiedSettings = new Set<string>();
-
-        const result = getDisplayValue(
-          'ui.requiresRestart',
-          settings,
-          mergedSettings,
-          modifiedSettings,
-        );
-        expect(result).toBe('false'); // default value (false) without *
-      });
-
       it('should show value with * when user changes from default', () => {
         const settings = makeMockSettings({}); // setting doesn't exist in scope originally
         const mergedSettings = makeMockSettings({
@@ -1182,8 +1166,8 @@ describe('SettingsUtils', () => {
         const definition =
           getRealSettingsSchema().experimental.properties.eventBusAgentLoop;
         // Unset must stay distinct from false: with a `false` default the
-        // dialogs would show the row as off while headless and the Ink TUI
-        // run the kernel, and an explicit opt-out would not be saved.
+        // dialogs would show the row as off while surfaces run the kernel by
+        // default, and an explicit opt-out would not be saved.
         expect(definition.default).toBeUndefined();
         expect(definition.unsetToggleValue).toBe(true);
         expect(

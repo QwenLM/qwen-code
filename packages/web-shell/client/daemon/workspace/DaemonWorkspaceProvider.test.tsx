@@ -20,6 +20,7 @@ import {
 } from './DaemonWorkspaceProvider.js';
 import { useDaemonSessions } from './hooks/useDaemonSessions.js';
 import { useOptionalComposerWorkspace } from '../../hooks/useComposerWorkspace.js';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
 
 const sdkMocks = vi.hoisted(() => {
   const capabilities = vi.fn();
@@ -343,6 +344,48 @@ describe('DaemonWorkspaceProvider', () => {
     expect(daemonContext).toBeDefined();
     // The bridge's whole contract is passing the memoized value unchanged.
     expect(composerContext).toBe(daemonContext);
+  });
+
+  it('publishes capabilities only for the current daemon client', async () => {
+    const seen: Array<{
+      baseUrl: string;
+      workspaceCwd: string | undefined;
+    }> = [];
+    function Harness() {
+      const context = useDaemonWorkspace();
+      seen.push({
+        baseUrl: context.baseUrl,
+        workspaceCwd: context.capabilities?.workspaceCwd,
+      });
+      return null;
+    }
+    await renderWithProvider(<Harness />);
+    await act(async () => {});
+    expect(seen.at(-1)?.workspaceCwd).toBe('/mock-workspace');
+
+    const nextBaseUrl = 'http://127.0.0.1:4171';
+    sdkMocks.capabilities.mockResolvedValue({
+      v: 1,
+      mode: 'acp',
+      features: [],
+      workspaceCwd: '/other-workspace',
+    });
+    await act(async () => {
+      root?.render(
+        <DaemonWorkspaceProvider baseUrl={nextBaseUrl}>
+          <Harness />
+        </DaemonWorkspaceProvider>,
+      );
+    });
+
+    expect(seen).not.toContainEqual({
+      baseUrl: nextBaseUrl,
+      workspaceCwd: '/mock-workspace',
+    });
+    expect(seen.at(-1)).toEqual({
+      baseUrl: nextBaseUrl,
+      workspaceCwd: '/other-workspace',
+    });
   });
 
   it('leaves the composer context undefined without a client', async () => {
@@ -2054,5 +2097,20 @@ describe('DaemonWorkspaceProvider', () => {
 
     expect(result).toEqual(report);
     expect(sdkMocks.daemonStatus).toHaveBeenCalledWith('full');
+  });
+
+  it('publishes the same workspace context instance to neutral useOptionalWorkspaceRuntime consumers', async () => {
+    let daemonWorkspace: DaemonWorkspaceContextValue | undefined;
+    let neutralWorkspace: DaemonWorkspaceContextValue | undefined;
+
+    function Harness() {
+      daemonWorkspace = useOptionalDaemonWorkspace();
+      neutralWorkspace = useOptionalWorkspaceRuntime();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />);
+    expect(daemonWorkspace).toBeDefined();
+    expect(neutralWorkspace).toBe(daemonWorkspace);
   });
 });

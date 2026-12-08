@@ -269,8 +269,8 @@ describe('StartupRuntime', () => {
 
     await expect(
       Promise.all([
-        runtime.runOnce(startupTaskId<string>('probe'), task),
-        runtime.runOnce(startupTaskId<string>('probe'), task),
+        runtime.runOnce(startupTaskId<string>('telemetry'), task),
+        runtime.runOnce(startupTaskId<string>('telemetry'), task),
       ]),
     ).resolves.toEqual(['done', 'done']);
     expect(task).toHaveBeenCalledTimes(1);
@@ -281,12 +281,12 @@ describe('StartupRuntime', () => {
       gates: ['base'] as const,
     });
     const task = vi.fn(async () => {
-      throw new Error('probe boom');
+      throw new Error('telemetry boom');
     });
 
-    const taskId = startupTaskId<never>('probe');
-    await expect(runtime.runOnce(taskId, task)).rejects.toThrow('probe boom');
-    await expect(runtime.runOnce(taskId, task)).rejects.toThrow('probe boom');
+    const taskId = startupTaskId<never>('telemetry');
+    await expect(runtime.runOnce(taskId, task)).rejects.toThrow('telemetry boom');
+    await expect(runtime.runOnce(taskId, task)).rejects.toThrow('telemetry boom');
     expect(task).toHaveBeenCalledTimes(1);
   });
 
@@ -339,7 +339,7 @@ describe('StartupRuntime', () => {
       gates: ['base'] as const,
     });
     const task = vi.fn(async () => 'flushed');
-    const taskId = startupTaskId<string>('flush-stats');
+    const taskId = startupTaskId<string>('flush-metrics');
 
     await expect(runtime.runOnce(taskId, task)).resolves.toBe('flushed');
     runtime.dispose();

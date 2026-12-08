@@ -9,7 +9,12 @@ import type { Worker } from 'node:worker_threads';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadWasmBinary } from '../utils/fileUtils.js';
 import { runLogger } from '../utils/runLogger.js';
-import { READ_FILE_TOOL_NAME } from '../tools/tool-names.js';
+import {
+  MONITOR_TOOL_NAME,
+  READ_FILE_TOOL_NAME,
+  SHELL_TOOL_NAME,
+} from '../tools/tool-names.js';
+import { MONITOR_HINT } from './contracts.js';
 import { StoreRestoreError } from './store.js';
 import {
   ScriptWorkers,
@@ -113,11 +118,12 @@ export class ScriptRuntime {
     const callNames = new Map<number, string>();
     const pending = new Set<number>();
     const inTransit = new Map<number, JsonValue>();
-    const discard = (value: JsonValue) => {
+    const discard = (value: JsonValue, ...tooLarge: [true?]) => {
       try {
-        host.discardResult?.(value);
+        return host.discardResult?.(value, ...tooLarge);
       } catch (error) {
         runLogger.warn('[CodeMode] Result invalidation failed', error);
+        return undefined;
       }
     };
     const discardCall = (id: number) => {
@@ -128,6 +134,7 @@ export class ScriptRuntime {
     };
     const names = new Set(request.tools);
     let lookups = 0;
+    const reportUsage = () => request.onUsage?.({ resultBytes, lookups });
     return new Promise<ScriptResult>((resolve) => {
       const finish = (
         result: Omit<ScriptResult, 'output'>,
@@ -229,9 +236,12 @@ export class ScriptRuntime {
               ? `Script timed out: CodeMode execution budget of ${timeoutMs} ms exhausted while waiting for a free worker. Retry after the other scripts finish.`
               : `Script timed out: CodeMode execution budget of ${timeoutMs} ms exhausted. ` +
                 'Child tool timeouts do not extend this budget. ' +
-                (request.directTools?.includes('Bash')
-                  ? 'For longer commands, call Bash directly outside CodeMode or split the work.'
-                  : 'Split the work into shorter calls.'),
+                (names.has(SHELL_TOOL_NAME)
+                  ? `Start long commands with ${SHELL_TOOL_NAME} run_in_background: true and Read the outputFile from a later script.`
+                  : 'Split the work into shorter calls.') +
+                (request.directTools?.includes(MONITOR_TOOL_NAME)
+                  ? MONITOR_HINT
+                  : ''),
         });
       const arm = () => {
         resumedAt = Date.now();
@@ -250,6 +260,7 @@ export class ScriptRuntime {
       const settle = (id: number, ok: boolean, payload: string) => {
         if (stopped || !pending.delete(id)) return;
         resultBytes += Buffer.byteLength(payload);
+        reportUsage();
         if (resultBytes > SCRIPT_LIMITS.totalResultBytes) {
           exceeded('result');
           return;
@@ -291,7 +302,15 @@ export class ScriptRuntime {
           // Charged despite the rejection, so a script looping on caught
           // errors still reaches the cumulative limit.
           resultBytes += payloadBytes;
-          throw new Error(SCRIPT_RESULT_TOO_LARGE_ERROR);
+          reportUsage();
+          inTransit.delete(id);
+          // Its own kind: the tool ran, only its result was too large to hand over.
+          throw new ScriptToolError({
+            kind: 'result_too_large',
+            toolName: callNames.get(id)!,
+            callId: discard(value, true),
+            message: SCRIPT_RESULT_TOO_LARGE_ERROR,
+          });
         }
         settle(id, true, payload);
       };
@@ -342,6 +361,7 @@ export class ScriptRuntime {
             exceeded('lookups');
             return;
           }
+          reportUsage();
           const { request: lookup } = message;
           let result: ToolDiscoveryResult | undefined;
           try {

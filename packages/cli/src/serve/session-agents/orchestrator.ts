@@ -310,6 +310,8 @@ export interface SessionAgentOrchestratorOptions {
   chainLimit?: () => number;
   /** `experimental.agentTokenBudget` for this workspace, read per use. */
   tokenBudget?: () => number;
+  /** Configured `worktree.root` setting (or fail-closed sentinel) for this workspace. */
+  getWorktreeRoot?: () => string | undefined;
   /** Test seams. */
   readAgents?: (workspaceCwd: string) => Promise<WorkspaceAgent[]>;
   readSquads?: (workspaceCwd: string) => Promise<SessionSquad[]>;
@@ -799,6 +801,7 @@ export class SessionAgentOrchestrator {
     agentId: string,
   ) => string | undefined;
   private readonly recordWatchMs: number;
+  private readonly getWorktreeRoot?: () => string | undefined;
   private readonly restoreSession: (sessionId: string) => Promise<void>;
   private readonly loadDefinition: (
     workspaceCwd: string,
@@ -837,12 +840,14 @@ export class SessionAgentOrchestrator {
       options.tokenBudget ?? (() => DEFAULT_AGENT_TOKEN_BUDGET);
     this.readAgents = options.readAgents ?? readWorkspaceAgents;
     this.readSquads = options.readSquads ?? readWorkspaceSquads;
+    this.getWorktreeRoot = options.getWorktreeRoot;
     this.loadRecords =
       options.loadRecords ??
       (async (sessionId) => {
-        const data = await new SessionService(this.workspaceCwd).loadSession(
-          sessionId,
-        );
+        const worktreeRoot = this.getWorktreeRoot?.();
+        const data = await new SessionService(this.workspaceCwd, {
+          ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+        }).loadSession(sessionId);
         return data?.conversation.messages ?? [];
       });
     this.adapterFor = options.getAdapter ?? defaultGetAdapter;
@@ -1473,6 +1478,7 @@ export class SessionAgentOrchestrator {
         lastSequence: 0,
       };
       run.lease = lease;
+      live.frame.executionMode = 'managed-host';
       live.author = authorFor(agent, hostId, program);
       live.remote = { hostId, program, decisions: [] };
       live.frame.activityAt = now;
@@ -1603,6 +1609,7 @@ export class SessionAgentOrchestrator {
     delete live.author.runtimeId;
     // The Host never ran it: nothing it streamed belongs to the next attempt.
     delete live.frame.permission;
+    delete live.frame.remoteSession;
     delete live.frame.outputText;
     delete live.frame.thoughtText;
     delete live.frame.steps;
@@ -2056,6 +2063,9 @@ export class SessionAgentOrchestrator {
         sessionId,
         runId: run.id,
         author,
+        ...(agent.execution?.mode === 'managed-host'
+          ? { executionMode: agent.execution.mode }
+          : {}),
         status: run.status,
         activityAt: this.now(),
       },
@@ -2265,6 +2275,9 @@ export class SessionAgentOrchestrator {
         agentId: agent.id,
         permissionVoteContext: (requestId) => live.voterContexts.get(requestId),
         sessionSend,
+        ...(this.getWorktreeRoot
+          ? { getWorktreeRoot: this.getWorktreeRoot }
+          : {}),
       });
       const result = await adapter.runTurn({
         prompt: input.prompt,
@@ -2351,6 +2364,12 @@ export class SessionAgentOrchestrator {
     switch (event.type) {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
+        if (live.remote?.program === 'qwen' && event.hostWorkspace) {
+          frame.remoteSession = {
+            ...event.hostWorkspace,
+            nativeSessionId: event.nativeSessionId,
+          };
+        }
         break;
       case 'text_delta':
         frame.outputText = ((frame.outputText ?? '') + event.text).slice(

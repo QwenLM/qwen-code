@@ -85,6 +85,7 @@ interface UserMessageProps {
   files?: UserMessageFile[];
   inputAnnotations?: readonly DaemonInputAnnotation[];
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   sendFailed?: boolean;
   sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
@@ -346,6 +347,7 @@ export const UserMessage = memo(function UserMessage({
   files,
   inputAnnotations,
   isLocateFlashing = false,
+  expandOnSearch = false,
   sendFailed = false,
   sendFailedStatus = 'failed',
   onRetrySend,
@@ -589,6 +591,10 @@ export const UserMessage = memo(function UserMessage({
     measureOverflow,
   ]);
 
+  useLayoutEffect(() => {
+    if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
+  }, [expandOnSearch, automaticTriggerSource]);
+
   useEffect(() => {
     const el = contentRef.current;
     if (
@@ -781,6 +787,7 @@ export const UserMessage = memo(function UserMessage({
               >
                 <div
                   ref={contentRef}
+                  dir="auto"
                   className={`${styles.chatContent} ${
                     heightOverflowing &&
                     !documentMode &&
@@ -967,7 +974,12 @@ export function ReadonlyComposerTag({
             <span className={styles.messageTagLabel}>{tagLabel}</span>
           )}
           {tagValue ? (
-            <span className={styles.messageTagValue}>{tagValue}</span>
+            <span
+              className={styles.messageTagValue}
+              dir={tag.kind === 'file' ? 'ltr' : undefined}
+            >
+              {tagValue}
+            </span>
           ) : !tagLabel ? (
             <span className={styles.messageTagLabel}>{fallback}</span>
           ) : null}

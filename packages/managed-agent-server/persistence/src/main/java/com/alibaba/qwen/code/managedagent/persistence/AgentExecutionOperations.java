@@ -424,25 +424,14 @@ final class AgentExecutionOperations {
             String sessionId, String operationId, String owner,
             long claimGeneration) {
         SessionRecord session = storeRows.requireSessionForUpdate(tenantId, sessionId);
-        OperationRecord operation = lifecycleOperations.findSessionOperation(tenantId, sessionId, operationId, true)
+        var locked = lifecycleOperations.findLockedSessionOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new IllegalStateException("Session operation is unavailable"));
+        OperationRecord operation = locked.operation();
         if (operation.kind() != OperationKind.CWD_CHANGE) {
             throw new IllegalStateException("Operation " + operationId
                     + " is not a cwd change");
         }
-        Boolean leaseLive =
-                jdbc.queryForObject(
-                        "SELECT claim_until > " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind IN "
-                                + AgentStoreRows.SESSION_OPERATION_KINDS
-                                + " AND target_id = ? AND tenant_id = ? AND session_id = ? AND"
-                                + " operation_id = ? FOR UPDATE",
-                        Boolean.class,
-                        ManagedSchemaKeys.identity(sessionId),
-                        ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
-                        tenantId,
-                        sessionId,
-                        operationId);
-        if (!Boolean.TRUE.equals(leaseLive)
+        if (!locked.leaseLive()
                 || !"RUNNING".equals(operation.state())
                 || !"LEASED".equals(operation.deliveryState())
                 || !owner.equals(operation.leaseOwner())

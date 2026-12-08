@@ -395,7 +395,14 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             if (hasKeyboard) {
               if (placeholder) return false;
             }
-            const buttonMinWidth = window.innerWidth <= 260 ? 26 : 34;
+            // Same floors as the composer spec: 24px at 240px, 26px through
+            // the compact tier, 34px from 320px up.
+            const buttonMinWidth =
+              window.innerWidth <= 240
+                ? 24
+                : window.innerWidth >= 320
+                  ? 34
+                  : 26;
             if (
               !hasKeyboard &&
               (!placeholder ||
@@ -425,6 +432,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
               'Move cursor down',
               'Move cursor right',
               'Insert slash',
+              'Input history',
               ...(hasKeyboard ? ['Hide keyboard'] : []),
               'Expand editor',
             ];
@@ -434,7 +442,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             );
             const expand = rects.at(-1)!;
             const expandRight = expand.x + expand.width;
-            // All six stays strictly on one compact row; the tail never wraps.
+            // All seven stay strictly on one compact row; the tail never wraps.
             const groupBounds = group.getBoundingClientRect();
             if (
               !rects.every(
@@ -498,7 +506,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
   await expect(textarea).not.toBeFocused();
   await checkTail(false);
-  await expect(keys.getByRole('button')).toHaveCount(5);
+  await expect(keys.getByRole('button')).toHaveCount(6);
   await expect(
     page.getByRole('button', { name: 'Hide keyboard', exact: true }),
   ).toHaveCount(0);
