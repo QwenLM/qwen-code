@@ -29,8 +29,9 @@ existing daemon option; no new storage policy is added to core.
 - The Web Shell Settings panel shows a **Desktop → Conversations folder**
   section only inside the packaged desktop shell (`isDesktopShell()`), under
   both scope tabs because the choice is shell-level, not a daemon
-  workspace/user setting. It displays the persisted choice (or the default
-  root), a native folder picker, and a "Use default" reset. The section is a
+  workspace/user setting. It displays the persisted choice (or a neutral
+  "Daemon default" label when none is chosen), a native folder picker, and a
+  "Use default" reset. The section is a
   published presentation item, `builtin:desktop-conversations`.
 - Three Tauri commands back the section: `conversations_dir_state` (read),
   `choose_conversations_dir` (native picker + persist + restart), and
@@ -64,7 +65,8 @@ existing daemon option; no new storage policy is added to core.
 - Rust unit tests: settings round-trip/backward compatibility for
   `conversations_dir`; launch arguments with and without the flag.
 - Web Shell unit tests: the section renders only in the desktop shell, shows
-  the default root and the no-migration warning, persists a pick, keeps the
+  the "Daemon default" label and the no-migration warning, persists a pick,
+  keeps the
   current folder on picker dismissal and on failure, resets to default, and
   honors the presentation exclusion; App passes the section only when
   `isDesktopShell()`.

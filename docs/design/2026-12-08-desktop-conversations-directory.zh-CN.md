@@ -23,7 +23,7 @@ Qwen Code Desktop 启动内置 `qwen serve` 时不传 `--conversations-dir`，�
   `conversations_dir`。缺失或损坏的设置保持原有行为（daemon 默认根目录）。
 - Web Shell 设置面板仅在打包桌面壳内（`isDesktopShell()`）显示
   **桌面 → 会话文件夹** 区块；由于这是壳级选择而非 daemon 的工作区/用户设置，
-  两个作用域标签页下都显示。区块展示持久化的选择（或默认根目录）、原生文件夹
+  两个作用域标签页下都显示。区块展示持久化的选择（未选择时显示中性的"守护进程默认"标签）、原生文件夹
   选择器和“使用默认位置”重置。该区块是已发布的呈现项
   `builtin:desktop-conversations`。
 - 三个 Tauri 命令支撑该区块：`conversations_dir_state`（读取）、
@@ -50,8 +50,8 @@ Qwen Code Desktop 启动内置 `qwen serve` 时不传 `--conversations-dir`，�
 ## 验证
 
 - Rust 单测：`conversations_dir` 的设置往返/向后兼容；带与不带该标志的启动参数。
-- Web Shell 单测：区块仅在桌面壳内渲染、展示默认根目录与不迁移警告、持久化
-  选择、取消选择器与失败时保留当前文件夹、重置为默认、遵循呈现排除；
+- Web Shell 单测：区块仅在桌面壳内渲染、展示"守护进程默认"标签与不迁移警告、
+  持久化选择、取消选择器与失败时保留当前文件夹、重置为默认、遵循呈现排除；
   App 仅在 `isDesktopShell()` 时传入该区块。
 - `packages/desktop` 发布测试钉住命令/能力清单，已注册但未授权的命令无法发布。
 - 手动：启动 Desktop，打开 设置 → 桌面，选择一个非 iCloud 文件夹，确认运行时
