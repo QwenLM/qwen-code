@@ -45,6 +45,7 @@ function Harness({
   composerScopeKey,
   disableLegacyHistoryFallback,
   shellModeEnabled,
+  oneShotShellMode,
   commands,
   allowEmptySlashMenu,
   cycleModeOnTab,
@@ -76,6 +77,7 @@ function Harness({
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   commands?: UseComposerCoreOptions['commands'];
   allowEmptySlashMenu?: boolean;
   cycleModeOnTab?: boolean;
@@ -109,6 +111,7 @@ function Harness({
     composerScopeKey,
     disableLegacyHistoryFallback,
     shellModeEnabled,
+    oneShotShellMode,
     composerInput,
     composerInputVersion: composerInput ? 1 : undefined,
     onImageIngestionNotice,
@@ -144,6 +147,7 @@ async function mount({
   composerScopeKey,
   disableLegacyHistoryFallback,
   shellModeEnabled,
+  oneShotShellMode,
   commands,
   allowEmptySlashMenu,
   cycleModeOnTab,
@@ -176,6 +180,7 @@ async function mount({
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   commands?: UseComposerCoreOptions['commands'];
   allowEmptySlashMenu?: boolean;
   cycleModeOnTab?: boolean;
@@ -221,6 +226,7 @@ async function mount({
             composerScopeKey={currentComposerScopeKey}
             disableLegacyHistoryFallback={disableLegacyHistoryFallback}
             shellModeEnabled={shellModeEnabled}
+            oneShotShellMode={oneShotShellMode}
             commands={currentCommands}
             allowEmptySlashMenu={currentAllowEmptySlashMenu}
             cycleModeOnTab={cycleModeOnTab}
@@ -3892,6 +3898,7 @@ describe('useComposerCore tags', () => {
           '!echo selected',
           undefined,
           undefined,
+          expect.any(Function),
         );
       }
       const panelDraft = action === 'edit' ? 'echo selected' : '';
@@ -3905,6 +3912,25 @@ describe('useComposerCore tags', () => {
       expect(latest!.composerTags).toEqual([]);
     },
   );
+
+  it('resets one-shot shell mode after a history match is submitted', async () => {
+    const onSubmit = vi.fn();
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo hi',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    // The host commits after admission; that must turn one-shot shell mode
+    // back off, or the next ordinary message stays prefixed with '!' and is
+    // executed as a shell command.
+    expect(latest!.shellMode).toBe(true);
+    act(() => onSubmit.mock.calls[0][3]!());
+    expect(latest!.shellMode).toBe(false);
+  });
 
   it('keeps shell draft tags with shell history when switching to prompt history', async () => {
     localStorage.setItem(

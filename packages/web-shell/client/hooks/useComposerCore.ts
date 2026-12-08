@@ -6978,6 +6978,12 @@ export function useComposerCore(
         `!${text}`,
         images.length > 0 ? [...images] : undefined,
         files.length > 0 ? [...files] : undefined,
+        () => {
+          // One-shot shell mode must turn off after the host admits the
+          // command; without this callback the host's commit?.() is a no-op
+          // and the next ordinary message stays prefixed with '!'.
+          if (oneShotShellModeRef.current) setShellMode(false);
+        },
       );
       if (accepted === false) {
         restoreSelectedHistoryMatch(match);
@@ -7006,6 +7012,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      setShellMode,
     ],
   );
 
