@@ -23,7 +23,9 @@ import { matchesIfNoneMatch } from './if-none-match.js';
 import {
   getPersistedSessionListCacheVersions,
   getSessionListCacheClearEpoch,
+  hasActivePersistedSessionsCached,
   isBridgeSessionRetirementFenced,
+  isPersistedSessionCursor,
   listLiveWorkspaceSessionsForResponse,
   listWorkspaceSessionsForResponse,
   peekFreshPersistedSessionListVersions,
@@ -447,6 +449,57 @@ export async function recordSessionListResponseEtag(
     worktreeTargets,
     recordedAt: Date.now(),
   });
+}
+
+export async function resolveUsePersistedForSessionList(params: {
+  readOnlySecondary: boolean;
+  liveOnly: boolean;
+  isPrimary: boolean;
+  workspaceCwd: string;
+  runtimeBaseDir: string | undefined;
+  worktreeRoot: string | undefined;
+  options: ListWorkspaceSessionsOptions;
+  signal: AbortSignal;
+}): Promise<boolean> {
+  const { options, signal } = params;
+  const hasPersistedFilter =
+    options.view === 'organized' ||
+    options.sortBy === 'lastUserPromptAt' ||
+    options.archiveState === 'archived' ||
+    options.parentSessionId !== undefined ||
+    options.sourceType !== undefined;
+  let usePersisted = params.readOnlySecondary;
+  if (!usePersisted && !params.liveOnly) {
+    if (params.isPrimary || hasPersistedFilter) {
+      usePersisted = true;
+    } else if (options.cursor !== undefined && options.cursor !== '') {
+      usePersisted = isPersistedSessionCursor(options.cursor);
+    } else {
+      try {
+        usePersisted = await hasActivePersistedSessionsCached(
+          params.workspaceCwd,
+          {
+            runtimeBaseDir: params.runtimeBaseDir,
+            worktreeRoot: params.worktreeRoot,
+            signal,
+          },
+        );
+      } catch {
+        signal.throwIfAborted();
+        usePersisted = false;
+      }
+    }
+  }
+  if (
+    !usePersisted &&
+    (options.view !== undefined ||
+      options.archiveState === 'archived' ||
+      options.parentSessionId !== undefined ||
+      options.sourceType !== undefined)
+  ) {
+    throw new Error('session list live path received persisted-only options');
+  }
+  return usePersisted;
 }
 
 export async function sendSessionListWithEtag(

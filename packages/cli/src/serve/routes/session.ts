@@ -171,15 +171,16 @@ import {
 import {
   InvalidCursorError,
   getWorkspaceSessionInfoForResponse,
-  hasActivePersistedSessionsCached,
   invalidateWorkspaceSessionListCache,
   isBridgeSessionRetirementFenced,
-  isPersistedSessionCursor,
   parseSessionPageSizeQuery,
   searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
 } from '../server/session-list.js';
-import { sendSessionListWithEtag } from '../server/session-list-etag.js';
+import {
+  resolveUsePersistedForSessionList,
+  sendSessionListWithEtag,
+} from '../server/session-list-etag.js';
 import {
   archiveDaemonSessions,
   assertSessionArchived,
@@ -1909,22 +1910,6 @@ export function registerSessionRoutes(
       return null;
     }
     return runtime;
-  };
-
-  const hasActivePersistedSessions = async (
-    runtime: WorkspaceRuntime,
-    signal: AbortSignal,
-  ) => {
-    try {
-      return await hasActivePersistedSessionsCached(runtime.workspaceCwd, {
-        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-        worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-        signal,
-      });
-    } catch {
-      signal.throwIfAborted();
-      return false;
-    }
   };
 
   const requireTrustedRuntimeForWorkspaceRoute = (
@@ -12316,44 +12301,17 @@ export function registerSessionRoutes(
             });
             return;
           }
-          // Organized/archived views always need the persisted store: organized
-          // cursors are opaque (non-numeric) and archived-only workspaces have no
-          // active persisted sessions, so the live-only fallback would drop them.
-          // Metadata filters gather the whole workspace
-          // (persisted + live) to filter completely and paginates with an opaque
-          // activity cursor, so the numeric-cursor live fallback can't serve it.
-          // `liveOnly` bypasses the persisted store on purpose: its callers need
-          // the sessions holding slots, not a page of closed history.
-          const usePersisted =
-            readOnlySecondary ||
-            (!liveOnly &&
-              (runtime.primary ||
-                view === 'organized' ||
-                sortBy === 'lastUserPromptAt' ||
-                archiveState === 'archived' ||
-                parentSessionId !== undefined ||
-                parsedSource.sourceType !== undefined ||
-                (cursor !== undefined && cursor !== ''
-                  ? isPersistedSessionCursor(cursor)
-                  : await hasActivePersistedSessions(
-                      runtime,
-                      controller.signal,
-                    ))));
-          // The live path only reads cursor/size; persisted-only options
-          // (organized view or archived state) would be silently dropped there.
-          // usePersisted already routes those to the persisted path — assert it so
-          // a future option added to validation but not to that gate fails loudly.
-          if (
-            !usePersisted &&
-            (view !== undefined ||
-              archiveState === 'archived' ||
-              parentSessionId !== undefined ||
-              parsedSource.sourceType !== undefined)
-          ) {
-            throw new Error(
-              'session list live path received persisted-only options',
-            );
-          }
+          const worktreeRoot = resolveRuntimeWorktreeRootSetting(runtime);
+          const usePersisted = await resolveUsePersistedForSessionList({
+            readOnlySecondary,
+            liveOnly,
+            isPrimary: runtime.primary,
+            workspaceCwd: runtime.workspaceCwd,
+            runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+            worktreeRoot,
+            options,
+            signal: controller.signal,
+          });
           const respond = () =>
             sendSessionListWithEtag(
               req,
@@ -12362,7 +12320,7 @@ export function registerSessionRoutes(
                 bridge: runtime.bridge,
                 workspaceCwd: key,
                 runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                worktreeRoot,
                 usePersisted,
                 liveOnly,
                 mergeLive: !readOnlySecondary,
