@@ -1650,6 +1650,41 @@ describe('Plan connection state', () => {
     },
   );
 
+  it('ignores approval_mode_changed targeting another session', () => {
+    const current = {
+      status: 'connected' as const,
+      sessionId: 'sess-b',
+      currentMode: 'plan',
+      planExecutionMode: 'default',
+    };
+    const next = applyEvent(current, {
+      id: 1,
+      v: 1,
+      type: 'approval_mode_changed',
+      data: {
+        sessionId: 'sess-a',
+        previous: 'default',
+        next: 'yolo',
+        persisted: true,
+      },
+    });
+    expect(next).toBe(current);
+
+    const matching = applyEvent(current, {
+      id: 2,
+      v: 1,
+      type: 'approval_mode_changed',
+      data: {
+        sessionId: 'sess-b',
+        previous: 'plan',
+        next: 'auto-edit',
+        persisted: false,
+      },
+    });
+    expect(matching.currentMode).toBe('auto-edit');
+    expect(matching.planExecutionMode).toBeUndefined();
+  });
+
   it('reads execution permission only while the context is in Plan', () => {
     const context = {
       v: 1 as const,
