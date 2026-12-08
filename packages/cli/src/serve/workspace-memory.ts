@@ -7,13 +7,13 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  Storage,
   WorkspaceMemoryFileTooLargeError,
   WorkspaceMemoryWriteTimeoutError,
-  getAllMemoryFilenames,
   writeWorkspaceContextFile,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/writeContextFile.js';
+import { getAllMemoryFilenames } from '@qwen-code/qwen-code-core/utils/memory-constants.js';
 import { detectBOM } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
