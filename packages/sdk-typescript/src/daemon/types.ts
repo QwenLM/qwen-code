@@ -17,8 +17,24 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
+import type {
+  DaemonExtensionInstallType,
+  DaemonExtensionOriginSource,
+  DaemonExtensionCapabilities,
+  DaemonExtensionUpdateState,
+  DaemonExtensionDetails,
+} from './extension-status-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
+import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+
+export type {
+  DaemonPendingInteraction,
+  DaemonPendingInteractionOption,
+  DaemonPendingPermissionInteraction,
+  DaemonPendingUserQuestion,
+  DaemonPendingUserQuestionInteraction,
+} from './pending-interaction-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -1911,54 +1927,6 @@ export interface DaemonSubSessionSendResult {
   /** The completion's task id, set for a follow-up. */
   taskId?: string;
 }
-
-/**
- * Wire-format mirror of `BridgePendingInteraction*` in
- * `packages/acp-bridge/src/bridgeTypes.ts`; keep fields synchronized.
- * Session runtime interaction details returned by live session endpoints.
- */
-export interface DaemonPendingInteractionOption {
-  optionId: string;
-  label?: string;
-  kind?: string;
-}
-
-export interface DaemonPendingPermissionInteraction {
-  requestId: string;
-  kind: 'permission';
-  createdAt: string;
-  action: {
-    type?: string;
-    title?: string;
-    content?: unknown;
-    locations?: unknown;
-    input?: unknown;
-  };
-  options: DaemonPendingInteractionOption[];
-}
-
-export interface DaemonPendingUserQuestion {
-  /** Key to use in `PermissionResponse.answers` when voting. */
-  answerKey: string;
-  header?: string;
-  question?: string;
-  options?: Array<{ label?: string; description?: string }>;
-  multiSelect?: boolean;
-  [key: string]: unknown;
-}
-
-export interface DaemonPendingUserQuestionInteraction {
-  requestId: string;
-  kind: 'user_question';
-  createdAt: string;
-  title?: string;
-  questions: DaemonPendingUserQuestion[];
-  options: DaemonPendingInteractionOption[];
-}
-
-export type DaemonPendingInteraction =
-  | DaemonPendingPermissionInteraction
-  | DaemonPendingUserQuestionInteraction;
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */
 export interface DaemonSessionSummary {
@@ -6606,55 +6574,17 @@ export interface DaemonSessionHooksStatus {
 // Workspace extensions diagnostic surface.
 // ---------------------------------------------------------------------------
 
-export type DaemonExtensionInstallType =
-  | 'git'
-  | 'local'
-  | 'link'
-  | 'archive-url'
-  | 'github-release'
-  | 'npm'
-  | 'snapshot';
-
-export type DaemonExtensionOriginSource =
-  | 'QwenCode'
-  | 'Claude'
-  | 'Gemini'
-  | 'Qoder'
-  | 'AgentPlugins';
-
-export interface DaemonExtensionCapabilities {
-  mcpServerCount: number;
-  skillCount: number;
-  agentCount: number;
-  hookCount: number;
-  commandCount: number;
-  contextFileCount: number;
-  channelCount: number;
-  hasSettings: boolean;
-}
-
-export type DaemonExtensionUpdateState =
-  | 'checking for updates'
-  | 'updated, needs restart'
-  | 'updated with warnings'
-  | 'updating'
-  | 'updated'
-  | 'update available'
-  | 'up to date'
-  | 'error'
-  | 'not updatable'
-  | 'unknown';
-
-export interface DaemonExtensionDetails {
-  mcpServers: string[];
-  commands: string[];
-  skills: string[];
-  agents: string[];
-  contextFiles: string[];
-  settings: string[];
-}
+export type {
+  DaemonExtensionInstallType,
+  DaemonExtensionOriginSource,
+  DaemonExtensionCapabilities,
+  DaemonExtensionUpdateState,
+  DaemonExtensionDetails,
+} from './extension-status-types.js';
 
 export interface DaemonExtensionEntry {
+  /** SHA-256 of the last verified local replacement ZIP. */
+  archiveSha256?: string;
   kind: 'extension';
   id: string;
   name: string;

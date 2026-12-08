@@ -606,6 +606,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_git_credentials: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  local_extension_atomic_update_v1: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
