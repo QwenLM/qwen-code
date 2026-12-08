@@ -2273,6 +2273,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: true,
+        batchEnabled: false,
         pollIntervalMs: undefined,
         workspaceCwds: ['/tmp/live'],
         groupWorkspaceCwds: [],
@@ -2309,6 +2310,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: false,
+        batchEnabled: false,
         pollIntervalMs: 10_000,
         workspaceCwds: [],
         groupWorkspaceCwds: [],
@@ -2331,6 +2333,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: true,
+        batchEnabled: false,
         pollIntervalMs: 10_000,
         workspaceCwds: ['/tmp/project'],
         groupWorkspaceCwds: [],
@@ -2359,6 +2362,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: false,
+        batchEnabled: false,
         pollIntervalMs: undefined,
         workspaceCwds: [],
         groupWorkspaceCwds: [],
@@ -2409,6 +2413,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: true,
+        batchEnabled: false,
         pollIntervalMs: undefined,
         workspaceCwds: ['/tmp/live-a', '/tmp/live-b'],
         groupWorkspaceCwds: [],
@@ -2497,6 +2502,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: true,
+        batchEnabled: false,
         pollIntervalMs: undefined,
         workspaceCwds: ['/tmp/project', '/tmp/pane'],
         groupWorkspaceCwds: [],
@@ -2551,6 +2557,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       mockWorkspace.client,
       {
         enabled: true,
+        batchEnabled: false,
         pollIntervalMs: undefined,
         workspaceCwds: ['/tmp/project', '/tmp/other'],
         groupWorkspaceCwds: [],
@@ -2565,6 +2572,92 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
       mockWorkspace.client,
       expect.objectContaining({ workspaceCwds: ['/tmp/project'] }),
+    );
+  });
+
+  it('forwards batchEnabled when workspace_session_live_state_batch capability and client method exist', async () => {
+    mockConnection.capabilities.features = [
+      'workspace_session_live_state',
+      'workspace_session_live_state_batch',
+    ];
+    (
+      mockWorkspace.client as unknown as {
+        getSessionsLiveState?: ReturnType<typeof vi.fn>;
+      }
+    ).getSessionsLiveState = vi.fn();
+    mockWorkspace.capabilities = {
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'pane', cwd: '/tmp/pane', primary: false, trusted: true },
+      ],
+    };
+
+    try {
+      renderApp({ sidebar: false, splitSessionIds: ['s1', 's2'] });
+      await flush();
+
+      act(() => {
+        testState.latestSplitViewProps!.onPaneWorkspacesChange!([
+          '/tmp/project',
+          '/tmp/pane',
+        ]);
+      });
+
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        {
+          enabled: true,
+          batchEnabled: true,
+          pollIntervalMs: undefined,
+          workspaceCwds: ['/tmp/project', '/tmp/pane'],
+          groupWorkspaceCwds: [],
+        },
+      );
+    } finally {
+      delete (
+        mockWorkspace.client as unknown as {
+          getSessionsLiveState?: ReturnType<typeof vi.fn>;
+        }
+      ).getSessionsLiveState;
+    }
+  });
+
+  it('keeps batchEnabled false when capability is advertised but client lacks getSessionsLiveState', async () => {
+    mockConnection.capabilities.features = [
+      'workspace_session_live_state',
+      'workspace_session_live_state_batch',
+    ];
+    delete (
+      mockWorkspace.client as unknown as {
+        getSessionsLiveState?: ReturnType<typeof vi.fn>;
+      }
+    ).getSessionsLiveState;
+    mockWorkspace.capabilities = {
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'pane', cwd: '/tmp/pane', primary: false, trusted: true },
+      ],
+    };
+
+    renderApp({ sidebar: false, splitSessionIds: ['s1', 's2'] });
+    await flush();
+
+    act(() => {
+      testState.latestSplitViewProps!.onPaneWorkspacesChange!([
+        '/tmp/project',
+        '/tmp/pane',
+      ]);
+    });
+
+    expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+      mockWorkspace.client,
+      {
+        enabled: true,
+        batchEnabled: false,
+        pollIntervalMs: undefined,
+        workspaceCwds: ['/tmp/project', '/tmp/pane'],
+        groupWorkspaceCwds: [],
+      },
     );
   });
 

@@ -154,6 +154,7 @@ import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
 } from '../hooks/user-prompt-submit-context.js';
+import { AUTO_MEMORY_RECALL_METADATA } from '../memory/request-context.js';
 import { collectAvailableSkillEntries } from '../tools/skill-utils.js';
 import type { AvailableSkillEntry } from '../tools/skill-utils.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -553,6 +554,11 @@ const dateReminder = (date = '') =>
     text: expect.stringMatching(dateReminderRe(date)),
     partMetadata: { [DATE_REMINDER_METADATA]: expect.any(String) },
   });
+const memoryRecallPart = (text: unknown = expect.any(String)) =>
+  expect.objectContaining({
+    text,
+    partMetadata: { [AUTO_MEMORY_RECALL_METADATA]: true },
+  });
 
 /** turn.run args whose request contains every one of `parts`. */
 const requestWith = (...parts: unknown[]) =>
@@ -567,6 +573,16 @@ const requestWithout = (...parts: unknown[]) =>
     expect.not.arrayContaining(parts),
     expect.any(AbortSignal),
   ] as const;
+/**
+ * Shape-independent absence check. `requestWithout(memoryRecallPart(...))` only
+ * rejects a part carrying the recall marker, so a delivery reverted to a bare
+ * string would slip past it; this pins the text itself.
+ */
+const expectLatestRequestLacks = (text: string) => {
+  const request = mockTurnRunFn.mock.lastCall?.[1];
+  expect(request).toBeDefined();
+  expect(JSON.stringify(request)).not.toContain(text);
+};
 /** turn.run args whose request is exactly `parts`. */
 const exactRequest = (...parts: unknown[]) =>
   ['test-model', parts, expect.any(AbortSignal)] as const;
@@ -3762,7 +3778,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(lastRequest()).toEqual(
         expect.arrayContaining([
           '<system-reminder>unfinished todo: run tests</system-reminder>',
-          'MEMORY_RECALL',
+          memoryRecallPart('MEMORY_RECALL'),
         ]),
       );
     });
@@ -7951,7 +7967,9 @@ Other open files:
       selectedDocs: docs,
       strategy: 'model' as const,
     });
-    const fastFound = expect.stringContaining('Fast deterministic result.');
+    const fastFound = memoryRecallPart(
+      expect.stringContaining('Fast deterministic result.'),
+    );
 
     const toolCallStream = () =>
       turnStream(
@@ -8106,7 +8124,7 @@ Other open files:
       expect(initialRequest).toEqual(expect.arrayContaining([fastFound]));
       expect(initialRequest).not.toEqual(
         expect.arrayContaining([
-          expect.stringContaining('Refined model result.'),
+          memoryRecallPart(expect.stringContaining('Refined model result.')),
         ]),
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
@@ -8153,7 +8171,9 @@ Other open files:
 
       const initialRequest = mockTurnRunFn.mock.calls[0]?.[1] as unknown[];
       expect(initialRequest).toEqual(
-        expect.arrayContaining([expect.stringContaining('Unique strong hit.')]),
+        expect.arrayContaining([
+          memoryRecallPart(expect.stringContaining('Unique strong hit.')),
+        ]),
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
@@ -8198,7 +8218,9 @@ Other open files:
       });
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWith(expect.stringContaining('Unique strong hit.')),
+        ...requestWith(
+          memoryRecallPart(expect.stringContaining('Unique strong hit.')),
+        ),
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
@@ -8233,7 +8255,9 @@ Other open files:
       );
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWith(expect.stringContaining('Refined model result.')),
+        ...requestWith(
+          memoryRecallPart(expect.stringContaining('Refined model result.')),
+        ),
       );
     });
 
@@ -8537,9 +8561,12 @@ Other open files:
         }),
       );
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWith(expect.stringContaining('## Memory overview'), {
-          text: 'Please answer tersely',
-        }),
+        ...requestWith(
+          memoryRecallPart(expect.stringContaining('## Memory overview')),
+          {
+            text: 'Please answer tersely',
+          },
+        ),
       );
     });
 
@@ -8698,8 +8725,11 @@ Other open files:
       await done;
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Slow memory result')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Slow memory result')),
+        ),
       );
+      expectLatestRequestLacks('Slow memory result');
     });
 
     it('should end the initial wait early when recall settles inside the budget', async () => {
@@ -8727,7 +8757,9 @@ Other open files:
       await done;
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWith('## Relevant memory\n\nBounded memory result.'),
+        ...requestWith(
+          memoryRecallPart('## Relevant memory\n\nBounded memory result.'),
+        ),
       );
     });
 
@@ -8741,7 +8773,9 @@ Other open files:
       await helloTurn('Quick question', 'prompt-id-fast-memory');
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWith('## Relevant memory\n\nFast memory result.'),
+        ...requestWith(
+          memoryRecallPart('## Relevant memory\n\nFast memory result.'),
+        ),
       );
     });
 
@@ -8810,8 +8844,11 @@ Other open files:
       await helloTurn('Quick question', 'prompt-id-empty-memory-discard');
 
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Relevant memory')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Relevant memory')),
+        ),
       );
+      expectLatestRequestLacks('Relevant memory');
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
         expect.objectContaining({
@@ -8856,8 +8893,11 @@ Other open files:
       });
 
       expect(mockTurnRunFn).toHaveBeenLastCalledWith(
-        ...requestWithout(expect.stringContaining('Deferred memory result')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Deferred memory result')),
+        ),
       );
+      expectLatestRequestLacks('Deferred memory result');
       expect(recallSignal?.aborted).toBe(false);
 
       resolveRecall!(modelResult('Deferred memory result.', [userMemoryDoc()]));
@@ -8878,7 +8918,14 @@ Other open files:
         (p) => typeof p === 'object' && p !== null && 'functionResponse' in p,
       );
       const memoryIdx = requestArr.findIndex(
-        (p) => p === '## Relevant memory\n\nDeferred memory result.',
+        (p) =>
+          typeof p === 'object' &&
+          p !== null &&
+          (p as { text?: unknown }).text ===
+            '## Relevant memory\n\nDeferred memory result.' &&
+          (p as { partMetadata?: Record<string, unknown> }).partMetadata?.[
+            AUTO_MEMORY_RECALL_METADATA
+          ] === true,
       );
       expect(functionResponseIdx).toBeGreaterThanOrEqual(0);
       expect(memoryIdx).toBeGreaterThan(functionResponseIdx);
@@ -9552,8 +9599,11 @@ Other open files:
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Relevant memory')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Relevant memory')),
+        ),
       );
+      expectLatestRequestLacks('Relevant memory');
       await done;
     });
 
@@ -9577,8 +9627,11 @@ Other open files:
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockTurnRunFn).toHaveBeenCalledWith(
-        ...requestWithout(expect.stringContaining('Relevant memory')),
+        ...requestWithout(
+          memoryRecallPart(expect.stringContaining('Relevant memory')),
+        ),
       );
+      expectLatestRequestLacks('Relevant memory');
       await done;
     });
 
@@ -10910,7 +10963,7 @@ Other open files:
     // rebuilt in front of earlier turns (resume, compaction) records none.
     const startupText = (date: string) =>
       wrapSystemReminder(
-        `This is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${date}.\nMy operating system is: linux`,
+        `Today's date is ${date}.\nMy operating system is: linux`,
       );
     const startupContext = (date: string): Content => ({
       role: 'user',

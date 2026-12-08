@@ -61,8 +61,12 @@ export interface CreateSubSessionParams {
   model?: string;
   name?: string;
   workspace?: string;
+  daemon?: string;
   sessionId?: string;
 }
+
+/** A link name, as `qwen daemon link add` accepts it. */
+const DAEMON_LINK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const DAEMON_ONLY_MESSAGE =
   'create_sub_session is only available when running under `qwen serve` ' +
@@ -141,6 +145,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
         ? `to ${JSON.stringify(this.params.sessionId)}`
         : undefined,
       workspace ? `in ${JSON.stringify(workspace)}` : undefined,
+      this.params.daemon
+        ? `on daemon ${JSON.stringify(this.params.daemon)}`
+        : undefined,
     ]
       .filter((part) => part !== undefined)
       .join(' ');
@@ -244,6 +251,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       title: this.getDescription(),
       command: this.params.prompt.trim(),
       approvalText:
+        (this.params.daemon
+          ? `Daemon: ${JSON.stringify(this.params.daemon)}\n`
+          : '') +
         `Workspace: ${JSON.stringify(destination.workspaceCwd)}\n` +
         (this.params.sessionId
           ? `Session: ${JSON.stringify(this.params.sessionId)}\n`
@@ -290,10 +300,10 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
     if (!resolveWorkspace) throw new Error(DAEMON_ONLY_MESSAGE);
     const destination = abortSignal
       ? await raceCancellation(
-          () => resolveWorkspace(this.params.workspace!),
+          () => resolveWorkspace(this.params.workspace!, this.params.daemon),
           abortSignal,
         )
-      : await resolveWorkspace(this.params.workspace!);
+      : await resolveWorkspace(this.params.workspace!, this.params.daemon);
     if (destination === CANCELLED) throw abortSignal!.reason;
     abortSignal?.throwIfAborted();
     this.assertWorkspaceAllowed(destination);
@@ -458,6 +468,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
                   ? {
                       workspace: this.params.workspace,
                       workspaceGeneration: destination?.workspaceGeneration,
+                      ...(this.params.daemon
+                        ? { daemon: this.params.daemon }
+                        : {}),
                       ...(requiresYolo ? { requiresYolo: true } : {}),
                       ...(requiresAutoMode ? { requiresAutoMode: true } : {}),
                     }
@@ -492,10 +505,13 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       // Embed a clickable session link in the display output so the web shell
       // can render a "jump to session" button. The `qwen-session://` scheme is
       // intercepted by the markdown renderer and dispatched as a DOM event.
+      // A session on another daemon cannot be opened from here.
       const workspaceQuery = res.workspaceCwd
         ? `?${new URLSearchParams({ workspace: res.workspaceCwd })}`
         : '';
-      const sessionLink = `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})`;
+      const sessionLink = this.params.daemon
+        ? `${res.sessionId} on daemon ${JSON.stringify(this.params.daemon)}`
+        : `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})`;
 
       // The sub-session exists and is linked in memory, but the daemon reported
       // that the parent lineage was NOT durably written to its transcript — so
@@ -596,6 +612,13 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'Both workspaces must be trusted; an unknown name is refused with ' +
         'the list of workspaces you can use.' +
         '\n\n' +
+        '## Another daemon\n' +
+        'Set `daemon` to the name of a daemon the operator linked, and ' +
+        '`workspace` to a workspace on it, to run the sub-session there ' +
+        "under that daemon's own runtime. The same approval rules apply. " +
+        'An unknown name is refused with the linked names. Not combinable ' +
+        'with `sessionId`.' +
+        '\n\n' +
         '## Following up\n' +
         'Set `sessionId` to send the prompt to an existing session instead ' +
         "of creating a new one; it keeps that session's context. Any session " +
@@ -639,6 +662,12 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
               'Optional absolute path or id of another workspace registered ' +
               'with this daemon to run the sub-session in. Omit to use the ' +
               'current workspace.',
+          },
+          daemon: {
+            type: 'string',
+            description:
+              'Optional name of a linked daemon to run the sub-session on. ' +
+              'Requires `workspace`, which then names a workspace on that daemon.',
           },
           sessionId: {
             type: 'string',
@@ -692,6 +721,17 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
     ) {
       return `Parameter "workspace" must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters.`;
     }
+    if (params.daemon !== undefined) {
+      if (!DAEMON_LINK_NAME.test(params.daemon)) {
+        return 'Parameter "daemon" must be a link name: letters, digits, ".", "_" or "-", at most 64 characters.';
+      }
+      if (params.workspace === undefined) {
+        return 'Parameter "daemon" requires "workspace", a workspace on that daemon.';
+      }
+      if (params.sessionId !== undefined) {
+        return 'Parameter "daemon" cannot be combined with "sessionId".';
+      }
+    }
     if (
       params.sessionId !== undefined &&
       !isValidCronTaskRoutingId(params.sessionId)
@@ -721,6 +761,7 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       completion: params.completion ?? 'first-turn',
       ...(params.model ? { model: params.model } : {}),
       ...(params.workspace ? { workspace: params.workspace } : {}),
+      ...(params.daemon ? { daemon: params.daemon } : {}),
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     };
   }

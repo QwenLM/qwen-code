@@ -1,9 +1,12 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,7 +50,7 @@ class JournalLockContractTest {
                 null, null, null, null, null, bytes -> {
                     assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.COMMIT);
                     notifications++;
-                }, com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy.unbound());
+                }, WriterCredentialPolicy.unbound());
         proxy = AgentLockContractTest.transactional(raw, trace);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(trace));
         proxy.acquireWriter(TENANT, SESSION, TOKEN, new AcquireWriterRequest("workspace", "writer", 60_000L));
@@ -121,6 +124,53 @@ class JournalLockContractTest {
         assertThat(reads).hasSize(2).allSatisfy(sql -> assertThat(sql.contains("for update") || sql.contains("for share")).isEqualTo(placement));
         trace.assertRootBeforeHead(TENANT, SESSION);
         trace.assertOneTransaction(TENANT, SESSION);
+    }
+
+    private List<String> commitStatements() {
+        trace.clear();
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        return trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+    }
+
+    @Test
+    void commitReadsItsSessionRootAndHeadOnce() {
+        var statements = commitStatements();
+        assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
+        assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void commitRegistersARootNoWriterRegistered() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 0 WHERE tenant_id = ?", TENANT);
+        commitStatements();
+        trace.assertRootBeforeHead(TENANT, SESSION);
+        assertThat(jdbc.queryForObject("SELECT is_publication_retention_registered FROM ma_session WHERE tenant_id = ?",
+                Integer.class, TENANT)).isEqualTo(1);
+    }
+
+    @Test
+    void commitRefusesARetiredSession() {
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(() -> proxy.commit(TENANT, SESSION, TOKEN, genesis()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+    }
+
+    @Test
+    void commitRefusesNewWorkWhileTheHeadNamesALifecycleOperation() {
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session_head SET operation_id = 'close' WHERE tenant_id = ?", TENANT);
+        byte[] records = ("{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"input.accepted\"}}\n"
+                + "{\"subtype\":\"managed_session_commit_v1\"}\n").getBytes(StandardCharsets.UTF_8);
+        String digest = DigestUtils.sha256Hex(records);
+        var turn = new CommitTransactionRequest("workspace", "writer", 1, 1, 0, "turn", "turn.submit", "turn", digest,
+                1, 1, 1, digest, null, digest, 0, null, 2, Base64.getEncoder().encodeToString(records), digest, List.of());
+        assertThatThrownBy(() -> proxy.commit(TENANT, SESSION, TOKEN, turn))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_admission_closed"));
     }
 
     @Test
@@ -219,8 +269,108 @@ class JournalLockContractTest {
         trace.assertRootBeforeHead(TENANT, SESSION);
     }
 
+    @Test
+    void eventIngestAuthenticatesInOneStatementWithoutATransaction() {
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        trace.clear();
+
+        assertThat(authenticateIngest(proxy, TOKEN, "writer", false)).isZero();
+
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .singleElement().satisfies(event -> {
+                    assertThat(event.autoCommit()).isTrue();
+                    assertThat(event.sql()).doesNotContain("for update");
+                });
+    }
+
+    @Test
+    void eventIngestChecksPlacementThenRetirementThenHeadThenWriter() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        place(jdbc, "ACTIVE");
+        jdbc.update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        jdbc.update("UPDATE ma_session_head SET workspace_id = 'other', writer_lease_until = 1 WHERE tenant_id = ?", TENANT);
+
+        ingestRefused(proxy, TOKEN, "writer", false, "writer_credential_invalid");
+        jdbc.update("UPDATE ma_session SET harness_instance_id = NULL, harness_owner_boot_id = NULL,"
+                + " harness_placement_epoch = 0, harness_placement_state = 'UNASSIGNED' WHERE tenant_id = ?", TENANT);
+        ingestRefused(proxy, TOKEN, "writer", false, "tool_output_session_retired");
+        jdbc.update("UPDATE ma_session SET retired_at = NULL WHERE tenant_id = ?", TENANT);
+        ingestRefused(proxy, TOKEN, "writer", false, "managed_session_not_found");
+        jdbc.update("UPDATE ma_session_head SET workspace_id = 'workspace' WHERE tenant_id = ?", TENANT);
+        ingestRefused(proxy, TOKEN, "writer", false, "managed_session_writer_conflict");
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = " + ManagedSchemaTime.SQL_NOW
+                + " + 60000 WHERE tenant_id = ?", TENANT);
+        ingestRefused(proxy, TOKEN, "other", false, "managed_session_writer_conflict");
+        assertThat(authenticateIngest(proxy, TOKEN, "writer", false)).isZero();
+    }
+
+    @Test
+    void eventIngestTellsAMissingSessionRowFromAMissingHead() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        var head = jdbc.queryForObject("SELECT id FROM ma_session_head WHERE tenant_id = ?", Long.class, TENANT);
+        jdbc.update("UPDATE ma_session_head SET harness_session_id = 'elsewhere' WHERE id = ?", head);
+        ingestRefused(proxy, TOKEN, "writer", false, "tool_output_session_retired");
+        jdbc.update("UPDATE ma_session SET session_id = 'elsewhere' WHERE tenant_id = ?", TENANT);
+        ingestRefused(proxy, TOKEN, "writer", false, "managed_session_not_found");
+        jdbc.update("UPDATE ma_session_head SET harness_session_id = ? WHERE id = ?", SESSION, head);
+        assertThat(authenticateIngest(proxy, TOKEN, "writer", false)).isZero();
+    }
+
+    @Test
+    void eventIngestAcceptsASealedWriterOnlyForAParkMarkerAfterACleanSeal() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        proxy.sealWriter(TENANT, SESSION, TOKEN, new SealWriterRequest("workspace", "writer", 1));
+        ingestRefused(proxy, TOKEN, "writer", true, "managed_session_writer_conflict");
+        jdbc.update("UPDATE ma_session_head SET wake_seal_revision = journal_revision WHERE tenant_id = ?", TENANT);
+        ingestRefused(proxy, TOKEN, "writer", false, "managed_session_writer_conflict");
+        assertThat(authenticateIngest(proxy, TOKEN, "writer", true)).isZero();
+    }
+
+    @Test
+    void eventIngestRequiresTheCurrentPlacement() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setBindingKey("k".repeat(32));
+        var credentials = new WriterCredentialPolicy(properties);
+        var bound = VerificationFixtures.managedSessionStore(jdbc, new JdbcManagedExtensionRecordStore(jdbc),
+                null, null, null, null, null, null, credentials);
+        String token = credentials.issue(TENANT, "workspace", SESSION, "instance", "writer", 3);
+        jdbc.update("UPDATE ma_session_head SET lease_token_hash = ? WHERE tenant_id = ?",
+                JournalFencing.tokenHash(token), TENANT);
+
+        ingestRefused(bound, token, "writer", false, "harness_placement_changed");
+        place(jdbc, "ACTIVE");
+        assertThat(authenticateIngest(bound, token, "writer", false)).isZero();
+        ingestRefused(bound, token, "other", false, "harness_placement_changed");
+        ingestRefused(bound, credentials.issue(TENANT, "workspace", SESSION, "instance", "writer", 2), "writer", false,
+                "writer_credential_invalid");
+        place(jdbc, "QUIESCING");
+        assertThat(authenticateIngest(bound, token, "writer", false)).isZero();
+        place(jdbc, "RELEASED");
+        ingestRefused(bound, token, "writer", false, "harness_placement_released");
+    }
+
+    private static void place(ManagedSchemaJdbcTemplate jdbc, String state) {
+        jdbc.update("UPDATE ma_session SET harness_instance_id = 'instance', harness_owner_boot_id = 'writer',"
+                + " harness_placement_epoch = 3, harness_placement_state = ? WHERE tenant_id = ?", state, TENANT);
+    }
+
+    private static long authenticateIngest(JdbcManagedSessionStore store, String token, String writer, boolean sealed) {
+        return store.authenticateEventIngest(TENANT, SESSION, token, "workspace", writer, 1, sealed);
+    }
+
+    private static void ingestRefused(JdbcManagedSessionStore store, String token, String writer, boolean sealed,
+            String code) {
+        assertThatThrownBy(() -> authenticateIngest(store, token, writer, sealed))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(code));
+    }
+
     private long roots() {
-        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")).count();
+        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")
+                || event.sql().contains("is_publication_retention_registered, retired_at from ma_session ")).count();
     }
 
     private long heads() {

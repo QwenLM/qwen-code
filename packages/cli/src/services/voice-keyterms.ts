@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isSubpath } from '@qwen-code/qwen-code-core';
+import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { resolvePath } from '../utils/resolvePath.js';
 

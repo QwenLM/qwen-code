@@ -239,6 +239,31 @@ export function reduceDaemonTranscriptEvents(
   return result;
 }
 
+export function applyOfflineDaemonTranscriptEvents(
+  state: DaemonTranscriptState,
+  events: readonly DaemonUiEvent[],
+  opts: DaemonTranscriptReducerOptions = {},
+): DaemonTranscriptState {
+  if (events.length === 0) return state;
+  // Offline projection owns `state` exclusively and never shares intermediate
+  // snapshots, so mutating in place avoids O(N²) cloning of side indexes.
+  if (opts.now !== undefined) state.now = opts.now;
+  if (opts.maxBlocks !== undefined) state.maxBlocks = opts.maxBlocks;
+  if (opts.maxRetainedBytes !== undefined) {
+    state.maxRetainedBytes = opts.maxRetainedBytes;
+  }
+  if (opts.retainSubagentBlocks !== undefined) {
+    state.retainSubagentBlocks = opts.retainSubagentBlocks;
+  }
+  if (opts.onTruncation !== undefined) {
+    truncationCallbacks.set(state, opts.onTruncation);
+  }
+  ownedBlocks.set(state, state.blocks);
+  ownedBlockIndexes.set(state, state.blockIndexById);
+  for (const event of events) applyDaemonTranscriptEvent(state, event);
+  return trimTranscriptState(state, false);
+}
+
 export function finalizeOfflineDaemonTranscriptState(
   state: DaemonTranscriptState,
 ): DaemonTranscriptState {

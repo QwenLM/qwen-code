@@ -367,7 +367,11 @@ export function registerHostedHarnessSessionRoutes(
       if (max === undefined || !acceptingWork()) return undefined;
       const busy = new Set([...delivering].map((id) => id.toLowerCase()));
       for (const [id, session] of sessions)
-        if (session.active && !session.active.childWaits)
+        if (
+          session.active
+            ? !session.active.childWaits
+            : session.recoveredTurn !== undefined
+        )
           busy.add(id.toLowerCase());
       return Math.min(MAX_TURN_SLOTS, Math.max(0, max - busy.size));
     },

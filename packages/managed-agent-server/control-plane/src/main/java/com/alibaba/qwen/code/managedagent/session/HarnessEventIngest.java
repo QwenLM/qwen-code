@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -68,32 +69,36 @@ public class HarnessEventIngest {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_CURSOR_MISMATCH,
                     "The batch does not continue the recorded cursor.", cursor);
         }
-        if (request.throughSequence() > cursor) {
+        boolean recorded = request.throughSequence() > cursor;
+        if (recorded) {
             try {
                 if (record(turn, owner, request, events, cursor)) {
                     harness.observeTerminal(tenantId, sessionId, request.writerId(), turn.promptId());
-                    return receipt(tenantId, sessionId, request, true);
+                    return receipt(store.findTurn(tenantId, sessionId, turn.turnId())
+                            .map(HarnessEventIngest::cursor).orElse(request.throughSequence()), true);
                 }
             } catch (IllegalStateException lost) {
                 requireOwned(tenantId, sessionId, request, owner);
                 throw lost;
             }
+            cursor = request.throughSequence();
         }
         if (request.end() != null) {
             end(turn, owner, request, committedSequence);
-            return receipt(tenantId, sessionId, request, false);
+            return receipt(cursor, false);
         }
-        if (!store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
+        // Recording the push already renewed the lease.
+        if (!recorded && !store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }
-        return receipt(tenantId, sessionId, request, false);
+        return receipt(cursor, false);
     }
 
     private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
             List<SourceEvent> events, long cursor) {
         HarnessEventRecorder recorder = new HarnessEventRecorder(store, projector, turn, owner,
-                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, () -> {});
+                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, false, () -> {});
         for (SourceEvent event : events) {
             if (event.id() > cursor && recorder.accept(event)) {
                 return true;
@@ -102,9 +107,7 @@ public class HarnessEventIngest {
         recorder.flush();
         // Envelopes the Turn filtered out still move its cursor to the end
         // of the batch, so an end marker can prove the journal was drained.
-        TurnRecord recorded = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
-                .orElseThrow();
-        if (cursor(recorded) < request.throughSequence()) {
+        if (recorder.acceptedThrough() < request.throughSequence()) {
             store.recordHarnessEvents(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
                     request.eventEpoch(), List.of(new HarnessEvent(request.throughSequence(),
                             request.writerId() + ":" + request.eventEpoch() + ":"
@@ -133,7 +136,8 @@ public class HarnessEventIngest {
 
     private TurnRecord requireOwned(String tenantId, String sessionId,
             IngestEventsRequest request, String owner) {
-        TurnRecord turn = store.findTurn(tenantId, sessionId, request.turnId()).orElse(null);
+        LeasedTurn leased = store.findLeasedTurn(tenantId, sessionId, request.turnId()).orElse(null);
+        TurnRecord turn = leased == null ? null : leased.turn();
         if (turn == null || !request.promptId().equals(turn.promptId())
                 || !ACTIVE.contains(turn.status())) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
@@ -149,20 +153,17 @@ public class HarnessEventIngest {
             }
             LOG.info("Managed Harness event ingest adopted a Turn admission whose reply was lost tenant={}"
                     + " session={} turn={} writer={}", tenantId, sessionId, turn.turnId(), request.writerId());
-            turn = store.findTurn(tenantId, sessionId, request.turnId()).orElseThrow();
+            leased = store.findLeasedTurn(tenantId, sessionId, request.turnId()).orElseThrow();
+            turn = leased.turn();
         }
-        if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < store.databaseNow()) {
+        if (!owner.equals(turn.dispatchOwner()) || !leased.leaseLive()) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }
         return turn;
     }
 
-    private IngestReceipt receipt(String tenantId, String sessionId, IngestEventsRequest request,
-            boolean terminal) {
-        long cursor = store.findTurn(tenantId, sessionId, request.turnId()).map(HarnessEventIngest::cursor)
-                .orElse(request.throughSequence());
+    private IngestReceipt receipt(long cursor, boolean terminal) {
         return new IngestReceipt(cursor, renewInterval.toMillis(), terminal);
     }
 

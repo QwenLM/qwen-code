@@ -7,9 +7,9 @@
 import os from 'node:os';
 import {
   detectRuntime,
-  formatMemoryUsage,
   redactProxyCredentials,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
+import { formatMemoryUsage } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import {
   STATUS_SCHEMA_VERSION,
   type ServeEnvCell,

@@ -17,6 +17,8 @@ import {
   PERMISSION_MODES,
   type PermissionMode,
 } from '../types/permission-mode.js';
+import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
+import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -177,26 +179,10 @@ export interface DaemonCapabilitiesLimits {
   maxSkillArchiveManifestBytes?: number;
 }
 
-export interface DaemonWorkspaceCapability {
-  id: string;
-  cwd: string;
-  displayName?: string;
-  ssh?: { host: string; port?: number; directory: string };
-  primary: boolean;
-  trusted: boolean;
-  /** Whether persistent Agent collaboration is enabled for this workspace. */
-  agentCollaborationEnabled?: boolean;
-  /** Whether new sessions in this workspace can use Workflow. */
-  workflowsEnabled?: boolean;
-  /** Whether this runtime can be removed without restarting the daemon. */
-  removable?: boolean;
-  /** Daemon-owned Live conversation runtime. */
-  kind?: 'live';
-}
-
-export interface DaemonWorkspaceUpdate {
-  displayName: string | null;
-}
+export type {
+  DaemonWorkspaceCapability,
+  DaemonWorkspaceUpdate,
+} from './workspace-capability.js';
 
 export type DaemonGitCloneJobStatus =
   | 'running'
@@ -1246,7 +1232,7 @@ export interface DaemonStatusReport {
   };
   /** Present only when one daemon hosts multiple workspace runtimes. */
   workspaces?: DaemonWorkspaceCapability[];
-  runtime: {
+  runtime: import('./native-scanner-types.js').DaemonNativeScannerRuntime & {
     /** Present while the daemon runtime is still starting up. */
     loading?: boolean;
     /** Present when the daemon runtime failed to start. */
@@ -4304,33 +4290,6 @@ export interface DaemonSessionTasksStatus {
   subSessions?: DaemonSessionSubSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: DaemonSessionScheduledTaskStatus[];
-}
-
-/**
- * A launch this session made that the daemon follows: a person's send from
- * its page, or the model's `create_sub_session` in `first-turn` mode or in
- * `sent` mode when the daemon reports it back.
- * Kept in daemon memory, so a daemon restart forgets it.
- */
-export interface DaemonSessionSubSessionTaskStatus {
-  kind: 'session';
-  /** The completion's task id. */
-  id: string;
-  /** The session the message went to. */
-  sessionId: string;
-  workspaceCwd: string;
-  label: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  /** A person sent it from the session page, not the session's model. */
-  byPerson: boolean;
-  /**
-   * The target is waiting on a permission or a question. Absent from daemons
-   * that predate it.
-   */
-  waitingForInput?: boolean;
 }
 
 /**
