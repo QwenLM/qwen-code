@@ -190,8 +190,9 @@ const TITLE_SCHEMA = {
 整个预算，让标题描述注入的上下文而不是用户的请求。判定只看标记，因此用户
 自己书写的、恰好提到这类标题的文本会被保留。
 
-压缩后的摘要前缀**仅在开头锚定时**跳过（`getStartupContextLength` 传
-`includeCompressed`，而 `filterToDialog` 该参数默认为 false）。在尾部路径上，
+压缩后的摘要前缀**仅在开头锚定时**跳过：`filterToDialog` 接收
+`skipCompressedPrefix`（默认 false），并把它作为 `getStartupContextLength` 的
+`includeCompressed` 选项转发，以扩大跳过条数。在尾部路径上，
 摘要可能是唯一剩下的主题——刚压缩完、还没有新用户轮次就显式重命名——此时
 丢弃它会让对话为空并以 `empty_history` 失败。因此尾部路径保持既有行为，
 摘要照常保留。

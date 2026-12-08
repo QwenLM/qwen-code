@@ -5422,7 +5422,12 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledWith(
       trustedCwd,
       undefined,
-      { state: 'all', limit: 500, slim: true },
+      {
+        state: 'all',
+        limit: 500,
+        slim: true,
+        signal: expect.any(AbortSignal),
+      },
     );
     await vi.waitFor(async () => {
       expect((await readSessionPrs(trustedPrPath))?.[0]?.state).toBe('merged');
@@ -7019,6 +7024,270 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       expect(active.size).toBe(0);
     } finally {
       await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('stopWatch aborts and awaits an in-flight refresh tick even when no PR watch was claimed', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+
+    let capturedSignal: AbortSignal | undefined;
+    let releaseFetch!: () => void;
+    const fetchStarted = new Promise<void>((resolve) => {
+      fetchGitHubPullRequestsMock.mockImplementation(
+        async (_cwd, _env, opts) => {
+          capturedSignal = opts?.signal;
+          resolve();
+          await new Promise<void>((done) => {
+            releaseFetch = done;
+          });
+          return { kind: 'failed', message: 'aborted', gitRoot: trustedCwd };
+        },
+      );
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      observationEnabled: false,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await fetchStarted;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      let stopSettled = false;
+      const stopping = handle!.stopWatch().then(() => {
+        stopSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(stopSettled).toBe(false);
+
+      releaseFetch();
+      await stopping;
+      expect(stopSettled).toBe(true);
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch aborts an in-flight Aone MR sweep mid-view with no further views and no sidecar writes', async () => {
+    const runtime = timerRuntime('aone', trustedCwd, true);
+    await seedAoneTimerWorkspace(runtime, 3);
+    const chatsDir = path.join(
+      new Storage(runtime.workspaceCwd).getProjectDir(),
+      'chats',
+    );
+    const sidecarsBefore = new Map<string, string>();
+    for (const file of (await fsp.readdir(chatsDir)).filter((f) =>
+      f.endsWith('.pr.json'),
+    )) {
+      sidecarsBefore.set(
+        file,
+        await fsp.readFile(path.join(chatsDir, file), 'utf8'),
+      );
+    }
+
+    let viewEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      viewEntered = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+    const view = vi.fn(async (_repoPath: string, id: number) => {
+      viewEntered();
+      await viewGate;
+      return {
+        number: id,
+        url: `https://code.alibaba-inc.com/jspt/agentic_coding/codereview/${id}`,
+        state: 'merged' as const,
+      };
+    });
+    const backend: AoneMrBackend = { view };
+    const registry = createWorkspaceRegistry([runtime]);
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      aoneBackend: backend,
+      observationEnabled: false,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await entered;
+      expect(view).toHaveBeenCalledTimes(1);
+
+      const stopping = handle!.stopWatch();
+      await vi.advanceTimersByTimeAsync(0);
+      releaseView();
+      await stopping;
+
+      expect(view).toHaveBeenCalledTimes(1);
+      for (const [file, before] of sidecarsBefore) {
+        const after = await fsp.readFile(path.join(chatsDir, file), 'utf8');
+        expect(after).toBe(before);
+      }
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch aborts an in-flight watch observation after its shutdown wait times out', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-stop-timeout-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    let viewStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (_url, _cwd, _env, options) => {
+          capturedSignal = options?.signal;
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'failed' as const,
+            reason: 'gh_failed' as const,
+            message: 'aborted',
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const stopping = handle!.stopWatch();
+      // Still within the graceful PR_WATCH_SHUTDOWN_WAIT_MS window: not aborted yet.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Once the graceful shutdown window expires, the signal aborts and no
+      // subsequent refresh sweep runs.
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(capturedSignal?.aborted).toBe(true);
+
+      releaseView();
+      await stopping;
+      expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('keeps the graceful stopPrWatch window when dispose() runs before stopWatch() and deduplicates concurrent stopWatch()', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-dispose-before-stop-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+
+    let capturedSignal: AbortSignal | undefined;
+    let viewStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (_url, _cwd, _env, options) => {
+          capturedSignal = options?.signal;
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'ok' as const,
+            view: {
+              number: 42,
+              url: 'https://github.com/acme/repo/pull/42',
+              title: 'PR 42',
+              state: 'open' as const,
+              headSha: 'a'.repeat(40),
+              mergeable: 'mergeable' as const,
+              checks: 'passing' as const,
+              failingChecks: [],
+            },
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Mirrors run-qwen-serve.ts where hostDrain invokes dispose() before
+      // appDrains invokes stopWatch().
+      handle!.dispose();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      const p1 = handle!.stopWatch();
+      const p2 = handle!.stopWatch();
+      expect(p1).toBe(p2);
+
+      // Still inside the graceful shutdown window — observation may complete cleanly.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      releaseView();
+      await p1;
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
     }

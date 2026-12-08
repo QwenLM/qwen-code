@@ -4,9 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
 import * as os from 'node:os';
-import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -18,25 +16,18 @@ import {
   loadSettings,
 } from '../../config/settings.js';
 import { getTrustedFoldersPath } from '../../config/trustedFolders.js';
+import {
+  realpathOr,
+  setBoundedLru,
+  statSig,
+  touchLru,
+} from '../stat-cache-utils.js';
 
 const MAX_CACHE_ENTRIES = 64;
 
 interface CachedSetting {
   fingerprint: string;
   enabled: boolean;
-}
-
-function statSig(filePath: string): string {
-  const st = fs.statSync(filePath, { throwIfNoEntry: false });
-  return st ? `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` : 'missing';
-}
-
-function realpathOr(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
-  }
 }
 
 function settingsFingerprint(workspaceCwd: string): string | null {
@@ -82,8 +73,7 @@ export function createAgentCollaborationSettingsReader(
     if (fingerprint !== null) {
       const hit = cache.get(workspaceCwd);
       if (hit && hit.fingerprint === fingerprint) {
-        cache.delete(workspaceCwd);
-        cache.set(workspaceCwd, hit);
+        touchLru(cache, workspaceCwd, hit);
         return hit.enabled;
       }
     }
@@ -100,12 +90,12 @@ export function createAgentCollaborationSettingsReader(
       const enabled = settings.merged.experimental?.agentCollaboration === true;
       lastKnown.set(workspaceCwd, enabled);
       if (fingerprint !== null) {
-        cache.delete(workspaceCwd);
-        cache.set(workspaceCwd, { fingerprint, enabled });
-        if (cache.size > MAX_CACHE_ENTRIES) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) cache.delete(oldest);
-        }
+        setBoundedLru(
+          cache,
+          workspaceCwd,
+          { fingerprint, enabled },
+          MAX_CACHE_ENTRIES,
+        );
       }
       return enabled;
     } catch {

@@ -74,6 +74,9 @@ final class ManagedAcpFrames {
     static ObjectNode permission(String sessionId, String rpcId, String toolId, JsonNode action) {
         ObjectNode params = object().put("sessionId", sessionId);
         String actionId = action.path("actionId").asText();
+        if (actionId.isEmpty() && rpcId != null && rpcId.startsWith("permission-")) {
+            actionId = rpcId.substring("permission-".length());
+        }
         if (!actionId.isEmpty()) {
             params.putObject("_meta").putObject("qwen").put("requestId", actionId);
         }
