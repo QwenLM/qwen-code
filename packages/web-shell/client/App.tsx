@@ -491,6 +491,7 @@ import {
 } from './settings';
 import { SettingsMessage } from './components/messages/SettingsMessage';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
+import { DesktopConversationsSection } from './components/desktop/DesktopConversationsSection';
 import {
   formatAskUserQuestions,
   isAskUserPermission,
@@ -26465,12 +26466,14 @@ export function App({
     fanoutOrigins,
     workspacesByOrigin,
   });
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
   const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: sessionAgentTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled:
+        composerSubmitBlocked ||
         isDisabled ||
         interactionBlocked ||
         approvalOverlayActive ||
@@ -28871,6 +28874,11 @@ export function App({
                                 />
                               ) : undefined
                             }
+                            desktopConversationsSection={
+                              isDesktopShell() ? (
+                                <DesktopConversationsSection />
+                              ) : undefined
+                            }
                             modelPreferencesWorkspaceCwd={
                               modelPreferencesWorkspaceCwd
                             }
@@ -30715,6 +30723,7 @@ export function App({
                             liveVoiceSlot ?? liveVoicePageSlot,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
+                          onSubmitBlockedChange: setComposerSubmitBlocked,
                           slashArgumentCompleter: sendArgumentCompleter,
                           onAttachmentsChange: handleComposerAttachmentsChange,
                           btwEnabled:
