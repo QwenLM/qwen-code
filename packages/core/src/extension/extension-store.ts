@@ -2447,11 +2447,13 @@ export class ExtensionStore {
         let id = identity.id;
         let policy = snapshot.extensions[id];
         if (!policy) {
-          const existingByName = Object.entries(snapshot.extensions).find(
-            ([, existing]) =>
-              !existing.versionSlot &&
-              existing.name.toLowerCase() === identity.name.toLowerCase(),
-          );
+          const existingByName =
+            !identity.versionSlot &&
+            Object.entries(snapshot.extensions).find(
+              ([, existing]) =>
+                !existing.versionSlot &&
+                existing.name.toLowerCase() === identity.name.toLowerCase(),
+            );
           if (existingByName) {
             [id, policy] = existingByName;
           } else if (!declareUnknown) {

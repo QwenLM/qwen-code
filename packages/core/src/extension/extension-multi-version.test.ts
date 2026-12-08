@@ -513,6 +513,42 @@ describe('single-store multi-version extensions', () => {
     expect(fsSync.existsSync(v2.path)).toBe(true);
   });
 
+  it('uninstalls the primary by name when a retained same-name slot exists', async () => {
+    const { extensionsDir, sourcesDir, wsA, wsB, makeManager } =
+      await setupHarness();
+    const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+
+    // Global primary v1.
+    const installer = await makeManager(wsA);
+    await installer.installExtension(
+      { type: 'local', source: srcV1 },
+      async () => undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'user' },
+    );
+
+    // A retained, unreferenced v2 slot: installed in wsB, then detached there.
+    const b = await makeManager(wsB);
+    const v2 = await installWorkspaceVersion(b, wsB, {
+      type: 'local',
+      source: srcV2,
+    });
+    await b.uninstallExtension('foo', false);
+
+    // A fresh manager sees both the primary and the retained sibling.
+    const a = await makeManager(wsA);
+    expect(a.getAllLoadedExtensions()).toHaveLength(2);
+
+    // wsA selects no workspace version, so ordinary name-based uninstall must
+    // target the primary rather than fail on the retained sibling.
+    await expect(a.uninstallExtension('foo', false)).resolves.toBeDefined();
+    expect(fsSync.existsSync(path.join(extensionsDir, 'foo'))).toBe(false);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
+  });
+
   it('does not report an uninstall commit for a parked version', async () => {
     const { sourcesDir, wsA, wsB, makeManager } = await setupHarness();
     const source = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');

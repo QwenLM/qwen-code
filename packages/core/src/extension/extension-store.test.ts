@@ -1057,6 +1057,53 @@ describe('ExtensionStore', () => {
     );
   });
 
+  it('does not fall back to the same-name primary for an absent versioned identity', async () => {
+    const store = makeStore();
+    const primary = { id: 'c1'.repeat(32), name: 'demo' };
+    const initial = await store.ensureInitialized([primary]);
+    const workspace = workspacePath('a');
+    const versioned = {
+      id: 'c2'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+
+    const snapshot = await store.setWorkspaceActivations(
+      [versioned],
+      workspace,
+      'disabled',
+    );
+
+    expect(snapshot.generation).toBe(initial.generation + 1);
+    expect(snapshot.extensions[primary.id]?.workspaceOverrides).toEqual({});
+    expect(
+      store.getActivation(snapshot, primary.id, primary.name, workspace),
+    ).toMatchObject({ effective: 'enabled', source: 'default' });
+  });
+
+  it('does not clear the same-name primary when clearing an absent versioned identity', async () => {
+    const store = makeStore();
+    const primary = { id: 'c3'.repeat(32), name: 'demo' };
+    await store.ensureInitialized([primary]);
+    const workspace = workspacePath('a');
+    await store.setWorkspaceActivation(primary, workspace, 'disabled');
+    const versioned = {
+      id: 'c4'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+
+    const outcome = await store.clearWorkspaceActivations(
+      [versioned],
+      workspace,
+    );
+
+    expect(outcome.updated).toBe(false);
+    expect(outcome.snapshot.extensions[primary.id]?.workspaceOverrides).toEqual(
+      { [workspace]: 'disabled' },
+    );
+  });
+
   it('declares a batch before the store is initialized', async () => {
     const { store, identity } = newStore('bc'.repeat(32), 'declared');
     const remainder = { unrelated };
