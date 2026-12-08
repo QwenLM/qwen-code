@@ -1667,6 +1667,7 @@ describe('post-merge push lane', () => {
       'Check lockfile',
       'Check desktop workspace isolation',
       'Check TUI dependency direction',
+      'Check serve package boundary',
       'Install linters',
       'Run ESLint',
       'Run actionlint',
@@ -1799,6 +1800,7 @@ describe('post-merge push lane', () => {
       'Check lockfile': 'npm run check:lockfile',
       'Check desktop workspace isolation': 'npm run check:desktop-isolation',
       'Check TUI dependency direction': 'npm run check:tui-dep-direction',
+      'Check serve package boundary': 'npm run check:serve-boundary',
       'Install linters': 'node scripts/lint.js --setup',
       'Run ESLint': 'node scripts/lint.js --eslint',
       'Run actionlint': 'node scripts/lint.js --actionlint',
@@ -1821,7 +1823,7 @@ describe('post-merge push lane', () => {
     ).toEqual([...FULL_PAYLOAD].sort());
     // Whole literal, not the `ci_profile == 'full'` substring filtered above:
     // an appended `&&` clause still matches that substring while dropping the
-    // step from the unattended post-merge lane. Thirteen gates are identical;
+    // step from the unattended post-merge lane. Fourteen gates are identical;
     // Run Prettier also runs on docs_only and github_ci_only, because the
     // post-merge push lint checks every file with the lockfile's Prettier and
     // a profile that skips this lane lets a formatting-only break merge green
