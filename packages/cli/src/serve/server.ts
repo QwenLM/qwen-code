@@ -325,7 +325,12 @@ import {
 import {
   daemonInboundTraceIdCaptureMiddleware,
   daemonTelemetryMiddleware,
+  resolveDaemonTelemetryRoute,
 } from './server/telemetry.js';
+import {
+  installInFlightTrackingMiddleware,
+  type DaemonInFlightTracker,
+} from './server/in-flight-tracker.js';
 import { installAccessLogMiddleware } from './server/access-log.js';
 import { setupDeviceFlowRegistry } from './server/device-flow-registry.js';
 import {
@@ -363,7 +368,7 @@ import {
   type WorkspaceRuntimeProvenance,
 } from './managed-scratch-workspace.js';
 import {
-  isPortableAbsolutePath,
+  createDaemonTelemetryWorkspaceResolver,
   requireTrustedWorkspaceRuntime,
   resolveRegisteredWorkspaceRuntimeByPathSelector,
   resolveWorkspaceRuntimeFromParam,
@@ -776,6 +781,11 @@ export interface ServeAppDeps {
     statusCode: number,
     route?: string,
   ) => void;
+  /**
+   * Optional lightweight tracker for active HTTP routes, sampled when
+   * `daemon event loop stall detected` fires.
+   */
+  inFlightTracker?: DaemonInFlightTracker;
   workspace?: DaemonWorkspaceService;
   statusProvider?: DaemonStatusProvider;
   persistDisabledTools?: (
@@ -2538,6 +2548,11 @@ export function createServeApp(
   // the Local Control listener keeps its own Host gate whatever the primary
   // bind is.
   app.use(hostAllowlist(opts.hostname, getPort));
+  installInFlightTrackingMiddleware(
+    app,
+    deps.inFlightTracker,
+    (req) => resolveDaemonTelemetryRoute(req)?.route,
+  );
 
   installRemoteSelfOriginMiddleware(
     app,
@@ -2983,31 +2998,13 @@ export function createServeApp(
   });
 
   app.use(
-    daemonTelemetryMiddleware((req) => {
-      const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
-      const singularCatalogMatch = req.path.match(
-        /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
-      );
-      const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
-      if (rawSelector) {
-        try {
-          const selector = decodeURIComponent(rawSelector);
-          const byId = workspaceRegistry.getByWorkspaceId(selector);
-          if (byId) return byId.workspaceCwd;
-          if (isPortableAbsolutePath(selector)) {
-            const runtime = resolveRegisteredWorkspaceRuntimeByPathSelector(
-              workspaceRegistry,
-              selector,
-            );
-            if (runtime) return runtime.workspaceCwd;
-          }
-        } catch {
-          return undefined;
-        }
-        return undefined;
-      }
-      return primaryBoundWorkspace;
-    }, deps.recordDaemonRequest),
+    daemonTelemetryMiddleware(
+      createDaemonTelemetryWorkspaceResolver(
+        workspaceRegistry,
+        primaryBoundWorkspace,
+      ),
+      deps.recordDaemonRequest,
+    ),
   );
 
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
