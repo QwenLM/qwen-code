@@ -395,10 +395,6 @@ import {
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../../runtime/scheduled-task-run.js';
-import {
-  collectSessionActiveWorkHolds,
-  type CollectActiveWorkHoldsOptions,
-} from './active-work-holds.js';
 // Single source of truth shared with the daemon-side answerer (BridgeClient),
 // so a rename can't desync caller and answerer into a silent -32601 latch.
 import {
@@ -5018,32 +5014,111 @@ export class Session implements SessionContext {
    * the FIFO, which the child cannot see).
    */
   collectActiveWorkHolds(
-    options?: boolean | CollectActiveWorkHoldsOptions,
+    options?:
+      | boolean
+      | {
+          includeDisposed?: boolean;
+          includeScheduledTasks?: boolean;
+          ignoreRunningBackgroundShells?: boolean;
+        },
   ): ActiveWorkHoldV1[] {
-    return collectSessionActiveWorkHolds(
-      {
-        sessionId: this.sessionId,
-        disposed: this.disposed,
-        notificationQueue: this.notificationQueue,
-        activeNotificationAcceptances: this.activeNotificationAcceptances,
-        currentAgentNotificationTaskId: this.currentAgentNotificationTaskId,
-        currentWorkflowNotificationTaskId:
-          this.currentWorkflowNotificationTaskId,
-        currentShellNotificationActive: this.currentShellNotificationActive,
-        mcpAppCallsSize: this.mcpAppCalls.size,
-        cwdRestorePending: this.cwdRestorePending,
-        historyMutationActive: this.historyMutationActive,
-        goalProcessing: this.goalProcessing,
-        cronProcessing: this.cronProcessing,
-        pendingCronChildren: this.pendingCronChildren,
-        hasCronAbortController: Boolean(this.cronAbortController),
-        hasCronCompletion: Boolean(this.cronCompletion),
-        hasNotificationCompletion: Boolean(this.notificationCompletion),
-        cronQueueLength: this.cronQueue.length,
-        config: this.config,
-      },
-      options,
-    );
+    const includeDisposed =
+      typeof options === 'boolean'
+        ? options
+        : options?.includeDisposed === true;
+    const includeScheduledTasks =
+      typeof options === 'object' && options.includeScheduledTasks === true;
+    if (this.disposed && !includeDisposed) return [];
+    const holds: ActiveWorkHoldV1[] = [];
+    for (const agentId of this.config
+      .getBackgroundTaskRegistry()
+      .listUnfinalizedBackgroundAgentIds()) {
+      holds.push({ category: 'agent', id: agentId });
+    }
+    const notificationIds = new Set<string>();
+    for (const item of this.notificationQueue) {
+      if (item.kind === 'agent' || item.kind === 'workflow') {
+        notificationIds.add(item.taskId);
+      }
+    }
+    for (const taskId of this.activeNotificationAcceptances) {
+      notificationIds.add(taskId);
+    }
+    if (this.currentAgentNotificationTaskId !== null) {
+      notificationIds.add(this.currentAgentNotificationTaskId);
+    }
+    if (this.currentWorkflowNotificationTaskId !== null) {
+      notificationIds.add(this.currentWorkflowNotificationTaskId);
+    }
+    for (const taskId of notificationIds) {
+      holds.push({ category: 'notification', id: taskId });
+    }
+    const shellActive =
+      (!(
+        typeof options === 'object' && options.ignoreRunningBackgroundShells
+      ) &&
+        this.config.getBackgroundShellRegistry().hasRunningEntries()) ||
+      this.notificationQueue.some((item) => item.kind === 'shell') ||
+      this.currentShellNotificationActive;
+    if (shellActive) {
+      holds.push({ category: 'shell', id: 'background-shells' });
+    }
+    const workflowRegistry = this.config.getWorkflowRunRegistry();
+    // A reserved-but-unregistered run (script loading, journal replay)
+    // has no `list()` entry yet, but the registry's hasRunningEntries()
+    // and the delete/cancel liveness gates already count it as live. A
+    // daemon-initiated conditional close that read no hold here would
+    // dispose the session and abort the start under the client that just
+    // asked for it. The hold releases itself: registration takes over
+    // with the entry's running hold, and a failed or cancelled start
+    // drops the reservation via `releaseStart`.
+    for (const runId of workflowRegistry.listStartingRunIds?.() ?? []) {
+      holds.push({ category: 'workflow', id: runId });
+    }
+    for (const task of workflowRegistry.list()) {
+      // Mirror the registry's hasRunningEntries(): a paused run executes
+      // nothing and no backstop would ever release the hold, so it must
+      // not pin the session the way executing work does.
+      if (task.status === 'running' || task.status === 'pausing') {
+        holds.push({ category: 'workflow', id: task.runId });
+      }
+    }
+    if (
+      this.mcpAppCalls.size > 0 ||
+      this.cwdRestorePending ||
+      this.historyMutationActive ||
+      this.goalProcessing ||
+      this.cronProcessing ||
+      this.pendingCronChildren > 0 ||
+      this.cronAbortController ||
+      this.cronCompletion ||
+      this.notificationQueue.some(
+        (item) => item.kind === 'monitor' || item.kind === 'peer',
+      ) ||
+      (this.notificationCompletion &&
+        this.currentAgentNotificationTaskId === null &&
+        this.currentWorkflowNotificationTaskId === null &&
+        !this.currentShellNotificationActive)
+    ) {
+      holds.push({ category: 'session', id: 'session:active-turn' });
+    }
+    // Only conditional close needs this retention; idle/reload and active-work
+    // snapshots must keep their existing meaning. Registered durable tasks are
+    // paused/restored by session archive/unarchive and must not block archiving
+    // an idle session; only active/queued scheduled work holds the close.
+    if (includeScheduledTasks && this.config.isCronEnabled?.() !== false) {
+      const scheduler = this.config.getCronScheduler?.();
+      const hasScheduledWork =
+        this.cronQueue.length > 0 ||
+        this.pendingCronChildren > 0 ||
+        (scheduler !== undefined &&
+          scheduler.disabled !== true &&
+          Boolean(scheduler.hasGatesInFlight?.(this.sessionId)));
+      if (hasScheduledWork) {
+        holds.push({ category: 'session', id: 'scheduled-tasks' });
+      }
+    }
+    return holds;
   }
 
   hasStandaloneRelocationBlockers(): boolean {

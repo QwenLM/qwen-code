@@ -49172,7 +49172,7 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
     await bridge.shutdown();
   });
 
-  it('(e) reaps an idle unattached sub-session holding only shell work after sessionIdleTimeoutMs while keeping top-level shell sessions', async () => {
+  it('(e) keeps a shell-only child past the idle timeout while its parent is open', async () => {
     const closeCalls: Array<Record<string, unknown>> = [];
     const handle = makeChannel({
       initializeImpl: () => activeWorkInitializeResponse(),
@@ -49214,27 +49214,15 @@ describe('unattached sub-session shell lifetime (#19252)', () => {
     ]);
     await bridge.detachClient(child.sessionId, child.clientId);
 
-    await vi.waitFor(
-      () =>
-        expect(
-          bridge
-            .listWorkspaceSessions(WS_A)
-            .some((s) => s.sessionId === child.sessionId),
-        ).toBe(false),
-      { timeout: 2000 },
-    );
-    expect(
-      bridge
-        .listWorkspaceSessions(WS_A)
-        .some((s) => s.sessionId === parent.sessionId),
-    ).toBe(true);
-    expect(closeCalls).toContainEqual(
-      expect.objectContaining({
-        sessionId: child.sessionId,
-        [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
-        [ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM]: true,
-      }),
-    );
-    await bridge.shutdown();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const sessions = bridge.listWorkspaceSessions(WS_A);
+      expect(sessions.map((s) => s.sessionId)).toEqual(
+        expect.arrayContaining([parent.sessionId, child.sessionId]),
+      );
+      expect(closeCalls).toEqual([]);
+    } finally {
+      await bridge.shutdown();
+    }
   });
 });

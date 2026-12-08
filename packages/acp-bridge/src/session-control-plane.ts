@@ -7,11 +7,8 @@
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
-  childHoldsAreFresh as isChildHoldsFresh,
-  entryHasLocalWorkSnapshot,
   hasNonShellHoldCategories,
   isOrphanedUnattachedSubSession,
-  isUnattachedSubSession,
   parseRefusedCloseHolds,
   persistSubSessionParentLink,
   recordClosedParentSession,
@@ -178,6 +175,7 @@ import {
 } from './session-source.js';
 import {
   ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM,
+  ACTIVE_WORK_STALE_INTERVALS,
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
@@ -3085,14 +3083,44 @@ export function createSessionControlPlane(
     }
   }
 
-  const entryHasLocalWork = (entry: SessionEntry): boolean =>
-    entryHasLocalWorkSnapshot(entry);
+  /**
+   * Daemon-owned facts only: prompts this daemon accepted (queued *or*
+   * dispatched), side requests and notifications in flight to the child.
+   * These never depend on the child reporting anything, which is why they
+   * stay authoritative for a channel that never negotiated.
+   */
+  function entryHasLocalWork(entry: SessionEntry): boolean {
+    return (
+      (entry.mcpAppCalls?.size ?? 0) > 0 ||
+      entry.pendingPromptCount > 0 ||
+      entry.pendingAgentNotificationCount > 0 ||
+      entry.sideRequestCount > 0 ||
+      !!entry.backgroundTurn
+    );
+  }
 
-  const childHoldsAreFresh = (
+  /**
+   * Whether the child's cached hold set is recent enough to be evidence of
+   * anything. Anything older than the grading window is not a report that the
+   * Session is idle, it is the absence of a report.
+   */
+  function childHoldsAreFresh(
     entry: SessionEntry,
     capability: Pick<ActiveWorkHeartbeatCapabilityV1, 'intervalMs'>,
-  ): boolean => isChildHoldsFresh(entry.childHoldsAt, capability);
+  ): boolean {
+    if (entry.childHoldsAt === null) return false;
+    return (
+      Date.now() - entry.childHoldsAt <=
+      capability.intervalMs * ACTIVE_WORK_STALE_INTERVALS
+    );
+  }
 
+  /**
+   * Whether the child has told us, recently enough to count, that it is
+   * holding work for this Session. Positive knowledge only — a channel that
+   * never negotiated and one that has gone quiet both answer `false` here,
+   * because neither is a report *of work*.
+   */
   const childReportsHeldWork = (
     entry: SessionEntry,
     nonShellOnly = false,
@@ -4548,7 +4576,10 @@ export function createSessionControlPlane(
         // Shared guards first (`pendingPromptCount` rather than `promptActive`,
         // so queued prompts and the FIFO hand-off gap between two prompts also
         // block the reap), then the reaper's own TTL policy on top.
-        const allowShellOnlyHolds = isUnattachedSubSession(entry);
+        const allowShellOnlyHolds = isOrphanedUnattachedSubSession(
+          entry,
+          closedParentSessionIds,
+        );
         if (
           !entryIsAutoCloseCandidate(entry, {
             allowChannelSubscribers: true,

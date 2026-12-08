@@ -8,8 +8,6 @@ import type { ClientSideConnection } from '@agentclientprotocol/sdk';
 import {
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_MAX_SESSION_HOLDS,
-  ACTIVE_WORK_STALE_INTERVALS,
-  type ActiveWorkHeartbeatCapabilityV1,
   type ActiveWorkHoldCategory,
 } from './bridgeTypes.js';
 import {
@@ -24,10 +22,6 @@ export interface SubSessionLineageEntry {
   readonly sessionId: string;
   readonly parentSessionId?: string;
   readonly attachCount: number;
-}
-
-export function isUnattachedSubSession(entry: SubSessionLineageEntry): boolean {
-  return entry.parentSessionId !== undefined && entry.attachCount === 0;
 }
 
 export function isOrphanedUnattachedSubSession(
@@ -51,17 +45,6 @@ export function hasNonShellHoldCategories(
   return false;
 }
 
-export function childHoldsAreFresh(
-  childHoldsAt: number | null,
-  capability: Pick<ActiveWorkHeartbeatCapabilityV1, 'intervalMs'>,
-  now = Date.now(),
-): boolean {
-  if (childHoldsAt === null) return false;
-  return (
-    now - childHoldsAt <= capability.intervalMs * ACTIVE_WORK_STALE_INTERVALS
-  );
-}
-
 export function parseRefusedCloseHolds(
   holds: unknown,
 ): Map<string, ActiveWorkHoldCategory> | null {
@@ -83,22 +66,6 @@ export function parseRefusedCloseHolds(
     }
   }
   return adopted;
-}
-
-export function entryHasLocalWorkSnapshot(entry: {
-  mcpAppCalls?: ReadonlyMap<unknown, unknown>;
-  pendingPromptCount: number;
-  pendingAgentNotificationCount: number;
-  sideRequestCount: number;
-  backgroundTurn?: unknown;
-}): boolean {
-  return (
-    (entry.mcpAppCalls?.size ?? 0) > 0 ||
-    entry.pendingPromptCount > 0 ||
-    entry.pendingAgentNotificationCount > 0 ||
-    entry.sideRequestCount > 0 ||
-    !!entry.backgroundTurn
-  );
 }
 
 /**

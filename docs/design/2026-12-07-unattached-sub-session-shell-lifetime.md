@@ -17,15 +17,15 @@ Tearing down background shells immediately on turn settle would break both patte
 
 ## Design
 
-Unattached spawned sub-sessions (`parentSessionId !== undefined && attachCount === 0`) keep their background shells alive across turns while the parent session remains open, governed by two upper bounds:
+Unattached spawned sub-sessions (`parentSessionId !== undefined && attachCount === 0`) keep their background shells alive across turns and idle timeouts while the parent session remains open.
 
 1. **Parent-session lifetime bound**:
    - When a parent session closes (`closeSessionImpl`, `killSession`, or channel exit), `recordClosedParentSession` records the parent id in a bounded FIFO set (`closedParentSessionIds`, max 1024; cleared if the parent session is later re-registered) and cascades a conditional close (`onlyIfUnheld: true`, `allowShellOnlyHolds: true`, `reason: 'parent_session_closed'`) to every unattached live child (`attachCount === 0`).
    - If the child is mid-turn, has an active SSE subscriber, or holds non-shell work (agents, workflows, scheduled tasks, or queued/active shell completion notifications), the close is deferred until that work settles (`maybeCloseIdleSession` / `applyActiveWorkSnapshot`).
    - Interactively attached children (`attachCount > 0`) are unaffected while attached; if their last attached client later detaches after the parent has already closed, `maybeCloseIdleSession` applies the same bounded close.
 
-2. **Idle-TTL backstop**:
-   - Even if the parent session stays open indefinitely (or closed in a prior daemon run), `startSessionReaper` passes `allowShellOnlyHolds: true` for unattached sub-sessions (`parentSessionId !== undefined && attachCount === 0`) once they have been idle for `sessionIdleTimeoutMs` (default 30 minutes). Top-level sessions and attached sub-sessions retain their existing shell-hold behavior.
+2. **Idle reaper after confirmed parent close**:
+   - After `sessionIdleTimeoutMs` (default 30 minutes), `startSessionReaper` may allow shell-only holds for an unattached child whose parent this daemon recorded as closed. If the parent is still open or the current daemon has no record of its closure, a running shell keeps the child alive.
 
 3. **Child-side hold evaluation and safe teardown**:
    - `SERVE_CONTROL_EXT_METHODS.sessionClose` accepts `allowShellOnlyHolds: true` alongside `onlyIfUnheld: true` (disallowed on strict retirement requests).

@@ -1034,10 +1034,27 @@ async function shutdownSessionConfig(config: Config): Promise<void> {
   }
 }
 
-import {
-  beginSessionCloseAfterCurrentGate,
-  waitForSessionDrain,
-} from './session-close-gate.js';
+import { waitForSessionDrain } from './session-close-gate.js';
+
+async function beginSessionCloseAfterCurrentGate(
+  session: Session,
+  timeoutMs: number,
+): Promise<() => void> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const releaseGate = session.beginCloseIfAvailable();
+    if (releaseGate) return releaseGate;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error(`Session close timed out after ${timeoutMs}ms`);
+    }
+    await waitForSessionDrain(
+      session.waitForCloseGateToRelease(),
+      remainingMs,
+      'close',
+    );
+  }
+}
 
 const logWorkspaceMemoryExtractionError =
   createWorkspaceMemoryExtractionErrorLogger(debugLogger);

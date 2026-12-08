@@ -17,15 +17,15 @@
 
 ## 设计方案
 
-未附着子会话（`parentSessionId !== undefined && attachCount === 0`）在父会话存活期间允许后台 Shell 跨轮次继续运行，同时由两个上界约束其生命周期：
+未附着子会话（`parentSessionId !== undefined && attachCount === 0`）在父会话存活期间允许后台 Shell 跨轮次运行，超过空闲超时也会继续运行。
 
 1. **绑定父会话生命周期**：
    - 当父会话关闭（`closeSessionImpl`、`killSession` 或通道退出）时，`recordClosedParentSession` 将父会话 ID 记入有界 FIFO 集合（`closedParentSessionIds`，上限 1024；父会话重新注册时清除），并对所有当前未附着的子会话（`attachCount === 0`）级联发起条件关闭（`onlyIfUnheld: true`、`allowShellOnlyHolds: true`、`reason: 'parent_session_closed'`）。
    - 若子会话正处于轮次执行中、仍有活跃 SSE 订阅者、或持有非 Shell 工作（后台 Agent、Workflow、定时任务，以及已入队或正在投递的 Shell 完成通知），则延迟到相关工作结束后的 `maybeCloseIdleSession` / `applyActiveWorkSnapshot` 再关闭。
    - 已有交互客户端附着（`attachCount > 0`）的子会话在附着期间不受影响；若父会话已关闭后最后一个客户端也断开附着，`maybeCloseIdleSession` 会按同样规则回收仅剩后台 Shell 的子会话。
 
-2. **空闲 TTL 兜底**：
-   - 即使父会话长期保持打开（或父会话在上一次 daemon 运行中已关闭），`startSessionReaper` 在未附着子会话（`parentSessionId !== undefined && attachCount === 0`）空闲达到 `sessionIdleTimeoutMs`（默认 30 分钟）时，也会携带 `allowShellOnlyHolds: true` 发起条件关闭。顶层会话与已附着子会话保持原有行为不变。
+2. **确认父会话关闭后的空闲回收**：
+   - 子会话达到 `sessionIdleTimeoutMs`（默认 30 分钟）后，只有当前守护进程记录了父会话已关闭，`startSessionReaper` 才会允许回收没有客户端附着、只剩后台 Shell 的子会话。父会话仍打开或当前守护进程没有它的关闭记录时，运行中的 Shell 会保留子会话。
 
 3. **子进程侧 Hold 判定与安全回收**：
    - `SERVE_CONTROL_EXT_METHODS.sessionClose` 在 `onlyIfUnheld: true` 且非严格 retirement 请求时支持 `allowShellOnlyHolds: true`。
