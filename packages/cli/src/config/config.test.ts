@@ -5619,6 +5619,14 @@ describe('Approval mode tool exclusion logic', () => {
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
+  it('should keep Monitor available for --bare --yolo one-shot runs', async () => {
+    process.argv = ['node', 'script.js', '--bare', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
+
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
   it('should not exclude Monitor for a persistent stream-JSON input session', async () => {
     process.argv = [
       'node',
