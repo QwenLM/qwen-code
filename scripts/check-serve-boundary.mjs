@@ -22,6 +22,15 @@
  * the scanner of check-tui-dep-direction.mjs: a specifier that is not a string
  * literal (`import(variable)`) is not seen.
  *
+ * A module moved from `packages/cli/src/<p>` lives at
+ * `packages/serve/src/support/<p>`. While its old path exists, the check also
+ * fails when that file holds anything but
+ * `export * from '@qwen-code/serve/support/<p>.js'` and comments, and when a
+ * `vi.mock` or `vi.doMock` in the CLI, in serve or in the integration tests
+ * names it: an open pull request's edit to the old path conflicts there
+ * instead of following the move, and a mock of the old path does not reach
+ * code that imports the new one.
+ *
  * Usage:  node scripts/check-serve-boundary.mjs
  */
 
@@ -44,6 +53,13 @@ const SERVE_ROOTS = [
   { path: 'packages/cli/src/serve', required: true, output: [] },
   { path: 'packages/serve', required: false, output: ['node_modules', 'dist'] },
 ];
+const SUPPORT_DIR = 'packages/serve/src/support';
+const SUPPORT_SPECIFIER = '@qwen-code/serve/support';
+// The trees whose tests name CLI modules by relative paths.
+const MOCK_ROOTS = ['packages/cli', 'packages/serve', 'integration-tests'];
+// Stripped from an old path with a regular expression, because the TypeScript
+// parser skips merge-conflict markers, and one side of the conflict, as trivia.
+const COMMENTS = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 
 const toPosix = (path) => path.split(sep).join('/');
 
@@ -127,6 +143,58 @@ function collectCrossings(root) {
   return { crossings, scanned, errors };
 }
 
+/**
+ * The modules moved to `packages/serve/src/support` whose old path still
+ * exists, the old paths that hold more than the re-export, and the `vi.mock`
+ * and `vi.doMock` calls that name an old path.
+ */
+function checkMovedModules(root) {
+  const supportDir = join(root, SUPPORT_DIR);
+  const moved = new Map();
+  const notReExports = [];
+  const mocks = [];
+  if (!existsSync(supportDir)) return { moved: 0, notReExports, mocks };
+  for (const file of listSourceFiles(supportDir).files) {
+    const path = toPosix(relative(supportDir, file));
+    const oldFile = join(root, CLI_PACKAGE, 'src', path);
+    if (!existsSync(oldFile)) continue;
+    const module = {
+      oldPath: `${CLI_PACKAGE}/src/${path}`,
+      newPath: `${SUPPORT_DIR}/${path}`,
+    };
+    moved.set(oldFile, module);
+    const reExport = `export * from '${SUPPORT_SPECIFIER}/${path.replace(/\.tsx?$/, '.js')}';`;
+    if (
+      readFileSync(oldFile, 'utf8').replace(COMMENTS, '').trim() !== reExport
+    ) {
+      notReExports.push({ ...module, reExport });
+    }
+  }
+  if (moved.size > 0) {
+    for (const mockRoot of MOCK_ROOTS) {
+      for (const file of listSourceFiles(join(root, mockRoot)).files) {
+        const source = readFileSync(file, 'utf8');
+        if (!source.includes('vi.mock') && !source.includes('vi.doMock')) {
+          continue;
+        }
+        for (const { kind, spec, line } of findImports(source, file)) {
+          if (kind !== 'vi.mock' && kind !== 'vi.doMock') continue;
+          if (!spec.startsWith('.')) continue;
+          const module = moved.get(resolveSpecifier(file, spec));
+          if (module === undefined) continue;
+          mocks.push({
+            from: toPosix(relative(root, file)),
+            line,
+            kind,
+            ...module,
+          });
+        }
+      }
+    }
+  }
+  return { moved: moved.size, notReExports, mocks };
+}
+
 /** Compare the collected modules with the allowlist's `modules` array. */
 function compareWithAllowlist(crossings, modules) {
   const errors = [];
@@ -167,6 +235,7 @@ function runCheck(root, write = (text) => stdout.write(text)) {
     errors.push(`could not read ${ALLOWLIST}: ${error.message}`);
   }
   errors.push(...compared.errors);
+  const { moved, notReExports, mocks } = checkMovedModules(root);
 
   write('Serve boundary check (#19476)\n');
   write(
@@ -174,6 +243,7 @@ function runCheck(root, write = (text) => stdout.write(text)) {
       `of the CLI package; the allowlist has ` +
       `${Array.isArray(modules) ? modules.length : 0}\n`,
   );
+  write(`  modules moved to ${SUPPORT_DIR} whose old path exists: ${moved}\n`);
   for (const error of errors) write(`error: ${error}\n`);
   if (compared.added.length > 0) {
     write(
@@ -195,10 +265,32 @@ function runCheck(root, write = (text) => stdout.write(text)) {
     );
     for (const module of compared.stale) write(`  ${module}\n`);
   }
+  if (notReExports.length > 0) {
+    write(
+      '\nThe old path of a module that #19476 moved holds more than the ' +
+        're-export. Make the change at the new path; the old path holds only ' +
+        'the re-export and comments:\n',
+    );
+    for (const { oldPath, newPath, reExport } of notReExports) {
+      write(`  ${oldPath} (moved to ${newPath})\n    ${reExport}\n`);
+    }
+  }
+  if (mocks.length > 0) {
+    write(
+      '\nThese mocks name the old path of a module that #19476 moved, so ' +
+        'they do not reach code that imports the module from its new path. ' +
+        'Mock the new path:\n',
+    );
+    for (const { from, line, kind, oldPath, newPath } of mocks) {
+      write(`  ${from}:${line}  ${kind} ${oldPath}\n    mock ${newPath}\n`);
+    }
+  }
   if (
     errors.length > 0 ||
     compared.added.length > 0 ||
-    compared.stale.length > 0
+    compared.stale.length > 0 ||
+    notReExports.length > 0 ||
+    mocks.length > 0
   ) {
     write('\nFAIL\n');
     return 1;
@@ -207,7 +299,7 @@ function runCheck(root, write = (text) => stdout.write(text)) {
   return 0;
 }
 
-export { collectCrossings, compareWithAllowlist, runCheck };
+export { checkMovedModules, collectCrossings, compareWithAllowlist, runCheck };
 
 if (
   process.argv[1] &&
