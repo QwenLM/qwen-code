@@ -614,6 +614,115 @@ describe('fetchGitBranches recent branches', () => {
     expect(result.recent).toContain('feature-a');
     expect(result.recent).not.toContain('master');
   });
+
+  it('collects local, remote, and tags sorted by creatordate while filtering remote HEAD symref', async () => {
+    const dir = makeRepo();
+    const remote = addRemote(dir, 'origin', '-u', 'origin', 'master');
+    git(dir, 'remote', 'set-head', 'origin', 'master');
+    git(dir, 'tag', 'light-v1');
+    commitFile(dir, 'b.txt', 'two\n', 'second');
+    git(dir, 'tag', '-a', 'ann-v2', '-m', 'annotated tag', 'HEAD');
+    git(dir, 'branch', 'feature/sub');
+
+    // Give annotated tag a strictly newer timestamp via an explicit dated tag
+    // so sort order is deterministic regardless of wall-clock second.
+    execFileSync('git', ['tag', '-a', 'ann-v3', '-m', 'newest tag', 'HEAD'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_COMMITTER_DATE: '2030-01-01T00:00:00Z',
+      },
+    });
+
+    const result = await fetchGitBranches(dir);
+
+    expect(remote).toBeTruthy();
+    expect(result.head).toBe('master');
+    expect(result.detached).toBe(false);
+    expect(result.local.map((b) => b.name)).toEqual(['feature/sub', 'master']);
+    expect(result.remote.map((b) => b.name)).toEqual(['origin/master']);
+    expect(result.tags[0]).toMatchObject({
+      name: 'ann-v3',
+      subject: 'newest tag',
+    });
+    expect(result.tags.map((t) => t.name)).toContain('light-v1');
+    expect(result.tags.map((t) => t.name)).toContain('ann-v2');
+  });
+
+  it('matches symbolic-ref head naming when a tag collides with the current branch name', async () => {
+    const dir = makeRepo();
+    git(dir, 'tag', 'master');
+
+    const result = await fetchGitBranches(dir);
+
+    expect(result.detached).toBe(false);
+    expect(result.head).toBe('heads/master');
+    expect(result.local.find((b) => b.isHead)?.name).toBe('heads/master');
+  });
+
+  it('resolves unborn and detached HEADs accurately', async () => {
+    const unborn = tmpDir('qwen-gitbranches-unborn-');
+    git(unborn, 'init', '-q', '-b', 'main');
+    const unbornResult = await fetchGitBranches(unborn);
+    expect(unbornResult.head).toBe('main');
+    expect(unbornResult.detached).toBe(false);
+    expect(unbornResult.local).toEqual([]);
+
+    const detached = makeRepo();
+    const sha = headSha(detached);
+    git(detached, 'checkout', '-q', sha);
+    const detachedResult = await fetchGitBranches(detached);
+    expect(detachedResult.detached).toBe(true);
+    expect(sha.startsWith(detachedResult.head)).toBe(true);
+    expect(detachedResult.head.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('throws a not-a-git-repository error outside git', async () => {
+    const plain = tmpDir('qwen-gitbranches-nongit-');
+    await expect(fetchGitBranches(plain)).rejects.toThrow(
+      /not a git repository/i,
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'spawns only 2 git processes on a normal branch instead of 6',
+    async () => {
+      const dir = makeRepo();
+      addRemote(dir, 'origin', '-u', 'origin', 'master');
+      git(dir, 'tag', 'v1');
+
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const shimDir = tmpDir('qwen-git-shim-');
+      const logFile = path.join(shimDir, 'invocations.log');
+      const shimPath = path.join(shimDir, 'git');
+      fs.writeFileSync(
+        shimPath,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+
+      const env: Env = {
+        ...process.env,
+        PATH: `${shimDir}:${process.env['PATH'] ?? ''}`,
+      };
+      const result = await fetchGitBranches(dir, env);
+
+      expect(result.head).toBe('master');
+      const invocations = fs
+        .readFileSync(logFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      expect(invocations).toHaveLength(2);
+      expect(invocations.some((cmd) => cmd.startsWith('for-each-ref '))).toBe(
+        true,
+      );
+      expect(invocations.some((cmd) => cmd.startsWith('reflog '))).toBe(true);
+    },
+  );
 });
 
 describe('gitCheckout', () => {

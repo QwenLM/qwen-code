@@ -27,7 +27,7 @@ import {
 } from 'react';
 import { useRenderer } from '@opentui/react';
 import type { Renderable, ScrollBoxRenderable } from '@opentui/core';
-import { AgentStatus } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { C, SYNTAX, SYNTAX_DIM, type Palette } from './theme.js';
 import {

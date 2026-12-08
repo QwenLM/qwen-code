@@ -71,6 +71,7 @@ export interface PersistedUuidIndexEntry {
   inherited: boolean;
   sideTaskSource: boolean;
   apiHistoryCompressionCandidate: boolean;
+  backgroundNotificationReplayTaskId?: string;
   resumeTokenCountsCandidate: boolean;
   attributionSnapshotCandidate: boolean;
   uiTelemetryCandidate: boolean;
@@ -154,7 +155,7 @@ interface PersistedIndexHeaderV2 {
   bodySha256: string;
 }
 
-export const PERSISTED_INDEX_CACHE_VERSION = 2;
+export const PERSISTED_INDEX_CACHE_VERSION = 3;
 export const PERSISTED_INDEX_CACHE_MIN_SNAPSHOT_BYTES = 1 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const PERSISTED_INDEX_CACHE_MAX_FILES = 32;
@@ -742,6 +743,9 @@ export function serializePersistedTranscriptIndex(
       entry.turnResultPromptId ?? null,
       entry.daemonPromptId ?? null,
       encodeTurnHint(entry.turnHint),
+      ...(entry.backgroundNotificationReplayTaskId
+        ? [entry.backgroundNotificationReplayTaskId]
+        : []),
     ]);
   }
 
@@ -958,7 +962,9 @@ function parsePersistedTranscriptIndexBody(
   if (!Array.isArray(rawBy) || rawBy.length === 0) return undefined;
   const byUuid = new Map<string, PersistedUuidIndexEntry>();
   for (const row of rawBy) {
-    if (!Array.isArray(row) || row.length !== 12) return undefined;
+    if (!Array.isArray(row) || (row.length !== 12 && row.length !== 13)) {
+      return undefined;
+    }
     const [
       uuid,
       parentUuid,
@@ -972,6 +978,7 @@ function parsePersistedTranscriptIndexBody(
       turnResultPromptId,
       daemonPromptId,
       rawTurnHint,
+      backgroundNotificationReplayTaskId,
     ] = row;
     if (
       !isNonEmptyString(uuid) ||
@@ -1031,6 +1038,12 @@ function parsePersistedTranscriptIndexBody(
     if (daemonPromptId !== null && typeof daemonPromptId !== 'string') {
       return undefined;
     }
+    if (
+      row.length === 13 &&
+      !isNonEmptyString(backgroundNotificationReplayTaskId)
+    ) {
+      return undefined;
+    }
     const turnHint = decodeTurnHint(rawTurnHint);
     if (!turnHint) return undefined;
 
@@ -1055,6 +1068,9 @@ function parsePersistedTranscriptIndexBody(
       ...(navOrdinal !== null ? { navigationOrdinal: navOrdinal } : {}),
       ...(turnResultPromptId !== null ? { turnResultPromptId } : {}),
       ...(daemonPromptId !== null ? { daemonPromptId } : {}),
+      ...(backgroundNotificationReplayTaskId !== undefined
+        ? { backgroundNotificationReplayTaskId }
+        : {}),
     });
   }
 
