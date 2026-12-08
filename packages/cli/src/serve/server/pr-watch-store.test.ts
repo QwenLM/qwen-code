@@ -694,4 +694,31 @@ describe('pr-watch-store', () => {
     ).rejects.toThrow(/not a regular file/);
     expect(existsSync(missingTarget)).toBe(false);
   });
+
+  itPosix(
+    'read fails closed without hanging on a FIFO or symlink watch file',
+    async () => {
+      const filePath = prWatchFilePath(dir, identity);
+      execSync(`mkfifo ${JSON.stringify(filePath)}`);
+      const fifoResult = await readPrWatchState(dir, identity);
+      expect(fifoResult.kind).toBe('error');
+      if (fifoResult.kind === 'error') {
+        expect((fifoResult.error as NodeJS.ErrnoException).code).toBe(
+          'ENOTREG',
+        );
+      }
+      rmSync(filePath);
+
+      const target = path.join(dir, 'real.json');
+      writeFileSync(target, JSON.stringify(minimalState()));
+      symlinkSync(target, filePath);
+      const linkResult = await readPrWatchState(dir, identity);
+      expect(linkResult.kind).toBe('error');
+      if (linkResult.kind === 'error') {
+        expect((linkResult.error as NodeJS.ErrnoException).code).toBe(
+          'ENOTREG',
+        );
+      }
+    },
+  );
 });

@@ -184,12 +184,17 @@ export function createInFlightTrackingMiddleware(
       return;
     }
     const release = tracker.trackRequest(route);
-    res.once('finish', release);
-    res.once('close', release);
+    const cleanup = (): void => {
+      res.off('finish', cleanup);
+      res.off('close', cleanup);
+      release();
+    };
+    res.once('finish', cleanup);
+    res.once('close', cleanup);
     try {
       next();
     } catch (err) {
-      release();
+      cleanup();
       throw err;
     }
   };

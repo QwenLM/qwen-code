@@ -509,11 +509,61 @@ export async function readPrWatchState(
       ),
     };
   }
+  let handle: FileHandle;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return { kind: 'absent' };
+    }
+    if (code === 'ELOOP') {
+      return {
+        kind: 'error',
+        filePath,
+        error: Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        ),
+      };
+    }
+    return { kind: 'error', filePath, error };
+  }
   let raw: string;
   try {
-    raw = await fsPromises.readFile(filePath, 'utf-8');
+    const openedStats = await handle.stat();
+    if (uid !== undefined && openedStats.uid !== uid) {
+      return {
+        kind: 'error',
+        filePath,
+        error: uidMismatchError(filePath, openedStats.uid),
+      };
+    }
+    if (!openedStats.isFile()) {
+      return {
+        kind: 'error',
+        filePath,
+        error: Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        ),
+      };
+    }
+    if (openedStats.size > MAX_PR_WATCH_STATE_BYTES) {
+      return {
+        kind: 'error',
+        filePath,
+        error: Object.assign(
+          new Error(`PR watch path ${filePath} exceeds maximum size.`),
+          { code: 'EFBIG' },
+        ),
+      };
+    }
+    raw = await handle.readFile('utf-8');
   } catch (error) {
     return { kind: 'error', filePath, error };
+  } finally {
+    await handle.close().catch(() => {});
   }
   let parsed: unknown;
   try {
