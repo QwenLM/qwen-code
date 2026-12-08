@@ -149,7 +149,7 @@ import {
   publicErrorStatus,
   type WorkspaceRememberTaskLane,
 } from '../workspace-remember.js';
-import { extractRememberErrorCode } from '../../runtime/workspace-remember-errors.js';
+import { extractRememberErrorCode } from '@qwen-code/serve/support/runtime/workspace-remember-errors.js';
 import {
   RequestedSessionIdAdmissionError,
   type RequestedSessionIdAdmission,
