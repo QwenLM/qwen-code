@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type {
   AcpSessionBridge,
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { realpathAsync } from '../workspace-route-runtime.js';
 
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
   'directory_not_found',
@@ -32,9 +32,9 @@ export interface WorktreeLogTarget {
   sessionId?: string;
 }
 
-function canonicalizeAllowedRoot(candidate: string): string {
+async function canonicalizeAllowedRoot(candidate: string): Promise<string> {
   try {
-    return fs.realpathSync(candidate);
+    return await realpathAsync(candidate);
   } catch {
     return path.resolve(candidate);
   }
@@ -46,7 +46,9 @@ export async function resolveWorktreeCreateAllowedRoots(
   getRepoTopLevel: () => Promise<string | null>,
 ): Promise<string[]> {
   const allowedRoots = [
-    canonicalizeAllowedRoot(path.join(workspaceCwd, ...worktreeRootSegments)),
+    await canonicalizeAllowedRoot(
+      path.join(workspaceCwd, ...worktreeRootSegments),
+    ),
   ];
   let repoTop: string | null = null;
   try {
@@ -56,7 +58,9 @@ export async function resolveWorktreeCreateAllowedRoots(
   }
   if (repoTop && repoTop !== workspaceCwd) {
     allowedRoots.push(
-      canonicalizeAllowedRoot(path.join(repoTop, ...worktreeRootSegments)),
+      await canonicalizeAllowedRoot(
+        path.join(repoTop, ...worktreeRootSegments),
+      ),
     );
   }
   return allowedRoots;
@@ -231,6 +235,47 @@ export function logPreservedWorktreeWarning(
     path: target.path,
     branch: target.branch,
   });
+}
+
+export async function cleanupOrPreservePostSpawnWorktree(options: {
+  worktreeMeta: WorktreeLogTarget | undefined;
+  enteredWorktreeDuringSpawn: boolean;
+  removedSession: boolean;
+  removeWorktree: () => Promise<unknown>;
+  preserveMessage: string;
+  removalFailureMessage?: string;
+  daemonLog: DaemonLogger | undefined;
+}): Promise<void> {
+  const {
+    worktreeMeta,
+    enteredWorktreeDuringSpawn,
+    removedSession,
+    removeWorktree,
+    preserveMessage,
+    removalFailureMessage,
+    daemonLog,
+  } = options;
+  if (!worktreeMeta) return;
+  if (!enteredWorktreeDuringSpawn || removedSession) {
+    try {
+      await removeWorktree();
+    } catch (removalError: unknown) {
+      if (removalFailureMessage) {
+        daemonLog?.warn(removalFailureMessage, {
+          ...(worktreeMeta.sessionId !== undefined
+            ? { sessionId: worktreeMeta.sessionId }
+            : {}),
+          slug: worktreeMeta.slug,
+          error:
+            removalError instanceof Error
+              ? removalError.message
+              : String(removalError),
+        });
+      }
+    }
+    return;
+  }
+  logPreservedWorktreeWarning(daemonLog, preserveMessage, worktreeMeta);
 }
 
 /**
