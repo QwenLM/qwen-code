@@ -5096,6 +5096,38 @@ describe('Server Config (config.ts)', () => {
       },
     );
 
+    it('does not grant first-party wildcard exemption in safe mode', () => {
+      const config = makeConfig({
+        safeMode: true,
+        topTierMcpServers: { channel_loop: { command: 'cmd' } },
+        excludedMcpServers: ['*'],
+      });
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
+
+      expect(config.isFirstPartyRuntimeMcpServer('channel_loop')).toBe(false);
+      expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+    });
+
+    it('clears first-party wildcard exemption when overwritten without firstParty', () => {
+      const config = makeConfig({ excludedMcpServers: ['*'] });
+      config.addRuntimeMcpServer(
+        'channel_loop',
+        { type: 'sdk' },
+        { firstParty: true },
+      );
+      expect(config.isFirstPartyRuntimeMcpServer('channel_loop')).toBe(true);
+      expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
+
+      config.addRuntimeMcpServer('channel_loop', { type: 'sdk' });
+
+      expect(config.isFirstPartyRuntimeMcpServer('channel_loop')).toBe(false);
+      expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+    });
+
     it('does not apply wildcard exclusion or pending approval to a first-party SDK overlay', () => {
       const config = makeConfig({
         excludedMcpServers: ['*'],

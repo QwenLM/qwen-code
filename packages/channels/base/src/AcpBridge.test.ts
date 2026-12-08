@@ -413,6 +413,62 @@ describe('AcpBridge', () => {
     }
   });
 
+  it.each([
+    { scenario: 'another session', secondSession: 's-2' },
+    { scenario: 'a discarded session ID', secondSession: 's-1' },
+  ])(
+    'warns again for the same failure on $scenario',
+    async ({ secondSession }) => {
+      const error = new Error('runtime add failed');
+      const extMethod = vi.fn().mockRejectedValue(error);
+      const newSession = vi
+        .fn()
+        .mockResolvedValueOnce({ sessionId: 's-1' })
+        .mockResolvedValueOnce({ sessionId: secondSession });
+      const bridge = new AcpBridge({
+        cliEntryPath: '/tmp/qwen',
+        cwd: '/tmp',
+      }) as unknown as TestableAcpBridge;
+      bridge.child = { killed: false, exitCode: null };
+      bridge.connection = { extMethod, newSession };
+      bridge.channelLoopMcpServer = {};
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const warningLines = () =>
+        stderr.mock.calls
+          .map(([chunk]) => String(chunk))
+          .filter((line) => line.startsWith('[AcpBridge] Warning:'));
+
+      try {
+        await bridge.newSession('/tmp');
+        expect(warningLines()).toEqual([
+          expect.stringMatching(/s-1.*runtime add failed/),
+        ]);
+
+        await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+          false,
+        );
+        expect(warningLines()).toHaveLength(1);
+
+        if (secondSession === 's-1') {
+          extMethod.mockResolvedValueOnce({});
+          await bridge.discardSession('s-1');
+          expect(extMethod).toHaveBeenLastCalledWith(
+            'qwen/control/session/close',
+            { sessionId: 's-1' },
+          );
+        }
+        await bridge.newSession('/tmp');
+        expect(warningLines()).toEqual([
+          expect.stringMatching(/s-1.*runtime add failed/),
+          expect.stringContaining(`session ${secondSession}`),
+        ]);
+        expect(warningLines()[1]).toContain(error.message);
+      } finally {
+        stderr.mockRestore();
+      }
+    },
+  );
+
   it('does not let a stale failed bind erase a newer successful bind', async () => {
     const pending: Array<{
       resolve: (value: unknown) => void;

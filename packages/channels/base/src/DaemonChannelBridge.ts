@@ -1568,6 +1568,7 @@ export class DaemonChannelBridge
       })
       .catch((error: unknown) => {
         this.lastError = error;
+        if (!this.sessions.has(sessionId)) return;
         const reason = formatReconcileError(error);
         const warnedReasons =
           this.channelLoopMcpWarnedReasonBySession.get(sessionId) ??

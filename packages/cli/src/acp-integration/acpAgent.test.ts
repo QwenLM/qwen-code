@@ -28860,7 +28860,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     async ({ scope, trusted }) => {
       const sessionId = 'session-channel-loop';
       const innerConfig = await setupSessionMocks(sessionId);
-      const excluded = ['*'];
+      const excluded: string[] = [];
       const settings = makeSessionSettings({
         mcpServers: {},
         mcp: { excluded },
@@ -38515,6 +38515,47 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('adds an exact workspace MCP exclusion when disabling channel_loop under a wildcard', async () => {
+    const excluded = ['*'];
+    const setValue = vi.fn();
+    const setExcludedMcpServers = vi.fn();
+    const disableMcpServer = vi.fn();
+    vi.mocked(loadSettings).mockReturnValue({
+      forScope: vi.fn().mockReturnValue({ settings: { mcp: { excluded } } }),
+      setValue,
+    } as unknown as LoadedSettings);
+    Object.assign(mockConfig, {
+      getMcpServers: () => ({ channel_loop: { type: 'sdk' } }),
+      getExcludedMcpServers: () => excluded,
+      setExcludedMcpServers,
+      getToolRegistry: () => ({ disableMcpServer }),
+    });
+
+    const { agent, agentPromise } = await getAgent();
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+          serverName: 'channel_loop',
+          action: 'disable',
+        }),
+      ).resolves.toEqual({
+        serverName: 'channel_loop',
+        action: 'disable',
+        ok: true,
+        changed: true,
+      });
+      expect(setValue).toHaveBeenCalledWith(SettingScope.User, 'mcp.excluded', [
+        '*',
+        'channel_loop',
+      ]);
+      expect(setExcludedMcpServers).toHaveBeenCalledWith(['*', 'channel_loop']);
+      expect(disableMcpServer).toHaveBeenCalledWith('channel_loop');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('approves a gated MCP server and discovers its tools', async () => {

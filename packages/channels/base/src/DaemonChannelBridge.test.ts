@@ -412,10 +412,11 @@ describe('DaemonChannelBridge', () => {
     const sessionA = createFakeSession(eventsA, 'session-a');
     const sessionB = createFakeSession(eventsB, 'session-b');
     const reason = { code: -32099, message: 'excluded' };
-    let rejectRegistration = true;
+    const timedOut = { code: -32098, message: 'timed out' };
+    let rejection: typeof reason | undefined = reason;
     const host: DaemonChannelLoopMcpHost = {
       register: vi.fn(() =>
-        rejectRegistration ? Promise.reject(reason) : Promise.resolve(),
+        rejection ? Promise.reject(rejection) : Promise.resolve(),
       ),
       unregister: vi.fn(),
     };
@@ -440,36 +441,104 @@ describe('DaemonChannelBridge', () => {
       await bridge.newSession('/repo');
       await bridge.newSession('/repo');
       expect(stderr).toHaveBeenCalledTimes(2);
+      expect(stderr).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('session-a'),
+      );
+      expect(stderr).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('session-b'),
+      );
 
       bridge.registerChannelLoopToolHandler(handler());
       await waitFor(() => expect(host.register).toHaveBeenCalledTimes(4));
       expect(stderr).toHaveBeenCalledTimes(2);
 
-      rejectRegistration = false;
-      bridge.registerChannelLoopToolHandler(handler());
-      await waitFor(() => expect(host.register).toHaveBeenCalledTimes(6));
-
       const internals = bridge as unknown as {
         channelLoopDisabledSessions: Set<string>;
         reconcileChannelLoopMcpForSession(sessionId: string): Promise<void>;
       };
+      rejection = timedOut;
+      await internals.reconcileChannelLoopMcpForSession('session-a');
+      expect(stderr).toHaveBeenCalledTimes(3);
+      expect(stderr).toHaveBeenLastCalledWith(
+        expect.stringContaining(JSON.stringify(timedOut)),
+      );
+
+      rejection = reason;
+      await internals.reconcileChannelLoopMcpForSession('session-a');
+      expect(stderr).toHaveBeenCalledTimes(3);
+
+      rejection = undefined;
+      await internals.reconcileChannelLoopMcpForSession('session-a');
+      expect(stderr).toHaveBeenCalledTimes(3);
+
       internals.channelLoopDisabledSessions.add('session-a');
       await internals.reconcileChannelLoopMcpForSession('session-a');
       expect(host.unregister).toHaveBeenCalledWith('session-a');
 
       internals.channelLoopDisabledSessions.delete('session-a');
-      rejectRegistration = true;
+      rejection = reason;
       await internals.reconcileChannelLoopMcpForSession('session-a');
-      expect(host.register).toHaveBeenCalledTimes(7);
+      expect(host.register).toHaveBeenCalledTimes(8);
 
       const output = stderr.mock.calls.flat().join('');
-      expect(stderr).toHaveBeenCalledTimes(3);
-      expect(output).toContain(JSON.stringify(reason));
+      expect(stderr).toHaveBeenCalledTimes(4);
+      expect(stderr).toHaveBeenLastCalledWith(
+        expect.stringContaining(JSON.stringify(reason)),
+      );
       expect(output).not.toContain('[object Object]');
     } finally {
       stderr.mockRestore();
       eventsA.close();
       eventsB.close();
+      bridge.stop();
+    }
+  });
+
+  it('does not warn or retain dedup state when unregister fails after stop', async () => {
+    const events = new EventQueue();
+    const error = new Error('unregister failed');
+    const host = {
+      register: vi.fn().mockResolvedValue(undefined),
+      unregister: vi.fn().mockRejectedValue(error),
+    };
+    const bridge = new DaemonChannelBridge({
+      cwd: '/repo',
+      sessionFactory: vi.fn().mockResolvedValue(createFakeSession(events)),
+      channelLoopMcpHost: host,
+    });
+    bridge.registerChannelLoopToolHandler({
+      create: vi.fn(),
+      list: vi.fn(),
+      cancel: vi.fn(),
+    });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      await bridge.start();
+      await bridge.newSession('/repo');
+      expect(host.register).toHaveBeenCalledWith(
+        'session-1',
+        expect.any(Function),
+      );
+
+      bridge.stop();
+      await waitFor(() => expect(bridge.lastDaemonError).toBe(error));
+
+      expect(host.unregister).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(
+        stderr.mock.calls.filter(([chunk]) =>
+          String(chunk).startsWith('[DaemonChannelBridge] Warning:'),
+        ),
+      ).toHaveLength(0);
+      const internals = bridge as unknown as {
+        channelLoopMcpWarnedReasonBySession: Map<string, unknown>;
+      };
+      expect(internals.channelLoopMcpWarnedReasonBySession.size).toBe(0);
+    } finally {
+      stderr.mockRestore();
+      events.close();
       bridge.stop();
     }
   });

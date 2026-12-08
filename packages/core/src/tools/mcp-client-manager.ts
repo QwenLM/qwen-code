@@ -3098,11 +3098,7 @@ export class McpClientManager {
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
       existingConn.updateConfig(config);
-      if (isFirstPartyAdd) {
-        this.cliConfig.addRuntimeMcpServer(name, config, { firstParty: true });
-      } else {
-        this.cliConfig.addRuntimeMcpServer(name, config);
-      }
+      this.cliConfig.addRuntimeMcpServer(name, config);
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
       // size would misreport what clients can actually invoke.

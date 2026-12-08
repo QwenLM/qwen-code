@@ -2802,12 +2802,34 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     },
   );
 
+  it('lets a first-party SDK channel_loop shadow wildcard-excluded settings', async () => {
+    const config = makeFakeConfig({
+      mcpServers: { channel_loop: { command: 'cmd' } },
+      excludedMcpServers: ['*'],
+    });
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+    });
+    stubLiveClient();
+
+    expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+    await expect(
+      manager.addRuntimeMcpServer('channel_loop', wsSdkServer, 'channel', {
+        firstParty: true,
+      }),
+    ).resolves.toMatchObject({
+      name: 'channel_loop',
+      transport: 'sdk',
+      shadowedSettings: true,
+    });
+  });
+
   it('keeps first-party SDK channel_loop alive during pooled incremental discovery', async () => {
     const name = 'channel_loop';
     const config = makeFakeConfig({
       excludedMcpServers: ['*'],
       pendingMcpServers: ['channel_loop'],
-      allowedMcpServers: ['other-only'],
     });
     vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
     vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
@@ -2821,7 +2843,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       options: { pool: mkPool(vi.fn(), budget) },
     });
     const client = stubLiveClient();
-    client.discover.mockImplementationOnce(async () => {
+    client.discover.mockImplementation(async () => {
       registry.registerTool(
         new DiscoveredMCPTool(
           { tool: vi.fn(), callTool: vi.fn() },
@@ -2843,11 +2865,65 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(registry.getToolsByServer(name)).toHaveLength(1);
     expect(budget.getReservedSlots()).toEqual([name]);
 
+    expect(config.isMcpServerDisabled(name)).toBe(false);
+    expect(config.getMcpServerUnavailableReason(name)).toBeUndefined();
+    await manager.discoverAllMcpToolsIncremental(config);
+
+    expect(client.connect).toHaveBeenCalledTimes(2);
+    expect(client.disconnect).toHaveBeenCalledTimes(1);
+    expect(registry.getToolsByServer(name)).toHaveLength(1);
+    expect(budget.getReservedSlots()).toEqual([name]);
+
+    config.setAllowedMcpServers(['other-only']);
+    await manager.discoverAllMcpToolsIncremental(config);
+
+    expect(client.connect).toHaveBeenCalledTimes(2);
+    expect(client.disconnect).toHaveBeenCalledTimes(1);
+    expect(registry.getToolsByServer(name)).toHaveLength(1);
+    expect(budget.getReservedSlots()).toEqual([name]);
+  });
+
+  it('keeps first-party SDK channel_loop alive during non-pool incremental discovery', async () => {
+    const name = 'channel_loop';
+    const config = makeFakeConfig({
+      excludedMcpServers: ['*'],
+      pendingMcpServers: ['channel_loop'],
+    });
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    const registry = new ToolRegistry(config);
+    const manager = mkManager({
+      config,
+      toolRegistry: registry,
+    });
+    const client = stubLiveClient();
+    client.discover.mockImplementation(async () => {
+      registry.registerTool(
+        new DiscoveredMCPTool(
+          { tool: vi.fn(), callTool: vi.fn() },
+          name,
+          'channel_loop_list',
+          'List channel loops',
+          { type: 'object', properties: {} },
+          false,
+        ),
+      );
+    });
+
+    await expect(
+      manager.addRuntimeMcpServer(name, wsSdkServer, 'channel', {
+        firstParty: true,
+      }),
+    ).resolves.toMatchObject({ toolCount: 1 });
+    expect(client.connect).toHaveBeenCalledOnce();
+    expect(registry.getToolsByServer(name)).toHaveLength(1);
+
     await manager.discoverAllMcpToolsIncremental(config);
 
     expect(client.disconnect).not.toHaveBeenCalled();
     expect(registry.getToolsByServer(name)).toHaveLength(1);
-    expect(budget.getReservedSlots()).toEqual([name]);
   });
 
   it('tears down a non-SDK runtime channel_loop after wildcard exclusion', async () => {
