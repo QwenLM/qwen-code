@@ -8,7 +8,6 @@ import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
 import type { GeneratedUiStateRecordPayload } from './generated-ui-state.js';
-import type { ContentBlock } from '@agentclientprotocol/sdk';
 
 import { type Config } from '../config/config.js';
 import type { ToolLifecycleRecord } from '../telemetry/tool-lifecycle.js';
@@ -170,6 +169,22 @@ import {
   type BranchPoint,
   type BranchToolCallIdentity,
 } from './branch-points.js';
+import type {
+  AtCommandRecordPayload,
+  MidTurnUserMessageRecordPayload,
+  SlashCommandRecordPayload,
+  UserPromptAttachmentReference,
+  UserPromptRecordPayload,
+} from './user-input-record-payloads.js';
+
+export type {
+  AtCommandRecordPayload,
+  MidTurnUserMessageRecordPayload,
+  SlashCommandRecordPayload,
+  UserPromptAttachmentReference,
+  UserPromptRecordPayload,
+} from './user-input-record-payloads.js';
+
 const debugLogger = createDebugLogger('CHAT_RECORDING');
 
 /**
@@ -488,11 +503,13 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
     | 'slash_command'
+    | 'session_clear'
     | 'ui_telemetry'
     | 'at_command'
     | 'attribution_snapshot'
     | 'notification'
     | 'background_task_completed'
+    | 'background_notification_delivery'
     | 'cron'
     | 'mid_turn_user_message'
     | 'custom_title'
@@ -565,6 +582,8 @@ export interface ChatRecord extends TelemetryDeletionIds {
    * Pinned by the cap-refusal case in `client.test.ts`.
    */
   deliveredTurn?: boolean;
+  /** A daemon ACP notification saved before it joins a model turn. */
+  notificationAwaitingDelivery?: true;
   /**
    * Marks a `subtype: 'notification'` record that is really a Teammate turn
    * (the leader receiving a teammate message). Teammate envelopes record like
@@ -635,7 +654,9 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | SessionApprovalModeRecordPayload
     | SessionWorkflowModeRecordPayload
     | NotificationRecordPayload
+    | BackgroundNotificationDeliveryRecordPayload
     | UserPromptRecordPayload
+    | MidTurnUserMessageRecordPayload
     | RewindRecordPayload
     | AgentBootstrapRecordPayload
     | AgentRetryRecordPayload
@@ -712,32 +733,8 @@ export interface NotificationRecordPayload {
   };
 }
 
-export interface UserPromptRecordPayload {
-  /**
-   * Core/headless: submitted projection, otherwise expanded pre-hook text.
-   * ACP: display projection or raw request text before expansion. ACP omits
-   * this payload when no projection, references, or input annotations exist.
-   */
-  displayText: string;
-  /** Sanitized hook context duplicated from the tagged model-bound part. */
-  hookContext: string;
-  /** The Mod that submitted the prompt; the record's provenance says so too. */
-  mod?: string;
-  /** The Mod sent the prompt as the person's own words, so it is unframed. */
-  asUser?: true;
-  /** UI-only annotations; interpreted by transcript consumers, not the model. */
-  inputAnnotations?: unknown[];
-  /** Daemon-owned attachment references used to restore prompt previews. */
-  attachmentReferences?: UserPromptAttachmentReference[];
-  /** Original ACP resource references, independent of model-input expansion. */
-  resourceLinks?: Array<Extract<ContentBlock, { type: 'resource_link' }>>;
-}
-
-export interface UserPromptAttachmentReference {
-  type: 'image' | 'resource';
-  attachmentId: string;
-  mimeType: string;
-  size: number;
+export interface BackgroundNotificationDeliveryRecordPayload {
+  taskId: string;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -808,39 +805,6 @@ export interface ChatCompressionRecordPayload {
 
 export interface GoalTurnEndRecordPayload {
   toolCallId: string;
-}
-
-export interface SlashCommandRecordPayload {
-  /** Whether this record represents the invocation or the resulting output. */
-  phase: 'invocation' | 'result';
-  /** Raw user-entered slash command (e.g., "/about"). */
-  rawCommand: string;
-  /** Whether the visible slash-command invocation reached model history. */
-  sentToModel?: boolean;
-  /**
-   * Whether the UI intentionally hid this invocation from visible history,
-   * so resume/preview reconstruction skips the user row as well.
-   */
-  hiddenInvocation?: boolean;
-  /**
-   * History items the UI displayed for this command, in the same shape used by
-   * the CLI (without IDs). Stored as plain objects for replay on resume.
-   */
-  outputHistoryItems?: Array<Record<string, unknown>>;
-}
-
-/**
- * Stored payload for @-command replay.
- */
-export interface AtCommandRecordPayload {
-  /** Files that were read for this @-command. */
-  filesRead: string[];
-  /** Status for UI reconstruction. */
-  status: 'success' | 'error';
-  /** Optional result message for UI reconstruction. */
-  message?: string;
-  /** Raw user-entered @-command query (optional for legacy records). */
-  userText?: string;
 }
 
 /**
@@ -3935,6 +3899,10 @@ export class ChatRecordingService {
     displayText: string,
     goalContext?: GoalTurnPermit,
     attachmentReferences?: UserPromptAttachmentReference[],
+    attachmentExpansion?: Pick<
+      MidTurnUserMessageRecordPayload,
+      'hasInlineTextAttachment' | 'hasReferencedFileExpansion'
+    >,
   ): void {
     try {
       const record: ChatRecord = {
@@ -3946,6 +3914,7 @@ export class ChatRecordingService {
         systemPayload: {
           displayText,
           ...(attachmentReferences ? { attachmentReferences } : {}),
+          ...attachmentExpansion,
         },
       };
       this.appendRecord(record);
@@ -4027,14 +3996,23 @@ export class ChatRecordingService {
     displayText?: string,
     backgroundTask?: NotificationRecordPayload['backgroundTask'],
   ): Promise<void> {
-    await this.appendRecordStrict(
-      this.createNotificationRecord(
-        message,
-        'notification',
-        displayText,
-        backgroundTask,
-      ),
+    const record = this.createNotificationRecord(
+      message,
+      'notification',
+      displayText,
+      backgroundTask,
     );
+    if (displayText && backgroundTask)
+      record.notificationAwaitingDelivery = true;
+    await this.appendRecordStrict(record);
+  }
+
+  recordBackgroundNotificationDelivery(taskId: string): void {
+    this.appendRecord({
+      ...this.createBaseRecord('system'),
+      subtype: 'background_notification_delivery',
+      systemPayload: { taskId },
+    });
   }
 
   /**
@@ -4808,18 +4786,35 @@ export class ChatRecordingService {
    * history clean while allowing resume to replay UI output for commands like
    * /about.
    */
-  recordSlashCommand(payload: SlashCommandRecordPayload): void {
+  recordSlashCommand(
+    payload: SlashCommandRecordPayload,
+    promptId?: string,
+  ): void {
     try {
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'slash_command',
         systemPayload: payload,
+        ...(promptId !== undefined && { promptId }),
       };
 
       this.appendRecord(record);
     } catch (error) {
       debugLogger.error('Error saving slash command record:', error);
+    }
+  }
+
+  /** Links a completed clear to its input in the outgoing session. */
+  recordSessionClear(promptId: string): void {
+    try {
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'session_clear',
+        promptId,
+      });
+    } catch (error) {
+      debugLogger.error('Error saving session clear record:', error);
     }
   }
 
