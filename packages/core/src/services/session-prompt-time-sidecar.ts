@@ -11,7 +11,37 @@ import { z } from 'zod';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
+const FAST_ISO_OFFSET_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+const DAYS_IN_MONTH = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const sha256HexSchema = /^[0-9a-f]{64}$/;
+
+function isValidIsoTimestampWithOffset(value: string): boolean {
+  const match = FAST_ISO_OFFSET_RE.exec(value);
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6]);
+    if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+      return false;
+    }
+    const maxDay =
+      month === 2 && ((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0)
+        ? 29
+        : DAYS_IN_MONTH[month]!;
+    if (day < 1 || day > maxDay) return false;
+    if (match[7] !== undefined) {
+      const offHour = Number(match[7]);
+      const offMin = Number(match[8]);
+      if (offHour > 23 || offMin > 59) return false;
+    }
+    return true;
+  }
+  return isoTimestampSchema.safeParse(value).success;
+}
 
 const PROMPT_UUID_BLOOM_MIN_BYTES = 256;
 export const PROMPT_UUID_BLOOM_MAX_BYTES = 131_072; // 128 KiB (~100k records at <1% FP)
@@ -264,7 +294,7 @@ function parseSessionPromptTimeSidecar(
   const lastUpdated = record['lastUpdated'];
   if (
     !isNonEmptyString(lastUpdated) ||
-    !isoTimestampSchema.safeParse(lastUpdated).success
+    !isValidIsoTimestampWithOffset(lastUpdated)
   ) {
     return undefined;
   }
@@ -273,7 +303,7 @@ function parseSessionPromptTimeSidecar(
   if (
     lastUserPromptAt !== null &&
     (!isNonEmptyString(lastUserPromptAt) ||
-      !isoTimestampSchema.safeParse(lastUserPromptAt).success)
+      !isValidIsoTimestampWithOffset(lastUserPromptAt))
   ) {
     return undefined;
   }
@@ -369,10 +399,10 @@ export function writeSessionPromptTimeSidecar(
     !isNonNegativeSafeInteger(data.snapshotSize) ||
     data.snapshotSize === 0 ||
     !isNonEmptyString(data.lastUpdated) ||
-    !isoTimestampSchema.safeParse(data.lastUpdated).success ||
+    !isValidIsoTimestampWithOffset(data.lastUpdated) ||
     (data.lastUserPromptAt !== null &&
       (!isNonEmptyString(data.lastUserPromptAt) ||
-        !isoTimestampSchema.safeParse(data.lastUserPromptAt).success)) ||
+        !isValidIsoTimestampWithOffset(data.lastUserPromptAt))) ||
     !isNonEmptyString(data.leafUuid) ||
     (data.anchorLeafUuid !== undefined &&
       !isNonEmptyString(data.anchorLeafUuid)) ||

@@ -141,6 +141,7 @@ import {
 import {
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
+  readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
   sessionTitleSidecarPath,
   truncateTitleForList,
@@ -421,7 +422,7 @@ export class SessionIdCaseConflictError extends Error {
 const SESSION_CURSOR_SEPARATOR = '|';
 
 /** Encodes the total-order position of the last item on a page. */
-function formatSessionCursor(mtime: number, name: string): string {
+export function formatSessionCursor(mtime: number, name: string): string {
   return `${mtime}${SESSION_CURSOR_SEPARATOR}${name}`;
 }
 
@@ -623,7 +624,7 @@ export interface ResumedSessionData
  * This is a safety limit to prevent performance issues with very large chat directories.
  */
 const MAX_FILES_TO_PROCESS = 10000;
-const SESSION_LIST_CANCEL_YIELD_INTERVAL = 128;
+const SESSION_LIST_STAT_CONCURRENCY = 16;
 
 /**
  * Maximum character length for a session custom title.
@@ -1211,6 +1212,17 @@ export class SessionService {
   ): SessionTitleSidecar | undefined {
     return readSessionTitleSidecar(
       this.getSessionTitleSidecarPathForState(sessionId, state),
+    );
+  }
+
+  private async readSessionTitleSidecarForSessionAsync(
+    sessionId: string,
+    state: SessionArchiveState,
+    signal?: AbortSignal,
+  ): Promise<SessionTitleSidecar | undefined> {
+    return readSessionTitleSidecarAsync(
+      this.getSessionTitleSidecarPathForState(sessionId, state),
+      signal ? { signal } : undefined,
     );
   }
 
@@ -3165,7 +3177,7 @@ export class SessionService {
     // Get all valid session files (matching UUID pattern) with their stats
     let fileNames: string[];
     try {
-      fileNames = fs.readdirSync(chatsDir);
+      fileNames = await fs.promises.readdir(chatsDir);
     } catch (error) {
       signal?.throwIfAborted();
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -3179,42 +3191,47 @@ export class SessionService {
     }
     signal?.throwIfAborted();
 
-    if (forCatalog) {
-      let sessionFileCount = 0;
-      for (const name of fileNames) {
-        if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
-      }
-      if (sessionFileCount >= getRustSessionScanMinFiles()) {
-        const rustResult = await this.listSessionsWithRustCatalog({
-          chatsDir,
-          isArchived,
-          cursor,
-          size,
-          excludeSourceTypes,
-          signal,
-        });
-        if (rustResult !== undefined) {
-          return rustResult;
-        }
+    const matchingNames = fileNames.filter((name) =>
+      SESSION_FILE_PATTERN.test(name),
+    );
+    if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
+      const rustResult = await this.listSessionsWithRustCatalog({
+        chatsDir,
+        isArchived,
+        cursor,
+        size,
+        excludeSourceTypes,
+        signal,
+      });
+      if (rustResult !== undefined) {
+        return rustResult;
       }
     }
 
     let files: Array<{ name: string; mtime: number }> = [];
-    for (const [index, name] of fileNames.entries()) {
-      if (SESSION_FILE_PATTERN.test(name)) {
-        const filePath = path.join(chatsDir, name);
-        try {
-          const stats = fs.statSync(filePath);
-          files.push({ name, mtime: stats.mtimeMs });
-        } catch {
-          // Skip files we can't stat
-        }
-      }
-      if (signal && (index + 1) % SESSION_LIST_CANCEL_YIELD_INTERVAL === 0) {
-        signal.throwIfAborted();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        signal.throwIfAborted();
-      }
+    if (matchingNames.length > 0) {
+      let cursorIdx = 0;
+      const workerCount = Math.min(
+        SESSION_LIST_STAT_CONCURRENCY,
+        matchingNames.length,
+      );
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursorIdx < matchingNames.length) {
+            signal?.throwIfAborted();
+            const name = matchingNames[cursorIdx++]!;
+            const filePath = path.join(chatsDir, name);
+            try {
+              const stats = await fs.promises.stat(filePath);
+              signal?.throwIfAborted();
+              files.push({ name, mtime: stats.mtimeMs });
+            } catch {
+              signal?.throwIfAborted();
+              // Skip files we can't stat
+            }
+          }
+        }),
+      );
     }
     signal?.throwIfAborted();
 
@@ -3312,96 +3329,20 @@ export class SessionService {
       }
       const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-
-      if (records.length === 0) continue;
-      const firstRecord = records[0];
-
-      if (
-        !catalog &&
-        !(await this.sessionBelongsToCurrentProject(
-          firstRecord.sessionId,
-          firstRecord.cwd,
-          signal,
-        ))
-      ) {
-        continue;
-      }
-
-      const knownManaged = isManagedFirstRecord(firstRecord);
-      const source =
-        catalog?.source ??
-        this.extractCreationMetadataFromFile(
-          filePath,
-          records,
-          tailBuffer,
-          knownManaged,
-          tailSource,
-        );
-      if (
-        excludeSourceTypes !== undefined &&
-        source.sourceType !== undefined &&
-        excludeSourceTypes.includes(source.sourceType)
-      ) {
-        continue;
-      }
-      const prompt = this.extractFirstPromptFromRecords(records);
-      signal?.throwIfAborted();
-      const titleInfo =
-        catalog?.title ??
-        this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
-      signal?.throwIfAborted();
-      // A transcript can lose its head (rebuilt after a crash, restored into
-      // a fresh file, or truncated externally). The sidecar keeps the label
-      // the session had before that, so the sidebar never falls back to a
-      // bare session id.
-      const sidecar =
-        prompt && titleInfo.title
-          ? undefined
-          : this.readSessionTitleSidecarForSession(
-              firstRecord.sessionId,
-              isArchived ? 'archived' : 'active',
-            );
-      const fallbackPrompt =
-        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-      const fallbackTitle =
-        titleInfo.title ||
-        (sidecar && sidecar.source !== 'prompt'
-          ? sidecar.displayName
-          : undefined);
-      const fallbackTitleSource =
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
-      // The catalog response uses the Goal sidecar, not the TUI label fallback.
-      const goalObjective = forCatalog
-        ? undefined
-        : this.resolveGoalObjective(
-            fallbackPrompt,
-            fallbackTitle,
-            filePath,
-            records,
-            readResult.complete,
-            tailBuffer,
-          );
-      items.push({
-        sessionId: firstRecord.sessionId,
-        cwd: firstRecord.cwd,
-        startTime: firstRecord.timestamp,
-        mtime: file.mtime,
-        prompt: fallbackPrompt,
-        gitBranch: firstRecord.gitBranch,
+      const item = await this.buildSessionListItemFromRecords({
         filePath,
-        // messageCount intentionally omitted — see SessionListItem
-        // and `countSessionMessages` for the rationale.
-        customTitle: fallbackTitle,
-        goalObjective,
-        titleSource: fallbackTitleSource,
-        ...(source.parentSessionId
-          ? { parentSessionId: source.parentSessionId }
-          : {}),
-        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        isArchived,
+        mtime: file.mtime,
+        records,
+        complete: readResult.complete,
+        archiveState,
+        forCatalog: forCatalog === true,
+        catalog: catalog ?? undefined,
+        tailSource,
+        tailBuffer,
+        excludeSourceTypes,
+        signal,
       });
+      if (item) items.push(item);
     }
     signal?.throwIfAborted();
 
@@ -3420,6 +3361,186 @@ export class SessionService {
       hasMore: hasMoreFiles,
       ...(forCatalog ? { catalogReadFallbacks } : {}),
     };
+  }
+
+  private async buildSessionListItemFromRecords(options: {
+    filePath: string;
+    mtime: number;
+    records: ChatRecord[];
+    complete: boolean;
+    archiveState: SessionArchiveState;
+    forCatalog: boolean;
+    catalog?: CatalogTranscriptMetadata;
+    tailSource?: CatalogTranscriptMetadata['source'];
+    tailBuffer: Buffer;
+    excludeSourceTypes?: readonly string[];
+    signal?: AbortSignal;
+  }): Promise<SessionListItem | null> {
+    const {
+      filePath,
+      mtime,
+      records,
+      complete,
+      archiveState,
+      forCatalog,
+      catalog,
+      tailSource,
+      tailBuffer,
+      excludeSourceTypes,
+      signal,
+    } = options;
+    if (records.length === 0) return null;
+    const firstRecord = records[0];
+    if (
+      !catalog &&
+      !(await this.sessionBelongsToCurrentProject(
+        firstRecord.sessionId,
+        firstRecord.cwd,
+        signal,
+      ))
+    ) {
+      return null;
+    }
+    const knownManaged = isManagedFirstRecord(firstRecord);
+    const source =
+      catalog?.source ??
+      this.extractCreationMetadataFromFile(
+        filePath,
+        records,
+        tailBuffer,
+        knownManaged,
+        tailSource,
+      );
+    if (
+      excludeSourceTypes !== undefined &&
+      source.sourceType !== undefined &&
+      excludeSourceTypes.includes(source.sourceType)
+    ) {
+      return null;
+    }
+    const prompt = this.extractFirstPromptFromRecords(records);
+    signal?.throwIfAborted();
+    const titleInfo =
+      catalog?.title ??
+      this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
+    signal?.throwIfAborted();
+    const sidecar =
+      prompt && titleInfo.title
+        ? undefined
+        : forCatalog
+          ? await this.readSessionTitleSidecarForSessionAsync(
+              firstRecord.sessionId,
+              archiveState,
+              signal,
+            )
+          : this.readSessionTitleSidecarForSession(
+              firstRecord.sessionId,
+              archiveState,
+            );
+    const fallbackPrompt =
+      prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+    const fallbackTitle =
+      titleInfo.title ||
+      (sidecar && sidecar.source !== 'prompt'
+        ? sidecar.displayName
+        : undefined);
+    const fallbackTitleSource =
+      titleInfo.source ??
+      (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
+    const goalObjective = forCatalog
+      ? undefined
+      : this.resolveGoalObjective(
+          fallbackPrompt,
+          fallbackTitle,
+          filePath,
+          records,
+          complete,
+          tailBuffer,
+        );
+    return {
+      sessionId: firstRecord.sessionId,
+      cwd: firstRecord.cwd,
+      startTime: firstRecord.timestamp,
+      mtime,
+      prompt: fallbackPrompt,
+      gitBranch: firstRecord.gitBranch,
+      filePath,
+      customTitle: fallbackTitle,
+      goalObjective,
+      titleSource: fallbackTitleSource,
+      ...(source.parentSessionId
+        ? { parentSessionId: source.parentSessionId }
+        : {}),
+      ...(source.sourceType ? { sourceType: source.sourceType } : {}),
+      ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
+      isArchived: archiveState === 'archived',
+    };
+  }
+
+  /**
+   * Reads a single persisted catalog item asynchronously for incremental
+   * cache refresh. Returns `null` when the file is absent, non-regular,
+   * empty, belongs to another project, or matches `excludeSourceTypes`.
+   */
+  async readCatalogSessionItem(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: {
+      excludeSourceTypes?: readonly string[];
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<SessionListItem | null> {
+    const { excludeSourceTypes, signal } = options;
+    signal?.throwIfAborted();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return null;
+    const filePath = this.getSessionFilePath(sessionId, archiveState);
+    let mtime: number;
+    try {
+      const stats = await fs.promises.lstat(filePath);
+      signal?.throwIfAborted();
+      if (!stats.isFile() || stats.isSymbolicLink()) return null;
+      mtime = stats.mtimeMs;
+    } catch {
+      signal?.throwIfAborted();
+      return null;
+    }
+    const catalogBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+    const tailBuffer = catalogBuffer.subarray(0, LITE_READ_BUF_SIZE);
+    const catalog = await this.readCatalogTranscript(
+      filePath,
+      catalogBuffer,
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (catalog === null) return null;
+    let records: ChatRecord[];
+    let tailSource: CatalogTranscriptMetadata['source'] | undefined;
+    if (catalog) {
+      records = catalog.records.slice(0, MAX_PROMPT_SCAN_LINES);
+    } else {
+      const fallback = await this.readCatalogTranscriptFallback(
+        filePath,
+        tailBuffer,
+        signal,
+      );
+      signal?.throwIfAborted();
+      if (fallback === undefined) return null;
+      records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
+      tailSource = fallback.tailSource;
+    }
+    return this.buildSessionListItemFromRecords({
+      filePath,
+      mtime,
+      records,
+      complete: true,
+      archiveState,
+      forCatalog: true,
+      catalog: catalog ?? undefined,
+      tailSource,
+      tailBuffer,
+      excludeSourceTypes,
+      signal,
+    });
   }
 
   private async listSessionsWithRustCatalog(options: {
@@ -3580,75 +3701,19 @@ export class SessionService {
       if (fallback === undefined) continue;
       const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      if (records.length === 0) continue;
-      const firstRecord = records[0];
-      if (
-        !(await this.sessionBelongsToCurrentProject(
-          firstRecord.sessionId,
-          firstRecord.cwd,
-          signal,
-        ))
-      ) {
-        continue;
-      }
-      const knownManaged = isManagedFirstRecord(firstRecord);
-      const source = this.extractCreationMetadataFromFile(
+      const item = await this.buildSessionListItemFromRecords({
         filePath,
-        records,
-        tailBuffer,
-        knownManaged,
-        fallback.tailSource,
-      );
-      if (
-        excludeSourceTypes !== undefined &&
-        source.sourceType !== undefined &&
-        excludeSourceTypes.includes(source.sourceType)
-      ) {
-        continue;
-      }
-      const prompt = this.extractFirstPromptFromRecords(records);
-      signal?.throwIfAborted();
-      const titleInfo = this.readSessionTitleInfoFromFile(
-        filePath,
-        tailBuffer,
-        knownManaged,
-      );
-      signal?.throwIfAborted();
-      const sidecar =
-        prompt && titleInfo.title
-          ? undefined
-          : this.readSessionTitleSidecarForSession(
-              firstRecord.sessionId,
-              isArchived ? 'archived' : 'active',
-            );
-      const fallbackPrompt =
-        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-      const fallbackTitle =
-        titleInfo.title ||
-        (sidecar && sidecar.source !== 'prompt'
-          ? sidecar.displayName
-          : undefined);
-      const fallbackTitleSource =
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
-      items.push({
-        sessionId: firstRecord.sessionId,
-        cwd: firstRecord.cwd,
-        startTime: firstRecord.timestamp,
         mtime: entry.mtimeMs,
-        prompt: fallbackPrompt,
-        gitBranch: firstRecord.gitBranch,
-        filePath,
-        customTitle: fallbackTitle,
-        goalObjective: undefined,
-        titleSource: fallbackTitleSource,
-        ...(source.parentSessionId
-          ? { parentSessionId: source.parentSessionId }
-          : {}),
-        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        isArchived,
+        records,
+        complete: true,
+        archiveState: isArchived ? 'archived' : 'active',
+        forCatalog: true,
+        tailSource: fallback.tailSource,
+        tailBuffer,
+        excludeSourceTypes,
+        signal,
       });
+      if (item) items.push(item);
     }
     signal?.throwIfAborted();
     if (truncatedBeyondCap) {
@@ -3706,6 +3771,11 @@ export class SessionService {
   ): Promise<void> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
     await this.transcriptReader.setLastUserPromptAt(sessionId, timestamp);
+  }
+
+  invalidateLastUserPromptAt(sessionId: string): void {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
+    this.transcriptReader.invalidateLastUserPromptAt(sessionId);
   }
 
   async getSessionListItem(

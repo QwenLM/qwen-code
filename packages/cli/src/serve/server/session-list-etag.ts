@@ -1,0 +1,544 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import fsPromises from 'node:fs/promises';
+import type { Request, Response } from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { readWorktreeSessionMarker } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import {
+  SessionService,
+  type SessionArchiveState,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
+import type {
+  AcpSessionBridge,
+  BridgeSessionSummary,
+} from '../acp-session-bridge.js';
+import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import {
+  getPersistedSessionListCacheVersions,
+  getSessionListCacheClearEpoch,
+  isBridgeSessionRetirementFenced,
+  peekFreshPersistedSessionListVersions,
+  type ListWorkspaceSessionsOptions,
+  type ListWorkspaceSessionsResult,
+} from './session-list.js';
+
+const MAX_FAST_ETAG_ENTRIES = 256;
+const UNWATCHED_ETAG_MAX_AGE_MS = 2_000;
+
+interface WorktreeCheckTarget {
+  path: string;
+  sessionId: string;
+}
+
+interface FastEtagRecord {
+  etag: string;
+  persistedContentVersion: number;
+  persistedSidecarVersion: number;
+  orgStamp: string;
+  liveFingerprint: string;
+  pageSessionIds: readonly string[];
+  worktreeTargets: readonly WorktreeCheckTarget[];
+  recordedAt: number;
+}
+
+export interface SessionListEtagContext {
+  bridge: AcpSessionBridge;
+  workspaceCwd: string;
+  runtimeBaseDir: string | undefined;
+  worktreeRoot: string | undefined;
+  usePersisted: boolean;
+  liveOnly: boolean;
+  mergeLive: boolean;
+  allowSidecarWrite: boolean;
+  options: ListWorkspaceSessionsOptions;
+  signal?: AbortSignal;
+}
+
+export interface SessionListEtagCapture {
+  cacheKey: string;
+  resolvedRuntimeBaseDir: string;
+  archiveState: SessionArchiveState;
+  orgStampBefore: string | undefined;
+  versionsBefore:
+    | { contentVersion: number; sidecarVersion: number }
+    | undefined;
+}
+
+const fastEtagEntries = new Map<string, FastEtagRecord>();
+
+export function clearSessionListEtagCache(): void {
+  fastEtagEntries.clear();
+}
+
+export function computeSessionListBodyEtag(bodyJson: string): string {
+  const digest = createHash('sha256')
+    .update(bodyJson)
+    .digest('hex')
+    .slice(0, 24);
+  return `W/"sl-${digest}"`;
+}
+
+/**
+ * RFC 9110 §13.1.2 weak comparison for `If-None-Match`.
+ */
+export function matchesIfNoneMatch(
+  headerValue: string | undefined,
+  etag: string,
+): boolean {
+  if (!headerValue) return false;
+  const trimmed = headerValue.trim();
+  if (trimmed === '') return false;
+  if (trimmed === '*') return true;
+  const targetOpaque = stripWeakPrefix(etag);
+
+  // Scan comma-separated entity-tags without splitting inside quoted strings.
+  let i = 0;
+  while (i < trimmed.length) {
+    while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === ',')) {
+      i += 1;
+    }
+    if (i >= trimmed.length) break;
+    const start = i;
+    let inQuotes = false;
+    while (i < trimmed.length) {
+      const ch = trimmed[i]!;
+      if (ch === '"') {
+        inQuotes = !inQuotes;
+      } else if (ch === '\\' && inQuotes && i + 1 < trimmed.length) {
+        i += 1;
+      } else if (ch === ',' && !inQuotes) {
+        break;
+      }
+      i += 1;
+    }
+    const candidate = trimmed.slice(start, i).trim();
+    if (candidate === '*') return true;
+    if (candidate !== '' && stripWeakPrefix(candidate) === targetOpaque) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripWeakPrefix(tag: string): string {
+  return tag.startsWith('W/') ? tag.slice(2) : tag;
+}
+
+function buildFastEtagCacheKey(
+  ctx: SessionListEtagContext,
+  resolvedRuntimeBaseDir: string,
+  archiveState: SessionArchiveState,
+): string {
+  const o = ctx.options;
+  return JSON.stringify([
+    getSessionListCacheClearEpoch(),
+    resolvedRuntimeBaseDir,
+    ctx.workspaceCwd,
+    archiveState,
+    ctx.usePersisted ? 1 : 0,
+    ctx.liveOnly ? 1 : 0,
+    ctx.mergeLive ? 1 : 0,
+    ctx.allowSidecarWrite ? 1 : 0,
+    ctx.worktreeRoot ?? '',
+    o.size ?? '',
+    o.cursor ?? '',
+    o.view ?? '',
+    o.group ?? '',
+    o.sortBy ?? '',
+    o.parentSessionId ?? '',
+    o.sourceType ?? '',
+    o.sourceId ?? '',
+    o.conversationKind ?? '',
+  ]);
+}
+
+function hashLiveSessions(
+  bridge: AcpSessionBridge,
+  rawLiveSessions: readonly BridgeSessionSummary[] | undefined,
+  mergeLive: boolean,
+  liveOnly: boolean,
+  archiveState: SessionArchiveState,
+  pageSessionIds?: readonly string[],
+): string | undefined {
+  if (!liveOnly && (!mergeLive || archiveState === 'archived')) {
+    if (!pageSessionIds || pageSessionIds.length === 0) return 'no-live';
+    const fenced = pageSessionIds
+      .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
+      .sort();
+    return fenced.length === 0 ? 'no-live' : `fenced:${fenced.join(',')}`;
+  }
+  if (rawLiveSessions === undefined) return undefined;
+  const visible = rawLiveSessions
+    .filter((session) => !isHiddenCatalogSource(session.sourceType))
+    .sort((a, b) => a.sessionId.localeCompare(b.sessionId));
+  const fencedIds = pageSessionIds
+    ? pageSessionIds
+        .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
+        .sort()
+    : [];
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify(visible));
+  if (fencedIds.length > 0) {
+    hash.update('|f:');
+    hash.update(fencedIds.join(','));
+  }
+  return hash.digest('hex').slice(0, 24);
+}
+
+function computeLiveFingerprint(
+  bridge: AcpSessionBridge,
+  workspaceCwd: string,
+  mergeLive: boolean,
+  liveOnly: boolean,
+  archiveState: SessionArchiveState,
+  pageSessionIds?: readonly string[],
+): string | undefined {
+  if (!liveOnly && (!mergeLive || archiveState === 'archived')) {
+    return hashLiveSessions(
+      bridge,
+      undefined,
+      mergeLive,
+      liveOnly,
+      archiveState,
+      pageSessionIds,
+    );
+  }
+  let rawLiveSessions: readonly BridgeSessionSummary[];
+  try {
+    rawLiveSessions = bridge.listWorkspaceSessions(workspaceCwd);
+  } catch {
+    return undefined;
+  }
+  return hashLiveSessions(
+    bridge,
+    rawLiveSessions,
+    mergeLive,
+    liveOnly,
+    archiveState,
+    pageSessionIds,
+  );
+}
+
+async function readOrgStamp(
+  workspaceCwd: string,
+  resolvedRuntimeBaseDir: string,
+  view: ListWorkspaceSessionsOptions['view'],
+  signal?: AbortSignal,
+): Promise<string> {
+  if (view !== 'organized') return 'none';
+  signal?.throwIfAborted();
+  const storePath = Storage.runWithResolvedRuntimeBaseDir(
+    resolvedRuntimeBaseDir,
+    () => new SessionOrganizationService(workspaceCwd).getStorePath(),
+  );
+  try {
+    const st = await fsPromises.stat(storePath);
+    signal?.throwIfAborted();
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
+    return `err:${Date.now()}`;
+  }
+}
+
+async function worktreeTargetsStillMatch(
+  targets: readonly WorktreeCheckTarget[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  for (const target of targets) {
+    signal?.throwIfAborted();
+    const ownerSessionId = await readWorktreeSessionMarker(target.path);
+    signal?.throwIfAborted();
+    if (ownerSessionId !== target.sessionId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getChatsDirForContext(
+  workspaceCwd: string,
+  resolvedRuntimeBaseDir: string,
+  archiveState: SessionArchiveState,
+  worktreeRoot: string | undefined,
+): string {
+  return Storage.runWithResolvedRuntimeBaseDir(resolvedRuntimeBaseDir, () =>
+    new SessionService(workspaceCwd, {
+      ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+    }).getChatsDirForArchiveState(archiveState),
+  );
+}
+
+/**
+ * Checks whether a conditional `GET .../sessions` request with `If-None-Match`
+ * can be answered immediately with `304 Not Modified` without scanning or
+ * rebuilding the session list.
+ */
+export async function tryFastSessionListNotModified(
+  ifNoneMatch: string | undefined,
+  ctx: SessionListEtagContext,
+): Promise<string | undefined> {
+  if (!ifNoneMatch) return undefined;
+  if (!ctx.usePersisted) return undefined;
+
+  const archiveState = ctx.options.archiveState ?? 'active';
+  const resolvedRuntimeBaseDir = new Storage(
+    ctx.workspaceCwd,
+    ctx.runtimeBaseDir,
+  ).getRuntimeBaseDir();
+  const cacheKey = buildFastEtagCacheKey(
+    ctx,
+    resolvedRuntimeBaseDir,
+    archiveState,
+  );
+  const record = fastEtagEntries.get(cacheKey);
+  if (!record || !matchesIfNoneMatch(ifNoneMatch, record.etag)) {
+    return undefined;
+  }
+
+  const chatsDir = getChatsDirForContext(
+    ctx.workspaceCwd,
+    resolvedRuntimeBaseDir,
+    archiveState,
+    ctx.worktreeRoot,
+  );
+  const fresh = await peekFreshPersistedSessionListVersions(
+    {
+      runtimeBaseDir: resolvedRuntimeBaseDir,
+      workspaceCwd: ctx.workspaceCwd,
+      archiveState,
+    },
+    chatsDir,
+    ctx.signal,
+  );
+  ctx.signal?.throwIfAborted();
+  if (
+    !fresh ||
+    fresh.contentVersion !== record.persistedContentVersion ||
+    fresh.sidecarVersion !== record.persistedSidecarVersion
+  ) {
+    return undefined;
+  }
+  if (
+    !fresh.hasHealthyWatcher &&
+    Date.now() - record.recordedAt >= UNWATCHED_ETAG_MAX_AGE_MS
+  ) {
+    return undefined;
+  }
+  const orgStamp = await readOrgStamp(
+    ctx.workspaceCwd,
+    resolvedRuntimeBaseDir,
+    ctx.options.view,
+    ctx.signal,
+  );
+  if (orgStamp !== record.orgStamp) return undefined;
+
+  const liveFingerprint = computeLiveFingerprint(
+    ctx.bridge,
+    ctx.workspaceCwd,
+    ctx.mergeLive,
+    ctx.liveOnly,
+    archiveState,
+    record.pageSessionIds,
+  );
+  if (
+    liveFingerprint === undefined ||
+    liveFingerprint !== record.liveFingerprint
+  ) {
+    return undefined;
+  }
+
+  if (
+    record.worktreeTargets.length > 0 &&
+    !(await worktreeTargetsStillMatch(record.worktreeTargets, ctx.signal))
+  ) {
+    return undefined;
+  }
+
+  // Refresh LRU recency.
+  fastEtagEntries.delete(cacheKey);
+  fastEtagEntries.set(cacheKey, record);
+  return record.etag;
+}
+
+export async function captureSessionListEtagBefore(
+  ctx: SessionListEtagContext,
+): Promise<SessionListEtagCapture> {
+  const archiveState = ctx.options.archiveState ?? 'active';
+  const resolvedRuntimeBaseDir = new Storage(
+    ctx.workspaceCwd,
+    ctx.runtimeBaseDir,
+  ).getRuntimeBaseDir();
+  const cacheKey = buildFastEtagCacheKey(
+    ctx,
+    resolvedRuntimeBaseDir,
+    archiveState,
+  );
+  const orgStampBefore = ctx.usePersisted
+    ? await readOrgStamp(
+        ctx.workspaceCwd,
+        resolvedRuntimeBaseDir,
+        ctx.options.view,
+        ctx.signal,
+      )
+    : 'none';
+  const currentVersions = ctx.usePersisted
+    ? getPersistedSessionListCacheVersions({
+        runtimeBaseDir: resolvedRuntimeBaseDir,
+        workspaceCwd: ctx.workspaceCwd,
+        archiveState,
+      })
+    : undefined;
+  return {
+    cacheKey,
+    resolvedRuntimeBaseDir,
+    archiveState,
+    orgStampBefore,
+    versionsBefore: currentVersions
+      ? {
+          contentVersion: currentVersions.contentVersion,
+          sidecarVersion: currentVersions.sidecarVersion,
+        }
+      : undefined,
+  };
+}
+
+export async function recordSessionListResponseEtag(
+  ctx: SessionListEtagContext,
+  capture: SessionListEtagCapture,
+  result: ListWorkspaceSessionsResult,
+  etag: string,
+  observedLiveSessions: readonly BridgeSessionSummary[] | undefined,
+): Promise<void> {
+  if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
+
+  const pageSessionIds = result.sessions.map((s) => s.sessionId);
+  const liveFingerprintWithFence = hashLiveSessions(
+    ctx.bridge,
+    observedLiveSessions,
+    ctx.mergeLive,
+    ctx.liveOnly,
+    capture.archiveState,
+    pageSessionIds,
+  );
+  if (liveFingerprintWithFence === undefined) return;
+
+  const versions = getPersistedSessionListCacheVersions({
+    runtimeBaseDir: capture.resolvedRuntimeBaseDir,
+    workspaceCwd: ctx.workspaceCwd,
+    archiveState: capture.archiveState,
+  });
+  if (!versions) return;
+  if (capture.versionsBefore !== undefined) {
+    if (
+      versions.contentVersion !== capture.versionsBefore.contentVersion ||
+      versions.sidecarVersion !== capture.versionsBefore.sidecarVersion
+    ) {
+      return;
+    }
+  } else if (versions.sidecarVersion > versions.contentVersion) {
+    // A sidecar watch event arrived after the cold scan installed the snapshot;
+    // avoid binding this response body to the newer sidecarVersion.
+    return;
+  }
+  const orgStamp = await readOrgStamp(
+    ctx.workspaceCwd,
+    capture.resolvedRuntimeBaseDir,
+    ctx.options.view,
+    ctx.signal,
+  );
+  if (orgStamp !== capture.orgStampBefore) return;
+
+  const worktreeTargets: WorktreeCheckTarget[] = [];
+  for (const session of result.sessions) {
+    // Removed worktrees derive canRestore from snapshot files outside
+    // chats/, so skip fast-path ETag memoization for pages containing them.
+    if (session.worktree?.worktreeRemoved !== undefined) {
+      return;
+    }
+    if (session.worktree?.path) {
+      worktreeTargets.push({
+        path: session.worktree.path,
+        sessionId: session.sessionId,
+      });
+    }
+  }
+
+  if (
+    fastEtagEntries.size >= MAX_FAST_ETAG_ENTRIES &&
+    !fastEtagEntries.has(capture.cacheKey)
+  ) {
+    const oldest = fastEtagEntries.keys().next().value;
+    if (oldest !== undefined) fastEtagEntries.delete(oldest);
+  }
+  fastEtagEntries.set(capture.cacheKey, {
+    etag,
+    persistedContentVersion: versions.contentVersion,
+    persistedSidecarVersion: versions.sidecarVersion,
+    orgStamp,
+    liveFingerprint: liveFingerprintWithFence,
+    pageSessionIds,
+    worktreeTargets,
+    recordedAt: Date.now(),
+  });
+}
+
+export async function sendSessionListWithEtag(
+  req: Request,
+  res: Response,
+  ctx: SessionListEtagContext,
+  loadResult: (
+    onLiveSessionsObserved: (sessions: readonly BridgeSessionSummary[]) => void,
+  ) => Promise<ListWorkspaceSessionsResult>,
+): Promise<void> {
+  const ifNoneMatch = req.header('if-none-match');
+  const fastEtag = await tryFastSessionListNotModified(ifNoneMatch, ctx);
+  ctx.signal?.throwIfAborted();
+  if (res.destroyed) return;
+  if (fastEtag !== undefined) {
+    res.setHeader('ETag', fastEtag);
+    res.status(304).end();
+    return;
+  }
+
+  const capture = await captureSessionListEtagBefore(ctx);
+  ctx.signal?.throwIfAborted();
+  let observedLiveSessions: readonly BridgeSessionSummary[] | undefined;
+  const result = await loadResult((sessions) => {
+    observedLiveSessions = sessions;
+  });
+  ctx.signal?.throwIfAborted();
+  if (res.destroyed) return;
+
+  const payload = {
+    sessions: result.sessions,
+    ...(result.nextCursor != null ? { nextCursor: result.nextCursor } : {}),
+    ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
+    ...(result.truncated ? { truncated: true } : {}),
+  };
+  const bodyJson = JSON.stringify(payload);
+  const etag = computeSessionListBodyEtag(bodyJson);
+  await recordSessionListResponseEtag(
+    ctx,
+    capture,
+    result,
+    etag,
+    observedLiveSessions,
+  );
+  ctx.signal?.throwIfAborted();
+  if (res.destroyed) return;
+
+  res.setHeader('ETag', etag);
+  if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+    res.status(304).end();
+    return;
+  }
+  res.status(200).type('application/json').send(bodyJson);
+}

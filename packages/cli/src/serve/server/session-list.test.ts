@@ -2235,7 +2235,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(maxEventLoopTickMs).toBeLessThan(1_000);
       expect(watchCalls).toBe(expectNativeWatch ? 1 : 0);
       expect(closeCalls).toBe(0);
-      expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      // External single-file writes patch the cached snapshot incrementally
+      // instead of triggering a full directory rescan.
+      expect(listSpy).toHaveBeenCalledTimes(1);
 
       // Replacing chats/ itself (new directory inode) must close the orphaned
       // watcher (when native watching is active) and rebind / rescan so new
@@ -2335,4 +2337,149 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   }, 15_000);
+
+  it('serves default non-organized listings from the persisted cache and paginates with storage cursors', async () => {
+    const ids = [
+      '00000000-0000-4000-8000-000000000301',
+      '00000000-0000-4000-8000-000000000302',
+      '00000000-0000-4000-8000-000000000303',
+    ];
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    for (let i = 0; i < ids.length; i += 1) {
+      const file = path.join(chats, `${ids[i]}.jsonl`);
+      await fs.writeFile(
+        file,
+        `${JSON.stringify({
+          uuid: `${ids[i]}-user`,
+          parentUuid: null,
+          sessionId: ids[i],
+          timestamp: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `session ${i}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      const t = new Date(Date.UTC(2026, 0, 1, 0, i));
+      await fs.utimes(file, t, t);
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      const p1 = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 2 },
+        { runtimeBaseDir },
+      );
+      expect(p1.sessions.map((s) => s.sessionId)).toEqual([ids[2], ids[1]]);
+      expect(p1.nextCursor).toBeDefined();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      const p2 = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { size: 2, cursor: p1.nextCursor },
+        { runtimeBaseDir },
+      );
+      expect(p2.sessions.map((s) => s.sessionId)).toEqual([ids[0]]);
+      expect(p2.nextCursor).toBeUndefined();
+      // Page 2 reused the cached catalog snapshot without rescanning disk.
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('reuses cached prompt times across sortBy=lastUserPromptAt requests and re-reads only updated files', async () => {
+    const idA = '00000000-0000-4000-8000-000000000401';
+    const idB = '00000000-0000-4000-8000-000000000402';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    for (const [id, ts] of [
+      [idA, '2026-06-01T00:01:00.000Z'],
+      [idB, '2026-06-01T00:02:00.000Z'],
+    ] as const) {
+      await fs.writeFile(
+        path.join(chats, `${id}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${id}-u1`,
+          parentUuid: null,
+          sessionId: id,
+          timestamp: ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt ${id}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const promptSpy = vi.spyOn(SessionService.prototype, 'getLastUserPromptAt');
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
+      expect(promptSpy).toHaveBeenCalledTimes(2);
+
+      // Warm repeat must not call getLastUserPromptAt again for cold sessions.
+      promptSpy.mockClear();
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions.map((s) => s.sessionId)).toEqual([idB, idA]);
+      expect(promptSpy).not.toHaveBeenCalled();
+
+      // Appending a newer user prompt to idA invalidates only idA's cached time.
+      await fs.appendFile(
+        path.join(chats, `${idA}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${idA}-u2`,
+          parentUuid: `${idA}-u1`,
+          sessionId: idA,
+          timestamp: '2026-06-01T00:05:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'newer prompt' }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await vi.waitFor(
+        async () => {
+          promptSpy.mockClear();
+          const third = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', sortBy: 'lastUserPromptAt', size: 10 },
+            { runtimeBaseDir },
+          );
+          expect(third.sessions.map((s) => s.sessionId)).toEqual([idA, idB]);
+        },
+        { timeout: 3_000 },
+      );
+      // Only idA was re-queried on the refresh (or already cached on subsequent poll).
+      expect(promptSpy.mock.calls.every(([calledId]) => calledId === idA)).toBe(
+        true,
+      );
+    } finally {
+      promptSpy.mockRestore();
+    }
+  });
 });

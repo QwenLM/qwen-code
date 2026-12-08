@@ -167,6 +167,7 @@ import {
 import {
   InvalidCursorError,
   getWorkspaceSessionInfoForResponse,
+  hasActivePersistedSessionsCached,
   invalidateWorkspaceSessionListCache,
   isBridgeSessionRetirementFenced,
   isPersistedSessionCursor,
@@ -176,6 +177,7 @@ import {
   searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
 } from '../server/session-list.js';
+import { sendSessionListWithEtag } from '../server/session-list-etag.js';
 import {
   archiveDaemonSessions,
   assertSessionArchived,
@@ -1899,19 +1901,11 @@ export function registerSessionRoutes(
     signal: AbortSignal,
   ) => {
     try {
-      const page = await createWorkspaceRuntimeSessionService(
-        runtime,
-      ).listSessions({
-        archiveState: 'active',
-        size: 1,
+      return await hasActivePersistedSessionsCached(runtime.workspaceCwd, {
+        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
         signal,
-        excludeSourceTypes: [
-          AGENT_HOST_SESSION_SOURCE_TYPE,
-          AGENT_SESSION_SOURCE_TYPE,
-        ],
       });
-      signal.throwIfAborted();
-      return page.items.length > 0;
     } catch {
       signal.throwIfAborted();
       return false;
@@ -12338,45 +12332,56 @@ export function registerSessionRoutes(
               'session list live path received persisted-only options',
             );
           }
-          const listSessions = () =>
-            usePersisted
-              ? runWorkspaceInspectionWithLogPolicy(runtime, () =>
-                  listWorkspaceSessionsForResponse(
-                    runtime.bridge,
-                    key,
-                    options,
-                    {
-                      mergeLive: !readOnlySecondary,
-                      allowSidecarWrite: runtime.trusted,
-                      runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                      worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                      signal: controller.signal,
-                    },
-                  ),
-                )
-              : listLiveWorkspaceSessionsForResponse(
-                  runtime.bridge,
-                  key,
-                  options,
-                  {
-                    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                    signal: controller.signal,
-                  },
-                );
-          const result =
-            liveRuntime && deps.conversationRuntimeActivity
-              ? await deps.conversationRuntimeActivity.run(listSessions)
-              : await listSessions();
-          controller.signal.throwIfAborted();
-          if (res.destroyed) return;
-          res.status(200).json({
-            sessions: result.sessions,
-            ...(result.nextCursor != null
-              ? { nextCursor: result.nextCursor }
-              : {}),
-            ...(result.liveMergeFailed ? { liveMergeFailed: true } : {}),
-            ...(result.truncated ? { truncated: true } : {}),
-          });
+          const worktreeRoot = resolveRuntimeWorktreeRootSetting(runtime);
+          const respond = () =>
+            sendSessionListWithEtag(
+              req,
+              res,
+              {
+                bridge: runtime.bridge,
+                workspaceCwd: key,
+                runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                worktreeRoot,
+                usePersisted,
+                liveOnly,
+                mergeLive: !readOnlySecondary,
+                allowSidecarWrite: runtime.trusted,
+                options,
+                signal: controller.signal,
+              },
+              (onLiveSessionsObserved) =>
+                usePersisted
+                  ? runWorkspaceInspectionWithLogPolicy(runtime, () =>
+                      listWorkspaceSessionsForResponse(
+                        runtime.bridge,
+                        key,
+                        options,
+                        {
+                          mergeLive: !readOnlySecondary,
+                          allowSidecarWrite: runtime.trusted,
+                          runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                          worktreeRoot,
+                          signal: controller.signal,
+                          onLiveSessionsObserved,
+                        },
+                      ),
+                    )
+                  : listLiveWorkspaceSessionsForResponse(
+                      runtime.bridge,
+                      key,
+                      options,
+                      {
+                        runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                        signal: controller.signal,
+                        onLiveSessionsObserved,
+                      },
+                    ),
+            );
+          if (liveRuntime && deps.conversationRuntimeActivity) {
+            await deps.conversationRuntimeActivity.run(respond);
+          } else {
+            await respond();
+          }
         } catch (err) {
           if (controller.signal.aborted || res.destroyed) {
             return;

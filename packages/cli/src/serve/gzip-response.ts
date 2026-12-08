@@ -166,7 +166,16 @@ export function gzipJsonResponses(
             originalSend(body);
             return;
           }
-          res.removeHeader('ETag');
+          // RFC 9110 §8.8.3: strong ETags are representation-specific and cannot
+          // be reused across identity and gzip encodings, whereas weak ETags
+          // (`W/"..."`) indicate semantic equivalence and remain valid under gzip.
+          const currentEtag = res.getHeader('ETag');
+          if (
+            typeof currentEtag !== 'string' ||
+            !currentEtag.startsWith('W/')
+          ) {
+            res.removeHeader('ETag');
+          }
           res.setHeader('Content-Encoding', 'gzip');
           res.setHeader('Content-Length', String(compressed.byteLength));
           res.end(compressed);

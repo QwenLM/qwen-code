@@ -304,6 +304,20 @@ describe('gzipJsonResponses middleware', () => {
     expect(gzipRes.headers['etag']).toBeUndefined();
   });
 
+  it('preserves weak ETags on the compressed path (RFC 9110)', async () => {
+    const app = buildApp((a) => {
+      a.get('/weak-etagged', (_req, res) => {
+        res.set('ETag', 'W/"weak-tag"').json(largeJsonPayload());
+      });
+    });
+
+    const gzipRes = await supertest(app)
+      .get('/weak-etagged')
+      .set('Accept-Encoding', 'gzip');
+    expect(gzipRes.headers['content-encoding']).toBe('gzip');
+    expect(gzipRes.headers['etag']).toBe('W/"weak-tag"');
+  });
+
   it('compresses Buffer bodies sent via res.send with a JSON content type', async () => {
     const payload = largeJsonPayload();
     const app = buildApp((a) => {

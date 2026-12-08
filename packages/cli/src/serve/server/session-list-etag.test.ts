@@ -1,0 +1,294 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  SessionOrganizationService,
+  SessionService,
+  Storage,
+  sessionArtifactSummarySidecarPath,
+  writeSessionArtifactSummarySidecar,
+} from '@qwen-code/qwen-code-core';
+import type {
+  AcpSessionBridge,
+  BridgeSessionSummary,
+} from '../acp-session-bridge.js';
+import { createServeApp } from '../server.js';
+import { clearPersistedSessionListCacheForTest } from './session-list.js';
+import {
+  clearSessionListEtagCache,
+  matchesIfNoneMatch,
+} from './session-list-etag.js';
+
+describe('matchesIfNoneMatch', () => {
+  it('supports weak comparison, wildcards, and comma-separated lists including quoted commas', () => {
+    const etag = 'W/"sl-abcdef0123456789abcdef01"';
+    expect(matchesIfNoneMatch(undefined, etag)).toBe(false);
+    expect(matchesIfNoneMatch('', etag)).toBe(false);
+    expect(matchesIfNoneMatch('*', etag)).toBe(true);
+    expect(matchesIfNoneMatch(etag, etag)).toBe(true);
+    expect(matchesIfNoneMatch('"sl-abcdef0123456789abcdef01"', etag)).toBe(
+      true,
+    );
+    expect(
+      matchesIfNoneMatch(
+        '"other,with,comma", W/"sl-abcdef0123456789abcdef01"',
+        etag,
+      ),
+    ).toBe(true);
+    expect(matchesIfNoneMatch('"sl-000000000000000000000000"', etag)).toBe(
+      false,
+    );
+  });
+});
+
+describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => {
+  let tmpRoot: string;
+  let workspaceCwd: string;
+  let runtimeBaseDir: string;
+  let chatsDir: string;
+  let liveSessions: BridgeSessionSummary[];
+  let bridge: AcpSessionBridge;
+
+  const sessionA = '550e8400-e29b-41d4-a716-446655440501';
+  const sessionB = '550e8400-e29b-41d4-a716-446655440502';
+
+  async function writeTranscript(
+    sessionId: string,
+    text: string,
+    timestamp = '2026-06-01T00:00:00.000Z',
+  ): Promise<void> {
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${sessionId}-u1`,
+        parentUuid: null,
+        sessionId,
+        timestamp,
+        type: 'user',
+        message: { role: 'user', parts: [{ text }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+  }
+
+  function makeApp(extraDeps?: { trusted?: boolean }) {
+    const port = 43210;
+    const token = 'etag-test-token';
+    const app = createServeApp(
+      {
+        port,
+        hostname: '127.0.0.1',
+        workspace: workspaceCwd,
+        token,
+        mode: 'http-bridge',
+      },
+      undefined,
+      {
+        bridge,
+        boundWorkspace: workspaceCwd,
+        primaryWorkspaceTrusted: extraDeps?.trusted ?? true,
+      },
+    );
+    const get = (url: string) =>
+      request(app)
+        .get(url)
+        .set('Host', `127.0.0.1:${port}`)
+        .set('Authorization', `Bearer ${token}`);
+    return { app, get };
+  }
+
+  beforeEach(async () => {
+    clearPersistedSessionListCacheForTest();
+    clearSessionListEtagCache();
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'session-list-etag-'));
+    workspaceCwd = path.join(tmpRoot, 'workspace');
+    runtimeBaseDir = path.join(tmpRoot, 'runtime');
+    await fs.mkdir(workspaceCwd, { recursive: true });
+    process.env['QWEN_RUNTIME_DIR'] = runtimeBaseDir;
+    chatsDir = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    liveSessions = [];
+    bridge = {
+      listWorkspaceSessions: vi.fn(() => liveSessions),
+      getSessionCatalogVersion: vi.fn(() => ({
+        generation: 1,
+        revision: 0,
+      })),
+      getSessionSummary: vi.fn((id: string) => {
+        const hit = liveSessions.find((s) => s.sessionId === id);
+        if (!hit) {
+          throw new Error(`not found: ${id}`);
+        }
+        return hit;
+      }),
+    } as unknown as AcpSessionBridge;
+  });
+
+  afterEach(async () => {
+    clearPersistedSessionListCacheForTest();
+    clearSessionListEtagCache();
+    delete process.env['QWEN_RUNTIME_DIR'];
+    vi.restoreAllMocks();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('short-circuits 304 without scanning disk, preserves weak ETag under gzip, and invalidates on live, org, sidecar, or file mutations', async () => {
+    await writeTranscript(
+      sessionA,
+      'first session '.repeat(80),
+      '2026-06-01T00:01:00.000Z',
+    );
+    await writeTranscript(
+      sessionB,
+      'second session '.repeat(80),
+      '2026-06-01T00:02:00.000Z',
+    );
+
+    const { get } = makeApp();
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const promptSpy = vi.spyOn(SessionService.prototype, 'getLastUserPromptAt');
+
+    // Wait past the 50ms coarse FS clock window after creating fixtures so the
+    // cached directory stat settles before measuring the 304 fast path.
+    await new Promise((r) => setTimeout(r, 80));
+
+    // 1. Initial gzip response emits a weak ETag alongside gzip encoding.
+    const initial = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('Accept-Encoding', 'gzip')
+      .expect(200);
+    const etag = initial.headers['etag'];
+    expect(typeof etag).toBe('string');
+    expect(etag).toMatch(/^W\/"sl-[0-9a-f]{24}"$/);
+    expect(initial.headers['content-encoding']).toBe('gzip');
+    expect(listSpy).toHaveBeenCalledTimes(1);
+
+    // Wait past the 50ms coarse window from scan installation.
+    await new Promise((r) => setTimeout(r, 80));
+    listSpy.mockClear();
+    promptSpy.mockClear();
+
+    // 2. Conditional request returns 304 without invoking listSessions or getLastUserPromptAt.
+    const notModified = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', etag as string)
+      .expect(304);
+    expect(notModified.headers['etag']).toBe(etag);
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(promptSpy).not.toHaveBeenCalled();
+
+    // 3. Volatile live state change (no catalogVersion bump) invalidates fast 304 -> 200.
+    liveSessions = [
+      {
+        sessionId: sessionA,
+        workspaceCwd,
+        createdAt: '2026-06-01T00:01:00.000Z',
+        updatedAt: '2026-06-01T00:05:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: true,
+      },
+    ];
+    const afterLive = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etag as string)
+      .expect(200);
+    const etagAfterLive = afterLive.headers['etag'] as string;
+    expect(etagAfterLive).not.toBe(etag);
+    expect(
+      afterLive.body.sessions.find(
+        (s: BridgeSessionSummary) => s.sessionId === sessionA,
+      )?.hasActivePrompt,
+    ).toBe(true);
+
+    // 4. Organization store change (pin) invalidates fast 304 -> 200.
+    await Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+      new SessionOrganizationService(workspaceCwd).updateSessionOrganization(
+        sessionB,
+        { isPinned: true },
+      ),
+    );
+    const afterPin = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etagAfterLive)
+      .expect(200);
+    const etagAfterPin = afterPin.headers['etag'] as string;
+    expect(etagAfterPin).not.toBe(etagAfterLive);
+    expect(afterPin.body.sessions[0]?.sessionId).toBe(sessionB);
+
+    // 5. Row sidecar update (.artifacts.json) invalidates fast 304 -> 200 without rescanning transcripts.
+    const artifactSidecar = sessionArtifactSummarySidecarPath(
+      chatsDir,
+      sessionB,
+    );
+    expect(writeSessionArtifactSummarySidecar(artifactSidecar, 4)).toBe(true);
+    await new Promise((r) => setTimeout(r, 80));
+    const afterSidecar = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etagAfterPin)
+      .expect(200);
+    expect(afterSidecar.headers['etag']).not.toBe(etagAfterPin);
+    expect(afterSidecar.body.sessions[0]?.artifactCount).toBe(4);
+    expect(listSpy).not.toHaveBeenCalled();
+
+    // 6. Transcript append on disk invalidates fast 304 -> 200 via incremental refresh (still 0 full rescans).
+    const etagAfterSidecar = afterSidecar.headers['etag'] as string;
+    await fs.appendFile(
+      path.join(chatsDir, `${sessionB}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${sessionB}-title`,
+        parentUuid: `${sessionB}-u1`,
+        sessionId: sessionB,
+        timestamp: '2026-06-01T00:09:00.000Z',
+        type: 'system',
+        subtype: 'custom_title',
+        customTitle: 'Updated Incremental Title',
+        titleSource: 'manual',
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const afterAppend = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etagAfterSidecar)
+      .expect(200);
+    expect(afterAppend.body.sessions[0]?.displayName).toBe(
+      'Updated Incremental Title',
+    );
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not bypass workspace trust checks when a conditional If-None-Match header matches a cached ETag', async () => {
+    await writeTranscript(sessionA, 'trust boundary test');
+    const trusted = makeApp({ trusted: true });
+    await new Promise((r) => setTimeout(r, 80));
+    const warm = await trusted
+      .get(`/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`)
+      .expect(200);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const untrusted = makeApp({ trusted: false });
+    const res = await untrusted
+      .get(`/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`)
+      .set('If-None-Match', warm.headers['etag'] as string)
+      .expect(403);
+    expect(res.body.code).toBe('untrusted_workspace');
+  });
+});

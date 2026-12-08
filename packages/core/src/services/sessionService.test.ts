@@ -298,6 +298,7 @@ describe('SessionService', () => {
   let sessionService: SessionService;
 
   let readdirSyncSpy: MockInstance<typeof fs.readdirSync>;
+  let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
@@ -332,6 +333,7 @@ describe('SessionService', () => {
     vi.mocked(moveSessionPromptTimeSidecar).mockClear();
 
     readdirSyncSpy = vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
+    readdirPromiseSpy = vi.spyOn(fs.promises, 'readdir').mockResolvedValue([]);
     statSyncSpy = vi.spyOn(fs, 'statSync').mockImplementation(
       () =>
         ({
@@ -486,12 +488,15 @@ describe('SessionService', () => {
       legacyGoalPayload(condition),
     );
 
-  const stubStat = (extra: Partial<fs.Stats> = {}) =>
-    statSyncSpy.mockReturnValue({
+  const stubStat = (extra: Partial<fs.Stats> = {}) => {
+    const stat = {
       mtimeMs: Date.now(),
       isFile: () => true,
       ...extra,
-    } as fs.Stats);
+    } as fs.Stats;
+    statSyncSpy.mockReturnValue(stat);
+    statPromiseSpy.mockResolvedValue(stat);
+  };
   /** Only `state`'s copy of each transcript head is readable; the other is ENOENT. */
   const onlyIn = (
     state: 'active' | 'archived',
@@ -503,9 +508,9 @@ describe('SessionService', () => {
       }
       return head(filePath);
     });
-  /** statSync reports `mtimes[id]` for files naming `id`, else `fallback`. */
-  const byMtime = (mtimes: Record<string, number>, fallback: number) =>
-    statSyncSpy.mockImplementation((filePath: fs.PathLike) => {
+  /** stat reports `mtimes[id]` for files naming `id`, else `fallback`. */
+  const byMtime = (mtimes: Record<string, number>, fallback: number) => {
+    const resolveStat = (filePath: fs.PathLike) => {
       const id = Object.keys(mtimes).find((key) =>
         filePath.toString().includes(key),
       );
@@ -513,7 +518,12 @@ describe('SessionService', () => {
         mtimeMs: id ? mtimes[id] : fallback,
         isFile: () => true,
       } as fs.Stats;
-    });
+    };
+    statSyncSpy.mockImplementation(resolveStat);
+    statPromiseSpy.mockImplementation(async (filePath: fs.PathLike) =>
+      resolveStat(filePath),
+    );
+  };
   const headsById = (filePath: string) =>
     filePath.includes(sessionIdA)
       ? [recordA1]
@@ -523,9 +533,9 @@ describe('SessionService', () => {
   /** Active A and B transcripts, B modified more recently. */
   const newestB = () => {
     const now = Date.now();
-    readdirSyncSpy.mockReturnValue(
-      dirents(`${sessionIdA}.jsonl`, `${sessionIdB}.jsonl`),
-    );
+    const names = dirents(`${sessionIdA}.jsonl`, `${sessionIdB}.jsonl`);
+    readdirSyncSpy.mockReturnValue(names);
+    readdirPromiseSpy.mockResolvedValue(names);
     byMtime({ [sessionIdB]: now }, now - 10000);
     vi.mocked(jsonl.readLines).mockImplementation(async (filePath) =>
       headsById(filePath),
@@ -653,6 +663,7 @@ describe('SessionService', () => {
       }
       for (const spy of [
         readdirSyncSpy,
+        readdirPromiseSpy,
         statSyncSpy,
         statPromiseSpy,
         unlinkSyncSpy,
@@ -730,13 +741,13 @@ describe('SessionService', () => {
   describe('listSessions', () => {
     /** One active transcript (sessionIdA) whose head holds `records`. */
     const listOne = (...records: ChatRecord[]) => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       stubStat();
       vi.mocked(jsonl.readLines).mockResolvedValue(records);
       return sessionService.listSessions();
     };
     const manyFiles = () =>
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(
           ...Array.from(
             { length: 129 },
@@ -746,12 +757,16 @@ describe('SessionService', () => {
       );
     // path.join is mocked to join with '/', so match '/' rather than path.sep
     // (still the real host separator under the automock).
-    const chatsListing = (active: string[], archived: string[] = []) =>
-      readdirSyncSpy.mockImplementation((dir: fs.PathLike) =>
-        dirents(...(dir.toString().endsWith('/archive') ? archived : active)),
+    const chatsListing = (active: string[], archived: string[] = []) => {
+      const resolveDir = (dir: fs.PathLike) =>
+        dirents(...(dir.toString().endsWith('/archive') ? archived : active));
+      readdirSyncSpy.mockImplementation(resolveDir);
+      readdirPromiseSpy.mockImplementation(async (dir: fs.PathLike) =>
+        resolveDir(dir),
       );
+    };
     const listIds = (...ids: string[]) =>
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(...ids.map((id) => `${id}.jsonl`)),
       );
     const countsOf = (active: number, archived: number, truncated = false) => ({
@@ -762,40 +777,52 @@ describe('SessionService', () => {
     });
 
     it('should return empty list when no sessions exist', async () => {
-      readdirSyncSpy.mockReturnValue([]);
+      readdirPromiseSpy.mockResolvedValue([]);
 
       const result = await sessionService.listSessions();
 
       expect(result.items).toHaveLength(0);
       expect(result.hasMore).toBe(false);
       expect(result.nextCursor).toBeUndefined();
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
     });
 
-    it('yields after 128 directory entries and stops statting after cancellation', async () => {
+    it('uses async readdir/stat with bounded concurrency and stops statting after cancellation', async () => {
       manyFiles();
       const controller = new AbortController();
       const reason = errno('catalog request disconnected', 'ENOENT');
-      setImmediate(() => controller.abort(reason));
+      statPromiseSpy.mockImplementation(async () => {
+        if (statPromiseSpy.mock.calls.length === 16) {
+          controller.abort(reason);
+        }
+        return {
+          mtimeMs: Date.now(),
+          isFile: () => true,
+        } as fs.Stats;
+      });
 
       await expect(
         sessionService.listSessions({ signal: controller.signal }),
       ).rejects.toBe(reason);
-      expect(statSyncSpy).toHaveBeenCalledTimes(128);
+      expect(statPromiseSpy.mock.calls.length).toBeLessThan(129);
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
       expect(jsonl.readLines).not.toHaveBeenCalled();
     });
 
-    it('does not yield during directory enumeration without a signal', async () => {
+    it('stats all matching directory entries asynchronously without sync fs calls', async () => {
       manyFiles();
-      const setImmediateSpy = vi.spyOn(globalThis, 'setImmediate');
 
       await sessionService.listSessions({ size: 0 });
 
-      expect(statSyncSpy).toHaveBeenCalledTimes(129);
-      expect(setImmediateSpy).not.toHaveBeenCalled();
+      expect(statPromiseSpy).toHaveBeenCalledTimes(129);
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
     });
 
     it('passes cancellation to the per-file JSONL read', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       const controller = new AbortController();
       const reason = new Error('cancelled during session JSONL read');
       let readSignal: AbortSignal | undefined;
@@ -822,7 +849,7 @@ describe('SessionService', () => {
     });
 
     it('passes cancellation through migrated-session membership reads', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       vi.mocked(jsonl.readLines).mockResolvedValue([migratedHead]);
       otherProject();
       migrated();
@@ -836,9 +863,7 @@ describe('SessionService', () => {
     });
 
     it('should return empty list when chats directory does not exist', async () => {
-      readdirSyncSpy.mockImplementation(() => {
-        throw enoent();
-      });
+      readdirPromiseSpy.mockRejectedValue(enoent());
 
       const result = await sessionService.listSessions();
 
@@ -857,7 +882,9 @@ describe('SessionService', () => {
     });
 
     it('should ignore archive directory when listing active sessions', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`, 'archive'));
+      readdirPromiseSpy.mockResolvedValue(
+        dirents(`${sessionIdA}.jsonl`, 'archive'),
+      );
       stubStat();
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
 
@@ -1169,7 +1196,7 @@ describe('SessionService', () => {
     });
 
     it('should skip files that do not match session file pattern', async () => {
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(
           `${sessionIdA}.jsonl`, // valid
           'not-a-uuid.jsonl', // invalid pattern
@@ -5388,7 +5415,9 @@ describe('SessionService', () => {
     const worktreeSessionId = '7ca8c920-e29b-41d4-a716-446655440001';
     const listFromWorktree = (worktreeCwd: string) => {
       (path as unknown as Record<string, unknown>)['sep'] = '/';
-      readdirSyncSpy.mockReturnValue(dirents(`${worktreeSessionId}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(
+        dirents(`${worktreeSessionId}.jsonl`),
+      );
       vi.mocked(jsonl.readLines).mockResolvedValue([
         { ...recordA1, sessionId: worktreeSessionId, cwd: worktreeCwd },
       ]);

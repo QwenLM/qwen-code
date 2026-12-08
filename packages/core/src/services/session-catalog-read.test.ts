@@ -915,4 +915,69 @@ describe('SessionService catalog transcript reads', () => {
       await handle.close();
     }
   });
+
+  it('readCatalogSessionItem reads a single transcript and title sidecar asynchronously with zero sync readdir/stat calls', async () => {
+    fs.writeFileSync(transcript, `${prompt('hello incremental')}\n`);
+    const chatsDir = path.dirname(transcript);
+    fs.writeFileSync(
+      path.join(chatsDir, `${SESSION_ID}.title.json`),
+      JSON.stringify({
+        version: 1,
+        displayName: 'Sidecar Title',
+        source: 'manual',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    );
+
+    const syncReaddirSpy = vi.spyOn(fs, 'readdirSync');
+    const syncStatSpy = vi.spyOn(fs, 'statSync');
+    try {
+      const item = await service.readCatalogSessionItem(SESSION_ID, 'active');
+      expect(item).not.toBeNull();
+      expect(item?.sessionId).toBe(SESSION_ID);
+      expect(item?.prompt).toBe('hello incremental');
+      expect(item?.customTitle).toBe('Sidecar Title');
+      expect(item?.titleSource).toBe('manual');
+      expect(syncReaddirSpy).not.toHaveBeenCalled();
+      expect(syncStatSpy).not.toHaveBeenCalled();
+
+      // Excluded source returns null.
+      fs.writeFileSync(
+        transcript,
+        `${prompt('hidden agent')}\n${source('agent')}\n`,
+      );
+      expect(
+        await service.readCatalogSessionItem(SESSION_ID, 'active', {
+          excludeSourceTypes: ['agent'],
+        }),
+      ).toBeNull();
+
+      // Symlink transcript is refused.
+      const linkId = '550e8400-e29b-41d4-a716-446655440099';
+      const targetFile = path.join(path.dirname(chatsDir), 'target.jsonl');
+      fs.writeFileSync(
+        targetFile,
+        `${JSON.stringify({
+          uuid: 'u-link',
+          parentUuid: null,
+          sessionId: linkId,
+          timestamp: '2026-06-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'linked' }] },
+          cwd: root,
+        })}\n`,
+      );
+      fs.symlinkSync(targetFile, path.join(chatsDir, `${linkId}.jsonl`));
+      expect(await service.readCatalogSessionItem(linkId, 'active')).toBeNull();
+
+      // Deleted file returns null.
+      fs.unlinkSync(transcript);
+      expect(
+        await service.readCatalogSessionItem(SESSION_ID, 'active'),
+      ).toBeNull();
+    } finally {
+      syncReaddirSpy.mockRestore();
+      syncStatSpy.mockRestore();
+    }
+  });
 });
