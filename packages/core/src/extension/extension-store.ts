@@ -2219,6 +2219,12 @@ export class ExtensionStore {
       for (const item of pruned) {
         const { id, name, directory } = item;
         try {
+          // Clean detached workspace settings before removing the policy so a
+          // cleanup failure keeps the detachedWorkspaces record for a later
+          // retry instead of being lost together with the removed artifact.
+          for (const workspaceDir of item.detachedWorkspaces ?? []) {
+            await options.cleanupWorkspaceSettings?.(name, id, workspaceDir);
+          }
           let deleteCredential: (() => Promise<void>) | undefined;
           try {
             if (
@@ -2247,13 +2253,6 @@ export class ExtensionStore {
           }
           await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
           await cleanPrivateData(this.agentPluginDataRoot(id));
-          for (const workspaceDir of item.detachedWorkspaces ?? []) {
-            try {
-              await options.cleanupWorkspaceSettings?.(name, id, workspaceDir);
-            } catch (error) {
-              warn('extension_private_data_cleanup_failed', error);
-            }
-          }
           committedPruned.push(item);
         } catch (error) {
           pruneError = error;

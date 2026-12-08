@@ -145,6 +145,20 @@ describe('extension-version-key', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'rejects a directory symlink that resolves to an ancestor',
+    async () => {
+      const source = await makeTempDir();
+      const nested = path.join(source, 'nested');
+      await fs.mkdir(nested, { recursive: true });
+      await fs.writeFile(path.join(nested, 'README.md'), 'demo');
+      await fs.symlink('..', path.join(nested, 'up'));
+      await expect(computeDirectoryContentHash(source)).rejects.toThrow(
+        /Circular symlink/,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'distinguishes executable files and empty directories in copied sources',
     async () => {
       const source = await makeTempDir();

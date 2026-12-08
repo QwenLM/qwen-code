@@ -808,6 +808,47 @@ describe('ExtensionStore', () => {
     );
   });
 
+  it('keeps the detached-workspace record when cleanup fails during final prune', async () => {
+    const identity = {
+      id: 'f1'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+    const store = makeStore();
+    const directory = store.resolveVersionedDirectory(
+      identity.name,
+      identity.versionSlot,
+    );
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([identity]);
+    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
+
+    // Detach the workspace without pruning so the slot becomes reclaimable.
+    await store.pruneUnusedVersions({
+      uninstall: { identity, workspacePath: workspacePath('a') },
+    });
+
+    const cleanup = vi.fn(async () => {
+      throw new Error('secret cleanup failed');
+    });
+    await expect(
+      store.pruneUnusedVersions({ cleanupWorkspaceSettings: cleanup }),
+    ).rejects.toThrow('secret cleanup failed');
+
+    // The detached-workspace record survives so a later prune can retry it.
+    const snapshot = await store.readSnapshot();
+    expect(snapshot.extensions[identity.id]?.detachedWorkspaces).toEqual([
+      workspacePath('a'),
+    ]);
+
+    const retry = vi.fn(async () => undefined);
+    await store.pruneUnusedVersions({ cleanupWorkspaceSettings: retry });
+    expect(retry).toHaveBeenCalledWith('demo', identity.id, workspacePath('a'));
+    expect(
+      (await store.readSnapshot()).extensions[identity.id],
+    ).toBeUndefined();
+  });
+
   it('rejects loaded extension names that differ only by case', async () => {
     const store = makeStore();
     const projection = JSON.stringify({ unrelated });
