@@ -42,8 +42,6 @@ function createTempFixture() {
   const baseUrl =
     'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer';
   const manifest = {
-    baseUrl,
-    rendererVersion: '0.29.6+1234567890abcdef',
     assets: [
       {
         file: 'export-transcript-document.js',
@@ -85,6 +83,15 @@ describe('publish-export-renderer-oss', () => {
     writeFileSync(join(dir, 'export-transcript-document.js'), 'tampered');
     expect(() => readAndVerifyManifest(manifestPath)).toThrow(
       /sha384 mismatch/,
+    );
+  });
+
+  it('rejects a manifest that disagrees with the published asset destination', () => {
+    const { manifestPath, manifest } = createTempFixture();
+    manifest.assets[0].objectKey = manifest.assets[1].objectKey;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    expect(() => readAndVerifyManifest(manifestPath)).toThrow(
+      /does not match its OSS URL, key or content type/,
     );
   });
 
@@ -372,7 +379,7 @@ process.exit(n < 2 ? 1 : 0);
     expect(sleepAsync.mock.calls).toEqual([[0], [0]]);
   });
 
-  it('wires OSS publish in release.yml before GitHub Release and short OSS verification in release-vscode-companion.yml', () => {
+  it('publishes the renderer before npm and GitHub, and keeps old companion refs on their legacy check', () => {
     const releaseYml = parse(
       readFileSync('.github/workflows/release.yml', 'utf8'),
     );
@@ -387,9 +394,17 @@ process.exit(n < 2 ? 1 : 0);
     const ghReleaseIdx = publishSteps.findIndex(
       (step) => step.name === 'Create GitHub Release and Tag',
     );
+    const npmPublishIdx = publishSteps.findIndex(
+      (step) => step.name === 'Publish npm packages',
+    );
     expect(authIdx).toBeGreaterThan(-1);
     expect(uploadIdx).toBe(authIdx + 1);
-    expect(ghReleaseIdx).toBeGreaterThan(uploadIdx);
+    expect(npmPublishIdx).toBeGreaterThan(uploadIdx);
+    expect(ghReleaseIdx).toBeGreaterThan(npmPublishIdx);
+    expect(publishSteps[authIdx].if).toContain(
+      "hashFiles('scripts/publish-export-renderer-oss.js') != ''",
+    );
+    expect(publishSteps[uploadIdx].if).toBe(publishSteps[authIdx].if);
     expect(publishSteps[uploadIdx].run).toBe(
       '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer',
     );
@@ -401,8 +416,9 @@ process.exit(n < 2 ? 1 : 0);
       (step) => step.name === 'Verify published export renderer',
     );
     expect(verifyStep).toBeDefined();
-    expect(verifyStep.run).toContain('publish-export-renderer-oss.js');
-    expect(verifyStep.run).toContain('--verify-only');
-    expect(verifyStep.run).not.toContain('unpkg.com');
+    expect(verifyStep.run).toMatch(
+      /if \[\[ -f scripts\/publish-export-renderer-oss\.js \]\]; then\s+exec node scripts\/publish-export-renderer-oss\.js --verify-only\s+fi/,
+    );
+    expect(verifyStep.run).toContain('https://unpkg.com/');
   });
 });

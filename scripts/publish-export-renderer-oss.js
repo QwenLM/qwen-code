@@ -7,16 +7,24 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fail, isMainModule, readOptionValue } from './release-script-utils.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  fail,
+  isMainModule,
+  parseArgs as parseOptions,
+} from './release-script-utils.js';
+import { uploadWithRetry } from './upload-aliyun-oss-assets.js';
 
 const DEFAULT_MANIFEST_PATH =
   'packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json';
-const MAX_UPLOAD_ATTEMPTS = 3;
-const INITIAL_UPLOAD_BACKOFF_MS = 2000;
 const IMMUTABLE_CACHE_CONTROL = 'public,max-age=31536000,immutable';
+const OSS_ORIGIN = 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com';
+const ASSET_TYPES = {
+  'export-transcript-document.js': 'application/javascript; charset=utf-8',
+  'export-transcript-document.css': 'text/css; charset=utf-8',
+};
 
 if (isMainModule(import.meta.url)) {
   main(process.argv.slice(2)).catch((error) => {
@@ -61,60 +69,14 @@ function parseNonNegativeInt(raw, flag) {
 }
 
 function parseArgs(argv) {
-  const args = {
-    manifest: DEFAULT_MANIFEST_PATH,
-    verifyOnly: false,
-    bucket: '',
-    config: '',
-    maxTimeSec: 60,
-    retryDelaySec: 5,
-    help: false,
-  };
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--help' || arg === '-h') {
-      args.help = true;
-      continue;
-    }
-    if (arg === '--verify-only') {
-      args.verifyOnly = true;
-      continue;
-    }
-    if (arg === '--manifest') {
-      args.manifest = readOptionValue(argv, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === '--bucket') {
-      args.bucket = readOptionValue(argv, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === '--config') {
-      args.config = readOptionValue(argv, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === '--max-time') {
-      args.maxTimeSec = parseNonNegativeInt(
-        readOptionValue(argv, index, arg),
-        arg,
-      );
-      index += 1;
-      continue;
-    }
-    if (arg === '--retry-delay') {
-      args.retryDelaySec = parseNonNegativeInt(
-        readOptionValue(argv, index, arg),
-        arg,
-      );
-      index += 1;
-      continue;
-    }
-    fail(`Unknown option: ${arg}`);
-  }
-
+  const args = parseOptions(argv, {
+    '--manifest': { key: 'manifest', type: 'value' },
+    '--verify-only': { key: 'verifyOnly', type: 'flag' },
+    '--bucket': { key: 'bucket', type: 'value' },
+    '--config': { key: 'config', type: 'value' },
+    '--max-time': { key: 'maxTimeSec', type: 'value' },
+    '--retry-delay': { key: 'retryDelaySec', type: 'value' },
+  });
   if (args.help) {
     return args;
   }
@@ -126,7 +88,15 @@ function parseArgs(argv) {
       fail('--config requires a value');
     }
   }
-  return args;
+  return {
+    ...args,
+    manifest: args.manifest ?? DEFAULT_MANIFEST_PATH,
+    maxTimeSec: parseNonNegativeInt(args.maxTimeSec ?? '60', '--max-time'),
+    retryDelaySec: parseNonNegativeInt(
+      args.retryDelaySec ?? '5',
+      '--retry-delay',
+    ),
+  };
 }
 
 function sha384Integrity(buffer) {
@@ -137,23 +107,23 @@ function readAndVerifyManifest(manifestPath) {
   const resolvedManifestPath = path.resolve(manifestPath);
   const distDir = path.dirname(resolvedManifestPath);
   const manifest = JSON.parse(readFileSync(resolvedManifestPath, 'utf8'));
-  if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
-    fail(`Manifest ${manifestPath} has no assets`);
+  const assetTypes = Object.entries(ASSET_TYPES);
+  if (
+    !Array.isArray(manifest?.assets) ||
+    manifest.assets.length !== assetTypes.length
+  ) {
+    fail(`Manifest ${manifestPath} must contain the JS and CSS renderer assets`);
   }
 
-  return manifest.assets.map((asset) => {
-    if (
-      !asset.file ||
-      !asset.objectKey ||
-      !asset.url ||
-      !asset.integrity ||
-      !asset.contentType
-    ) {
-      fail(
-        `Manifest entry is missing required fields: ${JSON.stringify(asset)}`,
-      );
+  return assetTypes.map(([file, contentType]) => {
+    const asset = manifest.assets.find((entry) => entry?.file === file);
+    if (!asset) {
+      fail(`Manifest ${manifestPath} is missing ${file}`);
     }
-    const localPath = path.join(distDir, asset.file);
+    const localPath = path.join(distDir, file);
+    if (!lstatSync(localPath).isFile()) {
+      fail(`Local asset ${localPath} must be a regular file`);
+    }
     const localBytes = readFileSync(localPath);
     const actualIntegrity = sha384Integrity(localBytes);
     if (actualIntegrity !== asset.integrity) {
@@ -169,7 +139,28 @@ function readAndVerifyManifest(manifestPath) {
         `Local asset ${localPath} byte length mismatch: expected ${asset.bytes}, got ${localBytes.byteLength}`,
       );
     }
-    return { ...asset, localPath, localBytes };
+    const hash = Buffer.from(actualIntegrity.slice('sha384-'.length), 'base64')
+      .toString('hex')
+      .slice(0, 32);
+    const objectKey = `export-renderer/sha384-${hash}/${file}`;
+    const url = `${OSS_ORIGIN}/${objectKey}`;
+    if (
+      asset.objectKey !== objectKey ||
+      asset.url !== url ||
+      asset.contentType !== contentType
+    ) {
+      fail(
+        `Manifest entry for ${file} does not match its OSS URL, key or content type`,
+      );
+    }
+    return {
+      file,
+      localPath,
+      objectKey,
+      url,
+      integrity: actualIntegrity,
+      contentType,
+    };
   });
 }
 
@@ -221,59 +212,22 @@ async function probeRemoteAsset(
   return { ok: true };
 }
 
-function timeoutSignal(ms) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  timer.unref?.();
-  return controller.signal;
-}
-
 function uploadAssetToOss(
   asset,
   { bucket, config },
   {
     ossutilCommand = 'ossutil',
     ossutilCommandArgs = [],
-    sleep = sleepSync,
+    sleep,
   } = {},
 ) {
-  const destination = `oss://${bucket}/${asset.objectKey.replace(/^\/+/, '')}`;
-  const metaHeader = `Cache-Control:${IMMUTABLE_CACHE_CONTROL}#Content-Type:${asset.contentType}`;
-  for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt += 1) {
-    const result = spawnSync(
-      ossutilCommand,
-      [
-        ...ossutilCommandArgs,
-        'cp',
-        asset.localPath,
-        destination,
-        '-c',
-        config,
-        '-f',
-        '--acl',
-        'public-read',
-        '--meta',
-        metaHeader,
-      ],
-      { stdio: 'inherit' },
-    );
-    if (result.error) {
-      throw result.error;
-    }
-    if (result.status === 0) {
-      return;
-    }
-    if (attempt < MAX_UPLOAD_ATTEMPTS) {
-      const delayMs = INITIAL_UPLOAD_BACKOFF_MS * 2 ** (attempt - 1);
-      console.warn(
-        `Upload attempt ${attempt}/${MAX_UPLOAD_ATTEMPTS} failed for ${asset.file}, retrying in ${delayMs / 1000}s...`,
-      );
-      sleep(delayMs);
-    }
-  }
-  fail(
-    `ossutil failed after ${MAX_UPLOAD_ATTEMPTS} attempts while uploading ${asset.localPath} to ${destination}`,
-  );
+  uploadWithRetry(asset.localPath, bucket, asset.objectKey, config, {
+    ossutilCommand,
+    ossutilCommandArgs,
+    attemptTimeoutMs: 60_000,
+    metadata: `Cache-Control:${IMMUTABLE_CACHE_CONTROL}#Content-Type:${asset.contentType}`,
+    sleep,
+  });
 }
 
 async function verifyRemoteAssetWithRetry(
@@ -283,7 +237,7 @@ async function verifyRemoteAssetWithRetry(
     deadline,
     retryDelaySec,
     fetchImpl = fetch,
-    sleepAsync = delayAsync,
+    sleepAsync = delay,
     now = Date.now,
   },
 ) {
@@ -297,7 +251,7 @@ async function verifyRemoteAssetWithRetry(
     }
     const result = await probeRemoteAsset(url, expectedIntegrity, {
       fetchImpl,
-      signal: timeoutSignal(Math.ceil(remainingMs)),
+      signal: AbortSignal.timeout(Math.ceil(remainingMs)),
     });
     if (result.ok) {
       return;
@@ -323,8 +277,8 @@ async function publishOrVerifyExportRenderer(
     fetchImpl = fetch,
     ossutilCommand = 'ossutil',
     ossutilCommandArgs = [],
-    sleep = sleepSync,
-    sleepAsync = delayAsync,
+    sleep,
+    sleepAsync = delay,
     now = Date.now,
   } = {},
 ) {
@@ -337,7 +291,7 @@ async function publishOrVerifyExportRenderer(
     for (const asset of assets) {
       const existing = await probeRemoteAsset(asset.url, asset.integrity, {
         fetchImpl,
-        signal: timeoutSignal(Math.max(1, args.maxTimeSec * 1000)),
+        signal: AbortSignal.timeout(Math.max(1, args.maxTimeSec * 1000)),
       });
       if (existing.ok) {
         console.log(
@@ -366,14 +320,6 @@ async function publishOrVerifyExportRenderer(
     });
     console.log(`Verified published export renderer: ${asset.url}`);
   }
-}
-
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function delayAsync(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export {

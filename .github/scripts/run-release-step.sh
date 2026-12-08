@@ -658,8 +658,6 @@ BODY
     fi
     ossutil_url="${OSSUTIL_URL:-https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip}"
     ossutil_sha256="${OSSUTIL_SHA256:-dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343}"
-    oss_endpoint="${ALIYUN_OSS_ENDPOINT:-https://oss-cn-hangzhou.aliyuncs.com}"
-    oss_bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
 
     tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ossutil-export-renderer.XXXXXX")"
     ossutil_config="${tmp_dir}/.ossutilconfig"
@@ -682,15 +680,25 @@ BODY
 
     umask 077
     ossutil config \
-      -e "${oss_endpoint}" \
+      -e 'https://oss-cn-hangzhou.aliyuncs.com' \
       -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
       -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
       -t "${ALIBABA_CLOUD_SECURITY_TOKEN}" \
       -L EN \
       -c "${ossutil_config}"
 
-    node scripts/publish-export-renderer-oss.js \
-      --bucket "${oss_bucket}" \
+    # The pinned action exports all three aliases job-wide. Only this step
+    # needs them; later npm publication must not inherit Aliyun credentials.
+    sts_env=(
+      ALIBABA_CLOUD_ACCESS_KEY_ID ALIBABA_CLOUD_ACCESS_KEY_SECRET ALIBABA_CLOUD_SECURITY_TOKEN
+      ALICLOUD_ACCESS_KEY ALICLOUD_SECRET_KEY ALICLOUD_SECURITY_TOKEN
+      ALIBABACLOUD_ACCESS_KEY_ID ALIBABACLOUD_ACCESS_KEY_SECRET ALIBABACLOUD_SECURITY_TOKEN
+    )
+    printf '%s=\n' "${sts_env[@]}" >> "${GITHUB_ENV:?}"
+    unset "${sts_env[@]}"
+
+    node "$(dirname "$0")/../../scripts/publish-export-renderer-oss.js" \
+      --bucket 'qwen-code-assets' \
       --config "${ossutil_config}"
     ;;
 

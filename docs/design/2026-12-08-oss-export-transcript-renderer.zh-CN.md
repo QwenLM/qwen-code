@@ -48,15 +48,15 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 
 ### 本次范围
 
-- 修改 `packages/web-templates/src/export-html/build.mjs`，生成基于内容哈希的 OSS URL，并支持 `QWEN_EXPORT_RENDERER_BASE_URL` 覆盖。
+- 修改 `packages/web-templates/src/export-html/build.mjs`，在固定的发布域名下生成基于内容哈希的 OSS URL。
 - 为阿里云 OSS 上传提供显式 HTTP 元数据头（`Cache-Control`、`Content-Type`）及“已存在即跳过”的幂等上传能力。
-- 在 `.github/workflows/release.yml` 的 `publish` job 中、`Create GitHub Release and Tag` 之前增加导出渲染器上传与校验步骤。
+- 在 `.github/workflows/release.yml` 的 `publish` job 中，先上传并校验导出渲染器，再发布 npm 包和 GitHub Release。
 - 更新 `.github/workflows/release-vscode-companion.yml` 的 `Verify published export renderer`，改为校验 OSS URL（含 CORS 头与逐字节 `cmp`），重试预算由 40 分钟缩减至约 60 秒。
 - 同步更新受 URL 格式及 workflow 变更影响的单测、契约测试与 workflow 元测试。
 
 ### 非本次范围（后续工作）
 
-- 为 `qwen-code-assets` 接入独立自定义全球 CDN 域名（本次仅让 `QWEN_EXPORT_RENDERER_BASE_URL` 作用于构建期 URL 生成与 OSS 发布；预览与 Web Shell CSP 仍固定在默认域名，后续切换时需另起改动同步这两处）。
+- 为 `qwen-code-assets` 接入自定义全球 CDN 域名。更换域名时须同步修改 URL 生成、发布器、预览校验和 Web Shell CSP。
 - 从 `@qwen-code/qwen-code` npm tarball 中移除 `export-transcript-document.{js,css}`（可瘦身约 4.1 MB，留待过渡期结束后单独清理，本次落地时需创建独立的跟踪 GitHub Issue）。
 - 修改 `EXPORT_TRANSCRIPT_RENDERER_VERSION` 格式（`<semver>+<16-hex-build-id>`）或 V1/V2 会话导出信封 schema。
 - 修改 `integration-tests/chat-transcript-document.test.ts` 中钉死的 `0.28.3` 历史版本兼容性测试（该用例专门用于验证历史 V1 渲染器，继续沿用 unpkg/npm 路径）。
@@ -78,7 +78,6 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
   ```text
   https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer
   ```
-  构建时可通过 `QWEN_EXPORT_RENDERER_BASE_URL` 覆盖（自动去除末尾 `/`，并校验必须是合法 `https:` URL，不允许带认证信息、query 或 fragment）。
 - `<hex32>` 为 `sha384-<base64>` 解码后原始字节的十六进制前 32 位小写字符（128 bit）：
   ```js
   function integrityToHashSegment(integrity) {
@@ -125,32 +124,24 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 
 #### `.github/workflows/release.yml`（`publish` job）
 
-在 `Build Bundle and Prepare Package` **之后**、`Create GitHub Release and Tag` **之前**，新增 `Publish export renderer to Aliyun OSS` 步骤，执行条件为：
-
-```yaml
-if: >-
-  ${{
-    github.repository == 'QwenLM/qwen-code' &&
-    needs.prepare.outputs.is_dry_run == 'false'
-  }}
-```
+最终构建完成后、`Publish npm packages` **之前**执行 `Publish export renderer to Aliyun OSS`。仅正式发布且 ref 中已包含 OSS 发布器时才执行。旧 ref 仍生成 unpkg URL；新 ref 必须有合法清单。
 
 执行流程：
 
 1. 安装固定版本与 SHA-256 校验的 `ossutil`（与 `sync-release-to-oss.yml` 保持一致）。
 2. 通过 `aliyun/configure-aliyun-credentials-action` 使用 `vars.ALIYUN_OIDC_PROVIDER_ARN` 与 `vars.ALIYUN_OSS_ROLE_ARN` 完成 OIDC 鉴权（`publish` job 已具备 `environment: production-release` 与 `id-token: write`）。
-3. 写入临时 `.ossutilconfig` 并执行 `node scripts/publish-export-renderer-oss.js`。
+3. 写入临时 `.ossutilconfig`，清除后续步骤的 STS 环境变量，并从 workflow SHA 固定的检出目录执行发布器。所选 release ref 只提供渲染器文件和清单。
 4. 通过 `trap` 在步骤退出时立即清理临时 `.ossutilconfig`。
 
-由于该步骤发生在 `Create GitHub Release and Tag` **之前**，在 `release: published` 事件触发 `release-vscode-companion.yml` 时，渲染器资产已经 100% 在 OSS 上线并通过校验。
+npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-companion.yml` 前，渲染器都必须先上线并通过校验。
 
 #### `.github/workflows/release-vscode-companion.yml`（`prepare` job）
 
-将 `Verify published export renderer` 中长达 40 分钟的 `unpkg.com` 轮询替换为秒级 OSS 校验：
+迁移后的 ref 使用秒级 OSS 校验：
 
-- 从 `packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json` 读取预期 URL（支持 `ALIYUN_OSS_PUBLIC_BASE_URL`）。
-- 携带 `-H 'Origin: null'` 校验 HTTP `200`、`Access-Control-Allow-Origin: *` 以及与本地构建文件的逐字节 `cmp`。
-- 重试预算由 2400 秒缩减为短窗口重试（`--retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 60`），仅用于吸收偶发网络抖动。
+- 从 `packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json` 读取预期 URL 和完整摘要。
+- 携带 `Origin: null` 校验 HTTP `200`、`Access-Control-Allow-Origin: *` 以及本地产物的 SHA-384，两项资产共享 60 秒预算。
+- 仅迁移前的 ref 沿用原有 unpkg 校验；OSS 校验失败不回退。dry-run 跳过外部资产校验。
 - 继续保留在 `prepare` 中：耗时约 2 秒即可起到快速阻断（fail-fast）作用，避免在资产异常时拉起 5 平台构建矩阵。
 
 ## 关键设计决策与权衡
@@ -158,8 +149,8 @@ if: >-
 | 决策点                               | 选定方案                                                                | 理由                                                                                                                                                                                                |
 | :----------------------------------- | :---------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | URL 寻址键                           | 基于 SRI 推导的 `sha384-<hex32>`                                        | URL 与 SRI 数学绑定，用于本地构建（发布到 OSS）的资产；委托构建仍沿用按版本寻址的 unpkg URL；CSS 未变更时跨版本自动去重；天然适配 1 年 `immutable` 缓存。                                           |
-| 默认托管域名                         | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | 直接复用现有生产 OSS 桶和 OIDC 凭证，零运维阻塞；`QWEN_EXPORT_RENDERER_BASE_URL` 作用于构建期 URL 生成与 OSS 发布，预览与 Web Shell CSP 仍固定在默认域名，未来自定义 CDN 域名需另起改动同步这两处。 |
-| 上传时机                             | `release.yml` 的 `publish` job 内、`Create GitHub Release and Tag` 之前 | 保证 `release: published` 扇出到 `release-vscode-companion.yml` 时资产已就绪，不引入新的跨 workflow 竞态。                                                                                          |
+| 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | 构建、发布、预览和 CSP 使用相同的固定域名。 |
+| 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                         | npm 安装和 GitHub Release 都不会早于渲染器就绪。 |
 | 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                        | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                                                             |
 | npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`                    | 零破坏性变更，兼容既有脚本、镜像与历史用例；待稳定运行后可在后续 PR 中移除瘦身。                                                                                                                    |
 | `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                  | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                                                              |
@@ -171,19 +162,19 @@ if: >-
    - **缓解措施：** `publish-export-renderer-oss.js` 与 `release-vscode-companion.yml` 都会显式发送 `Origin: null` 并校验 `Access-Control-Allow-Origin: *`，缺失时立即失败；合入前需先确认桶 CORS 配置。
 2. **海外访问 `oss-cn-hangzhou` 的首屏延迟：**
    - 中国大陆以外用户首次打开导出 HTML 时需从杭州 OSS 拉取资产（开启压缩后约 900 KB）。
-   - **缓解措施：** 1 年 `immutable` 缓存确保二次打开瞬时命中；`QWEN_EXPORT_RENDERER_BASE_URL` 仅作用于构建期 URL 生成与 OSS 发布，后续切换全球 CDN 自定义域名还需另起改动同步预览与 Web Shell CSP。
+   - **缓解措施：** 一年 `immutable` 缓存降低重复打开时的下载成本，CDN 迁移另行处理。
 3. **OSS 凭证安全与 workflow 体积控制：**
    - `release.yml` 受 `.github/workflows/.size-baseline` 及 `scripts/tests/release-*.test.js` 约束，上传与校验逻辑封装进 `scripts/publish-export-renderer-oss.js`，保持 YAML 精简。
    - 临时 `ossutil` 配置文件放在 `RUNNER_TEMP` 下，使用 `umask 077` 并在步骤结束时清理。
 4. **对未发布 ref 手动 `workflow_dispatch` 触发 `release-vscode-companion.yml`：**
-   - 若直接针对尚未发版的 `main` 触发，对应字节尚未上传到 OSS，`Verify published export renderer` 会快速失败（与当前 unpkg 的 fail-closed 语义一致，只是从 40 分钟缩短到 60 秒）；需要指向已发布渲染器的 preview/dry-run 构建可通过 `QWEN_EXPORT_RENDERER_*` 委托。
+   - 正式发布时，所选 ref 的对应渲染器未上线就会失败。需发布 Companion 时选已发布的 CLI ref；验证未发布的 ref 则用 dry-run，不访问 OSS。
 
 ## 验证计划
 
 1. **合入前 OSS 桶预检：**
    - 确认 `qwen-code-assets` 已配置允许 `Origin: *` 与 `GET`/`HEAD` 的 CORS 规则，并通过 `curl -I -H 'Origin: null'` 实测验证。
 2. **单元测试与契约测试：**
-   - `packages/cli/src/ui/utils/export/formatters/html.test.ts`：验证生成的 HTML 引用 `<baseUrl>/sha384-<hex32>/export-transcript-document.{js,css}`、支持 `QWEN_EXPORT_RENDERER_BASE_URL`，且委托构建行为不变。
+   - `packages/cli/src/ui/utils/export/formatters/html.test.ts`：验证生成的 HTML 使用固定 OSS 域名以及内容寻址 URL。
    - `integration-tests/export-artifact-contract.test.ts`：更新预期的渲染器 URL 断言。
    - 新增 `scripts/tests/publish-export-renderer-oss.test.js`：覆盖清单校验、已存在跳过、带 `--meta` 头的重试上传，以及 `Access-Control-Allow-Origin: *` 或 `sha384` 不匹配时的失败阻断。
    - Workflow 元测试：检索所有引用 `release.yml` 与 `release-vscode-companion.yml` 的 `scripts/tests/*.test.js`（含 `scripts/tests/release-fanout-workflows.test.js`、`scripts/tests/install-script.test.js`）并同步更新。
@@ -193,10 +184,10 @@ if: >-
 
 ## 验收标准
 
-- [ ] `build.mjs` 默认生成 `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.{js,css}`，并支持通过 `QWEN_EXPORT_RENDERER_BASE_URL` 覆盖。
+- [ ] `build.mjs` 对非委托构建生成 `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.{js,css}`。
 - [ ] `build.mjs` 在产物目录同步输出 `export-transcript-renderer-manifest.json`。
-- [ ] `release.yml` 在 `Create GitHub Release and Tag` 之前完成阿里云 OSS 上传与公网校验（HTTP 200 + `Access-Control-Allow-Origin: *` + `sha384`）。
-- [ ] `release-vscode-companion.yml` 改为校验 OSS URL，重试预算 ≤60 秒且不再依赖 `unpkg.com`。
+- [ ] `release.yml` 在 npm 发布之前完成阿里云 OSS 上传与公网校验（HTTP 200 + `Access-Control-Allow-Origin: *` + `sha384`）。
+- [ ] `release-vscode-companion.yml` 对迁移后版本在共享的 60 秒内校验 OSS URL；仅旧 ref 使用 unpkg。
 - [ ] 过渡期内 `@qwen-code/qwen-code` npm 包继续保留 `export-transcript-document.{js,css}`，并记录一个后续跟踪 GitHub Issue 用于过渡期结束后从 npm 包中移除。
 - [ ] 导出的 HTML 文件在 Chromium 中通过 `file://` 打开无任何 CSP 或 CORS 报错。
 - [ ] 所有受影响的单元测试、契约测试与 workflow 元测试通过。

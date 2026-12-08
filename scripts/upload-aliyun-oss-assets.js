@@ -142,7 +142,13 @@ function uploadWithRetry(
   bucket,
   key,
   config,
-  { ossutilCommand, ossutilCommandArgs, attemptTimeoutMs },
+  {
+    ossutilCommand,
+    ossutilCommandArgs,
+    attemptTimeoutMs,
+    metadata,
+    sleep = sleepSync,
+  },
 ) {
   for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt += 1) {
     const result = spawnSync(
@@ -157,6 +163,7 @@ function uploadWithRetry(
         '-f',
         '--acl',
         'public-read',
+        ...(metadata ? ['--meta', metadata] : []),
       ],
       {
         stdio: 'inherit',
@@ -184,7 +191,7 @@ function uploadWithRetry(
           result.error ? ' (timed out)' : ''
         }, retrying in ${delayMs / 1000}s...`,
       );
-      sleepSync(delayMs);
+      sleep(delayMs);
     }
   }
   fail(
@@ -198,4 +205,4 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export { parseUploadArgs, resolveAttemptTimeoutMs, uploadAssets };
+export { parseUploadArgs, resolveAttemptTimeoutMs, uploadAssets, uploadWithRetry };

@@ -48,15 +48,15 @@ Inlining the renderer back into exported HTML files is not viable: at ~4.1 MB co
 
 ### In Scope
 
-- Updating `packages/web-templates/src/export-html/build.mjs` to emit content-addressed OSS URLs (with `QWEN_EXPORT_RENDERER_BASE_URL` override).
+- Updating `packages/web-templates/src/export-html/build.mjs` to emit content-addressed URLs on the release OSS host.
 - Supporting explicit HTTP metadata headers (`Cache-Control`, `Content-Type`) and idempotent skip-if-present upload for Aliyun OSS uploads.
-- Adding an OSS publish + verification step to `.github/workflows/release.yml` (`publish` job) prior to `Create GitHub Release and Tag`.
+- Adding OSS publication and verification to `.github/workflows/release.yml` before publishing npm packages or creating the GitHub Release.
 - Updating `.github/workflows/release-vscode-companion.yml` (`Verify published export renderer`) to verify the OSS URLs (including CORS header and byte-for-byte `cmp`) with a short bounded retry (~60s instead of 40m).
 - Updating unit, contract, and workflow meta-tests affected by the URL format and workflow definitions.
 
 ### Out of Scope (Follow-Up Work)
 
-- Provisioning a custom global CDN domain in front of `qwen-code-assets` (designed to be a 1-line default/env swap later).
+- Provisioning a custom global CDN domain in front of `qwen-code-assets`. A change of host must update URL generation, the publisher, preview validation, and Web Shell CSP together.
 - Removing `export-transcript-document.{js,css}` from the `@qwen-code/qwen-code` npm tarball (~4.1 MB reduction; deferred until after a clean transition window — track with a dedicated follow-up GitHub issue once this change lands).
 - Changing the `EXPORT_TRANSCRIPT_RENDERER_VERSION` format (`<semver>+<16-hex-build-id>`) or the V1/V2 transcript envelope schema.
 - Modifying `integration-tests/chat-transcript-document.test.ts`'s pinned `0.28.3` legacy compatibility test (which intentionally verifies a historical pre-V2 renderer from unpkg/npm).
@@ -74,11 +74,10 @@ Each asset URL is derived directly from its `sha384` SRI integrity string:
 
 Where:
 
-- `<baseUrl>` defaults to:
+- `<baseUrl>` is:
   ```text
   https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer
   ```
-  and can be overridden at build time via `QWEN_EXPORT_RENDERER_BASE_URL` (trimmed of trailing slashes; validated to be an `https:` URL with no embedded credentials, query string, or fragment).
 - `<hex32>` is the first 32 lowercase hexadecimal characters (128 bits) of the raw `sha384` digest decoded from `sha384-<base64>`:
   ```js
   function integrityToHashSegment(integrity) {
@@ -125,32 +124,24 @@ Add a dedicated script `scripts/publish-export-renderer-oss.js` (reusing the ret
 
 #### `.github/workflows/release.yml` (`publish` job)
 
-Add a `Publish export renderer to Aliyun OSS` step right **after** `Build Bundle and Prepare Package` (and before `Create GitHub Release and Tag`), gated on:
-
-```yaml
-if: >-
-  ${{
-    github.repository == 'QwenLM/qwen-code' &&
-    needs.prepare.outputs.is_dry_run == 'false'
-  }}
-```
+Run `Publish export renderer to Aliyun OSS` after the final build and **before** `Publish npm packages`. Run it only for actual releases from refs that contain the OSS renderer publisher. Older refs still emit unpkg URLs; migrated refs must have a valid manifest.
 
 Steps:
 
 1. Install `ossutil` (same pinned version & SHA-256 as `sync-release-to-oss.yml`).
 2. Authenticate via `aliyun/configure-aliyun-credentials-action` using `vars.ALIYUN_OIDC_PROVIDER_ARN` and `vars.ALIYUN_OSS_ROLE_ARN` (the `publish` job already has `environment: production-release` and `id-token: write`).
-3. Configure `ossutil` with STS credentials and run `node scripts/publish-export-renderer-oss.js`.
+3. Configure `ossutil` with STS credentials, clear the exported credentials for later steps, and execute the publisher pinned to the workflow SHA. The selected release ref supplies the renderer files and manifest, not the publisher code.
 4. Clean up the temporary `.ossutilconfig` file immediately via `trap`.
 
-Because this runs **before** `Create GitHub Release and Tag`, the renderer assets are guaranteed to be live and verified on OSS before the `release: published` event triggers `release-vscode-companion.yml`.
+Assets must be live and verified before npm users can install the version or the GitHub Release triggers `release-vscode-companion.yml`.
 
 #### `.github/workflows/release-vscode-companion.yml` (`prepare` job)
 
-Replace the 40-minute `unpkg.com` polling loop in `Verify published export renderer` with a fast OSS verification step:
+Use fast OSS verification for releases from migrated refs:
 
-- Derive the expected URLs from `packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json` (respecting `ALIYUN_OSS_PUBLIC_BASE_URL` if set).
-- Verify HTTP `200`, `Access-Control-Allow-Origin: *` (with `-H 'Origin: null'`), and byte-for-byte `cmp` against the local built files.
-- Use a short bounded retry (`--retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 60`) to absorb transient network blips instead of 2400s.
+- Read the expected URLs and full digests from `packages/web-templates/src/export-html/dist/export-transcript-renderer-manifest.json`.
+- Verify HTTP `200`, `Access-Control-Allow-Origin: *` for `Origin: null`, and matching SHA-384 against the local assets, with a shared 60-second retry budget.
+- Keep the existing unpkg check only for pre-migration refs. Never fall back after an OSS failure. Dry runs skip external asset verification.
 - Keep this step in `prepare`: at ~2 seconds runtime it acts as a fast fail-closed gate before spinning up the 5-platform `build` matrix.
 
 ## Design Decisions and Rationale
@@ -158,8 +149,8 @@ Replace the 40-minute `unpkg.com` polling loop in `Verify published export rende
 | Decision                             | Choice                                                                  | Rationale                                                                                                                                                                                                                                                                                                            |
 | :----------------------------------- | :---------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | URL key                              | `sha384-<hex32>` derived from SRI                                       | Mathematically binds the OSS URL to SRI for locally-built published assets; delegated builds keep the version-keyed unpkg URL; deduplicates unchanged CSS across releases; safe for `immutable` 1-year browser caching.                                                                                              |
-| Default host                         | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | Reuses existing production OSS bucket and OIDC credentials with zero ops delay. `QWEN_EXPORT_RENDERER_BASE_URL` controls build-time URL generation and OSS publishing; preview and the Web Shell CSP stay pinned to the default host, so a future custom CDN domain also needs a follow-up updating those two sites. |
-| Upload placement                     | `release.yml` `publish` job, before `Create GitHub Release and Tag`     | Guarantees OSS assets exist before `release: published` fans out to `release-vscode-companion.yml`. Avoids adding a second workflow-to-workflow race condition.                                                                                                                                                      |
+| Release host                         | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | One fixed host across the build, publisher, preview, and CSP. |
+| Upload placement                     | `release.yml` `publish` job, before npm publication                    | Keeps both npm and GitHub users from receiving a release before the renderer is available. |
 | Verification placement               | Keep in `release-vscode-companion.yml` `prepare`                        | With 0s propagation delay, verification finishes in ~2s; keeping it in `prepare` fails fast before launching 5 build runners.                                                                                                                                                                                        |
 | npm tarball contents                 | Keep `export-transcript-document.{js,css}` during transition            | Avoids breaking any existing script, mirror, or test that still reads those files from the npm package. Can be cleanly removed in a follow-up PR.                                                                                                                                                                    |
 | `EXPORT_TRANSCRIPT_RENDERER_VERSION` | Keep `<semver>+<16-hex-build-id>`                                       | Preserves envelope schema, `document-main.tsx` version guard, and `export-artifact-contract.test.ts` without churn.                                                                                                                                                                                                  |
@@ -171,19 +162,19 @@ Replace the 40-minute `unpkg.com` polling loop in `Verify published export rende
    - **Mitigation:** Both `publish-export-renderer-oss.js` and `release-vscode-companion.yml` explicitly send `Origin: null` and fail the release if `Access-Control-Allow-Origin: *` is absent. Verify bucket CORS on `qwen-code-assets` before merging.
 2. **Overseas latency to `oss-cn-hangzhou`:**
    - Users outside mainland China opening an exported HTML for the first time will fetch ~4.1 MB (much smaller over the wire with gzip/br, ~900 KB) from Hangzhou OSS.
-   - **Mitigation:** Immutable 1-year caching makes repeat opens instant; `QWEN_EXPORT_RENDERER_BASE_URL` controls build-time URL generation and OSS publishing, and switching future releases to a global CDN domain also needs a follow-up updating preview and the Web Shell CSP.
+   - **Mitigation:** Immutable one-year caching helps repeat opens. A CDN migration is separate work.
 3. **OSS credential / workflow-size hygiene:**
    - `release.yml` is guarded by `.github/workflows/.size-baseline` and `scripts/tests/release-*.test.js`. Keep inline YAML minimal by placing upload/verification logic in `scripts/publish-export-renderer-oss.js`.
    - Ensure `ossutil` config is written under `RUNNER_TEMP` with `umask 077` and removed on exit.
 4. **Manual `workflow_dispatch` of `release-vscode-companion.yml` against an unreleased ref:**
-   - If someone dispatches `release-vscode-companion.yml` on `main` (not a tagged release), those exact bytes will not have been uploaded to OSS yet, and `Verify published export renderer` will fail fast (same fail-closed behavior as today with unpkg, except failing in 60s instead of 40m). Dry-run / preview dispatches that intentionally delegate to a published renderer can pass `QWEN_EXPORT_RENDERER_*` env vars.
+   - An actual publish from an unreleased ref fails if its exact renderer bytes are unavailable. Use a published CLI ref for a real Companion release; use a dry run to check an unreleased ref without contacting OSS.
 
 ## Validation Plan
 
 1. **OSS Bucket Pre-Check (before merge):**
    - Confirm `qwen-code-assets` has CORS rule allowing `Origin: *`, `GET`/`HEAD`, and verify with `curl -I -H 'Origin: null'` against a test object.
 2. **Unit & Contract Tests:**
-   - `packages/cli/src/ui/utils/export/formatters/html.test.ts` — verify generated HTML references `<baseUrl>/sha384-<hex32>/export-transcript-document.{js,css}`, respects `QWEN_EXPORT_RENDERER_BASE_URL`, and keeps delegated builds working.
+   - `packages/cli/src/ui/utils/export/formatters/html.test.ts` — verify generated HTML references the fixed OSS host with content-addressed URLs.
    - `integration-tests/export-artifact-contract.test.ts` — update expected renderer base URL assertions.
    - New `scripts/tests/publish-export-renderer-oss.test.js` — test manifest verification, idempotent skip-when-present, upload retry with `--meta` headers, and fail-closed behavior when `Access-Control-Allow-Origin: *` or `sha384` mismatches.
    - Workflow meta-tests: grep all `scripts/tests/*.test.js` referencing `release.yml` and `release-vscode-companion.yml` and update them (including `scripts/tests/release-fanout-workflows.test.js` and `scripts/tests/install-script.test.js`).
@@ -193,10 +184,10 @@ Replace the 40-minute `unpkg.com` polling loop in `Verify published export rende
 
 ## Acceptance Criteria
 
-- [ ] `build.mjs` emits `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.{js,css}` by default and honors `QWEN_EXPORT_RENDERER_BASE_URL`.
+- [ ] `build.mjs` emits `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-<hex32>/export-transcript-document.{js,css}` for non-delegated builds.
 - [ ] `build.mjs` writes `export-transcript-renderer-manifest.json` alongside the built `.js` and `.css` assets.
-- [ ] `release.yml` uploads and verifies (HTTP 200 + `Access-Control-Allow-Origin: *` + `sha384`) the renderer assets on Aliyun OSS before `Create GitHub Release and Tag`.
-- [ ] `release-vscode-companion.yml` verifies the OSS URLs with a ≤60s retry budget and no longer references `unpkg.com`.
+- [ ] `release.yml` uploads and verifies (HTTP 200 + `Access-Control-Allow-Origin: *` + `sha384`) the renderer assets before npm publication.
+- [ ] `release-vscode-companion.yml` verifies migrated releases within a shared 60-second retry budget; only pre-migration refs use unpkg.
 - [ ] `export-transcript-document.{js,css}` remain present in the `@qwen-code/qwen-code` npm package during the transition period, and a follow-up GitHub issue is filed to track removing them from the npm tarball after the transition window.
 - [ ] Exported HTML files open cleanly from `file://` in Chromium with zero CSP or CORS errors.
 - [ ] All affected unit, contract, and workflow meta-tests pass.

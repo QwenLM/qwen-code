@@ -117,6 +117,9 @@ jobs:
             /.github/workflows/audio-capture-prebuilds.yml
             /scripts/assert-release-version.mjs
             /scripts/check-release-tarball-exec-bits.mjs
+            /scripts/publish-export-renderer-oss.js
+            /scripts/release-script-utils.js
+            /scripts/upload-aliyun-oss-assets.js
             /scripts/release-packages.mjs
             /scripts/workspaces.js
             /package.json
@@ -918,6 +921,26 @@ jobs:
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
 
+      - name: 'Authenticate to Aliyun via OIDC for export renderer'
+        # Old refs still emit unpkg URLs and have no renderer publisher.
+        if: |-
+          ${{ needs.prepare.outputs.is_dry_run == 'false' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-release-renderer-${{ github.run_id }}'
+          role-session-expiration: '900'
+
+      - name: 'Publish export renderer to Aliyun OSS'
+        if: |-
+          ${{ needs.prepare.outputs.is_dry_run == 'false' && hashFiles('scripts/publish-export-renderer-oss.js') != '' }}
+        env:
+          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
+          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
+        run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'
+
       - name: 'Publish npm packages'
         env:
           RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
@@ -946,27 +969,6 @@ jobs:
           GITHUB_TOKEN: '${{ github.token }}'
           PREVIOUS_RELEASE_TAG: '${{ needs.prepare.outputs.previous_release_tag }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh label-release-prs'
-
-      - name: 'Authenticate to Aliyun via OIDC for export renderer'
-        if: |-
-          ${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.is_dry_run == 'false' }}
-        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
-        with:
-          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
-          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
-          audience: 'sts.aliyuncs.com'
-          role-session-name: 'gh-release-renderer-${{ github.run_id }}'
-          role-session-expiration: '900'
-
-      - name: 'Publish export renderer to Aliyun OSS'
-        if: |-
-          ${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.is_dry_run == 'false' }}
-        env:
-          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
-          ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: '.release-workflow/.github/scripts/run-release-step.sh publish-export-renderer'
 
       - name: 'Create GitHub Release and Tag'
         if: |-
