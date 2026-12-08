@@ -43,8 +43,22 @@ export function computeHeaderCap(
   return Number.MAX_SAFE_INTEGER;
 }
 
+// One marker per match keeps the scan linear; a nested quantifier over the
+// leading whitespace backtracks quadratically on long non-matching labels.
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
+const MAX_TRAILING_RECOMMENDED_MARKERS = 8;
+
+/** Drops legacy trailing recommendation markers from a display copy of a label. */
+export function stripTrailingRecommendedMarkers(label: string): string {
+  let stripped = label.trim();
+  for (let i = 0; i < MAX_TRAILING_RECOMMENDED_MARKERS; i++) {
+    const next = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '');
+    if (next === stripped) break;
+    stripped = next.trim();
+  }
+  return stripped;
+}
 
 export function formatRecommendedOptionLabel(
   label: string,
@@ -52,13 +66,34 @@ export function formatRecommendedOptionLabel(
 ): string {
   if (recommended !== true) return label;
   const badge = t('(Recommended)');
-  let stripped = label.trim();
-  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
-    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
-  }
+  const stripped = stripTrailingRecommendedMarkers(label);
   if (!stripped) return badge;
   const separator = badge.startsWith('（') ? '' : ' ';
   return `${stripped}${separator}${badge}`;
+}
+
+/**
+ * Renders a submitted answer with the same marker treatment as the option row.
+ * Multi-select answers join labels with ', ', so each segment is matched whole:
+ * substring replacement would corrupt a label that contains another one.
+ */
+export function formatRecommendedAnswerLabel(
+  answer: string,
+  options: ReadonlyArray<{ label: string; recommended?: boolean }>,
+): string {
+  const recommended = new Map(
+    options
+      .filter((option) => option.recommended === true)
+      .map((option) => [
+        option.label,
+        formatRecommendedOptionLabel(option.label, true),
+      ]),
+  );
+  if (recommended.size === 0) return answer;
+  return answer
+    .split(', ')
+    .map((segment) => recommended.get(segment) ?? segment)
+    .join(', ');
 }
 
 interface AskUserQuestionDialogProps {
@@ -410,7 +445,9 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
                 <Text>
                   {q.header}:{' '}
                   {answer ? (
-                    <Text color={theme.text.accent}>{answer}</Text>
+                    <Text color={theme.text.accent}>
+                      {formatRecommendedAnswerLabel(answer, q.options)}
+                    </Text>
                   ) : (
                     <Text dimColor>{t('(not answered)')}</Text>
                   )}

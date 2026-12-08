@@ -91,6 +91,7 @@ import {
 } from '../components/hooks/ProjectHooksApprovalDialog.js';
 import {
   computeHeaderCap,
+  formatRecommendedAnswerLabel,
   formatRecommendedOptionLabel,
 } from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
@@ -1080,7 +1081,11 @@ function AskUserQuestionFlow(props: {
               <box key={idx} flexDirection="row" marginLeft={2}>
                 <text fg={C.text}>{sanitizeTerminalText(q.header) + ': '}</text>
                 {answer ? (
-                  <text fg={C.accent}>{sanitizeTerminalText(answer)}</text>
+                  <text fg={C.accent}>
+                    {sanitizeTerminalText(
+                      formatRecommendedAnswerLabel(answer, q.options),
+                    )}
+                  </text>
                 ) : (
                   <text fg={C.dim}>{t('(not answered)')}</text>
                 )}

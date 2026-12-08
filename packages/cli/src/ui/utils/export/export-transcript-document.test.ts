@@ -1285,6 +1285,22 @@ describe('ExportTranscriptDocumentV1', () => {
                         question: 'Continue?',
                         options: [],
                       },
+                      {
+                        header: 'DB',
+                        question: 'Pick a DB',
+                        options: [
+                          {
+                            label: 'PostgreSQL',
+                            description: 'Relational',
+                            recommended: true,
+                          },
+                          {
+                            label: 'SQLite',
+                            description: 'Embedded',
+                            recommended: false,
+                          },
+                        ],
+                      },
                     ],
                   },
                 },
@@ -1316,7 +1332,23 @@ describe('ExportTranscriptDocumentV1', () => {
 
     expect(previews).toContainEqual({
       kind: 'ask_user_question',
-      questions: [{ question: 'Continue?', options: [], raw: null }],
+      questions: [
+        { question: 'Continue?', options: [], raw: null },
+        {
+          header: 'DB',
+          question: 'Pick a DB',
+          options: [
+            {
+              label: 'PostgreSQL',
+              description: 'Relational',
+              recommended: true,
+              raw: null,
+            },
+            { label: 'SQLite', description: 'Embedded', raw: null },
+          ],
+          raw: null,
+        },
+      ],
     });
     expect(previews).toContainEqual({
       kind: 'file_read',

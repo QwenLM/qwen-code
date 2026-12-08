@@ -140,7 +140,11 @@ const execDetails = (
 });
 
 const askDetails = (
-  options?: Array<{ label: string; description: string }>,
+  options?: Array<{
+    label: string;
+    description: string;
+    recommended?: boolean;
+  }>,
   onConfirm: (
     outcome: ToolConfirmationOutcome,
     payload?: ToolConfirmationPayload,
@@ -495,6 +499,31 @@ describe('OpenTuiToolConfirmation', () => {
         'screen-reader-unselected-submit-tab',
       );
       expect(submit?.textContent?.trim()).toBe('Submit');
+    });
+
+    it('renders one localized marker on the option row and keeps the raw answer', async () => {
+      const answers: ToolConfirmationPayload[] = [];
+      const details = askDetails(
+        [
+          {
+            label: 'PostgreSQL (Recommended)',
+            description: 'relational',
+            recommended: true,
+          },
+          { label: 'SQLite', description: 'embedded' },
+        ],
+        async (_outcome, payload) => {
+          if (payload) answers.push(payload);
+        },
+      );
+      const container = mount(details);
+      const text = container.textContent ?? '';
+      expect(text).toContain('PostgreSQL (Recommended)');
+      expect(text).not.toContain('(Recommended) (Recommended)');
+
+      press({ name: 'return', sequence: '\r' });
+      await act(async () => {});
+      expect(answers).toEqual([{ answers: { 0: 'PostgreSQL (Recommended)' } }]);
     });
 
     function typeChars(text: string) {

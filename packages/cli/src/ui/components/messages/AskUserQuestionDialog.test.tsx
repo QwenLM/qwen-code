@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   AskUserQuestionDialog,
   computeHeaderCap,
+  formatRecommendedAnswerLabel,
   formatRecommendedOptionLabel,
 } from './AskUserQuestionDialog.js';
 import type { ToolAskUserQuestionConfirmationDetails } from '@qwen-code/qwen-code-core';
@@ -978,7 +979,11 @@ describe('<AskUserQuestionDialog />', () => {
         });
         stdin.write('\r');
         await waitForFrame(() => {
-          expect(clean(lastFrame())).toContain('准备好提交您的答案了吗？');
+          const submitFrame = clean(lastFrame());
+          expect(submitFrame).toContain('准备好提交您的答案了吗？');
+          // The review row uses the same localized marker as the option row.
+          expect(submitFrame).toContain('数据库: PostgreSQL（推荐）');
+          expect(submitFrame).not.toContain('PostgreSQL (Recommended)');
         });
         // Submit on Submit tab
         stdin.write('\r');
@@ -1000,5 +1005,44 @@ describe('<AskUserQuestionDialog />', () => {
         await setLanguageAsync('en');
       }
     }, 10000);
+  });
+
+  describe('formatRecommendedAnswerLabel', () => {
+    it('matches whole segments so a label containing another is not corrupted', () => {
+      const options = [
+        { label: 'SQL', recommended: true },
+        { label: 'SQLite' },
+      ];
+      expect(formatRecommendedAnswerLabel('SQL', options)).toBe(
+        'SQL (Recommended)',
+      );
+      expect(formatRecommendedAnswerLabel('SQLite', options)).toBe('SQLite');
+      expect(formatRecommendedAnswerLabel('SQL, SQLite', options)).toBe(
+        'SQL (Recommended), SQLite',
+      );
+    });
+
+    it('decorates every recommended segment of a multi-select answer', () => {
+      expect(
+        formatRecommendedAnswerLabel('A, B', [
+          { label: 'A', recommended: true },
+          { label: 'B', recommended: true },
+        ]),
+      ).toBe('A (Recommended), B (Recommended)');
+    });
+
+    it('leaves custom text untouched, including text with separators', () => {
+      const options = [{ label: 'A', recommended: true }];
+      expect(formatRecommendedAnswerLabel('my own answer', options)).toBe(
+        'my own answer',
+      );
+      expect(formatRecommendedAnswerLabel('custom, with comma', options)).toBe(
+        'custom, with comma',
+      );
+      expect(formatRecommendedAnswerLabel('A, custom text', options)).toBe(
+        'A (Recommended), custom text',
+      );
+      expect(formatRecommendedAnswerLabel('A', [{ label: 'A' }])).toBe('A');
+    });
   });
 });

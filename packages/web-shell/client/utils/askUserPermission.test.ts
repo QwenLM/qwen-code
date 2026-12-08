@@ -112,6 +112,52 @@ describe('formatAskUserQuestions', () => {
     );
   });
 
+  it('strips legacy markers so the snapshot carries the tag only once', () => {
+    expect(
+      formatAskUserQuestions({
+        questions: [
+          {
+            question: 'Database?',
+            options: [
+              {
+                label: 'MySQL (Recommended)',
+                description: 'Embedded',
+                recommended: true,
+              },
+              {
+                label: 'PostgreSQL (Recommended) ',
+                description: 'Relational',
+                recommended: true,
+              },
+              {
+                label: 'MariaDB (Recommended)!',
+                description: 'Fork',
+                recommended: true,
+              },
+              {
+                label: '(Recommended)',
+                description: 'Marker only',
+                recommended: true,
+              },
+              {
+                label: 'SQLite (Recommended)',
+                description: 'Not flagged',
+                recommended: false,
+              },
+            ],
+          },
+        ],
+      }),
+    ).toBe(
+      '[1] Database?\n' +
+        '- MySQL [recommended]: Embedded\n' +
+        '- PostgreSQL [recommended]: Relational\n' +
+        '- MariaDB [recommended]: Fork\n' +
+        '- (Recommended) [recommended]: Marker only\n' +
+        '- SQLite (Recommended): Not flagged',
+    );
+  });
+
   it('skips malformed entries and renumbers the survivors', () => {
     expect(
       formatAskUserQuestions({

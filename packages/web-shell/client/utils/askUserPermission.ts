@@ -26,6 +26,21 @@ export function isAskUserPermission(
   return isAskUserQuestionToolName(request.toolName);
 }
 
+// Mirrors the card's stripper so the snapshot and the badge agree. One marker
+// per match keeps the scan linear on long labels.
+const TRAILING_RECOMMENDED_MARKER_RE =
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
+
+function stripTrailingRecommendedMarkers(label: string): string {
+  let stripped = label.trim();
+  for (let i = 0; i < 8; i++) {
+    const next = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '');
+    if (next === stripped) break;
+    stripped = next.trim();
+  }
+  return stripped;
+}
+
 /**
  * Language-neutral snapshot of a pending AskUserQuestion payload — numbered
  * questions with their option labels and descriptions — for embedding in the
@@ -61,11 +76,17 @@ export function formatAskUserQuestions(
           recommended?: unknown;
         };
         if (typeof label !== 'string' || !label.trim()) continue;
-        const recommendedTag = recommended === true ? ' [recommended]' : '';
+        const isRecommended = recommended === true;
+        const recommendedTag = isRecommended ? ' [recommended]' : '';
+        // The card strips legacy markers before showing its own badge; the
+        // snapshot must not carry both, or the side task sees it twice.
+        const display = isRecommended
+          ? stripTrailingRecommendedMarkers(label) || label.trim()
+          : label.trim();
         lines.push(
           typeof description === 'string' && description.trim()
-            ? `- ${label.trim()}${recommendedTag}: ${description.trim()}`
-            : `- ${label.trim()}${recommendedTag}`,
+            ? `- ${display}${recommendedTag}: ${description.trim()}`
+            : `- ${display}${recommendedTag}`,
         );
       }
     }

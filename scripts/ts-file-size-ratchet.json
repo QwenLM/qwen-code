@@ -3,7 +3,7 @@
   "globalMaxLines": 31447,
   "pins": {
     "packages/acp-bridge/src/session-control-plane.ts": 18364,
-    "packages/channels/base/src/ChannelBase.ts": 8667,
+    "packages/channels/base/src/ChannelBase.ts": 8599,
     "packages/channels/github/src/GithubAdapter.ts": 8459,
     "packages/channels/qqbot/src/QQChannel.ts": 7130,
     "packages/cli/src/acp-integration/acpAgent.ts": 19615,
@@ -29,7 +29,7 @@
     "packages/core/src/tools/agent/agent.ts": 5602,
     "packages/core/src/tools/shell.ts": 7311,
     "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11173,
-    "packages/sdk-typescript/src/daemon/types.ts": 7045,
+    "packages/sdk-typescript/src/daemon/types.ts": 7006,
     "packages/web-shell/client/App.tsx": 31447,
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,

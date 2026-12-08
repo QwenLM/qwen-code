@@ -281,6 +281,60 @@ describe('QuestionCardController', () => {
     });
   });
 
+  it('decorates recommended options in the plain-text fallback', async () => {
+    const { client, controller, sendFallback } = createHarness();
+    vi.mocked(client.createAndDeliver).mockRejectedValue(
+      new Error('template unavailable'),
+    );
+    const { context } = createContext();
+    context.questions[0]!.options[0] = {
+      label: 'us-east',
+      description: 'East US',
+      recommended: true,
+    };
+
+    await controller.present(context, { chatId: 'cid-1', isGroup: true });
+
+    expect(sendFallback).toHaveBeenCalledWith(
+      'cid-1',
+      expect.stringContaining('us-east (Recommended)'),
+    );
+  });
+
+  it.each([
+    ['us-east (Recommended) ', 'us-east (Recommended)'],
+    ['us-east (Recommended).', 'us-east (Recommended)'],
+    ['us-east (Recommended)!', 'us-east (Recommended)'],
+    ['us-east (Recommended)，', 'us-east (Recommended)'],
+    ['us-east (Recommended) (推荐)', 'us-east (Recommended)'],
+    ['(Recommended)', '(Recommended)'],
+  ])('dedupes the legacy marker %s to a single badge', async (label, text) => {
+    const { client, controller } = createHarness();
+    const { context } = createContext();
+    context.questions[0]!.options[0] = {
+      label,
+      description: 'East US',
+      recommended: true,
+    };
+
+    await controller.present(context, { chatId: 'cid-1', isGroup: true });
+
+    expect(client.createAndDeliver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cardParamMap: expect.objectContaining({
+          form: {
+            fields: expect.arrayContaining([
+              expect.objectContaining({
+                name: '0',
+                options: expect.arrayContaining([{ value: label, text }]),
+              }),
+            ]),
+          },
+        }),
+      }),
+    );
+  });
+
   it('passes the source label separately when card delivery falls back', async () => {
     const { client, controller, sendFallback } = createHarness();
     vi.mocked(client.createAndDeliver).mockRejectedValue(

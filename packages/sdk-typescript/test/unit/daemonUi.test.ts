@@ -1649,6 +1649,12 @@ describe('daemon UI normalizer and transcript reducer', () => {
           },
         ],
       });
+      // A subset matcher cannot see `recommended: false`; assert key absence.
+      const previewOptions =
+        block.preview.kind === 'ask_user_question'
+          ? block.preview.questions[0]?.options
+          : undefined;
+      expect(previewOptions?.[3]).not.toHaveProperty('recommended');
       const { daemonToolPreviewToMarkdown } = await import(
         '../../src/daemon/ui/render.js'
       );

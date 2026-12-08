@@ -37,9 +37,13 @@ export interface AskUserParams {
   metadata?: { source?: string };
 }
 
-/** Fallback marker in an option label for callers that omit the structured `recommended` field. */
+/**
+ * Fallback for callers that omit the structured `recommended` field: only the
+ * legacy trailing parenthetical counts, matching what the display strippers
+ * remove. Bare language stems also match negations ("Nicht empfohlen", "非推奨").
+ */
 const RECOMMENDED_LABEL_MARKER =
-  /recommended|推荐|推薦|推奨|empfohlen|recommandé|рекоменду|موصى|recomanat|recomendad/i;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
 
 /**
  * Derives telemetry about which option the user picked, without recording any option text.

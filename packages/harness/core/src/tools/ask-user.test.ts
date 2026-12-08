@@ -135,6 +135,36 @@ describe('describeAskUserSelection', () => {
     expect(describeAskUserSelection({ questions: [question] })).toEqual({});
     expect(describeAskUserSelection(undefined)).toEqual({});
   });
+
+  it.each([
+    ['Nicht empfohlen', false],
+    ['非推奨', false],
+    ['No recomendado', false],
+    ['Not recommended', false],
+    ['おすすめ', false],
+    ['Option A (おすすめ)', true],
+    ['Option A (Recommended)!', true],
+    ['Option A（推荐）。', true],
+  ] as const)(
+    'anchors the legacy fallback so %s reports recommended=%s',
+    (label, expected) => {
+      expect(
+        describeAskUserSelection({
+          questions: [
+            {
+              question: 'Which approach?',
+              header: 'Approach',
+              options: [
+                { label, description: 'first' },
+                { label: 'Option B', description: 'second' },
+              ],
+            },
+          ],
+          answers: { 'Which approach?': label },
+        }),
+      ).toEqual({ selectedOption: '1', selectedIsRecommended: expected });
+    },
+  );
 });
 
 describe('AskUserTool', () => {

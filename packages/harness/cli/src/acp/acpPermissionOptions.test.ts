@@ -172,4 +172,23 @@ describe('AskUserQuestion ACP display formatting', () => {
       { const: 'SQLite', title: 'SQLite' },
     ]);
   });
+
+  it('decorates the multiSelect anyOf arm while keeping raw const values', () => {
+    const req = buildAskUserElicitationRequest('sess-1', 'call-1', {
+      ...details,
+      questions: [{ ...details.questions[0]!, multiSelect: true }],
+    });
+    expect(req.mode).toBe('form');
+    if (req.mode !== 'form') {
+      throw new Error('Expected form elicitation request');
+    }
+    const prop = req.requestedSchema?.properties?.['q0'] as
+      | { items?: { anyOf?: Array<{ const: string; title: string }> } }
+      | undefined;
+    expect(prop?.items?.anyOf).toEqual([
+      { const: 'PostgreSQL', title: 'PostgreSQL (Recommended)' },
+      { const: 'MySQL (Recommended) ', title: 'MySQL (Recommended)' },
+      { const: 'SQLite', title: 'SQLite' },
+    ]);
+  });
 });

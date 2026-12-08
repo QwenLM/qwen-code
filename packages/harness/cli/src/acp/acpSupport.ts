@@ -101,8 +101,10 @@ export function disableAskUserQuestionWithoutElicitation(
   );
 }
 
+// One marker per match keeps the scan linear; a nested quantifier over the
+// leading whitespace backtracks quadratically on long non-matching labels.
 const TRAILING_RECOMMENDED_MARKER_RE =
-  /[（(]\s*(?:recommended|推荐|推薦|推奨|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。]*$/iu;
+  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
 
 function formatAskUserOptionTitle(
   label: string,
@@ -110,8 +112,10 @@ function formatAskUserOptionTitle(
 ): string {
   if (recommended !== true) return label;
   let stripped = label.trim();
-  while (TRAILING_RECOMMENDED_MARKER_RE.test(stripped)) {
-    stripped = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '').trim();
+  for (let i = 0; i < 8; i++) {
+    const next = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '');
+    if (next === stripped) break;
+    stripped = next.trim();
   }
   return stripped ? `${stripped} (Recommended)` : '(Recommended)';
 }
