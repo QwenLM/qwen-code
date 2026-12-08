@@ -53,6 +53,7 @@ import {
   ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -784,10 +785,12 @@ function readLinkedCompletionResult(modelText: unknown): string | undefined {
 
 /**
  * A completion from a linked daemon, as the caller receives it. Its session
- * lives on that daemon, so nothing in it links to a session here.
+ * lives on that daemon: the display text links there by workspace binding,
+ * and nothing in it links to a session here.
  */
 function linkedCompletionNotification(
   link: string,
+  binding: { workspaceId: string; workspaceGeneration?: string },
   sessionId: string,
   label: string,
   remote: Record<string, unknown> | undefined,
@@ -822,7 +825,16 @@ function linkedCompletionNotification(
     '<result>',
   ].join('');
   return {
-    displayText: `Sub-session ${sessionId} on daemon "${link}": ${statusText}.`,
+    displayText: `Sub-session ${
+      binding.workspaceGeneration
+        ? remoteSessionMarkdownLink({
+            daemon: link,
+            sessionId,
+            workspaceId: binding.workspaceId,
+            workspaceGeneration: binding.workspaceGeneration,
+          })
+        : sessionId
+    } on daemon "${link}": ${statusText}.`,
     modelText: formatSentCompletionModelText(modelTextPrefix, result),
     taskId: sessionId,
     status,
@@ -2960,6 +2972,7 @@ export function createSubSessionLauncher(
               deliver(
                 linkedCompletionNotification(
                   link.name,
+                  binding,
                   sessionId,
                   label,
                   event.notification,
@@ -2984,6 +2997,7 @@ export function createSubSessionLauncher(
               deliver(
                 linkedCompletionNotification(
                   link.name,
+                  binding,
                   sessionId,
                   label,
                   undefined,
@@ -3012,6 +3026,7 @@ export function createSubSessionLauncher(
               deliver(
                 linkedCompletionNotification(
                   link.name,
+                  binding,
                   sessionId,
                   label,
                   undefined,

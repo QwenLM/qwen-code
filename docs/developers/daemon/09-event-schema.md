@@ -109,17 +109,17 @@ This status marker does not set `awaitingResync`.
 
 ### Mutation control (Wave 4 PR 16+17)
 
-| Type                     | Direction | Payload                                                                                                                                        |
-| ------------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory_changed`         | S->C      | File memory: `scope: 'workspace' \| 'global', filePath, mode, bytesWritten`; managed memory: `scope: 'managed', source, taskId, touchedScopes` |
-| `agent_changed`          | S->C      | `change: 'created' \| 'updated' \| 'deleted', name, level: 'project' \| 'user'`                                                                |
-| `approval_mode_changed`  | S->C      | `sessionId, previous, next, persisted: boolean`                                                                                                |
-| `tool_toggled`           | S->C      | `toolName, enabled`; affects the next ACP child spawn and does not mutate already-running sessions.                                            |
-| `settings_changed`       | S->C      | Workspace settings write completed. Payload includes `key`; `value`, `scope`, and Skill-toggle `mutation` are optional.                        |
-| `settings_reloaded`      | S->C      | Daemon workspace service reread settings. Payload is open.                                                                                     |
-| `trust_change_requested` | S->C      | `workspaceCwd, desiredState: 'trusted' \| 'untrusted', reason?`                                                                                |
-| `workspace_initialized`  | S->C      | `path, action: 'created' \| 'overwrote' \| 'noop', originatorClientId?`                                                                        |
-| `github_setup_completed` | S->C      | `releaseTag, readmeUrl, secretsUrl?, workflows: [{path, status, sizeBytes?, error?}], gitignore: {path, status, added?, error?}`               |
+| Type                     | Direction | Payload                                                                                                                                                                               |
+| ------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_changed`         | S->C      | File memory: `scope: 'workspace' \| 'global', filePath, mode, bytesWritten`; managed memory: `scope: 'managed', source, taskId, touchedScopes`                                        |
+| `agent_changed`          | S->C      | `change: 'created' \| 'updated' \| 'deleted', name, level: 'project' \| 'user'`                                                                                                       |
+| `approval_mode_changed`  | S->C      | `sessionId, previous, next, persisted: boolean`; session-scoped only — a persisted change announces the workspace default separately as `settings_changed {key:'tools.approvalMode'}` |
+| `tool_toggled`           | S->C      | `toolName, enabled`; affects the next ACP child spawn and does not mutate already-running sessions.                                                                                   |
+| `settings_changed`       | S->C      | Workspace settings write completed. Payload includes `key`; `value`, `scope`, and Skill-toggle `mutation` are optional.                                                               |
+| `settings_reloaded`      | S->C      | Daemon workspace service reread settings. Payload is open.                                                                                                                            |
+| `trust_change_requested` | S->C      | `workspaceCwd, desiredState: 'trusted' \| 'untrusted', reason?`                                                                                                                       |
+| `workspace_initialized`  | S->C      | `path, action: 'created' \| 'overwrote' \| 'noop', originatorClientId?`                                                                                                               |
+| `github_setup_completed` | S->C      | `releaseTag, readmeUrl, secretsUrl?, workflows: [{path, status, sizeBytes?, error?}], gitignore: {path, status, added?, error?}`                                                      |
 
 Skill toggle APIs attach optional `mutation: { id, kind: 'skill_toggle', skills: [{ name, enabled }], activation, sessionsRefreshed, sessionsFailed }`. Every `skills.disabled` / `skills.enabled` event from the same request shares one mutation id. Other settings writes omit `mutation`. Workspace-service writes include `scope`; some other emitters (for example session model switches) omit it. The SDK normalizer defaults missing `scope` to `'workspace'`.
 
@@ -217,7 +217,8 @@ These events are workspace-keyed, not session-keyed. The session reducer treats 
 - `mcpBudgetWarningCount`, `lastMcpBudgetWarning?` - from `mcp_budget_warning`.
 - `mcpChildRefusedBatchCount`, `lastMcpChildRefusedBatch?` - from `mcp_child_refused_batch`.
 - `lastWorkspaceMutation?`, `lastWorkspaceMutationType?` - from `memory_changed` / `agent_changed`.
-- `approvalMode?`, `approvalModeChangedCount`, `lastApprovalModeChange?` - from `approval_mode_changed`.
+- `approvalMode?`, `approvalModeChangedCount`, `lastApprovalModeChange?` - from `approval_mode_changed`. The frame is applied only when it belongs to this session: once `sessionId` is seeded, an event naming a different session is ignored. Seed it from the subscription (`createDaemonSessionViewState({ sessionId })`) — it cannot be inferred from the frame, because a foreign frame would claim ownership itself.
+- `ignoredForeignApprovalModeCount`, `lastIgnoredForeignApprovalModeChange?` - `approval_mode_changed` frames dropped by that ownership guard. Current daemons publish the event session-scoped only, so a non-zero count means the peer is an older daemon that still fans it out to siblings (or the view was seeded with a stale id). Without it, filtering is indistinguishable from a silent wire.
 - `toolToggleCount`, `lastToolToggle?` - from `tool_toggled`.
 - `workspaceInitCount`, `lastWorkspaceInit?` - from `workspace_initialized`.
 - `mcpRestartCount`, `lastMcpRestart?` - from `mcp_server_restarted`.
