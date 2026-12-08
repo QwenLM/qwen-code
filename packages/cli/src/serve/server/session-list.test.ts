@@ -3398,4 +3398,70 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   });
+
+  it('continues paginating past a zero-item page when all files on that page were skipped into retryFilenames (F2/A6)', async () => {
+    const sidPage2 = '00000000-0000-4000-8000-000000000952';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const filePath2 = path.join(chats, `${sidPage2}.jsonl`);
+    await fs.writeFile(
+      filePath2,
+      `${JSON.stringify({
+        uuid: 'u-p2',
+        parentUuid: null,
+        sessionId: sidPage2,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Page 2 Session' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi
+      .spyOn(SessionService.prototype, 'listSessions')
+      .mockResolvedValueOnce({
+        items: [],
+        hasMore: true,
+        nextCursor: '1700000000000|00000000-0000-4000-8000-000000000951.jsonl',
+        catalogReadFallbacks: 0,
+        retryFilenames: ['00000000-0000-4000-8000-000000000951.jsonl'],
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            sessionId: sidPage2,
+            cwd: workspaceCwd,
+            startTime: '2026-06-01T00:01:00.000Z',
+            mtime: 1_700_000_000_000,
+            prompt: 'Page 2 Session',
+            filePath: filePath2,
+          },
+        ],
+        hasMore: false,
+        nextCursor: undefined,
+        catalogReadFallbacks: 0,
+      });
+
+    try {
+      const res = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(listSpy).toHaveBeenCalledTimes(2);
+      expect(listSpy.mock.calls[1]?.[0]?.cursor).toBe(
+        '1700000000000|00000000-0000-4000-8000-000000000951.jsonl',
+      );
+      expect(res.sessions.map((s) => s.sessionId)).toEqual([sidPage2]);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
 });

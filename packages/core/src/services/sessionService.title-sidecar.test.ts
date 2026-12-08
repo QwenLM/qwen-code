@@ -448,18 +448,25 @@ describe('SessionService - title sidecar fallback', () => {
     const emfile = Object.assign(new Error('too many open files'), {
       code: 'EMFILE',
     });
+    const eacces = Object.assign(new Error('permission denied'), {
+      code: 'EACCES',
+    });
+    const eperm = Object.assign(new Error('operation not permitted'), {
+      code: 'EPERM',
+    });
+    let injectedError: NodeJS.ErrnoException = emfile;
     const openSpy = vi
       .spyOn(fsPromises, 'open')
       .mockImplementation(async (targetPath, ...rest) => {
         if (String(targetPath).endsWith(`${SESSION_ID}.title.json`)) {
-          throw emfile;
+          throw injectedError;
         }
         return realOpen(targetPath, ...rest);
       });
     try {
       const page1 = await service.listSessions({ forCatalog: true, size: 1 });
-      // Must NOT return SESSION_ID with a missing customTitle; must queue it
-      // for retry and still advance pagination to the remaining pages.
+      // Transient EMFILE: must NOT return SESSION_ID with a missing customTitle;
+      // must queue it for retry and still advance pagination to remaining pages.
       expect(page1.items.map((i) => i.sessionId)).toEqual([sidB]);
       expect(page1.retryFilenames).toEqual([`${SESSION_ID}.jsonl`]);
       expect(page1.hasMore).toBe(true);
@@ -472,6 +479,27 @@ describe('SessionService - title sidecar fallback', () => {
       });
       expect(page2.items.map((i) => i.sessionId)).toEqual([sidC]);
       expect(page2.retryFilenames).toBeUndefined();
+
+      // Permanent permission errors (EACCES / EPERM) are non-transient: must
+      // fall back to the first-prompt label instead of hiding and re-queuing.
+      for (const permErr of [eacces, eperm]) {
+        injectedError = permErr;
+        expect(
+          await readSessionTitleSidecarAsync(sidecarPath, {
+            rethrowTransientError: true,
+          }),
+        ).toBeUndefined();
+        const degraded = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        const degradedRow = degraded.items.find(
+          (i) => i.sessionId === SESSION_ID,
+        );
+        expect(degradedRow?.prompt).toBe('First Prompt Fallback');
+        expect(degradedRow?.customTitle).toBeUndefined();
+        expect(degraded.retryFilenames).toBeUndefined();
+      }
     } finally {
       openSpy.mockRestore();
     }
