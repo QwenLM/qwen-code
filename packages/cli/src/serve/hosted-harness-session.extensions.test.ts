@@ -159,34 +159,35 @@ describe('Hosted Harness tool approvals', () => {
         };
       },
     );
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'extensionControl',
-    ).mockImplementation(async (operation) => {
-      switch (operation.kind) {
-        case 'extension-status':
-          return {
-            ...(await runtime.operationStatus(
-              SESSION_ID,
-              operation.operationId,
-            )),
-          };
-        case 'extension-prepare':
-          return {
-            ...(await runtime.prepare(
-              SESSION_ID,
-              operation.command,
-              operation,
-            )),
-          };
-        case 'extension-activate':
-          return {
-            ...(await runtime.activate(SESSION_ID, operation.operationId)),
-          };
-        default:
-          throw new Error(`Unexpected extension operation: ${operation.kind}`);
-      }
-    });
+    const control = vi
+      .spyOn(HostedWorkspaceBroker.prototype, 'extensionControl')
+      .mockImplementation(async (operation) => {
+        switch (operation.kind) {
+          case 'extension-status':
+            return {
+              ...(await runtime.operationStatus(
+                SESSION_ID,
+                operation.operationId,
+              )),
+            };
+          case 'extension-prepare':
+            return {
+              ...(await runtime.prepare(
+                SESSION_ID,
+                operation.command,
+                operation,
+              )),
+            };
+          case 'extension-activate':
+            return {
+              ...(await runtime.activate(SESSION_ID, operation.operationId)),
+            };
+          default:
+            throw new Error(
+              `Unexpected extension operation: ${operation.kind}`,
+            );
+        }
+      });
     const server = await app(true);
     const created = await headers(supertest(server).post('/session'))
       .send({
@@ -208,6 +209,11 @@ describe('Hosted Harness tool approvals', () => {
         },
       })
       .expect(200);
+    expect(
+      control.mock.calls.filter(
+        ([operation]) => operation.kind === 'extension-prepare',
+      ),
+    ).toHaveLength(1);
     state.model.mockImplementationOnce(async ({ signal, toolTurn, skills }) => {
       expect(skills?.invocations('/review:review')).toEqual(['review:review']);
       expect(await toolTurn!.declarations(signal)).toContainEqual(

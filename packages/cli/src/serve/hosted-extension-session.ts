@@ -318,9 +318,11 @@ export class HostedExtensionSession {
       return;
     if (latest.phase === 'failed') throw new HostedExtensionRecoveryRequired();
     const broker = await this.runtime(operationId, latest.rootSnapshotRef);
+    let preparedInPass = false;
     if (latest.phase === 'preparing') {
       try {
         latest = await this.prepare(latest, broker);
+        preparedInPass = true;
       } catch (cause) {
         if (latest.mode === 'apply')
           await this.commit({
@@ -346,7 +348,18 @@ export class HostedExtensionSession {
         operationId: phaseOperationId,
       });
       if (status['state'] === 'prepared') {
-        await this.prepareRuntime(current, broker);
+        if (preparedInPass) {
+          if (
+            status['revision'] !== current.configRevision ||
+            status['executionMode'] !== this.executionMode(broker)
+          ) {
+            throw new HostedExtensionRecoveryRequired();
+          }
+        } else {
+          // Recovery continuations may meet a Worker whose on-disk receipt
+          // survived without in-memory settings/staged state or valid assets.
+          await this.prepareRuntime(current, broker);
+        }
         await this.callbacks.drain(
           await this.bundle(current.bundleRef!),
           current.mode === 'apply' &&
