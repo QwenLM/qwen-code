@@ -107,9 +107,9 @@ test('flags at the threshold of net test lines, not below', () => {
   assert.doesNotMatch(renderSummary(below), /net test lines, at or above/);
 
   const at = withNet(FLAG_THRESHOLD);
-  assert.match(
+  assert.equal(
     renderAnnotation(at),
-    /^::warning title=Test growth::This PR adds 2,000 net test lines/,
+    '::warning title=Test growth::This PR adds 2,000 net test lines in core, cli, serve and web-shell (flag at 2,000). Consider shared fixtures or parameterized tables; see the job summary.',
   );
   assert.match(renderSummary(at), /\| core \| \+2,100 \/ −100 \(net \+2,000\)/);
   assert.match(

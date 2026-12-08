@@ -129,8 +129,9 @@ export function renderAnnotation(tallied) {
   if (!isFlagged(tallied)) return null;
   return (
     `::warning title=Test growth::This PR adds ` +
-    `${fmt(net(tallied.total.test))} net test lines in core, cli, serve and ` +
-    `web-shell (flag at ${fmt(FLAG_THRESHOLD)}). ` +
+    `${fmt(net(tallied.total.test))} net test lines in ` +
+    `${PACKAGES.slice(0, -1).join(', ')} and ${PACKAGES.at(-1)} ` +
+    `(flag at ${fmt(FLAG_THRESHOLD)}). ` +
     'Consider shared fixtures or parameterized tables; see the job summary.'
   );
 }

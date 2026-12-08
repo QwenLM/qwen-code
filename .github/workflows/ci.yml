@@ -1520,8 +1520,8 @@ jobs:
           exit "$RC"
 
       # A timeout or a cancel kills the test step before the lane script
-      # replays its side lane, which runs every suite but the CLI and core
-      # ones. Print what the side lane got through.
+      # replays its side lane, which runs every suite but the CLI, serve, and
+      # core ones. Print what the side lane got through.
       - name: 'Print the side lane of a killed test step'
         if: '${{ failure() || cancelled() }}'
         run: |-

@@ -90,7 +90,7 @@ if ! workspace_scripts="$(npm pkg get scripts.test:ci --workspaces --json)" ||
 fi
 if [ -z "$side_args" ]; then
   # An empty list would run the root's own test:ci, every suite again.
-  echo '::error::Found no workspaces to test beside the CLI and core suites.'
+  echo '::error::Found no workspaces to test beside the CLI, serve, and core suites.'
   exit 1
 fi
 mapfile -t side_workspaces <<<"$side_args"
