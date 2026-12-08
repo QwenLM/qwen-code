@@ -1335,11 +1335,15 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         warmStatSpy.mockRestore();
       }
 
-      // These APIs also accept a URL or a relative path, so compare resolved
-      // paths rather than the raw argument — otherwise a retry written as
-      // `statSync(pathToFileURL(p))` slips past every per-path filter below.
-      const argPath = (t: unknown): string =>
-        t instanceof URL ? fileURLToPath(t) : path.resolve(String(t));
+      // These APIs also accept a URL, a `file:` URL string, or a relative path,
+      // so compare resolved paths rather than the raw argument — otherwise a
+      // retry written as `statSync(pathToFileURL(p))` slips past every per-path
+      // filter below.
+      const argPath = (t: unknown): string => {
+        if (t instanceof URL) return fileURLToPath(t);
+        const s = String(t);
+        return s.startsWith('file:') ? fileURLToPath(s) : path.resolve(s);
+      };
       const origStat = fs.promises.stat.bind(fs.promises);
       const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
         target: fs.PathLike,
@@ -1393,13 +1397,13 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
               ),
             ),
           );
-          expect(
-            statSpy.mock.calls.filter(([t]) => argPath(t) === p),
-          ).toHaveLength(1);
-          // Named keys so a failure says which API was called and shows the
-          // arguments, instead of one anonymous count shared by all of them.
+          // One attribution predicate for all six APIs, so the async count and
+          // the probe counts can never disagree about which call is this path's.
           const calls = (spy: { mock: { calls: unknown[][] } }) =>
             spy.mock.calls.filter(([t]) => argPath(t) === p);
+          expect(calls(statSpy)).toHaveLength(1);
+          // Named keys so a failure says which API was called and shows the
+          // arguments, instead of one anonymous count shared by all of them.
           expect({
             'fs.statSync': calls(statSyncSpy),
             'fs.promises.lstat': calls(lstatSpy),
