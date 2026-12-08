@@ -16,9 +16,10 @@ import {
   findRemoteSessionTarget,
   useOpenRemoteSession,
 } from './use-open-remote-session';
+import { openRemoteSession } from '../components/messages/session-link';
 
 const workspacesByOrigin = vi.hoisted(
-  () => new Map<string, Array<Record<string, unknown>> | Error>(),
+  () => new Map<string, Array<Record<string, unknown>> | Error | 'hang'>(),
 );
 const tokensByOrigin = vi.hoisted(() => new Map<string, string>());
 
@@ -37,6 +38,7 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
         throw new Error('401 Unauthorized');
       }
       const workspaces = workspacesByOrigin.get(this.baseUrl);
+      if (workspaces === 'hang') return new Promise(() => {});
       if (workspaces instanceof Error) throw workspaces;
       return { workspaces };
     }
@@ -61,13 +63,26 @@ afterEach(() => {
 
 describe('findRemoteSessionTarget', () => {
   it('opens on the connection that lists the workspace with its generation', async () => {
-    workspacesByOrigin.set(C, [{ id: 'ws-b', workspaceGeneration: 'other' }]);
+    workspacesByOrigin.set(C, [
+      { id: 'ws-b', cwd: '/srv/c', workspaceGeneration: 'other' },
+    ]);
     workspacesByOrigin.set(B, [
-      { id: 'ws-b', workspaceGeneration: 'generation-b' },
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
     ]);
     await expect(findRemoteSessionTarget(binding, [C, B])).resolves.toEqual({
       origin: B,
-      workspaceGeneration: 'generation-b',
+      workspaceCwd: '/srv/b',
+    });
+  });
+
+  it('answers on the first match without waiting for a slow connection', async () => {
+    workspacesByOrigin.set(C, 'hang');
+    workspacesByOrigin.set(B, [
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+    ]);
+    await expect(findRemoteSessionTarget(binding, [C, B])).resolves.toEqual({
+      origin: B,
+      workspaceCwd: '/srv/b',
     });
   });
 
@@ -88,11 +103,11 @@ describe('findRemoteSessionTarget', () => {
   it('skips a connection that cannot be reached', async () => {
     workspacesByOrigin.set(C, new Error('offline'));
     workspacesByOrigin.set(B, [
-      { id: 'ws-b', workspaceGeneration: 'generation-b' },
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
     ]);
     await expect(findRemoteSessionTarget(binding, [C, B])).resolves.toEqual({
       origin: B,
-      workspaceGeneration: 'generation-b',
+      workspaceCwd: '/srv/b',
     });
     await expect(
       findRemoteSessionTarget(binding, [C]),
@@ -101,7 +116,11 @@ describe('findRemoteSessionTarget', () => {
 });
 
 describe('useOpenRemoteSession', () => {
-  const pageBinding = { id: 'ws-page', workspaceGeneration: 'generation-page' };
+  const pageBinding = {
+    id: 'ws-page',
+    cwd: '/page-workspace',
+    workspaceGeneration: 'generation-page',
+  };
   const task: DaemonSessionSubSessionTaskStatus = {
     kind: 'session',
     id: 'task-1',
@@ -147,8 +166,12 @@ describe('useOpenRemoteSession', () => {
 
       if (pageToken) {
         expect(open).toHaveBeenCalledWith({
-          ...task,
+          sessionId: task.sessionId,
+          workspaceCwd: pageBinding.cwd,
+          label: task.label,
+          daemonLink: task.daemonLink,
           remote: {
+            daemonLink: task.daemonLink,
             origin: pageOrigin,
             workspaceGeneration: pageBinding.workspaceGeneration,
           },
@@ -160,4 +183,81 @@ describe('useOpenRemoteSession', () => {
       }
     },
   );
+});
+
+describe('session links to a linked daemon', () => {
+  function mountListener() {
+    const open = vi.fn();
+    const unavailable = vi.fn();
+    function Listener() {
+      useOpenRemoteSession(open, unavailable);
+      return null;
+    }
+    mountReact(
+      createElement(DaemonTargetProvider, null, createElement(Listener)),
+    );
+    return { open, unavailable };
+  }
+
+  it('looks up the daemon of a link and opens the session there', async () => {
+    window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);
+    rememberRemoteConnection(B);
+    workspacesByOrigin.set(B, [
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+    ]);
+    const { open } = mountListener();
+    await act(async () =>
+      openRemoteSession({
+        daemonLink: 'devbox',
+        sessionId: 'child-1',
+        workspaceId: 'ws-b',
+        workspaceGeneration: 'generation-b',
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(open).toHaveBeenCalledWith({
+        sessionId: 'child-1',
+        workspaceCwd: '/srv/b',
+        label: '',
+        daemonLink: 'devbox',
+        remote: {
+          daemonLink: 'devbox',
+          origin: B,
+          workspaceGeneration: 'generation-b',
+        },
+      }),
+    );
+  });
+
+  it('opens a link from a panel on its daemon without a lookup', async () => {
+    const { open } = mountListener();
+    await act(async () =>
+      openRemoteSession({
+        daemonLink: 'devbox',
+        sessionId: 'grandchild',
+        origin: B,
+        workspaceCwd: '/srv/other',
+      }),
+    );
+    expect(open).toHaveBeenCalledWith({
+      sessionId: 'grandchild',
+      workspaceCwd: '/srv/other',
+      label: '',
+      daemonLink: 'devbox',
+      remote: {
+        daemonLink: 'devbox',
+        origin: B,
+        workspaceGeneration: undefined,
+      },
+    });
+  });
+
+  it('names the link when no connection serves it', async () => {
+    const { open, unavailable } = mountListener();
+    await act(async () =>
+      openRemoteSession({ daemonLink: 'devbox', sessionId: 'child-1' }),
+    );
+    await vi.waitFor(() => expect(unavailable).toHaveBeenCalledWith('devbox'));
+    expect(open).not.toHaveBeenCalled();
+  });
 });

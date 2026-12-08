@@ -5512,7 +5512,7 @@ describe('launches on a linked daemon', () => {
     );
   });
 
-  it('delivers one sent completion that links to nothing here', async () => {
+  it('delivers one sent completion that links to the session there, not here', async () => {
     const { url } = await linkedTarget({
       events: (pid) => [
         chunk(`Comparison: a < b & c > d, "quoted" and 'literal &lt;'.`),
@@ -5532,7 +5532,8 @@ describe('launches on a linked daemon', () => {
     expect(notification).toMatchObject({
       taskId: 'sub-1',
       status: 'completed',
-      displayText: 'Sub-session sub-1 on daemon "devbox": completed.',
+      displayText:
+        'Sub-session [sub-1](qwen-remote-session://devbox/sub-1?workspace=ws-b&generation=generation-b) on daemon "devbox": completed.',
     });
     expect(notification).not.toHaveProperty('fromSession');
     expect(notification.modelText).toContain('<daemon>devbox</daemon>');
@@ -5540,6 +5541,7 @@ describe('launches on a linked daemon', () => {
       '<result>Comparison: a &lt; b &amp; c &gt; d, &quot;quoted&quot; and &apos;literal &amp;lt;&apos;.</result>',
     );
     expect(notification.modelText).not.toContain('qwen-session://');
+    expect(notification.modelText).not.toContain('qwen-remote-session://');
   });
 
   it('refuses a launch whose workspace changed since approval, before sending it', async () => {
@@ -5589,7 +5591,8 @@ describe('launches on a linked daemon', () => {
     expect(a.notifications[0]!.notification).toMatchObject({
       taskId: 'child',
       status: 'failed',
-      displayText: 'Sub-session child on daemon "devbox": lost contact.',
+      displayText:
+        'Sub-session [child](qwen-remote-session://devbox/child?workspace=ws-b&generation=generation-b) on daemon "devbox": lost contact.',
     });
     expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
       status: 'failed',

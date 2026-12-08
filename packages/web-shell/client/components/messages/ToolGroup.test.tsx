@@ -37,6 +37,7 @@ import {
   type GeneratedUiRevisions,
 } from '../../generated-ui/revisions';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { SessionLinkOpenerContext } from './session-link';
 import {
   result as managedResult,
   notStartedResult,
@@ -1774,6 +1775,39 @@ describe('tool output session links', () => {
     expect(container.textContent).toContain('child');
     expect(handler).not.toHaveBeenCalled();
     window.removeEventListener('qwen:open-session', handler);
+  });
+
+  it("hands a linked daemon's session link to the surrounding opener", () => {
+    const href =
+      'qwen-remote-session://devbox/child-1?workspace=ws-b&generation=gen-b';
+    const openLink = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionLinkOpenerContext.Provider value={openLink}>
+            <ToolLine
+              tool={makeTool({
+                toolName: 'custom_tool',
+                rawOutput: `Sub-session [child-1](${href}) on daemon "devbox" created and the prompt was dispatched.`,
+              })}
+              forceExpanded
+            />
+          </SessionLinkOpenerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    mounted.push({ root, container });
+    act(() => {
+      container
+        .querySelector('a[role="button"]')
+        ?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(openLink).toHaveBeenCalledWith(href);
   });
 });
 

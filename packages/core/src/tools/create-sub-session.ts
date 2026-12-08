@@ -48,6 +48,7 @@ import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from './sub-session-constants.js';
+import { remoteSessionMarkdownLink } from './remote-session-link.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -505,13 +506,22 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       // Embed a clickable session link in the display output so the web shell
       // can render a "jump to session" button. The `qwen-session://` scheme is
       // intercepted by the markdown renderer and dispatched as a DOM event.
-      // A session on another daemon cannot be opened from here.
       const workspaceQuery = res.workspaceCwd
         ? `?${new URLSearchParams({ workspace: res.workspaceCwd })}`
         : '';
-      const sessionLink = this.params.daemon
-        ? `${res.sessionId} on daemon ${JSON.stringify(this.params.daemon)}`
-        : `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})`;
+      // A session on another daemon links by its workspace binding there.
+      const daemon = this.params.daemon;
+      const sessionLink = !daemon
+        ? `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})`
+        : `${
+            this.destination
+              ? remoteSessionMarkdownLink({
+                  daemon,
+                  sessionId: res.sessionId,
+                  ...this.destination,
+                })
+              : res.sessionId
+          } on daemon ${JSON.stringify(daemon)}`;
 
       // The sub-session exists and is linked in memory, but the daemon reported
       // that the parent lineage was NOT durably written to its transcript — so
