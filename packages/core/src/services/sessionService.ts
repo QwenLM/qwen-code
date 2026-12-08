@@ -1217,17 +1217,6 @@ export class SessionService {
     );
   }
 
-  private async readSessionTitleSidecarForSessionAsync(
-    sessionId: string,
-    state: SessionArchiveState,
-    signal?: AbortSignal,
-  ): Promise<SessionTitleSidecar | undefined> {
-    return readSessionTitleSidecarAsync(
-      this.getSessionTitleSidecarPathForState(sessionId, state),
-      signal ? { signal } : undefined,
-    );
-  }
-
   /**
    * The custom title for one transcript, with the sidecar as a fallback. A
    * `prompt`-sourced sidecar is deliberately excluded: it labels the list row,
@@ -3249,30 +3238,26 @@ export class SessionService {
     }
 
     let files: Array<{ name: string; mtime: number }> = [];
-    if (matchingNames.length > 0) {
-      let cursorIdx = 0;
-      const workerCount = Math.min(
-        SESSION_LIST_STAT_CONCURRENCY,
-        matchingNames.length,
-      );
-      await Promise.all(
-        Array.from({ length: workerCount }, async () => {
-          while (cursorIdx < matchingNames.length) {
+    let cursorIdx = 0;
+    const workers = Math.min(
+      SESSION_LIST_STAT_CONCURRENCY,
+      matchingNames.length,
+    );
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursorIdx < matchingNames.length) {
+          signal?.throwIfAborted();
+          const name = matchingNames[cursorIdx++]!;
+          try {
+            const stats = await fs.promises.stat(path.join(chatsDir, name));
             signal?.throwIfAborted();
-            const name = matchingNames[cursorIdx++]!;
-            const filePath = path.join(chatsDir, name);
-            try {
-              const stats = await fs.promises.stat(filePath);
-              signal?.throwIfAborted();
-              files.push({ name, mtime: stats.mtimeMs });
-            } catch {
-              signal?.throwIfAborted();
-              // Skip files we can't stat
-            }
+            files.push({ name, mtime: stats.mtimeMs });
+          } catch {
+            signal?.throwIfAborted();
           }
-        }),
-      );
-    }
+        }
+      }),
+    );
     signal?.throwIfAborted();
 
     // Sort by mtime descending (most recent first), with the filename as a
@@ -3369,25 +3354,23 @@ export class SessionService {
       }
       const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      const item = await this.buildSessionListItemFromRecords({
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
-        mtime: file.mtime,
+        file.mtime,
         records,
-        complete: readResult.complete,
+        readResult.complete,
         archiveState,
-        forCatalog: forCatalog === true,
-        catalog: catalog ?? undefined,
-        tailSource,
+        forCatalog === true,
         tailBuffer,
         excludeSourceTypes,
         signal,
-      });
+        catalog ?? undefined,
+        tailSource,
+      );
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
 
-    // Determine next cursor (position of the last processed file)
-    // Only set if there are more files to process
     const nextCursor =
       hasMoreFiles &&
       lastProcessedMtime !== undefined &&
@@ -3403,32 +3386,19 @@ export class SessionService {
     };
   }
 
-  private async buildSessionListItemFromRecords(options: {
-    filePath: string;
-    mtime: number;
-    records: ChatRecord[];
-    complete: boolean;
-    archiveState: SessionArchiveState;
-    forCatalog: boolean;
-    catalog?: CatalogTranscriptMetadata;
-    tailSource?: CatalogTranscriptMetadata['source'];
-    tailBuffer: Buffer;
-    excludeSourceTypes?: readonly string[];
-    signal?: AbortSignal;
-  }): Promise<SessionListItem | null> {
-    const {
-      filePath,
-      mtime,
-      records,
-      complete,
-      archiveState,
-      forCatalog,
-      catalog,
-      tailSource,
-      tailBuffer,
-      excludeSourceTypes,
-      signal,
-    } = options;
+  private async buildSessionListItemFromRecords(
+    filePath: string,
+    mtime: number,
+    records: ChatRecord[],
+    complete: boolean,
+    archiveState: SessionArchiveState,
+    forCatalog: boolean,
+    tailBuffer: Buffer,
+    excludeSourceTypes: readonly string[] | undefined,
+    signal: AbortSignal | undefined,
+    catalog?: CatalogTranscriptMetadata,
+    tailSource?: CatalogTranscriptMetadata['source'],
+  ): Promise<SessionListItem | null> {
     if (records.length === 0) return null;
     const firstRecord = records[0];
     if (
@@ -3452,9 +3422,8 @@ export class SessionService {
         tailSource,
       );
     if (
-      excludeSourceTypes !== undefined &&
       source.sourceType !== undefined &&
-      excludeSourceTypes.includes(source.sourceType)
+      excludeSourceTypes?.includes(source.sourceType)
     ) {
       return null;
     }
@@ -3464,19 +3433,19 @@ export class SessionService {
       catalog?.title ??
       this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
     signal?.throwIfAborted();
+    const sidecarPath = this.getSessionTitleSidecarPathForState(
+      firstRecord.sessionId,
+      archiveState,
+    );
     const sidecar =
       prompt && titleInfo.title
         ? undefined
         : forCatalog
-          ? await this.readSessionTitleSidecarForSessionAsync(
-              firstRecord.sessionId,
-              archiveState,
-              signal,
+          ? await readSessionTitleSidecarAsync(
+              sidecarPath,
+              signal ? { signal } : undefined,
             )
-          : this.readSessionTitleSidecarForSession(
-              firstRecord.sessionId,
-              archiveState,
-            );
+          : readSessionTitleSidecar(sidecarPath);
     const fallbackPrompt =
       prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
     const fallbackTitle =
@@ -3508,20 +3477,16 @@ export class SessionService {
       customTitle: fallbackTitle,
       goalObjective,
       titleSource: fallbackTitleSource,
-      ...(source.parentSessionId
-        ? { parentSessionId: source.parentSessionId }
-        : {}),
-      ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-      ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
+      ...(source.parentSessionId && {
+        parentSessionId: source.parentSessionId,
+      }),
+      ...(source.sourceType && { sourceType: source.sourceType }),
+      ...(source.sourceId !== undefined && { sourceId: source.sourceId }),
       isArchived: archiveState === 'archived',
     };
   }
 
-  /**
-   * Reads a single persisted catalog item asynchronously for incremental
-   * cache refresh. Returns `null` when the file is absent, non-regular,
-   * empty, belongs to another project, or matches `excludeSourceTypes`.
-   */
+  /** Reads one persisted catalog item asynchronously for incremental cache refresh. */
   async readCatalogSessionItem(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
@@ -3553,34 +3518,28 @@ export class SessionService {
     );
     signal?.throwIfAborted();
     if (catalog === null) return null;
-    let records: ChatRecord[];
-    let tailSource: CatalogTranscriptMetadata['source'] | undefined;
-    if (catalog) {
-      records = catalog.records.slice(0, MAX_PROMPT_SCAN_LINES);
-    } else {
-      const fallback = await this.readCatalogTranscriptFallback(
-        filePath,
-        tailBuffer,
-        signal,
-      );
-      signal?.throwIfAborted();
-      if (fallback === undefined) return null;
-      records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
-      tailSource = fallback.tailSource;
-    }
-    return this.buildSessionListItemFromRecords({
+    const fallback = catalog
+      ? undefined
+      : await this.readCatalogTranscriptFallback(filePath, tailBuffer, signal);
+    signal?.throwIfAborted();
+    if (!catalog && fallback === undefined) return null;
+    const records = (catalog?.records ?? fallback!.records).slice(
+      0,
+      MAX_PROMPT_SCAN_LINES,
+    );
+    return this.buildSessionListItemFromRecords(
       filePath,
       mtime,
       records,
-      complete: true,
+      true,
       archiveState,
-      forCatalog: true,
-      catalog: catalog ?? undefined,
-      tailSource,
+      true,
       tailBuffer,
       excludeSourceTypes,
       signal,
-    });
+      catalog ?? undefined,
+      fallback?.tailSource,
+    );
   }
 
   private async listSessionsWithRustCatalog(options: {
@@ -3741,18 +3700,19 @@ export class SessionService {
       if (fallback === undefined) continue;
       const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      const item = await this.buildSessionListItemFromRecords({
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
-        mtime: entry.mtimeMs,
+        entry.mtimeMs,
         records,
-        complete: true,
-        archiveState: isArchived ? 'archived' : 'active',
-        forCatalog: true,
-        tailSource: fallback.tailSource,
+        true,
+        isArchived ? 'archived' : 'active',
+        true,
         tailBuffer,
         excludeSourceTypes,
         signal,
-      });
+        undefined,
+        fallback.tailSource,
+      );
       if (item) items.push(item);
     }
     signal?.throwIfAborted();

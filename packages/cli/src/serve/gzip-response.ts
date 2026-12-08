@@ -172,7 +172,8 @@ export function gzipJsonResponses(
           const currentEtag = res.getHeader('ETag');
           if (
             typeof currentEtag !== 'string' ||
-            !currentEtag.startsWith('W/')
+            !currentEtag.startsWith('W/"') ||
+            !currentEtag.endsWith('"')
           ) {
             res.removeHeader('ETag');
           }

@@ -84,8 +84,19 @@ const persistedSessionListCache = new PersistedSessionListCache(
   {
     watchedTtlMs: PERSISTED_SESSION_LIST_WATCHED_TTL_MS,
     onSidecarDirty: (snapshot, sessionId) => {
-      const summary = snapshot.summaryById?.get(sessionId);
-      if (summary) persistedSidecarLoads.delete(summary);
+      const exact = snapshot.summaryById?.get(sessionId);
+      if (exact) {
+        persistedSidecarLoads.delete(exact);
+        return;
+      }
+      if (!snapshot.summaryById) return;
+      const lower = sessionId.toLowerCase();
+      for (const [id, summary] of snapshot.summaryById) {
+        if (id.toLowerCase() === lower) {
+          persistedSidecarLoads.delete(summary);
+          return;
+        }
+      }
     },
   },
 );
@@ -1561,8 +1572,9 @@ async function refreshPersistedCatalogFiles(
   for (const name of filenames) {
     const match = CATALOG_UUID_SESSION_FILENAME_RE.exec(name);
     if (!match) {
-      // Unrecognized relevant filename: fall back to a full scan.
-      return undefined;
+      // SessionService.listSessions only enumerates UUID transcripts; ignore
+      // non-UUID .jsonl/.title.json files instead of evicting the catalog.
+      continue;
     }
     sessionIds.add(match[1]!);
   }
@@ -1601,6 +1613,23 @@ async function refreshPersistedCatalogFiles(
   );
   signal.throwIfAborted();
 
+  // Match case-insensitively on replacement in case a transcript carries
+  // different UUID casing than its filename.
+  const lowerToExistingKey = new Map<string, string>();
+  for (const existingId of current.summaryById.keys()) {
+    lowerToExistingKey.set(existingId.toLowerCase(), existingId);
+  }
+  let anyVisibleChange = false;
+  for (const [rawId, update] of updates) {
+    if (update !== null || lowerToExistingKey.has(rawId.toLowerCase())) {
+      anyVisibleChange = true;
+      break;
+    }
+  }
+  if (!anyVisibleChange) {
+    return current;
+  }
+
   const nextSummaryById = new Map<string, Readonly<BridgeSessionSummary>>(
     current.summaryById,
   );
@@ -1610,12 +1639,6 @@ async function refreshPersistedCatalogFiles(
   const nextPromptTimes = new Map<string, PersistedSessionPromptTimeEntry>(
     current.promptTimesBySessionId,
   );
-  // Match case-insensitively on replacement in case a transcript carries
-  // different UUID casing than its filename.
-  const lowerToExistingKey = new Map<string, string>();
-  for (const existingId of nextSummaryById.keys()) {
-    lowerToExistingKey.set(existingId.toLowerCase(), existingId);
-  }
   for (const [rawId, update] of updates) {
     const prevKey = lowerToExistingKey.get(rawId.toLowerCase());
     if (prevKey !== undefined) {

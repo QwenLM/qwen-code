@@ -60,28 +60,58 @@ const FINGERPRINT_STAT_CONCURRENCY = 16;
 const COARSE_FS_CLOCK_TICK_MS = 50;
 const MAX_INCREMENTAL_DIRTY_FILES = 64;
 
-const SIDECAR_SUFFIXES = [
+const ROW_SIDECAR_SUFFIXES = [
   '.pr.json',
-  '.worktree.json',
   '.artifacts.json',
   '.goal.json',
   '.ledger.jsonl',
 ] as const;
+const WORKTREE_SIDECAR_SUFFIXES = [
+  '.worktree.json',
+  '.worktree-snapshot.tar.gz',
+  '.worktree-snapshot.json',
+] as const;
 const PROMPT_TIME_SIDECAR_SUFFIX = '.prompt-time.json';
 
-function classifyCatalogSidecarFilename(
-  filename: string | null,
-): { sessionId: string; kind: 'prompt_time' | 'row_sidecar' } | undefined {
+function classifyCatalogSidecarFilename(filename: string | null):
+  | {
+      sessionId: string;
+      kind: 'prompt_time' | 'row_sidecar' | 'worktree_sidecar';
+    }
+  | undefined {
   if (!filename) return undefined;
   if (filename.endsWith(PROMPT_TIME_SIDECAR_SUFFIX)) {
     const sessionId = filename.slice(0, -PROMPT_TIME_SIDECAR_SUFFIX.length);
     return sessionId ? { sessionId, kind: 'prompt_time' } : undefined;
   }
-  for (const suffix of SIDECAR_SUFFIXES) {
+  for (const suffix of WORKTREE_SIDECAR_SUFFIXES) {
+    if (filename.endsWith(suffix)) {
+      // Snapshot archives carry `<sessionId>.<ts>.<pid>.worktree-snapshot.*`.
+      const prefix = filename.slice(0, -suffix.length);
+      const dot = prefix.indexOf('.');
+      const sessionId = dot === -1 ? prefix : prefix.slice(0, dot);
+      return sessionId ? { sessionId, kind: 'worktree_sidecar' } : undefined;
+    }
+  }
+  for (const suffix of ROW_SIDECAR_SUFFIXES) {
     if (filename.endsWith(suffix)) {
       const sessionId = filename.slice(0, -suffix.length);
       return sessionId ? { sessionId, kind: 'row_sidecar' } : undefined;
     }
+  }
+  return undefined;
+}
+
+function findPromptTimeEntryCaseInsensitive(
+  map: Map<string, PersistedSessionPromptTimeEntry> | undefined,
+  sessionId: string,
+): { key: string; entry: PersistedSessionPromptTimeEntry } | undefined {
+  if (!map) return undefined;
+  const exact = map.get(sessionId);
+  if (exact !== undefined) return { key: sessionId, entry: exact };
+  const lower = sessionId.toLowerCase();
+  for (const [k, v] of map) {
+    if (k.toLowerCase() === lower) return { key: k, entry: v };
   }
   return undefined;
 }
@@ -516,6 +546,7 @@ interface CachedSnapshot {
   watchDir?: string;
   dirIdentity?: CatalogDirIdentity;
   dirFingerprint?: CatalogDirFingerprint;
+  dirMissingAtScan?: boolean;
   supportsIncrementalRefresh?: boolean;
   lightweightWatcherMode?: boolean;
   lightweightDirStat?: LightweightDirStat;
@@ -728,7 +759,11 @@ export class PersistedSessionListCache {
     const value = slot.value;
     const generation = slot.generation;
     const now = Date.now();
-    if (now - value.completedAt >= value.ttlMs || value.watchDir !== watchDir) {
+    if (
+      now - value.completedAt >= value.ttlMs ||
+      value.watchDir !== watchDir ||
+      value.dirMissingAtScan
+    ) {
       return undefined;
     }
     if (
@@ -884,13 +919,43 @@ export class PersistedSessionListCache {
           ) {
             this.closeWatcher(slot);
           }
+        } else if (value.dirMissingAtScan && value.watchDir !== undefined) {
+          const existsNow = await isExistingDirectoryAsync(
+            value.watchDir,
+            options.signal,
+          );
+          options.signal?.throwIfAborted();
+          if (this.slots.get(key) !== slot) {
+            continue;
+          }
+          if (existsNow) {
+            if (slot.value === value) {
+              this.removeValue(slot);
+            }
+          } else if (slot.value === value && slot.generation === generation) {
+            const postAgeMs = Math.max(0, Date.now() - value.completedAt);
+            if (postAgeMs < value.ttlMs) {
+              const snapshot = value.snapshot;
+              return {
+                status: 'cache_hit',
+                promise: Promise.resolve().then(() => {
+                  options.signal?.throwIfAborted();
+                  return snapshot;
+                }),
+                cacheAgeMs: postAgeMs,
+              };
+            }
+            this.removeValue(slot);
+          } else {
+            continue;
+          }
         } else if (
           !value.watchDir ||
           (!value.dirFingerprint && !value.dirIdentity)
         ) {
           if (
-            slot.dirtyFiles !== undefined &&
-            slot.dirtyFiles.size > 0 &&
+            (this.hasActiveIncrementalRefresh(slot, value, generation) ||
+              (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)) &&
             options.refreshFiles !== undefined
           ) {
             const refreshed = await this.runIncrementalRefresh(
@@ -953,8 +1018,8 @@ export class PersistedSessionListCache {
               continue;
             }
             if (
-              slot.dirtyFiles !== undefined &&
-              slot.dirtyFiles.size > 0 &&
+              (this.hasActiveIncrementalRefresh(slot, value, generation) ||
+                (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)) &&
               options.refreshFiles !== undefined
             ) {
               const refreshed = await this.runIncrementalRefresh(
@@ -1185,12 +1250,14 @@ export class PersistedSessionListCache {
     let preState: CatalogDirState | undefined;
     let preDirMtimeMs: number | undefined;
     let preDirCtimeMs: number | undefined;
+    let dirMissingBeforeScan = false;
     let lightweightPreDir:
       | {
           dirDev: number;
           dirIno: number;
           dirMtimeMs: number;
           dirCtimeMs: number;
+          initialTranscriptNames?: Set<string>;
         }
       | undefined;
     const managed = Promise.resolve()
@@ -1220,11 +1287,27 @@ export class PersistedSessionListCache {
                 const st = await fsPromises.stat(watchDir);
                 controller.signal.throwIfAborted();
                 if (st.isDirectory()) {
+                  let initialTranscriptNames: Set<string> | undefined;
+                  try {
+                    const dirEntries = await fsPromises.readdir(watchDir);
+                    controller.signal.throwIfAborted();
+                    initialTranscriptNames = new Set<string>();
+                    for (const entryName of dirEntries) {
+                      if (isCatalogTranscriptFilename(entryName)) {
+                        initialTranscriptNames.add(entryName);
+                      }
+                    }
+                  } catch {
+                    controller.signal.throwIfAborted();
+                  }
                   lightweightPreDir = {
                     dirDev: st.dev,
                     dirIno: st.ino,
                     dirMtimeMs: st.mtimeMs,
                     dirCtimeMs: st.ctimeMs,
+                    ...(initialTranscriptNames !== undefined
+                      ? { initialTranscriptNames }
+                      : {}),
                   };
                   load.lightweightWatcherMode = true;
                   load.watchDir = watchDir;
@@ -1261,6 +1344,16 @@ export class PersistedSessionListCache {
               } else if (preState.kind !== 'missing') {
                 load.dirIdentity = preState.identity;
               }
+            } else if (
+              this.slots.get(key) === slot &&
+              slot.generation === generation &&
+              slot.watcher === undefined
+            ) {
+              dirMissingBeforeScan = !(await isExistingDirectoryAsync(
+                watchDir,
+                controller.signal,
+              ));
+              controller.signal.throwIfAborted();
             }
           } else if (slot.watcher !== undefined) {
             this.closeWatcher(slot);
@@ -1279,8 +1372,16 @@ export class PersistedSessionListCache {
               !controller.signal.aborted &&
               watchDir !== undefined &&
               lightweightPreDir !== undefined;
+            const shouldEvaluateMissingPost =
+              !shouldEvaluateLightweightPost &&
+              dirMissingBeforeScan &&
+              current.queuedFollowUp === undefined &&
+              current.generation === generation &&
+              !controller.signal.aborted &&
+              watchDir !== undefined;
             const shouldEvaluatePostState =
               !shouldEvaluateLightweightPost &&
+              !shouldEvaluateMissingPost &&
               current.queuedFollowUp === undefined &&
               current.generation === generation &&
               !controller.signal.aborted &&
@@ -1298,7 +1399,12 @@ export class PersistedSessionListCache {
             let postState: CatalogDirState | undefined;
             let postMissingExists = false;
             let postIdentitySameInode: boolean | undefined;
-            if (shouldEvaluatePostState && preState !== undefined) {
+            if (shouldEvaluateMissingPost && watchDir !== undefined) {
+              postMissingExists = await isExistingDirectoryAsync(
+                watchDir,
+                controller.signal,
+              );
+            } else if (shouldEvaluatePostState && preState !== undefined) {
               if (preState.kind === 'missing') {
                 postMissingExists = await isExistingDirectoryAsync(
                   watchDir,
@@ -1338,7 +1444,13 @@ export class PersistedSessionListCache {
                   snapshot.promptTimesBySessionId !== undefined
                 ) {
                   for (const id of load.dirtyPromptTimeSessions) {
-                    snapshot.promptTimesBySessionId.delete(id);
+                    const found = findPromptTimeEntryCaseInsensitive(
+                      snapshot.promptTimesBySessionId,
+                      id,
+                    );
+                    if (found) {
+                      snapshot.promptTimesBySessionId.delete(found.key);
+                    }
                   }
                 }
                 let dirFingerprint: CatalogDirFingerprint | undefined;
@@ -1370,12 +1482,14 @@ export class PersistedSessionListCache {
                   ) {
                     mutatedDuringScan = true;
                   } else {
-                    const knownTranscriptNames = new Set<string>();
+                    const knownTranscriptNames = new Set<string>(
+                      lightweightPreDir.initialTranscriptNames,
+                    );
                     if (snapshot.storageMetaById !== undefined) {
                       for (const meta of snapshot.storageMetaById.values()) {
                         knownTranscriptNames.add(meta.fileName);
                       }
-                    } else {
+                    } else if (knownTranscriptNames.size === 0) {
                       for (const session of snapshot.sessions) {
                         knownTranscriptNames.add(`${session.sessionId}.jsonl`);
                       }
@@ -1399,6 +1513,11 @@ export class PersistedSessionListCache {
                       dirDev: postLightweightStat.dev,
                       dirIno: postLightweightStat.ino,
                     };
+                  }
+                } else if (shouldEvaluateMissingPost) {
+                  if (postMissingExists) {
+                    mutatedDuringScan = true;
+                    dirReplacedDuringScan = true;
                   }
                 } else if (shouldEvaluatePostState && preState !== undefined) {
                   if (preState.kind === 'missing') {
@@ -1518,6 +1637,9 @@ export class PersistedSessionListCache {
                     watcherMatchesDir || fingerprintMatchesDir
                       ? this.watchedTtlMs
                       : this.ttlMs;
+                  const dirMissingAtScan =
+                    shouldEvaluateMissingPost ||
+                    (shouldEvaluatePostState && preState?.kind === 'missing');
                   this.installValue(
                     key,
                     settledSlot,
@@ -1525,7 +1647,8 @@ export class PersistedSessionListCache {
                     effectiveTtlMs,
                     dirFingerprint !== undefined ||
                       dirIdentity !== undefined ||
-                      lightweightDirStat !== undefined
+                      lightweightDirStat !== undefined ||
+                      dirMissingAtScan
                       ? watchDir
                       : undefined,
                     dirFingerprint,
@@ -1533,6 +1656,7 @@ export class PersistedSessionListCache {
                     supportsIncrementalRefresh,
                     lightweightDirStat,
                     carryDirtyFiles,
+                    dirMissingAtScan,
                   );
                 }
               } else if (queuedFollowUp !== undefined) {
@@ -2070,7 +2194,10 @@ export class PersistedSessionListCache {
     ) {
       return undefined;
     }
-    if (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0) {
+    if (
+      this.hasActiveIncrementalRefresh(slot, value, generation) ||
+      (slot.dirtyFiles !== undefined && slot.dirtyFiles.size > 0)
+    ) {
       if (!options.refreshFiles) {
         return undefined;
       }
@@ -2109,6 +2236,21 @@ export class PersistedSessionListCache {
       }),
       cacheAgeMs: postAgeMs,
     };
+  }
+
+  private hasActiveIncrementalRefresh(
+    slot: CacheSlot,
+    value: CachedSnapshot,
+    generation: number,
+  ): boolean {
+    const existing = slot.inFlightRefresh;
+    return (
+      existing !== undefined &&
+      !existing.settled &&
+      !existing.controller.signal.aborted &&
+      existing.generation === generation &&
+      existing.value === value
+    );
   }
 
   private async runIncrementalRefresh(
@@ -2173,24 +2315,28 @@ export class PersistedSessionListCache {
         ) {
           return undefined;
         }
-        if (updated.sessions.length > this.maxRetainedSummaries) {
-          return undefined;
-        }
-        const delta = updated.sessions.length - value.snapshot.sessions.length;
-        if (delta > 0) {
-          this.evictFor(delta);
-          if (
-            this.slots.get(key) !== slot ||
-            slot.value !== value ||
-            slot.generation !== generation
-          ) {
+        if (updated !== value.snapshot) {
+          if (updated.sessions.length > this.maxRetainedSummaries) {
             return undefined;
           }
+          const delta =
+            updated.sessions.length - value.snapshot.sessions.length;
+          if (delta > 0) {
+            this.evictFor(delta);
+            if (
+              this.slots.get(key) !== slot ||
+              slot.value !== value ||
+              slot.generation !== generation
+            ) {
+              return undefined;
+            }
+          }
+          value.snapshot = updated;
+          this.retainedSummaries += delta;
         }
-        value.snapshot = updated;
-        this.retainedSummaries += delta;
-        slot.contentVersion = this.nextVersion();
-        slot.sidecarVersion = this.nextVersion();
+        const nextVer = this.nextVersion();
+        slot.contentVersion = nextVer;
+        slot.sidecarVersion = nextVer;
         committed = true;
         const tracked = value.lightweightDirStat;
         if (tracked && value.watchDir) {
@@ -2349,22 +2495,30 @@ export class PersistedSessionListCache {
               slot.watcher === watcherEntry
             ) {
               if (sidecar.kind === 'prompt_time') {
-                const cachedEntry =
-                  slot.value?.snapshot.promptTimesBySessionId?.get(
-                    sidecar.sessionId,
-                  );
+                const found = findPromptTimeEntryCaseInsensitive(
+                  slot.value?.snapshot.promptTimesBySessionId,
+                  sidecar.sessionId,
+                );
                 const isSelfWriteEcho =
-                  cachedEntry?.ignoreSidecarEchoUntil !== undefined &&
-                  Date.now() < cachedEntry.ignoreSidecarEchoUntil;
+                  found?.entry.ignoreSidecarEchoUntil !== undefined &&
+                  Date.now() < found.entry.ignoreSidecarEchoUntil;
                 if (!isSelfWriteEcho) {
                   slot.sidecarVersion = this.nextVersion();
-                  slot.value?.snapshot.promptTimesBySessionId?.delete(
-                    sidecar.sessionId,
-                  );
+                  if (found) {
+                    slot.value?.snapshot.promptTimesBySessionId?.delete(
+                      found.key,
+                    );
+                  }
                   slot.inFlight?.dirtyPromptTimeSessions?.add(
                     sidecar.sessionId,
                   );
                 }
+              } else if (sidecar.kind === 'worktree_sidecar') {
+                // Bump sidecarVersion to invalidate fast 304 without deleting
+                // persistedSidecarLoads, because worktree revalidation needs
+                // the previously cached projection to preserve torn/corrupt
+                // removed bindings until genuine ENOENT removal.
+                slot.sidecarVersion = this.nextVersion();
               } else {
                 slot.sidecarVersion = this.nextVersion();
                 if (slot.value) {
@@ -2394,7 +2548,13 @@ export class PersistedSessionListCache {
           if (!mayBeDirEvent && filename !== null) {
             const changedId = extractCatalogFilenameSessionId(filename);
             if (changedId && slot.value) {
-              slot.value.snapshot.promptTimesBySessionId?.delete(changedId);
+              const found = findPromptTimeEntryCaseInsensitive(
+                slot.value.snapshot.promptTimesBySessionId,
+                changedId,
+              );
+              if (found) {
+                slot.value.snapshot.promptTimesBySessionId?.delete(found.key);
+              }
               this.onSidecarDirty?.(slot.value.snapshot, changedId);
             }
             if (slot.inFlight?.supportsIncrementalRefresh) {
@@ -2708,6 +2868,7 @@ export class PersistedSessionListCache {
     supportsIncrementalRefresh = false,
     lightweightDirStat?: LightweightDirStat,
     carryDirtyFiles?: ReadonlySet<string>,
+    dirMissingAtScan = false,
   ): void {
     this.clearWatcherIdleTimer(slot.watcher);
     const completedAt = Date.now();
@@ -2725,6 +2886,7 @@ export class PersistedSessionListCache {
       ...(watchDir !== undefined ? { watchDir } : {}),
       ...(dirIdentity !== undefined ? { dirIdentity } : {}),
       ...(dirFingerprint !== undefined ? { dirFingerprint } : {}),
+      ...(dirMissingAtScan ? { dirMissingAtScan: true } : {}),
       ...(supportsIncrementalRefresh
         ? { supportsIncrementalRefresh: true }
         : {}),
@@ -2734,7 +2896,9 @@ export class PersistedSessionListCache {
       expiryTimer,
     };
     slot.value = value;
-    slot.contentVersion = this.nextVersion();
+    const nextVer = this.nextVersion();
+    slot.contentVersion = nextVer;
+    slot.sidecarVersion = nextVer;
     if (carryDirtyFiles !== undefined && carryDirtyFiles.size > 0) {
       slot.dirtyFiles = new Set<string>(carryDirtyFiles);
     } else {

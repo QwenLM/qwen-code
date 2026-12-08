@@ -273,6 +273,31 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       'Updated Incremental Title',
     );
     expect(listSpy).not.toHaveBeenCalled();
+
+    // 7. After an incremental refresh whose prompt-time sidecar atomically
+    // updated chats/ mtime, the first conditional request reconciles the dir
+    // mtime with zero full scans (304); once settled past the coarse clock
+    // window, subsequent conditional requests hit the zero-scan, zero-prompt
+    // fast 304 short-circuit.
+    const etagAfterAppend = afterAppend.headers['etag'] as string;
+    const reconcile304 = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etagAfterAppend)
+      .expect(304);
+    expect(reconcile304.headers['etag']).toBe(etagAfterAppend);
+    expect(listSpy).not.toHaveBeenCalled();
+
+    await new Promise((r) => setTimeout(r, 80));
+    promptSpy.mockClear();
+    const fastAfterAppend = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
+    )
+      .set('If-None-Match', etagAfterAppend)
+      .expect(304);
+    expect(fastAfterAppend.headers['etag']).toBe(etagAfterAppend);
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(promptSpy).not.toHaveBeenCalled();
   });
 
   it('does not bypass workspace trust checks when a conditional If-None-Match header matches a cached ETag', async () => {

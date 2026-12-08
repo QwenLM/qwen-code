@@ -35,6 +35,7 @@ import type {
 import {
   InvalidCursorError,
   clearPersistedSessionListCacheForTest,
+  hasActivePersistedSessionsCached,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -2480,6 +2481,120 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
     } finally {
       promptSpy.mockRestore();
+    }
+  });
+
+  it('hasActivePersistedSessionsCached detects the first persisted session immediately after chats/ is created', async () => {
+    expect(
+      await hasActivePersistedSessionsCached(workspaceCwd, { runtimeBaseDir }),
+    ).toBe(false);
+
+    const id = '00000000-0000-4000-8000-000000000501';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${id}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${id}-u1`,
+        parentUuid: null,
+        sessionId: id,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'first persisted' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+
+    expect(
+      await hasActivePersistedSessionsCached(workspaceCwd, { runtimeBaseDir }),
+    ).toBe(true);
+  });
+
+  it('does not evict the cold catalog on sidecar writes when 70+ excluded subagent or non-UUID .jsonl files exist in chats/', async () => {
+    const visibleId = '00000000-0000-4000-8000-000000000601';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${visibleId}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${visibleId}-u1`,
+        parentUuid: null,
+        sessionId: visibleId,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'visible session' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    for (let i = 0; i < 70; i += 1) {
+      const subId = `00000000-0000-4000-8000-${String(1000 + i).padStart(12, '0')}`;
+      await fs.writeFile(
+        path.join(chats, `${subId}.jsonl`),
+        [
+          JSON.stringify({
+            uuid: `${subId}-u1`,
+            parentUuid: null,
+            sessionId: subId,
+            timestamp: '2026-06-01T00:00:00.000Z',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'subagent' }] },
+            cwd: workspaceCwd,
+          }),
+          JSON.stringify({
+            uuid: `${subId}-src`,
+            parentUuid: `${subId}-u1`,
+            sessionId: subId,
+            timestamp: '2026-06-01T00:00:01.000Z',
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'agent' },
+            cwd: workspaceCwd,
+          }),
+        ].join('\n') + '\n',
+      );
+    }
+    await fs.writeFile(path.join(chats, 'scratch-debug.jsonl'), '{}\n');
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions.map((s) => s.sessionId)).toEqual([visibleId]);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      // Atomic sidecar write updates chats/ mtime; must not overflow dirtyFiles
+      // or evict the catalog due to the 70 excluded subagents / non-UUID file.
+      await new Promise((r) => setTimeout(r, 80));
+      const sidecarPath = sessionArtifactSummarySidecarPath(chats, visibleId);
+      expect(writeSessionArtifactSummarySidecar(sidecarPath, 3)).toBe(true);
+      await fs.appendFile(path.join(chats, 'scratch-debug.jsonl'), '{}\n');
+      await new Promise((r) => setTimeout(r, 60));
+
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions.map((s) => s.sessionId)).toEqual([visibleId]);
+      expect(second.sessions[0]?.artifactCount).toBe(3);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      listSpy.mockRestore();
     }
   });
 });

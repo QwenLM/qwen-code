@@ -304,10 +304,13 @@ describe('gzipJsonResponses middleware', () => {
     expect(gzipRes.headers['etag']).toBeUndefined();
   });
 
-  it('preserves weak ETags on the compressed path (RFC 9110)', async () => {
+  it('preserves syntactically valid weak ETags on the compressed path and strips malformed ones (RFC 9110)', async () => {
     const app = buildApp((a) => {
       a.get('/weak-etagged', (_req, res) => {
         res.set('ETag', 'W/"weak-tag"').json(largeJsonPayload());
+      });
+      a.get('/malformed-weak', (_req, res) => {
+        res.set('ETag', 'W/unquoted').json(largeJsonPayload());
       });
     });
 
@@ -316,6 +319,12 @@ describe('gzipJsonResponses middleware', () => {
       .set('Accept-Encoding', 'gzip');
     expect(gzipRes.headers['content-encoding']).toBe('gzip');
     expect(gzipRes.headers['etag']).toBe('W/"weak-tag"');
+
+    const malformedRes = await supertest(app)
+      .get('/malformed-weak')
+      .set('Accept-Encoding', 'gzip');
+    expect(malformedRes.headers['content-encoding']).toBe('gzip');
+    expect(malformedRes.headers['etag']).toBeUndefined();
   });
 
   it('compresses Buffer bodies sent via res.send with a JSON content type', async () => {
