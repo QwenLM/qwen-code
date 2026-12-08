@@ -2676,6 +2676,49 @@ export class ExtensionManager {
     return substituteHookVariables(hooks, extensionPath);
   }
 
+  /**
+   * Applies Claude/Qoder plugin variable substitution against the committed
+   * extension directory, so the substituted ${CLAUDE_PLUGIN_ROOT} is the
+   * store's final installed path. This runs after commit because the store can
+   * re-allocate the version slot under its lock, moving the staged tree away
+   * from the manager's predicted destination directory.
+   */
+  private async applyPluginVariableSubstitution(
+    extensionDir: string,
+    originSource: ExtensionOriginSource | undefined,
+    config: ExtensionConfig,
+  ): Promise<void> {
+    const usesPluginVariables =
+      originSource === 'Claude' || originSource === 'Qoder';
+    if (!usesPluginVariables) {
+      return;
+    }
+
+    const hooksDir = path.join(extensionDir, 'hooks');
+    const configHooksPath =
+      typeof config.hooks === 'string'
+        ? path.isAbsolute(config.hooks)
+          ? config.hooks
+          : path.join(extensionDir, config.hooks)
+        : null;
+
+    try {
+      replacePluginRootInMarkdown(extensionDir, extensionDir);
+    } catch (error) {
+      debugLogger.error('Plugin root markdown replacement failed', error);
+    }
+    if (
+      fs.existsSync(hooksDir) ||
+      (configHooksPath && fs.existsSync(configHooksPath))
+    ) {
+      try {
+        await performVariableReplacement(extensionDir, extensionDir);
+      } catch (error) {
+        debugLogger.error('Variable replacement failed', error);
+      }
+    }
+  }
+
   loadInstallMetadata(
     extensionDir: string,
   ): ExtensionInstallMetadata | undefined {
@@ -3468,39 +3511,9 @@ export class ExtensionManager {
           );
         }
 
-        // Perform variable replacement in extension files (e.g., ${CLAUDE_PLUGIN_ROOT}) for Claude extensions
-        const hooksDir = path.join(stagingPath, 'hooks');
-        const configHooksPath =
-          typeof newExtensionConfig.hooks === 'string'
-            ? path.isAbsolute(newExtensionConfig.hooks)
-              ? newExtensionConfig.hooks
-              : path.join(stagingPath, newExtensionConfig.hooks)
-            : null;
-
-        const usesPluginVariables =
-          originSource === 'Claude' || originSource === 'Qoder';
-        // ${CLAUDE_PLUGIN_ROOT} in markdown is how plugin authors reference their
-        // own scripts, so it resolves on every Claude/Qoder install regardless of
-        // whether the plugin ships hooks. The hook-conditional rewrites below stay
-        // gated on a hooks source.
-        if (usesPluginVariables) {
-          try {
-            replacePluginRootInMarkdown(stagingPath, destinationPath);
-          } catch (error) {
-            debugLogger.error('Plugin root markdown replacement failed', error);
-          }
-        }
-        if (
-          usesPluginVariables &&
-          (fs.existsSync(hooksDir) ||
-            (configHooksPath && fs.existsSync(configHooksPath)))
-        ) {
-          try {
-            await performVariableReplacement(stagingPath, destinationPath);
-          } catch (error) {
-            debugLogger.error('Variable replacement failed', error);
-          }
-        }
+        // ${CLAUDE_PLUGIN_ROOT} substitution happens after commit (see
+        // applyPluginVariableSubstitution), once the store has assigned the
+        // final version slot directory.
 
         const metadataString = JSON.stringify(installMetadata, null, 2);
         const metadataPath = path.join(stagingPath, INSTALL_METADATA_FILENAME);
@@ -3604,6 +3617,12 @@ export class ExtensionManager {
           : destinationPath;
         const committedVersionSlot =
           committedPolicy?.versionSlot ?? versionSlot;
+
+        await this.applyPluginVariableSubstitution(
+          committedDestinationPath,
+          originSource,
+          newExtensionConfig,
+        );
 
         try {
           extension = await this.loadExtension(
@@ -3903,6 +3922,11 @@ export class ExtensionManager {
           : prepared.destinationDirectory;
         const committedVersionSlot =
           committedPolicy?.versionSlot ?? prepared.versionSlot;
+        await this.applyPluginVariableSubstitution(
+          committedDestinationDirectory,
+          prepared.installMetadata.originSource,
+          prepared.config,
+        );
         extension =
           (await this.loadExtension(
             {

@@ -1426,4 +1426,68 @@ describe('single-store multi-version extensions', () => {
       first.versionSlot,
     ]);
   });
+
+  it('substitutes the plugin root against the committed slot when the predicted slot is occupied on disk', async () => {
+    const makeClaudePluginWithMarkdown = async (root: string) => {
+      const dir = path.join(root, 'probe-claude');
+      await fs.mkdir(path.join(dir, '.claude-plugin'), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'probe-claude', version: '1.0.0' }),
+      );
+      await fs.writeFile(
+        path.join(dir, 'SKILL.md'),
+        'Run ${CLAUDE_PLUGIN_ROOT}/scripts/hello.sh\n',
+      );
+      return dir;
+    };
+
+    // First store: learn the deterministic slot this source predicts on a
+    // policy-free disk (a local install predicts `<version>-<id8>`).
+    const first = await setupHarness();
+    const source = await makeClaudePluginWithMarkdown(first.sourcesDir);
+    const probeMgr = await first.makeManager(first.wsA);
+    const probe = await installWorkspaceVersion(probeMgr, first.wsA, {
+      type: 'local',
+      source,
+    });
+    const predictedSlot = probe.versionSlot!;
+    expect(predictedSlot).toMatch(/^1\.0\.0-[0-9a-f]{8}$/);
+
+    // Second store: occupy the predicted slot with a policy-less leftover
+    // directory. The manager still predicts the same slot (it consults only
+    // policies), so the store must re-allocate on commit.
+    const second = await setupHarness();
+    await fs.mkdir(
+      path.join(second.versionsDir, 'probe-claude', predictedSlot),
+      {
+        recursive: true,
+      },
+    );
+
+    const mgr = await second.makeManager(second.wsA);
+    const installed = await installWorkspaceVersion(mgr, second.wsA, {
+      type: 'local',
+      source,
+    });
+
+    expect(installed.versionSlot).toBe(
+      `${predictedSlot}-${predictedSlot.slice(-8)}`,
+    );
+
+    const snapshot = await second.store.readSnapshot();
+    const finalPath = second.store.resolveArtifactDirectory(
+      snapshot!.extensions[installed.id]!,
+    );
+    expect(finalPath.endsWith(installed.versionSlot!)).toBe(true);
+
+    const markdown = await fs.readFile(
+      path.join(finalPath, 'SKILL.md'),
+      'utf8',
+    );
+    expect(markdown).toContain(`${finalPath}/scripts/hello.sh`);
+    expect(markdown).not.toContain(
+      `${path.join(second.versionsDir, 'probe-claude', predictedSlot)}/scripts/hello.sh`,
+    );
+  });
 });
