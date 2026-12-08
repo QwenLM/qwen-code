@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 
 const { debugMock } = vi.hoisted(() => ({ debugMock: vi.fn() }));
 
@@ -1334,12 +1335,17 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         warmStatSpy.mockRestore();
       }
 
+      // These APIs also accept a URL or a relative path, so compare resolved
+      // paths rather than the raw argument — otherwise a retry written as
+      // `statSync(pathToFileURL(p))` slips past every per-path filter below.
+      const argPath = (t: unknown): string =>
+        t instanceof URL ? fileURLToPath(t) : path.resolve(String(t));
       const origStat = fs.promises.stat.bind(fs.promises);
       const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
         target: fs.PathLike,
         ...rest: unknown[]
       ) => {
-        const p = String(target);
+        const p = argPath(target);
         if (p === coveredPath || p === ordinaryPath) {
           return Promise.reject(
             Object.assign(new Error(`${code}: stat failed`), { code }),
@@ -1349,15 +1355,21 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
           origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
         )(target, ...rest);
       }) as typeof fs.promises.stat);
-      // The transcripts exist on disk, so a retry through any other stat-shaped
+      // The transcripts exist on disk, so a retry through any other file-probing
       // API would SUCCEED here even though `fs.promises.stat` is mocked to fail.
       // Counting each separately is what catches a probe-only retry, which
       // leaves the skip log intact and is therefore invisible to every other
-      // assertion in this test. This enumerates the stat family, not every way
-      // to reach a file: an `open` + `fstat` probe is still outside these counts.
+      // assertion in this test. `open` is included because it is how this
+      // service itself reaches a transcript (`openNoFollow` then `handle.stat()`).
+      // Installed after the warm loads, which legitimately open both files.
+      // These cover the stat and open families this service uses, not every way
+      // of touching a file: `readFile`, `access` and `createReadStream` are
+      // outside these counts.
       const statSyncSpy = vi.spyOn(fs, 'statSync');
       const lstatSpy = vi.spyOn(fs.promises, 'lstat');
       const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      const openSyncSpy = vi.spyOn(fs, 'openSync');
       debugMock.mockClear();
       try {
         const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
@@ -1366,8 +1378,8 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         // `fs.Stats | undefined`, so a type-legal conditional retry re-added at
         // this guard site would escape the shared discovery cap. The async count
         // catches the canonical `if (!stats)` shape and, across the errno matrix,
-        // a retry gated on any single one of these codes; the other three counts
-        // catch a probe-only retry routed through another stat-shaped API, which
+        // a retry gated on any single one of these codes; the other counts catch
+        // a probe-only retry routed through another file-probing API, which
         // assigns nothing and so leaves the skip log untouched. The skip message
         // must carry this arm's code, so a log that hardcodes one error text
         // cannot pass the other two arms.
@@ -1382,24 +1394,24 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
             ),
           );
           expect(
-            statSpy.mock.calls.filter(([t]) => String(t) === p),
+            statSpy.mock.calls.filter(([t]) => argPath(t) === p),
           ).toHaveLength(1);
           // Named keys so a failure says which API was called and shows the
-          // arguments, instead of one anonymous count shared by all three.
+          // arguments, instead of one anonymous count shared by all of them.
+          const calls = (spy: { mock: { calls: unknown[][] } }) =>
+            spy.mock.calls.filter(([t]) => argPath(t) === p);
           expect({
-            'fs.statSync': statSyncSpy.mock.calls.filter(
-              ([t]) => String(t) === p,
-            ),
-            'fs.promises.lstat': lstatSpy.mock.calls.filter(
-              ([t]) => String(t) === p,
-            ),
-            'fs.lstatSync': lstatSyncSpy.mock.calls.filter(
-              ([t]) => String(t) === p,
-            ),
+            'fs.statSync': calls(statSyncSpy),
+            'fs.promises.lstat': calls(lstatSpy),
+            'fs.lstatSync': calls(lstatSyncSpy),
+            'fs.promises.open': calls(openSpy),
+            'fs.openSync': calls(openSyncSpy),
           }).toEqual({
             'fs.statSync': [],
             'fs.promises.lstat': [],
             'fs.lstatSync': [],
+            'fs.promises.open': [],
+            'fs.openSync': [],
           });
         }
         // The ordinary transcript could not be stat-ed, so it contributes no
@@ -1418,6 +1430,8 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         statSyncSpy.mockRestore();
         lstatSpy.mockRestore();
         lstatSyncSpy.mockRestore();
+        openSpy.mockRestore();
+        openSyncSpy.mockRestore();
       }
     },
   );
