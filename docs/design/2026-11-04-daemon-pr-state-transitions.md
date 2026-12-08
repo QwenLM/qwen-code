@@ -192,7 +192,7 @@ The first minor release after B rejects all four — `prWatchEvents`, the `watch
 Settled by the maintainer on 2026-11-14, recorded in [configuration and channel migration](2026-11-14-daemon-pr-watch-config-migration.md):
 
 1. **Default off.** `sessionPrWatch` subscribes nothing until an operator sets it. The per-host alias already preserves every configured operator, so turning it on by default would only add watchers nobody asked for. Turning it on by default remains a later product decision (this document's decision 7).
-2. **`cancelled` / `stale` count as `ci_failure`** — core's rollup definition is kept (this document's decision 5). The channel watch excluded them, and its rationale is preserved in the increment design rather than dismissed; the recurring noise from routinely cancelled superseded runs is accepted explicitly.
+2. **`cancelled` / `stale` CI predicate** _(superseded 2026-12-08)_ — originally settled on 2026-11-14 to retain core's older predicate that counted `cancelled` and `stale` as `ci_failure`; superseded on 2026-12-08 so core's `aggregateChecks` and `parseGhPrView` now exclude `CANCELLED` / `STALE` and collapse per-check reruns (this document's decision 5). Only the separate managed GitHub channel's REST poller still uses the conservative predicate.
 
 Still open:
 

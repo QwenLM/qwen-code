@@ -652,7 +652,10 @@ describe('aggregateChecks', () => {
     expect(aggregateChecks([extCompletedFailure, extAbandonedQueued])).toBe(
       'failing',
     );
-    // Undated concluded runs and undated pairs still follow rollup order.
+    // Undated concluded runs without Actions job IDs follow rollup order only
+    // when appearing after a dated entry (an earlier undated pass never hides a
+    // later dated failure), and undated-only pairs resolve by Actions job ID
+    // regardless of order or fall back to rollup order when unkeyed.
     expect(
       aggregateChecks([
         run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
@@ -660,8 +663,26 @@ describe('aggregateChecks', () => {
       ]),
     ).toBe('passing');
     expect(
+      aggregateChecks([
+        run('SUCCESS'),
+        run('FAILURE', { startedAt: '2026-11-07T10:00:00Z' }),
+      ]),
+    ).toBe('failing');
+    expect(
       aggregateChecks([run('FAILURE'), run('', { status: 'QUEUED' })]),
     ).toBe('pending');
+    const undatedJobFail = run('FAILURE', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/10/job/100',
+    });
+    const undatedJobPass = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/20/job/200',
+    });
+    expect(aggregateChecks([undatedJobFail, undatedJobPass])).toBe('passing');
+    expect(aggregateChecks([undatedJobPass, undatedJobFail])).toBe('passing');
 
     // Real execution timestamps beat Actions job-creation IDs when creation and
     // execution order invert (earlier-created job queued, ran later and failed).

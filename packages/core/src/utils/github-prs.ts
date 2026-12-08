@@ -722,7 +722,10 @@ function compareDatedRollupEntries(
   sharedRepoPrefix: string | undefined,
 ): number {
   // Lexicographic comparison over pure per-entry keys forms a strict total
-  // order, guaranteeing order-independent selection across 3+ attempts.
+  // order, making selection order-independent for all entries that differ on
+  // any timestamp or Actions job-ID key (missing `completedAt` maps to
+  // `-Infinity` so real completion timestamps deterministically sort above it,
+  // and rollup `index` serves only as the final tie-break for full ties).
   if (a.effectiveTime! !== b.effectiveTime!) {
     return a.effectiveTime! > b.effectiveTime! ? 1 : -1;
   }
@@ -816,6 +819,10 @@ function selectLatestRollupEntry(
     if (bestNewerJob !== undefined) return bestNewerJob.entry;
   }
 
+  // Synthetic undated concluded entries (e.g. an undated StatusContext or a
+  // fixture omitting timestamps) without a same-repo Actions job ID only
+  // supersede `bestDated` when they appear after it in rollup order, never
+  // masking a later dated attempt.
   let bestUndatedConcluded: IndexedRollupEntry | undefined;
   for (const item of undated) {
     if (item.pending) continue;
@@ -913,14 +920,16 @@ function aggregateLatestChecks(
  *
  * Multiple runs of the same check (`workflowName` + `name` for Actions check
  * runs, `detailsUrl` host + `name` or `name` alone for non-Actions check runs,
- * `context` for status contexts) collapse via an order-independent reduction:
- * decisive/active attempts always beat non-decisive (`SKIPPED`, `CANCELLED`,
- * `STALE`) ones; dated attempts are ordered totally by `startedAt ?? completedAt`
- * (with pending-over-completed, `completedAt`, same-repo Actions job ID, and
- * rollup index breaking ties); and an undated pending entry supersedes a dated
- * verdict only when its same-repo Actions job ID exceeds the maximum job ID of
- * all dated attempts of that check (so genuine queued non-Actions retries stay
- * invisible until they emit a real `startedAt`).
+ * `context` for status contexts) collapse via a per-check reduction that is
+ * order-independent for entries differing on any timestamp or Actions job-ID
+ * key (falling back to rollup index only on full ties or unkeyed undated
+ * entries): decisive/active attempts always beat non-decisive (`SKIPPED`,
+ * `CANCELLED`, `STALE`) ones; dated attempts are ordered totally by
+ * `startedAt ?? completedAt` (with pending-over-completed, `completedAt`,
+ * same-repo Actions job ID, and rollup index breaking ties); and an undated
+ * pending entry supersedes a dated verdict only when its same-repo Actions job
+ * ID exceeds the maximum job ID of all dated attempts of that check (so genuine
+ * queued non-Actions retries stay invisible until they emit a real `startedAt`).
  */
 export function aggregateChecks(
   rollup: readonly GitHubCheckRollupEntry[] | undefined,

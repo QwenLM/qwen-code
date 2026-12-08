@@ -192,7 +192,7 @@ B 之后的第一个 minor 版本在 `connect()` 以同一条信息拒绝全部�
 由维护者于 2026-11-14 定案，记录在[配置与渠道迁移](2026-11-14-daemon-pr-watch-config-migration.zh-CN.md)：
 
 1. **默认关闭。** 操作员未设置前 `sessionPrWatch` 不订阅任何事件。按 host 的别名已保住每个已配置的操作员，默认开启只会增加没人要求的 watcher。默认开启仍是之后的产品决策（本文决策 7）。
-2. **`cancelled` / `stale` 算作 `ci_failure`** —— 保留 core 的 rollup 定义（本文决策 5）。channel 监视排除了它们，其理由被保留在增量设计里而非被驳倒；经常取消被取代 run 带来的反复噪声被明确接受。
+2. **`cancelled` / `stale` 的 CI 谓词** _（已于 2026-12-08 取代）_ —— 原于 2026-11-14 定案保留旧口径（将 `cancelled` / `stale` 计入 `ci_failure`）；现已于 2026-12-08 取代，core 的 `aggregateChecks` 与 `parseGhPrView` 均排除 `CANCELLED` / `STALE` 并按检查项收敛重跑（本文决策 5）。仅独立的托管 GitHub channel REST 轮询器仍保留保守谓词。
 
 仍开放：
 
