@@ -25,6 +25,7 @@ import {
   findLatestAutoMemorySnapshot,
 } from '../memory/request-context.js';
 import { markCompressedHistory } from '../core/environmentContext.js';
+import { isBareTextPart } from '../utils/typed-prompt.js';
 import {
   appendPermissionContext,
   findLatestPermissionContext,
@@ -246,6 +247,12 @@ function copyContentForApiHistory(content: Content): Content {
   };
 }
 
+/**
+ * The input part may carry the typed-prompt mark (#9455), so its shape is
+ * read with `isBareTextPart`. The serve prompt ledger's
+ * `isLocalSlashCommandResult` mirrors these conditions and must change with
+ * them.
+ */
 export function isCompletedLocalSlashCommandInput(
   input: ChatRecord | undefined,
   result: ChatRecord,
@@ -266,8 +273,7 @@ export function isCompletedLocalSlashCommandInput(
     input.subtype === undefined &&
     input.message?.role === 'user' &&
     parts?.length === 1 &&
-    typeof parts[0].text === 'string' &&
-    Object.keys(parts[0]).length === 1 &&
+    isBareTextPart(parts[0]) &&
     parts[0].text === payload.rawCommand
   );
 }

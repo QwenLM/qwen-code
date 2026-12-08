@@ -29,7 +29,7 @@ import {
   textParts,
   agentMessageChunks,
 } from './__tests__/session-test-fixture.js';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import * as fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -51,6 +51,11 @@ import type { PromptRequest } from '@agentclientprotocol/sdk';
 
 import * as nonInteractiveCliCommands from '../../nonInteractiveCliCommands.js';
 import { CommandKind } from '../../ui/commands/types.js';
+
+import {
+  CHANNEL_PROMPT_META_KEY,
+  CHANNEL_WORKFLOW_ORIGIN_META_KEY,
+} from '@qwen-code/channel-base';
 
 describe('Session', () => {
   setupSessionTests();
@@ -339,7 +344,16 @@ describe('Session', () => {
         message: Array<Record<string, unknown>>;
       };
       const parts = request.message;
-      expect(parts.every((part) => !part['partMetadata'])).toBe(true);
+      // Embedded, so no part is a stored attachment's reference. The text
+      // the person typed carries its own mark (#9455), which is not one.
+      expect(
+        parts.every(
+          (part) =>
+            !(part['partMetadata'] as Record<string, unknown> | undefined)?.[
+              TEXT_ATTACHMENT_METADATA
+            ],
+        ),
+      ).toBe(true);
       expect(
         parts.some(
           (p) =>
@@ -1635,6 +1649,228 @@ describe('Session', () => {
         readManyFilesSpy.mockRestore();
         await fs.rm(targetDir, { recursive: true, force: true });
       }
+    });
+
+    describe('typed-prompt mark (#9455)', () => {
+      /** Texts of the sent parts that carry the typed-prompt mark. */
+      const markedTexts = () =>
+        firstSentMessage()
+          .filter((part) => core.isTypedPrompt(part))
+          .map((part) => part.text);
+
+      /** Sends `prompt` with `editor.ts` readable as a referenced file. */
+      async function promptWithEditorFile(
+        prompt: Parameters<typeof session.prompt>[0]['prompt'],
+      ) {
+        const readManyFilesSpy = vi
+          .spyOn(core, 'readManyFiles')
+          .mockResolvedValue({
+            contentParts:
+              '\n--- Content from referenced files ---\nContent from @editor.ts:\nexport const answer = 42;\n--- End of content ---',
+            files: [],
+          } as Awaited<ReturnType<typeof core.readManyFiles>>);
+        const targetDir = await fs.realpath(
+          await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-acp-typed-')),
+        );
+        try {
+          await fs.writeFile(
+            path.join(targetDir, 'editor.ts'),
+            'editor',
+            'utf8',
+          );
+          mockConfig.getTargetDir = vi.fn().mockReturnValue(targetDir);
+          await session.prompt({ sessionId: 'test-session-id', prompt });
+        } finally {
+          readManyFilesSpy.mockRestore();
+          await fs.rm(targetDir, { recursive: true, force: true });
+        }
+      }
+
+      const editorLink = {
+        type: 'resource_link' as const,
+        name: 'editor.ts',
+        uri: 'file://editor.ts',
+      };
+
+      beforeEach(() => {
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+      });
+
+      it('marks the text of a prompt with nothing attached', async () => {
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'port the parser' }],
+        });
+        expect(markedTexts()).toEqual(['port the parser']);
+      });
+
+      it('marks the instruction and not the referenced file content', async () => {
+        await promptWithEditorFile([
+          { type: 'text', text: 'Reverse the string "hello"' },
+          editorLink,
+        ]);
+        const marked = markedTexts();
+        expect(marked).toHaveLength(1);
+        expect(marked[0]).toContain('Reverse the string "hello"');
+        expect(marked[0]).not.toContain('export const answer');
+      });
+
+      it('marks nothing for a model-only prompt', async () => {
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'original question' }],
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'daemon-prompt-id',
+          },
+          undefined,
+          '<realtime_delegation>private model context</realtime_delegation>',
+        );
+        expect(firstSentMessage().length).toBeGreaterThan(0);
+        expect(markedTexts()).toEqual([]);
+      });
+
+      it('marks nothing for a prompt another session delegated', async () => {
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'port the parser' }],
+          _meta: {
+            'qwen.daemon.promptSource': {
+              sessionId: 'sender-session',
+              workspaceCwd: '/workspace/a',
+            },
+          },
+        });
+        expect(firstSentMessage()).toEqual([{ text: 'port the parser' }]);
+        expect(markedTexts()).toEqual([]);
+      });
+
+      it('marks nothing for a prompt that holds only an attachment', async () => {
+        await promptWithEditorFile([editorLink]);
+        expect(firstSentMessage().length).toBeGreaterThan(0);
+        expect(markedTexts()).toEqual([]);
+      });
+
+      describe('text that starts with a slash but names no command', () => {
+        const unknownCommand = '/notacommand port the parser';
+
+        beforeEach(() => {
+          vi.mocked(
+            nonInteractiveCliCommands.handleSlashCommand,
+          ).mockResolvedValueOnce({ type: 'no_command' });
+        });
+
+        /** The slash path ran on `text`, so the case below is the one under test. */
+        const expectSlashPathRanOn = (text: string) =>
+          expect(
+            vi.mocked(nonInteractiveCliCommands.handleSlashCommand).mock
+              .calls[0]?.[0],
+          ).toBe(text);
+
+        it('marks it: no command expanded it, so it is what the person typed', async () => {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: unknownCommand }],
+          });
+          expectSlashPathRanOn(unknownCommand);
+          expect(markedTexts()).toEqual([unknownCommand]);
+        });
+
+        it('marks nothing for a model-only prompt', async () => {
+          await session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'original question' }],
+            },
+            {
+              version: 1,
+              sessionId: 'test-session-id',
+              promptId: 'daemon-prompt-id',
+            },
+            undefined,
+            unknownCommand,
+          );
+          expectSlashPathRanOn(unknownCommand);
+          expect(firstSentMessage().length).toBeGreaterThan(0);
+          expect(markedTexts()).toEqual([]);
+        });
+
+        it('marks nothing for a prompt another session delegated', async () => {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: unknownCommand }],
+            _meta: {
+              'qwen.daemon.promptSource': {
+                sessionId: 'sender-session',
+                workspaceCwd: '/workspace/a',
+              },
+            },
+          });
+          expectSlashPathRanOn(unknownCommand);
+          expect(firstSentMessage()).toEqual([{ text: unknownCommand }]);
+          expect(markedTexts()).toEqual([]);
+        });
+      });
+
+      // The sender says whether a person submitted the prompt, and the mark
+      // reads that, as the UserPromptSubmit gate does: code-assembled text
+      // such as a scheduled run's header is not what anyone typed.
+      describe('what the sender says about who submitted it', () => {
+        const origin = {
+          channelName: 'telegram',
+          chatId: 'chat-1',
+          senderId: 'user-1',
+        };
+        const sentTexts = () => firstSentMessage().map((part) => part.text);
+
+        it('marks nothing the daemon says no person submitted', async () => {
+          const assembled = 'Scheduled task: nightly\n\nRun the checks.';
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: assembled }],
+            _meta: { 'qwen.daemon.userPrompt': false },
+          });
+          expect(sentTexts()).toContain(assembled);
+          expect(markedTexts()).toEqual([]);
+        });
+
+        it('marks a channel message a person sent', async () => {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'port the parser' }],
+            _meta: {
+              [CHANNEL_PROMPT_META_KEY]: true,
+              [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: {
+                ...origin,
+                userInitiated: true,
+              },
+            },
+          });
+          expect(markedTexts()).toEqual(['port the parser']);
+        });
+
+        it('marks nothing a channel sends on its own', async () => {
+          // A channel's loop or webhook job: the bridge stamps every channel
+          // prompt as a user prompt, so only the origin tells them apart.
+          const job = 'Loop job: summarize the open issues.';
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: job }],
+            _meta: {
+              'qwen.daemon.userPrompt': true,
+              [CHANNEL_PROMPT_META_KEY]: true,
+              [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: origin,
+            },
+          });
+          expect(sentTexts()).toContain(job);
+          expect(markedTexts()).toEqual([]);
+        });
+      });
     });
 
     describe('conversation_finished telemetry (#4602 review)', () => {

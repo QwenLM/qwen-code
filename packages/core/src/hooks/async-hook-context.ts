@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Content } from '@google/genai';
 import {
   MAX_USER_PROMPT_EXPANSION_ADDITIONAL_CONTEXT_LENGTH,
   type PendingAsyncOutput,
@@ -212,6 +213,35 @@ export function isStampedAsyncHookContextPart(part: unknown): boolean {
     part !== null &&
     (part as Record<symbol, unknown>)[asyncHookContextProvenance] === true
   );
+}
+
+/**
+ * Take the async hook parts out of the user entries a retry stripped from
+ * history, as plain text parts in entry order. The failed attempt drained
+ * and pushed them, and the registry is already cleared, so the caller puts
+ * them back into its retention for the drain point to re-attach; removing
+ * them from the entries keeps the restore path from re-adding a second copy.
+ * Only parts this module stamped are taken: a shape-matched part the caller
+ * authored stays in its entry as text.
+ */
+export function takeStampedAsyncHookParts(
+  entries: readonly Content[],
+): Array<{ text: string }> {
+  const taken: Array<{ text: string }> = [];
+  for (const entry of entries) {
+    const parts = entry.parts;
+    if (!parts) continue;
+    const isAsyncPart = (p: (typeof parts)[number]) =>
+      typeof p.text === 'string' && isStampedAsyncHookContextPart(p);
+    const asyncTexts = parts
+      .filter(isAsyncPart)
+      .map((p) => ({ text: p.text as string }));
+    if (asyncTexts.length > 0) {
+      entry.parts = parts.filter((p) => !isAsyncPart(p));
+      taken.push(...asyncTexts);
+    }
+  }
+  return taken;
 }
 
 /**

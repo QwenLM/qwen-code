@@ -24,6 +24,7 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   setTestSession,
+  firstSentMessage,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -764,6 +765,50 @@ describe('Session', () => {
           expect(mockClient.sessionUpdate).toHaveBeenCalledTimes(2);
         });
         expect(publishedActivities).toEqual(['idle', 'running']);
+      });
+
+      it('leaves the text of a runtime Goal continuation unmarked (#9455)', async () => {
+        // The continuation is written by the Goal runtime, not by the person,
+        // so compaction must not keep it as their words.
+        const permit: core.GoalTurnPermit = {
+          goalId: 'goal-1',
+          revision: 1,
+          turnId: 'turn-typed',
+        };
+        mockGoalRuntime.getSnapshot.mockReturnValue({
+          v: 2,
+          activity: 'running',
+          goal: {
+            goalId: 'goal-1',
+            revision: 1,
+            objective: 'check weather',
+            status: 'active',
+            evidenceCursor: { recordId: 'cursor-1' },
+            turnCount: 0,
+            activeTimeMs: 0,
+            tokensUsed: 0,
+            createdAt: 1234,
+            updatedAt: 1234,
+          },
+        });
+        mockGoalRuntime.permitForTurn.mockImplementation((turnKey: string) =>
+          turnKey === 'goal-runtime:turn-typed' ? permit : undefined,
+        );
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+        expect(boundGoalHost).toBeDefined();
+        await boundGoalHost!.startGoalTurn({
+          permit,
+          continuationContext: 'check weather',
+        });
+        await vi.waitFor(() => {
+          expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+        });
+        expect(firstSentMessage().length).toBeGreaterThan(0);
+        expect(
+          firstSentMessage().some((part) => core.isTypedPrompt(part)),
+        ).toBe(false);
       });
 
       it('stamps a Goal turn’s tool results with the permit, and its own reads as bookkeeping', async () => {
