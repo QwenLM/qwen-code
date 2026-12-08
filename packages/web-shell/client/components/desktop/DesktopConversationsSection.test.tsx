@@ -149,4 +149,28 @@ describe('DesktopConversationsSection', () => {
     expect(container.textContent).toContain('picker exploded');
     expect(container.textContent).toContain('/Users/dev/LocalConversations');
   });
+
+  it('keeps the saved folder when the post-mutation refresh fails', async () => {
+    let reads = 0;
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'conversations_dir_state') {
+        reads += 1;
+        if (reads === 1) {
+          return { configuredDir: null, effectiveDir: null };
+        }
+        throw new Error('bridge reset during restart');
+      }
+      if (command === 'choose_conversations_dir') {
+        return '/Users/dev/LocalConversations';
+      }
+      return null;
+    });
+    await render();
+    expect(container.textContent).toContain('Default');
+    await act(async () => button('Choose folder').click());
+    expect(container.textContent).toContain('/Users/dev/LocalConversations');
+    expect(container.textContent).toContain('restarting');
+    expect(container.textContent).not.toContain('Could not change the folder');
+    expect(container.textContent).not.toContain('Default');
+  });
 });

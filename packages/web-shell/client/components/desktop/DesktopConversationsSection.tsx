@@ -82,16 +82,29 @@ export function DesktopConversationsSection() {
           // changed, so no restart notice.
           return;
         }
-        const request = ++stateRequestRef.current;
-        const next = (await invoke(
-          'conversations_dir_state',
-        )) as ConversationsDirState;
-        if (request !== stateRequestRef.current) return;
+        // The choice is persisted and the restart started before the mutation
+        // returns, so reflect the saved choice now; the follow-up read is
+        // best-effort because the restart can make it fail.
         setState({
-          configuredDir: next.configuredDir ?? null,
-          effectiveDir: next.effectiveDir ?? null,
+          configuredDir:
+            command === 'choose_conversations_dir' ? String(picked) : null,
+          effectiveDir: null,
         });
         setNotice(t('desktopConversations.restarting'));
+        const request = ++stateRequestRef.current;
+        try {
+          const next = (await invoke(
+            'conversations_dir_state',
+          )) as ConversationsDirState;
+          if (request !== stateRequestRef.current) return;
+          setState({
+            configuredDir: next.configuredDir ?? null,
+            effectiveDir: next.effectiveDir ?? null,
+          });
+        } catch {
+          // The saved choice is already shown; a failed read during the
+          // restart must not be reported as a failed change.
+        }
       } catch (error) {
         setNotice(
           `${t('desktopConversations.changeFailed')}: ${
