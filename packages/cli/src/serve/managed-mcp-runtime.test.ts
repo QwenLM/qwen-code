@@ -910,7 +910,11 @@ describe('Managed MCP Runtime', () => {
       for (const name of includeTools) {
         const allowed = await instance.invokeTool(
           runtimeSessionId,
-          invoke(catalog, 'allowed', { kind: 'tool_call', name, arguments: {} }),
+          invoke(catalog, 'allowed', {
+            kind: 'tool_call',
+            name,
+            arguments: {},
+          }),
         );
         expect(allowed.response).toBeDefined();
       }
