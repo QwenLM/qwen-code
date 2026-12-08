@@ -207,6 +207,7 @@ import {
   useTurnNotificationBinding,
 } from './turn-notification-context.js';
 import { SESSION_TURN_NAVIGATION_FEATURE } from '../../constants/sessions.js';
+import { isGeneratedUiPolicyEvent } from './generated-ui-policy.js';
 import { resolveStandaloneApprovalMode } from './standalone-approval-mode.js';
 import {
   createDaemonTurnNavigationStore,
@@ -4466,19 +4467,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 );
               }
               const generatedUiPolicyChanged = uiEvents.some(
-                (item) =>
-                  item.type === 'workspace.tool.toggled' ||
-                  item.type === 'workspace.mcp.server_changed' ||
-                  item.type === 'workspace.mcp.server_restarted' ||
-                  item.type === 'workspace.extensions.changed' ||
-                  (item.type === 'workspace.settings.changed' &&
-                    (item.key === 'settings_reloaded' ||
-                      item.key === 'mcp' ||
-                      item.key.startsWith('mcp.') ||
-                      item.key === 'mcpServers' ||
-                      item.key.startsWith('mcpServers.') ||
-                      item.key === 'tools' ||
-                      item.key.startsWith('tools.'))),
+                isGeneratedUiPolicyEvent,
               );
               if (
                 generatedUiPolicyChanged ||
