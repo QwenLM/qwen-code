@@ -132,6 +132,7 @@ class ManagedAgentAcpIntegrationTest {
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
     @Autowired @Qualifier("managedJdbcTemplate") private JdbcTemplate jdbc;
+    @Autowired private ManagedAcpController acpController;
     @Autowired private ManagedAcpWebSocketHandler wsHandler;
     @MockitoBean private ManagedAgentService sessions;
     @MockitoBean private ManagedActionService actions;
@@ -936,7 +937,7 @@ class ManagedAgentAcpIntegrationTest {
                 }
             });
             assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-            jdbc.update("UPDATE ma_acp_control_request SET gmt_create = gmt_create - 20000"
+            jdbc.update("UPDATE ma_acp_control_request SET gmt_modified = gmt_modified - 20000"
                     + " WHERE connection_hash = ? AND method = 'session/new'", hash);
             JsonNode timeoutError = next(control);
             assertThat(timeoutError.path("id").asInt()).isEqualTo(2);
@@ -3121,6 +3122,9 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession closedSession = new PublicSession(SESSION, "agent.session", "qwen-code", null, null, "closed",
                 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
+        PublicSession closedSession2 = new PublicSession("s-closed-2", "agent.session", "qwen-code", null, null,
+                "closed", 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                null, null, null, null, null, null);
         PublicSession archivedSession = new PublicSession("s-archived", "agent.session", "qwen-code", null, null,
                 "archived", 1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                 null, null, null, null, null, null);
@@ -3133,6 +3137,7 @@ class ManagedAgentAcpIntegrationTest {
                 null, null, null, null, null, null);
 
         when(sessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(closedSession);
+        when(sessions.getPublicSession(TENANT, ACTOR, "s-closed-2")).thenReturn(closedSession2);
         when(sessions.getPublicSession(TENANT, ACTOR, "s-archived")).thenReturn(archivedSession);
         when(sessions.getPublicSession(TENANT, ACTOR, "s-busy")).thenReturn(busySession);
         when(sessions.getPublicSession(TENANT, ACTOR, "s-active")).thenReturn(activeSession);
@@ -3142,6 +3147,9 @@ class ManagedAgentAcpIntegrationTest {
         when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq(OperationKind.ARCHIVE)))
                 .thenReturn(new PublicCommandOperation("op-arch", SESSION, "archive",
                         "completed", "admitted", "delivered", "rcpt-a", false, null, null));
+        when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-closed-2"), eq(OperationKind.ARCHIVE)))
+                .thenReturn(new PublicCommandOperation("op-arch-2", "s-closed-2", "archive",
+                        "completed", "admitted", "delivered", "rcpt-a2", false, null, null));
         when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-active"), eq(OperationKind.ARCHIVE)))
                 .thenThrow(new ManagedAgentException(409, "session_state_conflict",
                         "The Session is active and cannot perform this operation."));
@@ -3153,7 +3161,7 @@ class ManagedAgentAcpIntegrationTest {
 
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
-            // Validation bounds: empty array, >100 items, and Acp-Session-Id header rejected synchronously.
+            // Validation bounds: empty array, >100 items, >64 char sessionId, and Acp-Session-Id header rejected.
             post(connection, null, """
                     {"jsonrpc":"2.0","id":10,"method":"_qwen/sessions/archive","params":{"sessionIds":[]}}
                     """, 400);
@@ -3169,6 +3177,12 @@ class ManagedAgentAcpIntegrationTest {
                     "{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"_qwen/sessions/archive\",\"params\":{\"sessionIds\":"
                             + tooManyIds + "}}",
                     400);
+            var overlongBulkId = post(connection, null,
+                    "{\"jsonrpc\":\"2.0\",\"id\":102,\"method\":\"_qwen/sessions/archive\",\"params\":{\"sessionIds\":[\""
+                            + "s".repeat(65) + "\"]}}",
+                    400);
+            assertThat(json.readTree(overlongBulkId.body()).at("/error/data/code").asText())
+                    .isEqualTo("acp_invalid_params");
             post(connection, SESSION, """
                     {"jsonrpc":"2.0","id":11,"method":"_qwen/sessions/archive","params":{"sessionIds":["s1"]}}
                     """, 400);
@@ -3176,20 +3190,25 @@ class ManagedAgentAcpIntegrationTest {
             // Bind s1 first so we verify archive also closes its ACP binding on this connection.
             create(connection, control);
 
-            // 1. Bulk archive with mixed outcomes (including duplicate "s1" deduplicated).
+            // 1. Bulk archive with mixed outcomes (including duplicate "s1" deduplicated and distinct per-item keys).
             post(connection, null, """
                     {"jsonrpc":"2.0","id":12,"method":"_qwen/sessions/archive",
-                     "params":{"sessionIds":["s1","s1","s-archived","s-missing","s-busy","s-active"],"requireIdle":true}}
+                     "params":{"sessionIds":["s1","s1","s-closed-2","s-archived","s-missing","s-busy","s-active"],"requireIdle":true}}
                     """, 202);
             JsonNode archiveResult = next(control).path("result");
-            assertThat(archiveResult.path("archived")).hasSize(1);
+            assertThat(archiveResult.path("archived")).hasSize(2);
             assertThat(archiveResult.at("/archived/0").asText()).isEqualTo(SESSION);
+            assertThat(archiveResult.at("/archived/1").asText()).isEqualTo("s-closed-2");
             assertThat(archiveResult.at("/alreadyArchived/0").asText()).isEqualTo("s-archived");
             assertThat(archiveResult.path("resolvedConflicts")).isEmpty();
             assertThat(archiveResult.at("/notFound/0").asText()).isEqualTo("s-missing");
             assertThat(archiveResult.path("errors")).hasSize(2);
             assertThat(archiveResult.at("/errors/0/sessionId").asText()).isEqualTo("s-busy");
             assertThat(archiveResult.at("/errors/1/sessionId").asText()).isEqualTo("s-active");
+            ArgumentCaptor<String> archiveKeyCaptor = ArgumentCaptor.forClass(String.class);
+            verify(lifecycle, times(3)).admitPublic(eq(TENANT), eq(ACTOR), archiveKeyCaptor.capture(), anyString(),
+                    eq(OperationKind.ARCHIVE));
+            assertThat(new HashSet<>(archiveKeyCaptor.getAllValues())).hasSize(3);
             // Bound s1 stream should now be closed (410).
             post(connection, null, """
                     {"jsonrpc":"2.0","id":13,"method":"_qwen/session/heartbeat","params":{"sessionId":"s1"}}
@@ -3216,12 +3235,12 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(deleteResult.at("/notFound/0").asText()).isEqualTo("s-missing");
             assertThat(deleteResult.path("errors")).hasSize(1);
             assertThat(deleteResult.at("/errors/0/sessionId").asText()).isEqualTo("s-busy");
-            // Concurrent deletion discovered during requireIdle turn probe classifies into notFound without aborting batch.
+            // Concurrent deletion between getPublicSession and admitPublic classifies into notFound without extra turn lookup.
             PublicSession vanishing = new PublicSession("s-vanish", "agent.session", "qwen-code", null, null, "closed",
                     1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
                     null, null, null, null, null, null);
             when(sessions.getPublicSession(TENANT, ACTOR, "s-vanish")).thenReturn(vanishing);
-            when(sessions.listPublicTurns(TENANT, ACTOR, "s-vanish", null, 20))
+            when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("s-vanish"), eq(OperationKind.DELETE)))
                     .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
             post(connection, null, """
                     {"jsonrpc":"2.0","id":16,"method":"_qwen/sessions/delete",
@@ -3231,8 +3250,77 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(vanishDelete.at("/notFound/0").asText()).isEqualTo("s-vanish");
             assertThat(vanishDelete.at("/removed/0").asText()).isEqualTo(SESSION);
             assertThat(vanishDelete.path("errors")).isEmpty();
+            verify(sessions, never()).listPublicTurns(eq(TENANT), eq(ACTOR), eq("s-vanish"), any(), anyInt());
         } finally {
             close(connection);
+        }
+    }
+
+    @Test
+    void qwenBulkSessionsRenewFreshnessAcrossLongBatchAndStopIfFenced() throws Exception {
+        PublicWorkspace ws = new PublicWorkspace("ws", ".", 1, "active");
+        List<String> longBatch = List.of("sb-1", "sb-2", "sb-3", "sb-4", "sb-5", "sb-6");
+        for (String sid : longBatch) {
+            PublicSession closed = new PublicSession(sid, "agent.session", "qwen-code", null, null, "closed",
+                    1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                    null, null, null, null, null, null);
+            when(sessions.getPublicSession(TENANT, ACTOR, sid)).thenReturn(closed);
+            when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq(sid), eq(OperationKind.ARCHIVE)))
+                    .thenAnswer(inv -> {
+                        Thread.sleep(80L);
+                        return new PublicCommandOperation("op-" + sid, sid, "archive",
+                                "completed", "admitted", "delivered", "rcpt-" + sid, false, null, null);
+                    });
+        }
+        List<String> fencedBatch = List.of("sf-1", "sf-2", "sf-3");
+        for (String sid : fencedBatch) {
+            PublicSession closed = new PublicSession(sid, "agent.session", "qwen-code", null, null, "closed",
+                    1_700_000_000L, 1_700_000_050L, Map.of(), null, 0L, 0L, 0L, null, ws,
+                    null, null, null, null, null, null);
+            when(sessions.getPublicSession(TENANT, ACTOR, sid)).thenReturn(closed);
+        }
+
+        ReflectionTestUtils.setField(acpController, "admittingStaleMillis", 300L);
+        try {
+            String connection = initialize();
+            String hash = DigestUtils.sha256Hex(connection);
+            when(lifecycle.admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("sf-1"), eq(OperationKind.ARCHIVE)))
+                    .thenAnswer(inv -> {
+                        jdbc.update("UPDATE ma_acp_control_request SET state = 'FAILED', error_status = 500,"
+                                + " error_code = 'acp_request_failed', error_message = 'The ACP request timed out.'"
+                                + " WHERE connection_hash = ? AND method = '_qwen/sessions/archive'"
+                                + " AND state = 'PENDING'", hash);
+                        return new PublicCommandOperation("op-sf-1", "sf-1", "archive",
+                                "completed", "admitted", "delivered", "rcpt-sf-1", false, null, null);
+                    });
+            try (BufferedReader control = stream(connection, null)) {
+                // 1. 6 items * 80ms (~480ms > 300ms stale window) succeeds because per-item touch renews gmt_modified.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":201,"method":"_qwen/sessions/archive",
+                         "params":{"sessionIds":["sb-1","sb-2","sb-3","sb-4","sb-5","sb-6"]}}
+                        """, 202);
+                JsonNode longReply = next(control);
+                assertThat(longReply.has("result")).isTrue();
+                assertThat(longReply.has("error")).isFalse();
+                assertThat(longReply.at("/result/archived")).hasSize(6);
+
+                // 2. If another node fences the row FAILED mid-batch, remaining items are not mutated.
+                post(connection, null, """
+                        {"jsonrpc":"2.0","id":202,"method":"_qwen/sessions/archive",
+                         "params":{"sessionIds":["sf-1","sf-2","sf-3"]}}
+                        """, 202);
+                JsonNode fencedReply = next(control);
+                assertThat(fencedReply.path("id").asInt()).isEqualTo(202);
+                assertThat(fencedReply.at("/error/data/code").asText()).isEqualTo("acp_request_failed");
+                verify(lifecycle, never()).admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("sf-2"),
+                        eq(OperationKind.ARCHIVE));
+                verify(lifecycle, never()).admitPublic(eq(TENANT), eq(ACTOR), anyString(), eq("sf-3"),
+                        eq(OperationKind.ARCHIVE));
+            } finally {
+                close(connection);
+            }
+        } finally {
+            ReflectionTestUtils.setField(acpController, "admittingStaleMillis", 15_000L);
         }
     }
 
@@ -3290,7 +3378,7 @@ class ManagedAgentAcpIntegrationTest {
         JsonNode unrecordedDiag = json.readTree("""
                 {"schemaVersion":1,"sessionId":"s1","availability":"not_recorded","estimated":true,"context":null}
                 """);
-        when(diagnostics.context(TENANT, ACTOR, SESSION)).thenReturn(recordedDiag, unrecordedDiag);
+        when(diagnostics.context(TENANT, ACTOR, SESSION)).thenReturn(recordedDiag, recordedDiag, unrecordedDiag);
 
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
@@ -3306,7 +3394,7 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(ctx.at("/state/modes/currentModeId").asText()).isEqualTo("default");
             assertThat(ctx.at("/state/configOptions")).hasSize(2);
 
-            // 2. _qwen/session/context_usage with recorded breakdown + details
+            // 2. _qwen/session/context_usage with detail=true returns recorded breakdown + 5 detail arrays
             post(connection, null, """
                     {"jsonrpc":"2.0","id":21,"method":"_qwen/session/context_usage",
                      "params":{"sessionId":"s1","detail":true}}
@@ -3330,13 +3418,27 @@ class ManagedAgentAcpIntegrationTest {
             assertThat(usageRes.at("/usage/showDetails").asBoolean()).isTrue();
             assertThat(usageRes.path("formattedText").asText()).contains("25000 / 100000");
 
-            // 3. _qwen/session/context_usage fallback when diagnostics not recorded yet
+            // 3. _qwen/session/context_usage with detail omitted gates the 5 detail arrays empty
             post(connection, null, """
                     {"jsonrpc":"2.0","id":22,"method":"_qwen/session/context_usage","params":{"sessionId":"s1"}}
+                    """, 202);
+            JsonNode summaryUsage = next(control).path("result");
+            assertThat(summaryUsage.at("/usage/totalTokens").asLong()).isEqualTo(25000L);
+            assertThat(summaryUsage.at("/usage/showDetails").asBoolean()).isFalse();
+            assertThat(summaryUsage.at("/usage/builtinTools")).isEmpty();
+            assertThat(summaryUsage.at("/usage/mcpTools")).isEmpty();
+            assertThat(summaryUsage.at("/usage/instructionFiles")).isEmpty();
+            assertThat(summaryUsage.at("/usage/memoryFiles")).isEmpty();
+            assertThat(summaryUsage.at("/usage/skills")).isEmpty();
+
+            // 4. _qwen/session/context_usage fallback when diagnostics not recorded yet
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":23,"method":"_qwen/session/context_usage","params":{"sessionId":"s1"}}
                     """, 202);
             JsonNode emptyUsage = next(control).path("result");
             assertThat(emptyUsage.at("/usage/totalTokens").asLong()).isZero();
             assertThat(emptyUsage.at("/usage/contextWindowSize").asLong()).isZero();
+            assertThat(emptyUsage.at("/usage/isEstimated").asBoolean()).isTrue();
             assertThat(emptyUsage.path("formattedText").asText()).isEqualTo("Context usage not recorded yet.");
         } finally {
             close(connection);
@@ -3370,8 +3472,17 @@ class ManagedAgentAcpIntegrationTest {
         PublicTask agentTask = new PublicTask("task-agent", "agent.task", SESSION, "child_agent", "running",
                 1L, "running", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
                 "child-s1", false, "default");
+        PublicTask agentWaiting = new PublicTask("task-agent-wait", "agent.task", SESSION, "child_agent", "waiting",
+                1L, "awaiting input", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of("cancel"),
+                "child-s2", false, "default");
+        PublicTask agentBlocked = new PublicTask("task-agent-blocked", "agent.task", SESSION, "child_agent",
+                "recovery_blocked", 1L, "blocked", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(),
+                List.of(), "child-s3", false, "default");
         PublicTask shellTask = new PublicTask("task-shell", "agent.task", SESSION, "background_shell", "completed",
                 1L, "exited", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_005_000L, null, List.of(), List.of(),
+                null, false, null);
+        PublicTask shellDegraded = new PublicTask("task-shell-deg", "agent.task", SESSION, "background_shell",
+                "degraded", 1L, "degraded", 1_700_000_000_000L, 1_700_000_001_000L, null, null, List.of(), List.of(),
                 null, false, null);
         PublicTask monitorTask = new PublicTask("task-mon", "agent.task", SESSION, "monitor", "cancelled",
                 1L, "stopped", 1_700_000_000_000L, 1_700_000_001_000L, 1_700_000_003_000L, null, List.of(), List.of(),
@@ -3379,9 +3490,13 @@ class ManagedAgentAcpIntegrationTest {
         PublicTask internalTask = new PublicTask("task-chan", "agent.task", SESSION, "channel_delivery", "pending",
                 1L, "queued", 1_700_000_000_000L, null, null, null, List.of(), List.of(), null, false, null);
         when(tasks.listPublicTasks(TENANT, ACTOR, SESSION, null, 100))
-                .thenReturn(new PublicList<>("list", List.of(agentTask, shellTask, monitorTask, internalTask),
+                .thenReturn(new PublicList<>("list",
+                        List.of(agentTask, agentWaiting, agentBlocked, shellTask, shellDegraded,
+                                monitorTask, internalTask),
                         false, null));
 
+        when(sessions.requireReadableSession(TENANT, ACTOR, "s-revoked"))
+                .thenThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."));
         when(taskCancels.cancelPublic(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), eq("task-agent")))
                 .thenReturn(new PublicCommandOperation("op-tc", SESSION, "task_cancel",
                         "pending", "java_durable", "pending", null, false, null, null, "task-agent"));
@@ -3413,43 +3528,74 @@ class ManagedAgentAcpIntegrationTest {
             post(connection, null, """
                     {"jsonrpc":"2.0","id":31,"method":"_qwen/session/artifacts","params":{"sessionId":"s1"}}
                     """, 202);
-            assertThat(next(control).at("/result/artifacts")).isEmpty();
+            JsonNode emptyArtifactsReply = next(control);
+            assertThat(emptyArtifactsReply.has("result")).isTrue();
+            assertThat(emptyArtifactsReply.has("error")).isFalse();
+            assertThat(emptyArtifactsReply.at("/result/artifacts")).isEmpty();
 
-            // 3. _qwen/session/tasks projection
+            // 3. _qwen/session/tasks projection including waiting/recovery_blocked/degraded states
             post(connection, null, """
                     {"jsonrpc":"2.0","id":32,"method":"_qwen/session/tasks","params":{"sessionId":"s1"}}
                     """, 202);
             JsonNode tasksRes = next(control).path("result");
             assertThat(tasksRes.path("v").asInt()).isEqualTo(1);
-            assertThat(tasksRes.path("tasks")).hasSize(3);
+            assertThat(tasksRes.path("tasks")).hasSize(6);
             assertThat(tasksRes.at("/tasks/0/kind").asText()).isEqualTo("agent");
             assertThat(tasksRes.at("/tasks/0/status").asText()).isEqualTo("running");
             assertThat(tasksRes.at("/tasks/0/isBackgrounded").asBoolean()).isTrue();
-            assertThat(tasksRes.at("/tasks/1/kind").asText()).isEqualTo("shell");
-            assertThat(tasksRes.at("/tasks/1/status").asText()).isEqualTo("completed");
-            assertThat(tasksRes.at("/tasks/1/cwd").asText()).isEqualTo("/workspaces/ws");
-            assertThat(tasksRes.at("/tasks/1/runtimeMs").asLong()).isEqualTo(4000L);
-            assertThat(tasksRes.at("/tasks/2/kind").asText()).isEqualTo("monitor");
-            assertThat(tasksRes.at("/tasks/2/status").asText()).isEqualTo("cancelled");
+            assertThat(tasksRes.at("/tasks/1/kind").asText()).isEqualTo("agent");
+            assertThat(tasksRes.at("/tasks/1/status").asText()).isEqualTo("paused");
+            assertThat(tasksRes.at("/tasks/1").has("error")).isFalse();
+            assertThat(tasksRes.at("/tasks/2/kind").asText()).isEqualTo("agent");
+            assertThat(tasksRes.at("/tasks/2/status").asText()).isEqualTo("paused");
+            assertThat(tasksRes.at("/tasks/2/resumeBlockedReason").asText()).isEqualTo("recovery_blocked");
+            assertThat(tasksRes.at("/tasks/2/error").asText()).isEqualTo("recovery_blocked");
+            assertThat(tasksRes.at("/tasks/3/kind").asText()).isEqualTo("shell");
+            assertThat(tasksRes.at("/tasks/3/status").asText()).isEqualTo("completed");
+            assertThat(tasksRes.at("/tasks/3/cwd").asText()).isEqualTo("/workspaces/ws");
+            assertThat(tasksRes.at("/tasks/3/runtimeMs").asLong()).isEqualTo(4000L);
+            assertThat(tasksRes.at("/tasks/4/kind").asText()).isEqualTo("shell");
+            assertThat(tasksRes.at("/tasks/4/status").asText()).isEqualTo("running");
+            assertThat(tasksRes.at("/tasks/4/error").asText()).isEqualTo("degraded");
+            assertThat(tasksRes.at("/tasks/5/kind").asText()).isEqualTo("monitor");
+            assertThat(tasksRes.at("/tasks/5/status").asText()).isEqualTo("cancelled");
 
-            // 4. _qwen/session/tasks/cancel: admitted -> true, terminal -> false, cron -> false, 403 -> error
+            // 4. _qwen/session/tasks/cancel: admitted -> true, terminal -> false, cron -> false, revoked cron -> 404, 403 -> error
             post(connection, null, """
                     {"jsonrpc":"2.0","id":33,"method":"_qwen/session/tasks/cancel",
                      "params":{"sessionId":"s1","taskId":"task-agent","kind":"agent"}}
                     """, 202);
-            assertThat(next(control).at("/result/cancelled").asBoolean()).isTrue();
+            JsonNode admittedCancelReply = next(control);
+            assertThat(admittedCancelReply.has("result")).isTrue();
+            assertThat(admittedCancelReply.has("error")).isFalse();
+            assertThat(admittedCancelReply.at("/result/cancelled").asBoolean()).isTrue();
 
             post(connection, null, """
                     {"jsonrpc":"2.0","id":34,"method":"_qwen/session/tasks/cancel",
                      "params":{"sessionId":"s1","taskId":"task-shell","kind":"shell"}}
                     """, 202);
-            assertThat(next(control).at("/result/cancelled").asBoolean()).isFalse();
+            JsonNode terminalCancelReply = next(control);
+            assertThat(terminalCancelReply.has("result")).isTrue();
+            assertThat(terminalCancelReply.has("error")).isFalse();
+            assertThat(terminalCancelReply.at("/result/cancelled").asBoolean()).isFalse();
 
             post(connection, null, """
                     {"jsonrpc":"2.0","id":35,"method":"_qwen/session/tasks/cancel",
                      "params":{"sessionId":"s1","taskId":"cron-1","kind":"cron","source":"cron"}}
                     """, 202);
-            assertThat(next(control).at("/result/cancelled").asBoolean()).isFalse();
+            JsonNode cronCancelReply = next(control);
+            assertThat(cronCancelReply.has("result")).isTrue();
+            assertThat(cronCancelReply.has("error")).isFalse();
+            assertThat(cronCancelReply.at("/result/cancelled").asBoolean()).isFalse();
+
+            post(connection, null, """
+                    {"jsonrpc":"2.0","id":38,"method":"_qwen/session/tasks/cancel",
+                     "params":{"sessionId":"s-revoked","taskId":"cron-2","kind":"cron","source":"cron"}}
+                    """, 202);
+            JsonNode revokedCronReply = next(control);
+            assertThat(revokedCronReply.path("id").asInt()).isEqualTo(38);
+            assertThat(revokedCronReply.at("/error/data/code").asText()).isEqualTo("session_not_found");
+            assertThat(revokedCronReply.at("/error/data/httpStatus").asInt()).isEqualTo(404);
 
             post(connection, null, """
                     {"jsonrpc":"2.0","id":36,"method":"_qwen/session/tasks/cancel",

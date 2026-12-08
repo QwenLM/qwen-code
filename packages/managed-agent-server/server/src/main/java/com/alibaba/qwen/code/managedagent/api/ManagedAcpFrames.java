@@ -432,7 +432,7 @@ final class ManagedAcpFrames {
         ArrayNode instructionFiles = usage.putArray("instructionFiles");
         ArrayNode memoryFiles = usage.putArray("memoryFiles");
         ArrayNode skills = usage.putArray("skills");
-        if (recorded && context.path("details").isArray()) {
+        if (detail && recorded && context.path("details").isArray()) {
             for (JsonNode entry : context.path("details")) {
                 String category = entry.path("category").asText();
                 String name = entry.path("name").asText();
@@ -541,7 +541,8 @@ final class ManagedAcpFrames {
                 long startTime = task.startedAt() != null ? task.startedAt() : task.createdAt();
                 Long endTime = task.settledAt();
                 long runtimeMs = Math.max(0L, (endTime != null ? endTime : nowMillis) - startTime);
-                String status = mapTaskStatus(task.state());
+                String rawState = task.state();
+                String status = mapTaskStatus(daemonKind, rawState);
                 String label = task.childSessionId() != null && !task.childSessionId().isBlank()
                         ? task.childSessionId() : task.id();
                 String description = StringUtils.isNotBlank(task.runtimeState()) ? task.runtimeState() : daemonKind;
@@ -556,8 +557,14 @@ final class ManagedAcpFrames {
                     entry.put("endTime", endTime);
                 }
                 entry.put("runtimeMs", runtimeMs);
+                if ("degraded".equals(rawState) || "recovery_blocked".equals(rawState)) {
+                    entry.put("error", rawState);
+                }
                 if ("agent".equals(daemonKind)) {
                     entry.put("isBackgrounded", true);
+                    if ("recovery_blocked".equals(rawState)) {
+                        entry.put("resumeBlockedReason", "recovery_blocked");
+                    }
                 } else if ("shell".equals(daemonKind)) {
                     entry.put("command", "").put("cwd", cwd == null ? "" : cwd);
                 } else if ("monitor".equals(daemonKind)) {
@@ -581,7 +588,7 @@ final class ManagedAcpFrames {
         }
     }
 
-    private static String mapTaskStatus(String state) {
+    private static String mapTaskStatus(String daemonKind, String state) {
         if (state == null) {
             return "running";
         }
@@ -589,6 +596,7 @@ final class ManagedAcpFrames {
             case "completed" -> "completed";
             case "failed" -> "failed";
             case "cancelled" -> "cancelled";
+            case "waiting", "recovery_blocked" -> "agent".equals(daemonKind) ? "paused" : "running";
             default -> "running";
         };
     }

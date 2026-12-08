@@ -135,6 +135,7 @@ public class ManagedAcpController {
     private final ObjectMapper mapper;
     private final ObjectReader reader;
     private final String agentId;
+    volatile long admittingStaleMillis = ADMITTING_STALE_MILLIS;
 
     public ManagedAcpController(ManagedAcpStore store, ManagedAgentService sessions, ManagedActionService actions,
             ManagedSessionDiagnosticsService diagnostics, ManagedArtifactService artifacts, ManagedTaskService tasks,
@@ -665,13 +666,13 @@ public class ManagedAcpController {
 
     private void handleQwenHealth(Connection connection, String rpcIdJson) throws IOException {
         runControlRequest(connection, rpcIdJson, "_qwen/health", null,
-                key -> ManagedAcpFrames.object().put("status", "ok"));
+                reservation -> ManagedAcpFrames.object().put("status", "ok"));
     }
 
     private void handleQwenSessionHeartbeat(Connection connection, String targetSessionId,
             String rpcIdJson) throws IOException {
         store.requireOpenBinding(connection.hash(), targetSessionId);
-        runControlRequest(connection, rpcIdJson, "_qwen/session/heartbeat", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/heartbeat", targetSessionId, reservation -> {
             requireReadable(connection.tenant(), targetSessionId);
             return ManagedAcpFrames.object()
                     .put("sessionId", targetSessionId)
@@ -682,7 +683,7 @@ public class ManagedAcpController {
     private void handleQwenSessionDetach(Connection connection, String targetSessionId,
             String rpcIdJson) throws IOException {
         store.requireBinding(connection.hash(), targetSessionId);
-        runControlRequest(connection, rpcIdJson, "_qwen/session/detach", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/detach", targetSessionId, reservation -> {
             store.closeSessionBinding(connection.hash(), targetSessionId);
             return ManagedAcpFrames.object().put("ok", true);
         });
@@ -705,11 +706,11 @@ public class ManagedAcpController {
             throw badParams("Conflicting displayName values.");
         }
         String requestedName = nestedName != null ? nestedName : flatName;
-        runControlRequest(connection, rpcIdJson, "_qwen/session/update_metadata", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/update_metadata", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
             PublicSession updated = requestedName != null
-                    ? sessions.renameSession(tenant.tenantId(), tenant.actorId(), key, targetSessionId,
-                            requestedName).body()
+                    ? sessions.renameSession(tenant.tenantId(), tenant.actorId(), reservation.requestKey(),
+                            targetSessionId, requestedName).body()
                     : sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
             ObjectNode result = ManagedAcpFrames.object();
             if (updated != null && updated.metadata() != null
@@ -727,8 +728,9 @@ public class ManagedAcpController {
         List<String> sessionIds = parseBulkSessionIds(params);
         optionalBoolean(params.get("resolveConflicts"), "resolveConflicts");
         boolean requireIdle = optionalBoolean(params.get("requireIdle"), "requireIdle");
-        runControlRequest(connection, rpcIdJson, "_qwen/sessions/archive", null, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/sessions/archive", null, reservation -> {
             TenantContext tenant = connection.tenant();
+            String key = reservation.requestKey();
             ObjectNode result = ManagedAcpFrames.object();
             ArrayNode archived = result.putArray("archived");
             ArrayNode alreadyArchived = result.putArray("alreadyArchived");
@@ -736,13 +738,16 @@ public class ManagedAcpController {
             ArrayNode notFound = result.putArray("notFound");
             ArrayNode errors = result.putArray("errors");
             for (String sid : sessionIds) {
+                if (!store.touchControlRequest(reservation.id())) {
+                    break;
+                }
                 try {
                     PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
                     if ("archived".equalsIgnoreCase(current.status())) {
                         alreadyArchived.add(sid);
                         continue;
                     }
-                    if (requireIdle && (current.activeTurn() != null || findActiveTurnId(tenant, sid) != null)) {
+                    if (requireIdle && current.activeTurn() != null) {
                         addBulkError(errors, sid, "Session has an active turn.");
                         continue;
                     }
@@ -766,8 +771,9 @@ public class ManagedAcpController {
             throws IOException {
         List<String> sessionIds = parseBulkSessionIds(params);
         optionalBoolean(params.get("resolveConflicts"), "resolveConflicts");
-        runControlRequest(connection, rpcIdJson, "_qwen/sessions/unarchive", null, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/sessions/unarchive", null, reservation -> {
             TenantContext tenant = connection.tenant();
+            String key = reservation.requestKey();
             ObjectNode result = ManagedAcpFrames.object();
             ArrayNode unarchived = result.putArray("unarchived");
             ArrayNode alreadyActive = result.putArray("alreadyActive");
@@ -775,6 +781,9 @@ public class ManagedAcpController {
             ArrayNode notFound = result.putArray("notFound");
             ArrayNode errors = result.putArray("errors");
             for (String sid : sessionIds) {
+                if (!store.touchControlRequest(reservation.id())) {
+                    break;
+                }
                 try {
                     PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
                     if ("active".equalsIgnoreCase(current.status()) || "closed".equalsIgnoreCase(current.status())) {
@@ -799,16 +808,20 @@ public class ManagedAcpController {
             throws IOException {
         List<String> sessionIds = parseBulkSessionIds(params);
         boolean requireIdle = optionalBoolean(params.get("requireIdle"), "requireIdle");
-        runControlRequest(connection, rpcIdJson, "_qwen/sessions/delete", null, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/sessions/delete", null, reservation -> {
             TenantContext tenant = connection.tenant();
+            String key = reservation.requestKey();
             ObjectNode result = ManagedAcpFrames.object();
             ArrayNode removed = result.putArray("removed");
             ArrayNode notFound = result.putArray("notFound");
             ArrayNode errors = result.putArray("errors");
             for (String sid : sessionIds) {
+                if (!store.touchControlRequest(reservation.id())) {
+                    break;
+                }
                 try {
                     PublicSession current = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), sid);
-                    if (requireIdle && (current.activeTurn() != null || findActiveTurnId(tenant, sid) != null)) {
+                    if (requireIdle && current.activeTurn() != null) {
                         addBulkError(errors, sid, "Session has an active turn.");
                         continue;
                     }
@@ -830,7 +843,7 @@ public class ManagedAcpController {
 
     private void handleQwenSessionContext(Connection connection, String targetSessionId,
             String rpcIdJson) throws IOException {
-        runControlRequest(connection, rpcIdJson, "_qwen/session/context", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/context", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
             PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
             return ManagedAcpFrames.sessionContextResult(targetSessionId, session.workspace(),
@@ -841,7 +854,7 @@ public class ManagedAcpController {
     private void handleQwenSessionContextUsage(Connection connection, String targetSessionId,
             String rpcIdJson, JsonNode params) throws IOException {
         boolean detail = optionalBoolean(params.get("detail"), "detail");
-        runControlRequest(connection, rpcIdJson, "_qwen/session/context_usage", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/context_usage", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
             PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
             JsonNode diag = diagnostics.context(tenant.tenantId(), tenant.actorId(), targetSessionId);
@@ -851,7 +864,7 @@ public class ManagedAcpController {
 
     private void handleQwenSessionArtifacts(Connection connection, String targetSessionId,
             String rpcIdJson) throws IOException {
-        runControlRequest(connection, rpcIdJson, "_qwen/session/artifacts", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/artifacts", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
             PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
             List<ArtifactResponse> list;
@@ -874,7 +887,7 @@ public class ManagedAcpController {
     private void handleQwenSessionTasks(Connection connection, String targetSessionId,
             String rpcIdJson, JsonNode params) throws IOException {
         optionalBoolean(params.get("includeWorkflows"), "includeWorkflows");
-        runControlRequest(connection, rpcIdJson, "_qwen/session/tasks", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/tasks", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
             PublicSession session = sessions.getPublicSession(tenant.tenantId(), tenant.actorId(), targetSessionId);
             var page = tasks.listPublicTasks(tenant.tenantId(), tenant.actorId(),
@@ -899,14 +912,15 @@ public class ManagedAcpController {
         if (source != null && (!"cron".equals(kind) || !TASK_CANCEL_CRON_SOURCES.contains(source))) {
             throw badParams("Task cancel source is only valid for kind cron.");
         }
-        runControlRequest(connection, rpcIdJson, "_qwen/session/tasks/cancel", targetSessionId, key -> {
+        runControlRequest(connection, rpcIdJson, "_qwen/session/tasks/cancel", targetSessionId, reservation -> {
             TenantContext tenant = connection.tenant();
             if ("cron".equals(kind)) {
                 requireReadable(tenant, targetSessionId);
                 return ManagedAcpFrames.object().put("cancelled", false);
             }
             try {
-                taskCancels.cancelPublic(tenant.tenantId(), tenant.actorId(), key, targetSessionId, taskId);
+                taskCancels.cancelPublic(tenant.tenantId(), tenant.actorId(), reservation.requestKey(),
+                        targetSessionId, taskId);
                 return ManagedAcpFrames.object().put("cancelled", true);
             } catch (ManagedAgentException refused) {
                 if (refused.getStatus() == 409 && "task_action_unavailable".equals(refused.getCode())) {
@@ -918,12 +932,14 @@ public class ManagedAcpController {
     }
 
     private void runControlRequest(Connection connection, String rpcIdJson, String method, String sessionId,
-            SessionRequestAction action) throws IOException {
+            ControlRequestAction action) throws IOException {
         ControlReservation reservation = store.reserveControlPending(connection.hash(), rpcIdJson,
                 method, sessionId, null, null);
         try {
-            JsonNode result = action.execute(reservation.requestKey());
-            store.completeControlRequest(reservation.id(), sessionId, mapper.writeValueAsString(result));
+            JsonNode result = action.execute(reservation);
+            if (!store.completeControlRequest(reservation.id(), sessionId, mapper.writeValueAsString(result))) {
+                LOG.warn("ACP {} control request {} was already settled before completion", method, reservation.id());
+            }
         } catch (ManagedAgentException refused) {
             store.failControlRequest(reservation.id(), refused.getStatus(), refused.getCode(), refused.getMessage());
         } catch (RuntimeException failure) {
@@ -941,8 +957,8 @@ public class ManagedAcpController {
         }
         Set<String> ids = new LinkedHashSet<>();
         for (JsonNode item : node) {
-            if (item == null || !item.isTextual() || item.asText().isBlank()) {
-                throw badParams("Each sessionId must be a non-empty string.");
+            if (item == null || !item.isTextual() || item.asText().isBlank() || item.asText().length() > 64) {
+                throw badParams("Each sessionId must be a non-empty string of at most 64 characters.");
             }
             ids.add(item.asText());
         }
@@ -1152,7 +1168,7 @@ public class ManagedAcpController {
                     if ("session/load".equals(row.method())) {
                         cursorId = deliverSessionLoad(connection, gen, row, cursorId, sink);
                     } else if ("PENDING".equals(row.state())) {
-                        if (store.databaseNowMillis() - row.gmtCreate() > ADMITTING_STALE_MILLIS) {
+                        if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
                             store.failControlRequest(row.id(), 500, "acp_request_failed",
                                     "The ACP request timed out.");
                         }
@@ -2308,7 +2324,7 @@ public class ManagedAcpController {
         boolean waitingPending = false;
         for (ControlRequest row : rows) {
             if ("PENDING".equals(row.state())) {
-                if (store.databaseNowMillis() - row.gmtCreate() > ADMITTING_STALE_MILLIS) {
+                if (store.databaseNowMillis() - row.gmtModified() > admittingStaleMillis) {
                     store.failControlRequest(row.id(), 500, "acp_request_failed", "The ACP request timed out.");
                 }
                 waitingPending = true;
@@ -2595,6 +2611,11 @@ public class ManagedAcpController {
     @FunctionalInterface
     private interface SessionRequestAction {
         JsonNode execute(String requestKey) throws IOException;
+    }
+
+    @FunctionalInterface
+    private interface ControlRequestAction {
+        JsonNode execute(ControlReservation reservation) throws IOException;
     }
 
     private record SessionRequestDrain(long lastSentId, boolean waitingPending, boolean overflowed) {
