@@ -93,12 +93,12 @@ public final class WorkspaceUserShellService {
                     : recorded ? broker.observeBackgroundProcess(sessionId, runtimeSessionId, invocationId)
                             // A lost or invalid response is not evidence of a stopped command.
                             : broker.stopBackgroundProcess(tenantId, sessionId, invocationId);
-            settlement.thenCompose(process -> process != null && process.isTerminal()
+            var settledAndReleased = settlement.thenCompose(process -> process != null && process.isTerminal()
                     ? broker.release(sessionId, runtimeSessionId, false, null)
                     : CompletableFuture.completedFuture(false)).exceptionally(error -> false);
             if (recorded) {
                 // Allow consecutive composer commands without discarding the hold on timeout.
-                settlement.toCompletableFuture().copy()
+                settledAndReleased.toCompletableFuture().copy()
                         .completeOnTimeout(null, 3, TimeUnit.SECONDS).exceptionally(error -> null).join();
             }
         } catch (RuntimeException ignored) {
