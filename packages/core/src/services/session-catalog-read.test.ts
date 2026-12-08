@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,7 @@ import {
   readCatalogHeadWindow,
 } from './session-scanner.js';
 import { SessionService } from './sessionService.js';
+import { openRegularTranscriptFileWithStat } from './session-transcript-prefix-hash.js';
 import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
@@ -247,20 +249,251 @@ describe('SessionService catalog transcript reads', () => {
     expect(openedStreams).toHaveBeenCalledOnce();
   });
 
-  it('skips legacy fallback if its safe open is refused', async () => {
+  it('skips legacy fallback if its safe open is refused with ELOOP', async () => {
     fs.writeFileSync(transcript, prompt('字'.repeat(30_000)));
     const realOpen = fs.promises.open.bind(fs.promises);
     vi.spyOn(fs.promises, 'open')
       .mockImplementationOnce(realOpen)
       .mockRejectedValueOnce(
-        Object.assign(new Error('Cannot verify file identity'), {
-          code: 'EUNVERIFIABLE',
+        Object.assign(new Error('Too many levels of symbolic links'), {
+          code: 'ELOOP',
         }),
       );
     expect(await service.listSessions({ forCatalog: true })).toMatchObject({
       items: [],
       catalogReadFallbacks: 1,
     });
+  });
+
+  it('falls back to lstat-verified open on EUNVERIFIABLE for the catalog fast path while still rejecting static symlinks', async () => {
+    fs.writeFileSync(
+      transcript,
+      [prompt('inode-0 快路径'), source('channel')].join('\n'),
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let injectNext = true;
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          injectNext &&
+          String(targetPath) === transcript &&
+          typeof flags === 'number'
+        ) {
+          injectNext = false;
+          injected++;
+          throw Object.assign(new Error('Cannot verify file identity'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      const actual = await service.listSessions({ forCatalog: true });
+      expect(injected).toBe(1);
+      expect(actual.catalogReadFallbacks).toBe(0);
+      expect(actual.items).toHaveLength(1);
+      expect(actual.items[0]).toMatchObject({
+        sessionId: SESSION_ID,
+        prompt: 'inode-0 快路径',
+        sourceType: 'channel',
+      });
+
+      if (process.platform !== 'win32') {
+        const outsideTarget = path.join(root, 'outside-fast-eunv.jsonl');
+        fs.renameSync(transcript, outsideTarget);
+        fs.symlinkSync(outsideTarget, transcript);
+        injectNext = true;
+        const symlinkResult = await service.listSessions({ forCatalog: true });
+        expect(injected).toBe(2);
+        expect(symlinkResult).toMatchObject({
+          items: [],
+          catalogReadFallbacks: 0,
+        });
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('falls back to lstat-verified open on EUNVERIFIABLE for readCatalogTranscriptFallback while still rejecting static symlinks', async () => {
+    fs.writeFileSync(
+      transcript,
+      [prompt('字'.repeat(30_000)), source('channel')].join('\n'),
+    );
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let openCount = 0;
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (String(targetPath) === transcript && typeof flags === 'number') {
+          openCount++;
+          // Let the 1st open (fast path) run so the oversized first record
+          // triggers `readCatalogTranscriptFallback`, then inject one-shot
+          // EUNVERIFIABLE on the fallback's first open (2nd open overall).
+          if (openCount === 2) {
+            injected++;
+            throw Object.assign(new Error('Cannot verify file identity'), {
+              code: 'EUNVERIFIABLE',
+            });
+          }
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      const actual = await service.listSessions({ forCatalog: true });
+      expect(injected).toBe(1);
+      expect(actual.catalogReadFallbacks).toBe(1);
+      expect(actual.items).toHaveLength(1);
+      expect(actual.items[0]).toMatchObject({
+        sessionId: SESSION_ID,
+        sourceType: 'channel',
+      });
+
+      // If the path is swapped to a static symlink before the fallback open
+      // hits EUNVERIFIABLE, the fallback's lstat regular-file check rejects it.
+      if (process.platform !== 'win32') {
+        const outsideTarget = path.join(root, 'outside-fallback-eunv.jsonl');
+        fs.copyFileSync(transcript, outsideTarget);
+        openCount = 0;
+        injected = 0;
+        openSpy.mockImplementation(async (targetPath, flags, mode) => {
+          if (String(targetPath) === transcript && typeof flags === 'number') {
+            openCount++;
+            if (openCount === 2) {
+              injected++;
+              fs.unlinkSync(transcript);
+              fs.symlinkSync(outsideTarget, transcript);
+              throw Object.assign(new Error('Cannot verify file identity'), {
+                code: 'EUNVERIFIABLE',
+              });
+            }
+          }
+          return realOpen(targetPath, flags, mode);
+        });
+        const symlinkResult = await service.listSessions({ forCatalog: true });
+        expect(injected).toBe(1);
+        expect(symlinkResult).toMatchObject({
+          items: [],
+          catalogReadFallbacks: 1,
+        });
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('preserves caller AbortSignal reason if open or EUNVERIFIABLE fallback races with ENOENT', async () => {
+    fs.writeFileSync(transcript, prompt('取消竞态'));
+    const realOpen = fs.promises.open.bind(fs.promises);
+
+    // 1. Primary open catch branch: open rejects with ENOENT after abort.
+    const primaryController = new AbortController();
+    const primaryReason = new Error('aborted during primary open');
+    const primaryOpenSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(async () => {
+        primaryController.abort(primaryReason);
+        throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+      });
+    try {
+      await expect(
+        openRegularTranscriptFileWithStat(transcript, {
+          signal: primaryController.signal,
+          allowUnverifiableIdentityFallback: true,
+        }),
+      ).rejects.toBe(primaryReason);
+    } finally {
+      primaryOpenSpy.mockRestore();
+    }
+
+    // 2. EUNVERIFIABLE fallback catch branch: fallback lstat rejects with ENOENT after abort.
+    const fallbackController = new AbortController();
+    const fallbackReason = new Error('aborted during fallback lstat');
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (String(targetPath) === transcript && typeof flags === 'number') {
+          throw Object.assign(new Error('Cannot verify file identity'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    let fallbackLstatFired = false;
+    const lstatSpy = vi
+      .spyOn(fs.promises, 'lstat')
+      .mockImplementation(async (targetPath, options) => {
+        // On Windows, `openNoFollow` takes the compensating path and calls
+        // `lstat(path, { bigint: true })` before `open`; pass that through so
+        // the abort+ENOENT fires only on the fallback's plain `lstat`.
+        if ((options as { bigint?: boolean } | undefined)?.bigint) {
+          return realLstat(targetPath, options as { bigint: true });
+        }
+        if (!fallbackLstatFired && String(targetPath) === transcript) {
+          fallbackLstatFired = true;
+          fallbackController.abort(fallbackReason);
+          throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+        }
+        return realLstat(targetPath, options);
+      });
+    try {
+      await expect(
+        openRegularTranscriptFileWithStat(transcript, {
+          signal: fallbackController.signal,
+          allowUnverifiableIdentityFallback: true,
+        }),
+      ).rejects.toBe(fallbackReason);
+      expect(fallbackLstatFired).toBe(true);
+    } finally {
+      lstatSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
+  it('skips a writerless FIFO on the catalog fast path without blocking or falling back', async () => {
+    if (process.platform === 'win32') return;
+    execFileSync('mkfifo', [transcript]);
+    const actual = await service.listSessions({ forCatalog: true });
+    expect(actual).toMatchObject({
+      items: [],
+      catalogReadFallbacks: 0,
+    });
+  });
+
+  it('skips a directory at the transcript path cleanly and closes its handle without reading', async () => {
+    fs.mkdirSync(transcript, { recursive: true });
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const openedHandles: FileHandle[] = [];
+    const readSpies: Array<{ mock: { calls: unknown[] } }> = [];
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        const handle = await realOpen(targetPath, flags, mode);
+        if (String(targetPath) === transcript) {
+          openedHandles.push(handle);
+          readSpies.push(vi.spyOn(handle, 'read'));
+        }
+        return handle;
+      });
+    try {
+      const actual = await service.listSessions({ forCatalog: true });
+      expect(actual).toMatchObject({
+        items: [],
+        catalogReadFallbacks: 0,
+      });
+      for (const handle of openedHandles) {
+        expect(handle.fd).toBe(-1);
+      }
+      for (const readSpy of readSpies) {
+        expect(readSpy.mock.calls).toHaveLength(0);
+      }
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 
   it('uses the legacy reader if the file grows after the initial stat', async () => {
