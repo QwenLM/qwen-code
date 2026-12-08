@@ -1558,9 +1558,17 @@ preserves terminal receipts, retain the old environment for historical reads
 and settle its in-flight work before cutover. Shared publication and Session
 record variants are checked by their typed discriminators; their metadata and
 physical owner headers are not collected. Every publication writer must use
-the locking protocol. The exact-identity Hosted cleanup protection from
-[#13992](https://github.com/QwenLM/qwen-code/issues/13992) keeps owed cleanup
-bindings available until every debt is confirmed; see the
+the locking protocol. The retired `qwen.managed-agent.runtime-broker.retention.enabled`
+property and `QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED` environment variable
+are no longer read (a startup warning is logged if either is still set), and
+retention follows `qwen.managed-agent.runtime-broker.enabled`. Cleanup can only
+be stopped by starting with `qwen.managed-agent.runtime-broker.enabled=false`
+(which also stops Runtime admission) or deferred by raising
+`qwen.managed-agent.runtime-broker.retention.max-age`; do not run mixed-version
+writers that predate the publication locking protocol against an active Broker,
+and deleted records cannot be restored. The exact-identity Hosted cleanup
+protection from [#13992](https://github.com/QwenLM/qwen-code/issues/13992) keeps
+owed cleanup bindings available until every debt is confirmed; see the
 [retention design](../../docs/design/runtime-broker-jdbc-retention.md) and the
 [Hosted cleanup retention design](../../docs/design/2026-10-20-hosted-cleanup-retention.md).
 
