@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   EXPORT_TRANSCRIPT_LIMITS_V1,
-  assertExportTranscriptDocumentAsync,
   assertExportTranscriptDocumentV1,
   assertExportTranscriptDocumentV2,
   classifyPermissionResolutionForExport,
@@ -3142,56 +3141,33 @@ describe('ExportTranscriptDocumentV1', () => {
     );
   });
 
-  it('yields per step during the async resource-budget phase and enforces the 12 ms budget', async () => {
-    // Phase-scoped: the document is built first, then only the async validator is
-    // observed. Driving the clock by 20 ms per step yields on every step (killing
-    // sync-drain mutations); driving by 6 ms crosses the 12 ms budget only every
-    // other step, so `0 < yieldsAt6ms < yieldsAt20ms` pins the budget check
-    // itself without depending on machine speed.
-    const raster = `iVBORw0KGgo${'A'.repeat(1025)}`;
-    const rasterRecords = Array.from({ length: 1_000 }, (_, i) =>
-      record(`raster-${i}`, i === 0 ? null : `raster-${i - 1}`, {
-        message: {
-          role: 'user',
-          parts: [{ inlineData: { mimeType: 'image/png', data: raster } }],
-        },
-      }),
-    );
-    const document = createExportTranscriptDocumentV2(
-      rasterRecords,
+  it('rejects tampered documents carrying over-budget fenced code hidden behind complexity exhaustion without navigable markers', () => {
+    const baseDoc = createExportTranscriptDocumentV2(
+      [
+        record('u-base', null, {
+          message: { role: 'user', parts: [{ text: 'ok' }] },
+        }),
+      ],
       sessionData,
       EXPORT_OPTIONS,
     );
-
-    const measureYields = async (stepMs: number): Promise<number> => {
-      let now = 0;
-      const nowSpy = vi
-        .spyOn(Date, 'now')
-        .mockImplementation(() => (now += stepMs));
-      const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
-      try {
-        await assertExportTranscriptDocumentAsync(document, 2);
-        return immediateSpy.mock.calls.length;
-      } finally {
-        immediateSpy.mockRestore();
-        nowSpy.mockRestore();
-      }
-    };
-
-    const yieldsAt20ms = await measureYields(20);
-    const yieldsAt6ms = await measureYields(6);
-    // The walk alone visits thousands of entries; the prefix has six steps.
-    expect(yieldsAt20ms).toBeGreaterThan(1_000);
-    expect(yieldsAt6ms).toBeGreaterThan(0);
-    expect(yieldsAt6ms).toBeLessThan(yieldsAt20ms);
+    const payload = `${'*'.repeat(2_100)}\n${Array.from({ length: 105 }, () => '```ts\nx\n```').join('\n')}`;
+    expect(() =>
+      assertExportTranscriptDocumentV2({
+        ...baseDoc,
+        blocks: [{ ...baseDoc.blocks[0]!, text: payload }],
+      }),
+    ).toThrowError('markdown_complexity_exceeded');
   });
 
-  it('yields through the resource-budget steps inside the production async export pipeline', async () => {
+  it('yields through the resource-budget steps inside the production async export pipeline and enforces the 12 ms budget', async () => {
     // 40 simple blocks produce ~40 sanitize steps, 1 envelope step, and 6 prefix
     // steps (~50 non-resource steps), while the resource walk visits every string
     // field across all 40 blocks (~200+ extra steps). Driving the clock at 20 ms
     // per step verifies `exportPipelineSteps` drains `resourceBudgetSteps`
-    // asynchronously rather than synchronously.
+    // asynchronously (`yieldsAt20ms > 150`, killing `M-resource-pipeline-sync`);
+    // driving at 6 ms per step crosses the 12 ms budget only every other step
+    // (`0 < yieldsAt6ms < yieldsAt20ms`, killing `M-budget-condition-removed`).
     const records: Array<ReturnType<typeof record>> = [];
     let parentUuid: string | null = null;
     for (let i = 0; i < 40; i += 1) {
@@ -3204,23 +3180,33 @@ describe('ExportTranscriptDocumentV1', () => {
       parentUuid = id;
     }
 
-    let now = 0;
-    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => (now += 20));
-    const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
-    let yields = 0;
-    try {
-      const result = await createExportTranscriptDocumentForHtmlAsync(
-        records,
-        sessionData,
-        EXPORT_OPTIONS,
-        2,
-      );
-      expect(result.document.blocks).toHaveLength(40);
-      yields = immediateSpy.mock.calls.length;
-    } finally {
-      immediateSpy.mockRestore();
-      nowSpy.mockRestore();
-    }
-    expect(yields).toBeGreaterThan(150);
+    const measureYields = async (stepMs: number): Promise<number> => {
+      let now = 0;
+      const nowSpy = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => (now += stepMs));
+      const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
+      try {
+        const result = await createExportTranscriptDocumentForHtmlAsync(
+          records,
+          sessionData,
+          EXPORT_OPTIONS,
+          2,
+        );
+        expect(result.document.blocks).toHaveLength(40);
+        return immediateSpy.mock.calls.length;
+      } finally {
+        immediateSpy.mockRestore();
+        nowSpy.mockRestore();
+      }
+    };
+
+    const yieldsAt20ms = await measureYields(20);
+    const yieldsAt6ms = await measureYields(6);
+    expect(yieldsAt20ms).toBeGreaterThan(150);
+    expect(yieldsAt6ms).toBeGreaterThan(0);
+    // At 6 ms/step the 12 ms slice budget yields on roughly half of drained steps
+    // (ratio ~0.5); removing the budget check makes both arms yield every step (~1.0).
+    expect(yieldsAt6ms).toBeLessThan(Math.floor(yieldsAt20ms * 0.75));
   });
 });

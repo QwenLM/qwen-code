@@ -221,6 +221,7 @@ function scanMarkdownSourceBudget(value: string): {
   let inPlainParagraph = false;
   let prevLineHadHardBreak = false;
   let paragraphOpen = false;
+  let paragraphBqDepth = 0;
   let prevBlockquoteDepth = 0;
   let prevLineWasBlank = true;
   // CommonMark §5.2 active list-container stack: each open item defines the
@@ -265,15 +266,21 @@ function scanMarkdownSourceBudget(value: string): {
       }
     }
     const contentLine = contentOffset === 0 ? line : line.slice(contentOffset);
-    // Exiting a deeper blockquote closes any list containers opened inside it.
-    while (
-      listIndentStack.length > 0 &&
-      listIndentStack[listIndentStack.length - 1]!.bq > blockquoteDepth
-    ) {
-      listIndentStack.pop();
-    }
+    // Exiting a deeper blockquote closes list containers opened inside it,
+    // except when this line may be a lazy continuation of an open paragraph
+    // inside that deeper blockquote (e.g. `> - a\npara\n>     - - -`).
+    const popDeeperBlockquoteLists = (): void => {
+      while (
+        listIndentStack.length > 0 &&
+        listIndentStack[listIndentStack.length - 1]!.bq > blockquoteDepth
+      ) {
+        listIndentStack.pop();
+      }
+    };
     if (blockquoteDepth > prevBlockquoteDepth) {
       paragraphOpen = false;
+    } else if (blockquoteDepth < prevBlockquoteDepth && !paragraphOpen) {
+      popDeeperBlockquoteLists();
     }
     prevBlockquoteDepth = blockquoteDepth;
 
@@ -313,15 +320,29 @@ function scanMarkdownSourceBudget(value: string): {
       }
     }
     const isBlankContentLine = leadingOffset === contentLine.length;
+    if (isBlankContentLine) {
+      popDeeperBlockquoteLists();
+    }
+    const popListsDeeperThan = (indent: number): void => {
+      popDeeperBlockquoteLists();
+      while (
+        listIndentStack.length > 0 &&
+        listIndentStack[listIndentStack.length - 1]!.bq === blockquoteDepth &&
+        indent < listIndentStack[listIndentStack.length - 1]!.minChildIndent
+      ) {
+        listIndentStack.pop();
+      }
+    };
 
     // Track CommonMark §4.6 HTML block types 1-7 per type:
     // - Types 1-5 close on their own closing token (even on the opening line)
     //   and do NOT close on a blank line; a closing line still belongs to the
     //   closing block and cannot open a new block on the same line.
     // - Type 6 closes on a blank line (or container exit) only.
-    // - Type 7 (complete single open/closing tag on its own line) may open only
-    //   when it cannot interrupt a paragraph (`!paragraphOpen`), and closes on a
-    //   blank line (or container exit).
+    // - Type 7 (complete single open/closing tag on its own line) may open when
+    //   there is no open paragraph, or on a lazy continuation line (`micromark`
+    //   `html-flow.js`: `!interrupt || lazy`), where it belongs to the enclosing
+    //   container and closes on container exit or blank line.
     // - Any HTML block opened inside a list item (`minIndent > 0`) also closes
     //   when a non-blank line dedents below `minIndent` and exits that list item.
     if (htmlBlock !== undefined) {
@@ -360,19 +381,52 @@ function scanMarkdownSourceBudget(value: string): {
           break;
         }
       }
+      const topListEntry =
+        listIndentStack.length > 0
+          ? listIndentStack[listIndentStack.length - 1]
+          : undefined;
+      const isLazyContainerLine =
+        paragraphOpen &&
+        (blockquoteDepth < paragraphBqDepth ||
+          (topListEntry !== undefined &&
+            topListEntry.bq === blockquoteDepth &&
+            leadingIndent < topListEntry.minChildIndent));
       const htmlCandidate =
         enclosingMinIndent > 0
           ? stripLeadingColumns(contentLine, enclosingMinIndent)
           : contentLine;
-      const closePattern = matchHtmlBlockOpener(htmlCandidate, !paragraphOpen);
+      const closePattern = matchHtmlBlockOpener(
+        htmlCandidate,
+        !paragraphOpen || isLazyContainerLine,
+      );
       if (closePattern !== undefined) {
         lineInHtmlBlock = true;
-        if (closePattern === null || !closePattern.test(htmlCandidate)) {
+        // A type-7 tag opened on a lazy continuation line belongs to the
+        // enclosing container (matching micromark's lazy htmlFlow behaviour);
+        // any non-lazy HTML block opener ends deeper list items.
+        const isType7OnLazyLine =
+          isLazyContainerLine &&
+          closePattern === null &&
+          matchHtmlBlockOpener(htmlCandidate, false) === undefined;
+        if (isType7OnLazyLine) {
           htmlBlock = {
-            depth: blockquoteDepth,
-            minIndent: enclosingMinIndent,
-            closePattern,
+            depth: Math.max(blockquoteDepth, paragraphBqDepth),
+            minIndent:
+              topListEntry !== undefined &&
+              topListEntry.bq === Math.max(blockquoteDepth, paragraphBqDepth)
+                ? topListEntry.minChildIndent
+                : enclosingMinIndent,
+            closePattern: null,
           };
+        } else {
+          popListsDeeperThan(leadingIndent);
+          if (closePattern === null || !closePattern.test(htmlCandidate)) {
+            htmlBlock = {
+              depth: blockquoteDepth,
+              minIndent: enclosingMinIndent,
+              closePattern,
+            };
+          }
         }
       }
     }
@@ -389,6 +443,7 @@ function scanMarkdownSourceBudget(value: string): {
       const character = fenceRun[0];
       const info = fenceText.slice(fenceRun.length);
       if (character !== '`' || !info.includes('`')) {
+        popListsDeeperThan(leadingIndent);
         fence = { character, length: fenceRun.length, blockquoteDepth };
         astNodeUpperBound += 2;
         inTable = false;
@@ -415,51 +470,15 @@ function scanMarkdownSourceBudget(value: string): {
       continue;
     }
 
-    if (!lineInHtmlBlock) {
-      const cells = tableCellsOf(contentLine);
-      if (inTable) {
-        if (cells && blockquoteDepth === tableBlockquoteDepth) {
-          tableNodeLowerBound +=
-            1 +
-            cells.length +
-            cells.filter((cell) => cell.trim() !== '').length;
-        } else {
-          inTable = false;
-          pendingHeaderCells = cells;
-          pendingHeaderDepth = blockquoteDepth;
-        }
-      } else if (
-        cells &&
-        pendingHeaderCells &&
-        blockquoteDepth === pendingHeaderDepth &&
-        cells.length === pendingHeaderCells.length &&
-        MARKDOWN_TABLE_DELIMITER_PATTERN.test(contentLine)
-      ) {
-        inTable = true;
-        tableBlockquoteDepth = blockquoteDepth;
-        tableNodeLowerBound +=
-          2 +
-          pendingHeaderCells.length +
-          pendingHeaderCells.filter((cell) => cell.trim() !== '').length;
-        pendingHeaderCells = undefined;
-      } else {
-        pendingHeaderCells = cells;
-        pendingHeaderDepth = blockquoteDepth;
-      }
-      if (tableNodeLowerBound > MAX_MARKDOWN_AST_NODES) {
-        return {
-          withinBudget: false,
-          astNodeUpperBound,
-          astDepthUpperBound: Number.POSITIVE_INFINITY,
-        };
-      }
-    }
-
     const thematicBreak = !lineInHtmlBlock && isThematicBreakLine(contentLine);
     const atxHeading =
       !lineInHtmlBlock &&
       leadingIndent <= 3 &&
       ATX_HEADING_PATTERN.test(contentLine);
+
+    if (thematicBreak || atxHeading) {
+      popListsDeeperThan(leadingIndent);
+    }
 
     // Resolve container nesting via CommonMark §5.2 list indentation rules:
     // a marker-bearing line opens a list item only when its indentation falls
@@ -468,7 +487,7 @@ function scanMarkdownSourceBudget(value: string): {
     // deep list nesting (F2).
     let containerMarkers = 0;
     let lineListDepth = 0;
-    if (!lineInHtmlBlock && !thematicBreak) {
+    if (!lineInHtmlBlock && !thematicBreak && !atxHeading) {
       containerTokenPattern.lastIndex = leadingOffset;
       const firstMarker = containerTokenPattern.exec(contentLine);
       if (firstMarker) {
@@ -560,18 +579,65 @@ function scanMarkdownSourceBudget(value: string): {
             markerCol = nextCol;
           }
         }
-      } else if (prevLineWasBlank) {
-        // Non-marker line after a blank line closes any shallower list items.
-        while (
-          listIndentStack.length > 0 &&
-          listIndentStack[listIndentStack.length - 1]!.bq === blockquoteDepth &&
-          leadingIndent <
-            listIndentStack[listIndentStack.length - 1]!.minChildIndent
-        ) {
-          listIndentStack.pop();
-        }
+      } else if (prevLineWasBlank || !paragraphOpen) {
+        // When there is no open paragraph to lazily continue, any dedented
+        // non-marker line closes list containers deeper than its indentation.
+        popListsDeeperThan(leadingIndent);
       }
       lineListDepth = listIndentStack.length * 2;
+    }
+
+    // Track GFM tables after block-interrupting constructs (`thematicBreak`,
+    // `atxHeading`, list items, 4+ column indented code) so those constructs
+    // properly terminate `inTable` instead of accruing fake table-row nodes.
+    if (!lineInHtmlBlock) {
+      if (
+        thematicBreak ||
+        atxHeading ||
+        containerMarkers > 0 ||
+        leadingIndent > 3
+      ) {
+        inTable = false;
+        pendingHeaderCells = undefined;
+      } else {
+        const cells = tableCellsOf(contentLine);
+        if (inTable) {
+          if (cells && blockquoteDepth === tableBlockquoteDepth) {
+            tableNodeLowerBound +=
+              1 +
+              cells.length +
+              cells.filter((cell) => cell.trim() !== '').length;
+          } else {
+            inTable = false;
+            pendingHeaderCells = cells;
+            pendingHeaderDepth = blockquoteDepth;
+          }
+        } else if (
+          cells &&
+          pendingHeaderCells &&
+          blockquoteDepth === pendingHeaderDepth &&
+          cells.length === pendingHeaderCells.length &&
+          MARKDOWN_TABLE_DELIMITER_PATTERN.test(contentLine)
+        ) {
+          inTable = true;
+          tableBlockquoteDepth = blockquoteDepth;
+          tableNodeLowerBound +=
+            2 +
+            pendingHeaderCells.length +
+            pendingHeaderCells.filter((cell) => cell.trim() !== '').length;
+          pendingHeaderCells = undefined;
+        } else {
+          pendingHeaderCells = cells;
+          pendingHeaderDepth = blockquoteDepth;
+        }
+        if (tableNodeLowerBound > MAX_MARKDOWN_AST_NODES) {
+          return {
+            withinBudget: false,
+            astNodeUpperBound,
+            astDepthUpperBound: Number.POSITIVE_INFINITY,
+          };
+        }
+      }
     }
 
     const firstNonSpaceCode = contentLine.charCodeAt(leadingOffset);
@@ -607,7 +673,11 @@ function scanMarkdownSourceBudget(value: string): {
     if (!lineInHtmlBlock) {
       if (thematicBreak || atxHeading) {
         paragraphOpen = false;
+        paragraphBqDepth = 0;
       } else if (!(leadingIndent >= 4 && !paragraphOpen)) {
+        if (!paragraphOpen) {
+          paragraphBqDepth = blockquoteDepth;
+        }
         paragraphOpen = true;
       }
     }
@@ -725,9 +795,12 @@ function isAsciiAlnum(code: number): boolean {
   return isAsciiAlpha(code) || (code >= 48 && code <= 57);
 }
 
-// Linear single-pass CommonMark §4.6 type-7 complete open/closing tag check,
-// matching `micromark-core-commonmark/lib/html-flow.js` without regex
-// backtracking. Only called when the line cannot interrupt a paragraph.
+// Linear single-pass CommonMark §4.6 type-7 complete open/closing tag check.
+// Mirrors the exact state transitions of `micromark-core-commonmark/lib/html-flow.js`
+// (`completeAttributeNameBefore` through `completeEnd`) without regex backtracking:
+// notably `/` immediately after `=` (`<a b=/>`) and `=` inside unquoted values
+// (`<a href=?page=1>`) transition through `completeAttributeNameAfter` identically
+// to micromark. Only called when the line cannot interrupt a paragraph.
 function isCompleteType7HtmlTagLine(line: string): boolean {
   const len = line.length;
   let i = 0;
@@ -757,94 +830,147 @@ function isCompleteType7HtmlTagLine(line: string): boolean {
     if (i >= len || line.charCodeAt(i) !== 62) return false;
     i += 1;
   } else {
-    let sawSpace = false;
+    type State =
+      | 'afterTagName'
+      | 'attrNameBefore'
+      | 'attrName'
+      | 'attrNameAfter'
+      | 'attrValueBefore'
+      | 'attrValueQuoted'
+      | 'attrValueUnquoted'
+      | 'attrValueQuotedAfter';
+    let state: State = 'afterTagName';
+    let quoteChar = 0;
     let closed = false;
-    while (i < len) {
-      const code = line.charCodeAt(i);
-      if (code === 32 || code === 9) {
-        sawSpace = true;
-        i += 1;
-        continue;
-      }
-      if (code === 47) {
-        i += 1;
-        if (i >= len || line.charCodeAt(i) !== 62) return false;
-        i += 1;
-        closed = true;
-        break;
-      }
-      if (code === 62) {
-        i += 1;
-        closed = true;
-        break;
-      }
-      if (!sawSpace) return false;
-      if (!isAsciiAlpha(code) && code !== 95 && code !== 58) return false;
-      i += 1;
-      while (i < len) {
-        const c = line.charCodeAt(i);
-        if (isAsciiAlnum(c) || c === 95 || c === 46 || c === 58 || c === 45) {
+    while (true) {
+      const code = i < len ? line.charCodeAt(i) : -1;
+      if (state === 'afterTagName') {
+        if (code === 47) {
           i += 1;
-        } else {
+          if (i >= len || line.charCodeAt(i) !== 62) return false;
+          i += 1;
+          closed = true;
           break;
         }
+        if (code === 62) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (code === 32 || code === 9) {
+          i += 1;
+          state = 'attrNameBefore';
+          continue;
+        }
+        return false;
       }
-      sawSpace = false;
-      let spaceBeforeEq = false;
-      while (
-        i < len &&
-        (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)
-      ) {
-        spaceBeforeEq = true;
-        i += 1;
+      if (state === 'attrNameBefore') {
+        if (code === 32 || code === 9) {
+          i += 1;
+          continue;
+        }
+        if (code === 47) {
+          i += 1;
+          if (i >= len || line.charCodeAt(i) !== 62) return false;
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (code === 62) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (isAsciiAlpha(code) || code === 95 || code === 58) {
+          i += 1;
+          state = 'attrName';
+          continue;
+        }
+        return false;
       }
-      if (i < len && line.charCodeAt(i) === 61) {
-        i += 1;
-        while (
-          i < len &&
-          (line.charCodeAt(i) === 32 || line.charCodeAt(i) === 9)
+      if (state === 'attrName') {
+        if (
+          isAsciiAlnum(code) ||
+          code === 95 ||
+          code === 46 ||
+          code === 58 ||
+          code === 45
         ) {
           i += 1;
+          continue;
         }
-        if (i >= len) return false;
-        const vc = line.charCodeAt(i);
-        if (vc === 60 || vc === 61 || vc === 62 || vc === 96) return false;
-        if (vc === 34 || vc === 39) {
-          const quote = vc;
-          i += 1;
-          while (i < len && line.charCodeAt(i) !== quote) i += 1;
-          if (i >= len) return false;
-          i += 1;
-          if (i < len) {
-            const after = line.charCodeAt(i);
-            if (after !== 32 && after !== 9 && after !== 47 && after !== 62) {
-              return false;
-            }
-          }
-        } else {
-          const start = i;
-          while (i < len) {
-            const c = line.charCodeAt(i);
-            if (
-              c === 32 ||
-              c === 9 ||
-              c === 34 ||
-              c === 39 ||
-              c === 47 ||
-              c === 60 ||
-              c === 61 ||
-              c === 62 ||
-              c === 96
-            ) {
-              break;
-            }
-            i += 1;
-          }
-          if (i === start) return false;
-        }
-      } else {
-        sawSpace = spaceBeforeEq;
+        state = 'attrNameAfter';
+        continue;
       }
+      if (state === 'attrNameAfter') {
+        if (code === 32 || code === 9) {
+          i += 1;
+          continue;
+        }
+        if (code === 61) {
+          i += 1;
+          state = 'attrValueBefore';
+          continue;
+        }
+        state = 'attrNameBefore';
+        continue;
+      }
+      if (state === 'attrValueBefore') {
+        if (code === 32 || code === 9) {
+          i += 1;
+          continue;
+        }
+        if (
+          code === -1 ||
+          code === 60 ||
+          code === 61 ||
+          code === 62 ||
+          code === 96
+        ) {
+          return false;
+        }
+        if (code === 34 || code === 39) {
+          quoteChar = code;
+          i += 1;
+          state = 'attrValueQuoted';
+          continue;
+        }
+        state = 'attrValueUnquoted';
+        continue;
+      }
+      if (state === 'attrValueQuoted') {
+        if (code === -1) return false;
+        i += 1;
+        if (code === quoteChar) {
+          state = 'attrValueQuotedAfter';
+        }
+        continue;
+      }
+      if (state === 'attrValueQuotedAfter') {
+        if (code === 47 || code === 62 || code === 32 || code === 9) {
+          state = 'attrNameBefore';
+          continue;
+        }
+        return false;
+      }
+      // attrValueUnquoted: stop and re-dispatch to `attrNameAfter`, mirroring
+      // `micromark`'s `completeAttributeValueUnquoted`.
+      if (
+        code === -1 ||
+        code === 32 ||
+        code === 9 ||
+        code === 34 ||
+        code === 39 ||
+        code === 47 ||
+        code === 60 ||
+        code === 61 ||
+        code === 62 ||
+        code === 96
+      ) {
+        state = 'attrNameAfter';
+        continue;
+      }
+      i += 1;
     }
     if (!closed) return false;
   }
@@ -897,7 +1023,25 @@ const MARKDOWN_TABLE_DELIMITER_PATTERN =
 
 function tableCellsOf(line: string): string[] | undefined {
   if (!line.includes('|')) return undefined;
-  const parts = line.split('|');
+  const parts: string[] = [];
+  let start = 0;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const code = line.charCodeAt(i);
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (code === 92) {
+      escaped = true;
+      continue;
+    }
+    if (code === 124) {
+      parts.push(line.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(line.slice(start));
   if (parts.length < 2) return undefined;
   if (parts[0]!.trim() === '') parts.shift();
   if (parts.length > 0 && parts[parts.length - 1]!.trim() === '') parts.pop();
@@ -1330,11 +1474,8 @@ export function validateMarkdownDocument(
   }
   const scan = scanMarkdownSourceBudget(value);
   if (!scan.withinBudget) {
-    if (needsSanitize) {
-      policy.onComplexityLimit?.();
-      return { text: MARKDOWN_COMPLEXITY_FALLBACK, richTasks: 0 };
-    }
-    return { text: value, richTasks: 0 };
+    policy.onComplexityLimit?.();
+    return { text: MARKDOWN_COMPLEXITY_FALLBACK, richTasks: 0 };
   }
   const mustParseForSanitize =
     needsSanitize &&
@@ -1345,11 +1486,8 @@ export function validateMarkdownDocument(
   }
   const root = parseCheckedMarkdown(value);
   if (!root) {
-    if (needsSanitize) {
-      policy.onComplexityLimit?.();
-      return { text: MARKDOWN_COMPLEXITY_FALLBACK, richTasks: 0 };
-    }
-    return { text: value, richTasks: 0 };
+    policy.onComplexityLimit?.();
+    return { text: MARKDOWN_COMPLEXITY_FALLBACK, richTasks: 0 };
   }
   const richTasks = needsRichTasks ? countRichTasksOnAst(root) : 0;
   const text = mustParseForSanitize

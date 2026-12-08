@@ -638,6 +638,8 @@ function* envelopeFitSteps(
     };
     return;
   }
+  // Release the >32 MiB serialized envelope string before binary-search probes.
+  initial = undefined;
   diagnostics.add('envelope_budget_exceeded', 'warning', 1, true);
   const buildCandidate = (blockCount: number): ExportTranscriptDocument => ({
     ...document,
@@ -697,22 +699,6 @@ export function assertExportTranscriptDocumentV2(
   validateVersionedTranscriptDocument(value, exportTranscriptDocumentV2Schema);
 }
 
-/**
- * Async counterpart of {@link assertExportTranscriptDocumentV1} /
- * {@link assertExportTranscriptDocumentV2}: same asserts in the same order, but
- * the validation drains on the export slice budget so a large document does not
- * monopolise the event loop.
- */
-export async function assertExportTranscriptDocumentAsync(
-  value: unknown,
-  schemaVersion: 1 | 2,
-): Promise<void> {
-  await validateVersionedTranscriptDocumentAsync(
-    value,
-    exportSchemaForVersion(schemaVersion),
-  );
-}
-
 interface InternalValidationContext {
   readonly envelopeBytes?: number;
   readonly verifiedCleanMarkdown?: ReadonlyMap<string, number>;
@@ -725,15 +711,6 @@ function validateVersionedTranscriptDocument(
 ): void {
   drainExportSteps(validationPrefixSteps(value, schema, context));
   assertResourceBudgets(value, context?.verifiedCleanMarkdown);
-}
-
-async function validateVersionedTranscriptDocumentAsync(
-  value: unknown,
-  schema: Parameters<typeof SchemaValidator.validateStrict>[0],
-  context?: InternalValidationContext,
-): Promise<void> {
-  await drainExportStepsAsync(validationPrefixSteps(value, schema, context));
-  await assertResourceBudgetsAsync(value, context?.verifiedCleanMarkdown);
 }
 
 // Single source of the validation assert order shared by the sync and async
@@ -2245,15 +2222,6 @@ function assertResourceBudgets(
   verifiedCleanMarkdown?: ReadonlyMap<string, number>,
 ): void {
   drainExportSteps(resourceBudgetSteps(value, verifiedCleanMarkdown));
-}
-
-async function assertResourceBudgetsAsync(
-  value: unknown,
-  verifiedCleanMarkdown?: ReadonlyMap<string, number>,
-): Promise<void> {
-  await drainExportStepsAsync(
-    resourceBudgetSteps(value, verifiedCleanMarkdown),
-  );
 }
 
 function isMarkdownExportText(

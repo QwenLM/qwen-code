@@ -396,6 +396,10 @@ describe('markdown document policy', () => {
       `> hi\n<span>\n${'- '.repeat(4_000)}x]`,
     ],
     [
+      'blockquote lazy continuation preserves inner list container',
+      `> - a\npara\npara\n>     ${'- '.repeat(4_000)}x]`,
+    ],
+    [
       'HTML block opened inside a loose list item closes on dedent',
       `- item\n\n   <span>\n${'- '.repeat(4_000)}x]`,
     ],
@@ -449,19 +453,37 @@ describe('markdown document policy', () => {
 
   it('keeps legitimate content the R2-1 bounds must not degrade', () => {
     // Genuine type-6 blocks, non-interrupting type-7 blocks (including
-    // `<script/>`, `<span>`, `<my-element>`, `</pre>`), deeply indented shallow
-    // code blocks (even when starting with `- `), and a GFM table under the
-    // node ceiling must all export unchanged.
+    // `<script/>`, `<span>`, `<my-element>`, `</pre>`, `<a b=/>`, and unquoted
+    // `=` attribute values), shallow indented code blocks (including inside a
+    // list item beyond `maxChildIndent` and after fence/thematic/HTML list
+    // termination), pipe-bearing headings/lists after a table, and a GFM table
+    // under the node ceiling must all export unchanged.
+    const deepMarkers = `${'- '.repeat(4_000)}x]`;
     const controls = [
-      `hi\n<div>\n${'- '.repeat(4_000)}x]`,
-      `<script/>\n${'- '.repeat(4_000)}x]`,
-      `<span>\n${'- '.repeat(4_000)}x]`,
-      `<my-element data-k="v">\n${'- '.repeat(4_000)}x]`,
-      `</pre>\n${'- '.repeat(4_000)}x]`,
-      `hi\n\n<script/>\n${'- '.repeat(4_000)}x]`,
+      `hi\n<div>\n${deepMarkers}`,
+      `<script/>\n${deepMarkers}`,
+      `<span>\n${deepMarkers}`,
+      `<my-element data-k="v">\n${deepMarkers}`,
+      `</pre>\n${deepMarkers}`,
+      `<a b=/>\n${deepMarkers}`,
+      `<a href=?page=1>\n${deepMarkers}`,
+      `<x b=a=b>\n${deepMarkers}`,
+      `hi\n\n<script/>\n${deepMarkers}`,
       `${' '.repeat(1_020)}x]`,
       `${' '.repeat(600)}- x]`,
       `- a\n${' '.repeat(600)}- x]`,
+      // Indented-code staircase inside a list item starting beyond maxChildIndent (5):
+      // pins the §5.2 `maxChildIndent` clause (forcing `canOpenListHere = true` degrades it).
+      `- a\n${Array.from({ length: 300 }, (_, i) => `${' '.repeat(6 + i * 3)}- x`).join('\n')}]`,
+      // List terminated by non-blank block lines (fence, thematic break, list-nested
+      // HTML + dedented paragraph) must not keep stale list containers alive (F2).
+      `- a\n\`\`\`\nx\n\`\`\`\n    ${'- '.repeat(400)}x]`,
+      `- a\n---\n    ${'- '.repeat(400)}x]`,
+      `- a\n  <script></script>\npara\n    ${'- '.repeat(400)}x]`,
+      // Pipe-bearing ATX heading and list items after a table end the table (R2-1).
+      `| a | b |\n| --- | --- |\n## x] ${'|'.repeat(20_001)}`,
+      `| a | b |\n| --- | --- |\n${Array.from({ length: 3_000 }, (_, i) => `- step ${i} | a | b`).join('\n')}\n]`,
+      `| a | b |\n| --- | --- |\n| ${'a \\| '.repeat(5_000)}b | c |\n]`,
       [
         '| a | b |',
         '| --- | --- |',
@@ -476,6 +498,17 @@ describe('markdown document policy', () => {
       expect(sanitizeMarkdownDocument(input, activePolicy)).toBe(input);
       expect(activePolicy.onComplexityLimit).not.toHaveBeenCalled();
     }
+  });
+
+  it('fails closed in validateMarkdownDocument when fenced code exceeds complexity budget without navigable markers', () => {
+    const input = `${'*'.repeat(2_100)}\n${Array.from({ length: 105 }, () => '```ts\nx\n```').join('\n')}`;
+    const activePolicy = policy();
+    const validated = validateMarkdownDocument(input, activePolicy);
+    expect(validated).toEqual({
+      text: '[markdown omitted: complexity limit exceeded]',
+      richTasks: 0,
+    });
+    expect(activePolicy.onComplexityLimit).toHaveBeenCalledOnce();
   });
 
   it('keeps a 10,000-line plain log on the parser-skipping fast path without losing soundness on block-per-line input', () => {

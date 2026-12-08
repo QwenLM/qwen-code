@@ -119,13 +119,15 @@ describe('exportSessionTranscript', () => {
     vi.spyOn(SessionService.prototype, 'loadSession').mockResolvedValue(
       sessionData,
     );
+    vi.mocked(toHtmlAsync).mockResolvedValue('<html>exported</html>');
 
-    await exportSessionTranscript({
+    const result = await exportSessionTranscript({
       workspaceCwd: '/workspace',
       sessionId,
       format: 'html',
     });
 
+    expect(result.content).toBe('<html>exported</html>');
     expect(collectSessionMetadata).toHaveBeenCalledWith(
       sessionData.conversation,
       {},
