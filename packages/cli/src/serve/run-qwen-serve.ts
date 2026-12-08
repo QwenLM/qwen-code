@@ -6078,6 +6078,7 @@ async function runQwenServeImpl(
       secondary: boundWorkspaces.slice(1),
       ideEnvPresent: !!process.env['QWEN_CODE_IDE_WORKSPACE_PATH'],
     });
+    core.warnIfNativeSessionScannerUnavailable(daemonLog);
     const primaryGenerationGuard = runtime.createWorkspaceGenerationGuard();
     const primaryTrustMaterialization = JSON.stringify({
       trusted: trustedWorkspace,

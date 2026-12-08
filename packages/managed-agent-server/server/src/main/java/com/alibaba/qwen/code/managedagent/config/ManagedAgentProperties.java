@@ -399,6 +399,7 @@ public class ManagedAgentProperties
         // warns with the unit hint before the range check below fails the
         // boot, and the refusal message itself names the convention.
         warnOnSecondScaleOverrides();
+        warnOnRetiredRetentionToggle();
         if (runtimeBroker.getSsh().isEnabled() && (!harness.isWorkspaceFilesEnabled()
                 || runtimeBroker.getSsh().getNodes().isEmpty())) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
@@ -614,6 +615,23 @@ public class ManagedAgentProperties
     private void warnOnSecondScaleOverrides() {
         warnOnSecondScaleOverrides("qwen.managed-agent.", this,
                 new ManagedAgentProperties(), environment);
+    }
+
+    private void warnOnRetiredRetentionToggle() {
+        if (environment == null) {
+            return;
+        }
+        for (String key : List.of(
+                "qwen.managed-agent.runtime-broker.retention.enabled",
+                "QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED")) {
+            String value = environment.getProperty(key);
+            if (value != null && !value.isBlank()) {
+                LOG.warn("{}={} is no longer supported and has no effect; Runtime retention now"
+                        + " follows qwen.managed-agent.runtime-broker.enabled. Adjust"
+                        + " qwen.managed-agent.runtime-broker.retention.max-age to control how long"
+                        + " terminal Runtime records are kept.", key, value.trim());
+            }
+        }
     }
 
     private static void warnOnSecondScaleOverrides(String prefix,
@@ -1108,7 +1126,6 @@ public class ManagedAgentProperties
         public static class Retention
                 implements ManagedAgentSettings
                         .RuntimeBroker.Retention {
-            private boolean enabled;
             @DurationUnit(ChronoUnit.DAYS)
             private Duration maxAge = Duration.ofDays(30);
             private int batchSize = 100;

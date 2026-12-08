@@ -639,6 +639,8 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
  */
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 const PR_SIDECAR_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.pr\.json$/;
+const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
+const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
 
@@ -1327,7 +1329,7 @@ export class SessionService {
   ): string {
     return path.join(
       this.getChatsDirForState(state),
-      `${sessionId}.ledger.jsonl`,
+      `${sessionId}${PROMPT_LEDGER_SUFFIX}`,
     );
   }
 
@@ -1480,6 +1482,37 @@ export class SessionService {
   }
 
   /**
+   * Lists session ids that have a prompt ledger sidecar in the given archive
+   * state's chats dir, in deterministic filename order, without reading any
+   * transcript files. Callers must still verify project ownership on any
+   * surviving candidates because unrelated workspaces whose sanitized cwds
+   * collide share the same chats dir.
+   */
+  async listPromptLedgerSessionIds(
+    archiveState: SessionArchiveState,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    signal?.throwIfAborted();
+    const chatsDir = this.getChatsDirForState(archiveState);
+    let fileNames: string[];
+    try {
+      fileNames = await fs.promises.readdir(chatsDir);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+    signal?.throwIfAborted();
+    const sessionIds: string[] = [];
+    for (const name of fileNames) {
+      if (!PROMPT_LEDGER_FILE_PATTERN.test(name)) continue;
+      sessionIds.push(name.slice(0, -PROMPT_LEDGER_SUFFIX.length));
+    }
+    sessionIds.sort();
+    return sessionIds;
+  }
+
+  /**
    * Project-membership check for sidecar-driven callers (the PR refresh
    * sweep) that enumerate chats-dir files directly. That enumeration —
    * unlike {@link listSessions} — also sees sessions of other projects
@@ -1597,6 +1630,8 @@ export class SessionService {
       try {
         let records: ChatRecord[];
         if (requireCompleteLines) {
+          const stat = await fs.promises.lstat(filePath);
+          if (!stat.isFile()) continue;
           const result = await jsonl.readLinesWithIntegrity<ChatRecord>(
             filePath,
             MAX_PROMPT_SCAN_LINES,
@@ -1610,10 +1645,15 @@ export class SessionService {
           );
         }
         if (records.length === 0) continue;
+        const firstRecord = records[0];
         if (
+          typeof firstRecord.sessionId !== 'string' ||
+          typeof firstRecord.cwd !== 'string' ||
+          (requireCompleteLines &&
+            firstRecord.sessionId.toLowerCase() !== sessionId.toLowerCase()) ||
           !(await this.sessionBelongsToCurrentProject(
-            records[0].sessionId,
-            records[0].cwd,
+            firstRecord.sessionId,
+            firstRecord.cwd,
           ))
         ) {
           continue;
