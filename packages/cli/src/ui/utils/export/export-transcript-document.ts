@@ -15,7 +15,7 @@ import {
   type DaemonUiPermissionOption,
   type DaemonUserShellTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
-import { SchemaValidator } from '@qwen-code/qwen-code-core';
+import { SchemaValidator } from '@qwen-code/qwen-code-core/utils/schemaValidator.js';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
 import { projectChatRecordsToDaemonTranscript } from '@qwen-code/sdk/daemon/transcript';
 import type { ExportSessionData } from './types.js';

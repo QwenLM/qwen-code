@@ -96,7 +96,6 @@ export class BundledSkillLoader implements ICommandLoader {
         skillDetail: {
           name: skill.name,
           description: skill.description,
-          body: skill.body,
           level: skill.level,
         },
         action: async (context, _args): Promise<SlashCommandActionReturn> => {
