@@ -36,7 +36,7 @@
 
 行为必须保持不变，因此证据是差分的而非断言式的。
 
-- Rust 单测：8 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。
+- Rust 单测：10 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。其中两条钉住本次抽取所集中的错误谓词——根对象闭合时方括号仍打开、以及无方括号打开时遇到 `]`——且覆盖全部三个调用方。实测：去掉 `clean_close` 的 `bracket == 0` 合项会打红第一条，去掉孤立 `]` 守卫会打红第二条；两个变异体在原有 8 条测试下都全绿。直接删除孤立 `]` 守卫还会被 `-D warnings` 在编译期拒绝，故行为变异是在屏蔽该 dead-code lint 后测的。
 - 消费该扫描器的 core 套件：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service` 合计 `417 / 417`，另加 `session-search-scanner` 的 `25 / 25`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
 - 全仓 typecheck 干净。
 - **冻结真实语料上的逐字节 A/B。** 把 253 个项目目录下的 9,909 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。改前与改后的 x64-linux helper 对同一快照运行：
@@ -47,4 +47,4 @@
 
 ## 平台二进制
 
-四份 vendored helper 都必须带上新的源码摘要，否则 `session-scanner.test.ts` 会报已提交二进制过期。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在原生 runner（`ubuntu-24.04-arm`、`macos-15`）上逐目标构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制已从该车道同步并在本次提交中，各自核过携带新源码摘要且与此前已提交的构建不同。
+每个目标的已提交 helper 都必须携带新的源码摘要，否则 `Verify Session Scan helper` 工作流会报其过期。`session-scanner.test.ts` 的摘要校验只解析并执行宿主平台那一份二进制，因此在 x64 上 core 套件全绿并不说明另外三份的状态——riscv64 根本不在该测试覆盖内，因为没有 riscv64 runner 会跑 vitest。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在原生 runner（`ubuntu-24.04-arm`、`macos-15`）上逐目标构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制已从该车道同步并在本次提交中，各自核过携带新源码摘要且与此前已提交的构建不同。

@@ -5434,7 +5434,8 @@ impl Depth1 {
         self.brace == 1 && self.bracket == 0 && self.expect_key
     }
 
-    /// A string token here is top-level, but not in key position.
+    /// A string token here is at depth 1, whether in key position or not.
+    /// Callers reach it from the `else` of `at_key()` to mean "not a key".
     #[inline(always)]
     fn at_depth1(&self) -> bool {
         self.brace == 1 && self.bracket == 0
@@ -11871,6 +11872,29 @@ mod tests {
             assert_eq!(a.days["2026-12-01"].model_order, vec!["k"]);
             assert_eq!(a.days["2026-12-01"].models["k"].input_tokens, 9.0);
         }
+    }
+
+    #[test]
+    fn depth1_rejects_bracket_open_at_root_close() {
+        // `clean_close` must require bracket == 0: a root object closed while a
+        // bracket is still open is malformed, and JS falls back on it.
+        assert!(scan_non_telemetry_usage_line(br#"{"a":[1}"#).is_err());
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","a":[1}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(!verify_disqualified_tail(br#""x":[1}"#, 4));
+    }
+
+    #[test]
+    fn depth1_rejects_stray_close_bracket() {
+        // A `]` with no bracket open must bail rather than underflow the depth.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p"]}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(scan_non_telemetry_usage_line(br#"{"a"]:[}"#).is_err());
+        assert!(!verify_disqualified_tail(br#""a"]:[}"#, 3));
     }
 
     #[test]
