@@ -5,6 +5,8 @@
  */
 
 import { execSync, spawn } from 'node:child_process';
+import { hydrateSessionPrsForStatus } from '../routes/session-pr-bindings.js';
+import { SESSION_PR_ISSUE_LIST_LIMIT } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -43,8 +45,8 @@ import {
   prWatchOwnerPath,
   buildPrWatchOwnerRecord,
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
   PR_WATCH_PENDING_CAP,
 } from './pr-watch-store.js';
 import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
@@ -121,6 +123,22 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   fetchGitHubPullRequests: vi.fn(),
   fetchGitHubPullRequestIssues: vi.fn(),
 }));
+
+const attributionMocks = vi.hoisted(() => ({
+  fetchAttributionRepoKeys: vi.fn(),
+}));
+
+// The sweep attests retirement with the repo gh itself resolves, which is the
+// PARENT in a fork checkout — never the origin remote.
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchAttributionRepoKeys: attributionMocks.fetchAttributionRepoKeys,
+  }),
+);
 
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn<typeof import('node:fs/promises').readFile>(),
@@ -272,6 +290,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
     );
     process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
     fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/o/r',
+    });
     markSessionCatalogChanged = vi.fn();
     runtime = {
       workspaceId: 'primary',
@@ -377,6 +398,39 @@ describe('refreshWorkspaceSessionPrStates', () => {
         ...overrides,
       };
     }
+
+    it('still retires a marked merged binding: Aone has no closing-issues lookup', async () => {
+      // The marker veto is GitHub-only. On Aone no branch ever fetches an
+      // issue snapshot, so vetoing here would leave the entry inconvergeable
+      // and re-open the per-tick origin resolution this branch prevents.
+      await seedSession(SESSION_A);
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(prPath), { recursive: true });
+      await fsp.writeFile(
+        prPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 26430560,
+              url: AONE_URL,
+              createdAt: '2026-08-20T00:00:00.000Z',
+              state: 'merged',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+
+      await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        aoneBackend: fakeAoneBackend(),
+      });
+
+      expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+    });
 
     it('refreshes a binding state through mr view', async () => {
       await seedSession(SESSION_A);
@@ -1301,6 +1355,829 @@ describe('refreshWorkspaceSessionPrStates', () => {
     }
   });
 
+  it('skips terminal empty-list convergence for a merged binding carrying the dropped-issues marker, emits a deduped daemonLog warning, and still converges on authoritative NOT_FOUND', async () => {
+    await seedSession(SESSION_A);
+    const prPathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPathA), { recursive: true });
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    // Negative control: a genuinely never-fetched merged binding in another
+    // session still converges to `issues: []` on cli_unavailable (and emits no
+    // dropped-snapshot warning).
+    await seedSession(SESSION_B);
+    const prPathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(prPathB, {
+      number: 45,
+      url: 'https://github.com/o/r/pull/45',
+      state: 'merged',
+    });
+
+    const daemonLog = { warn: vi.fn() };
+    const unavailableReplies = [
+      { kind: 'cli_unavailable' as const },
+      { kind: 'not_a_repo' as const },
+      { kind: 'repo_unresolved' as const },
+      {
+        kind: 'failed' as const,
+        message: 'transient error',
+        gitRoot: runtime.workspaceCwd,
+      },
+    ];
+    for (const reply of unavailableReplies) {
+      fetchGitHubPullRequestIssuesMock.mockClear();
+      fetchGitHubPullRequestIssuesMock.mockResolvedValue(reply);
+      const res = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        daemonLog: daemonLog as never,
+      });
+      // SESSION_B converges on the first iteration; SESSION_A must never gain `issues: []`.
+      expect(res.scanned).toBe(2);
+      expect(res.updated).toBe(reply.kind === 'cli_unavailable' ? 1 : 0);
+      const rawA = JSON.parse(await fsp.readFile(prPathA, 'utf-8')) as {
+        prs: Array<{ issues?: unknown }>;
+      };
+      expect(rawA.prs[0]?.issues).toEqual(overCapIssues);
+      expect((await readSessionPrs(prPathB))?.[0]?.issues).toEqual([]);
+    }
+    // Deduped daemonLog warning fires once across all 4 sweeps for SESSION_A
+    // and never for healthy SESSION_B.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+    );
+
+    // Foreign-repo merged entry with malformed issues is also not stamped `issues: []`,
+    // even when a healthy same-repo lookup runs in the same sweep (`lookupAnswered = true`).
+    await upsertSessionPr(prPathB, {
+      number: 47,
+      url: 'https://github.com/o/r/pull/47',
+      state: 'open',
+    });
+    const foreignPrPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_C,
+      'active',
+    );
+    await seedSession(SESSION_C);
+    await fsp.writeFile(
+      foreignPrPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 46,
+            url: 'https://github.com/other/repo/pull/46',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, [closingIssue(19110)]],
+        [47, []],
+      ]),
+    );
+
+    const healed = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    expect(healed.scanned).toBe(3);
+    expect(healed.updated).toBe(2);
+    // Healthy lookup heals SESSION_A's merged PR #44 with authoritative issues.
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([
+      closingIssue(19110),
+    ]);
+    // Foreign merged PR #46 was NOT permanently stamped `issues: []`.
+    const rawForeign = JSON.parse(
+      await fsp.readFile(foreignPrPath, 'utf-8'),
+    ) as { prs: Array<{ number: number; issues?: unknown }> };
+    expect(rawForeign.prs.find((p) => p.number === 46)?.issues).toEqual([
+      19110,
+    ]);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_C, dropped: '#46 (issues)' },
+    );
+
+    // Authoritative NOT_FOUND (`kind: 'ok'` with PR absent) MUST converge even
+    // a dropped-issues merged entry so deleted/transferred PRs do not burn
+    // GraphQL lookups every sweep forever.
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 48,
+            url: 'https://github.com/o/r/pull/48',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+    const converged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(converged.updated).toBe(1);
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([]);
+
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    const afterConverged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(afterConverged.updated).toBe(0);
+    // Only open PR #47 is re-queried on the next sweep; retired #48 is gone.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+  });
+
+  it('keeps the dropped-issues veto after a sibling entry rewrites the whole sidecar', async () => {
+    // The veto must be durable: `updateSessionPrStates` re-reads the sanitized
+    // list and writes it wholesale, so a refresh for the open sibling erases
+    // the malformed `issues` from disk. Without a persisted marker the merged
+    // entry would then look never-fetched and the next unavailable sweep would
+    // retire it with a terminal `issues: []`.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 50,
+            url: 'https://github.com/o/r/pull/50',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(50, 'closed')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'cli_unavailable',
+    });
+
+    // Sweep 1 rewrites the sidecar for the sibling's state change.
+    const first = await refreshWorkspaceSessionPrStates(runtime);
+    expect(first.scanned).toBe(1);
+    expect(first.updated).toBe(1);
+    const afterWrite = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedAfterWrite = afterWrite.prs.find((p) => p.number === 44);
+    expect(mergedAfterWrite?.issues).toBeUndefined();
+    expect(mergedAfterWrite?.issuesDropped).toBe(true);
+    expect(afterWrite.prs.find((p) => p.number === 50)?.issues).toBeUndefined();
+
+    // Sweep 2 still cannot reach GitHub: the merged entry must stay unknown.
+    const second = await refreshWorkspaceSessionPrStates(runtime);
+    expect(second.scanned).toBe(1);
+    const final = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedFinal = final.prs.find((p) => p.number === 44);
+    expect(mergedFinal?.issues).toBeUndefined();
+    expect(mergedFinal?.issuesDropped).toBe(true);
+
+    // A healthy answer heals it and clears the marker.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[44, [closingIssue(19110)]]]),
+    );
+    await refreshWorkspaceSessionPrStates(runtime);
+    const healed = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedHealed = healed.prs.find((p) => p.number === 44);
+    expect(mergedHealed?.issues).toEqual([closingIssue(19110)]);
+    expect(mergedHealed?.issuesDropped).toBeUndefined();
+  });
+
+  it('never retires a marked foreign merged binding when no list query resolved the workspace repo', async () => {
+    // All-merged workspace: `pendingNumbers` carries no open binding, so the
+    // list query is skipped and `repoKey` stays unknown. `isForeign` then
+    // reads every URL as same-repo, and an authoritative answer about the
+    // workspace's own PRs must not be taken as an answer about this one.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a same-repo marked merged binding in an all-merged workspace via the repo gh resolves', async () => {
+    // No listing runs here either, but the lookup's own repo resolution
+    // attests the binding, so an authoritative NOT_FOUND can retire a
+    // deleted/transferred PR instead of re-querying it every sweep forever.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never retires a foreign marked binding even when the lookup answers about the workspace repo', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    // Queried (no listing means nothing is filtered out), but the answer is
+    // about github.com/o/r, so it cannot retire a github.com/other/repo binding.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('heals a parent-repo binding in a fork+upstream checkout, where gh resolves the upstream', async () => {
+    // origin is the fork; gh resolves the PARENT for PR operations, and that is
+    // where the binding lives. An origin-derived key would read it as foreign.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:me/fork.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    execSync('git remote add upstream git@github.com:org/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/org/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    // The answer carries the PARENT url, matching the binding.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map([
+        [
+          44,
+          {
+            url: 'https://github.com/org/r/pull/44',
+            issues: [closingIssue(19110)],
+          },
+        ],
+      ]),
+    });
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([44]);
+    const healed = (await readSessionPrs(prPath))?.[0];
+    expect(healed?.issues).toEqual([closingIssue(19110)]);
+    expect(healed?.issuesDropped).toBeUndefined();
+  });
+
+  it('retires a parent-repo marked merged binding in a fork+upstream checkout when the answer omits it', async () => {
+    // Retirement is the branch that consults attestation, so it is the one
+    // that distinguishes gh's resolved repo from the origin remote.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:me/fork.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/org/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never stamps a fork-repo binding the lookup did not cover', async () => {
+    // Mirror direction: the listing resolves the parent, so a binding in the
+    // fork itself is filtered out of the query. The checkout's own key must
+    // not attest it just because the checkout lives there.
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 47,
+            url: 'https://github.com/org/r/pull/47',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+            // Already current, so this sweep writes nothing and the fork
+            // entry's on-disk bytes are the ones under test.
+            issues: [],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [
+        { ...pr(47, 'open'), url: 'https://github.com/org/r/pull/47' },
+      ],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown }>;
+    };
+    expect(raw.prs.find((p) => p.number === 44)?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a marked merged fork binding in an origin-only fork checkout', async () => {
+    // The ONLY layout where `resolved` and `parent` differ: with no upstream
+    // remote gh resolves the fork itself, and the PR queries cover that fork
+    // too (measured: `gh pr list` there returns the fork's own, empty, list).
+    // Preferring `parent` attests the upstream repo the query never covered,
+    // and this binding would re-enter the lookup every sweep forever.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/me/fork',
+      parent: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('does not retire a marked merged binding when gh cannot resolve the repo', async () => {
+    // Negative control for the attestation source: no resolution, no proof.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({});
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('labels the archived half in the warning so the two files are distinguishable', async () => {
+    await seedSession(SESSION_A);
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    const payloads = daemonLog.warn.mock.calls.map((c) => c[1]);
+    expect(payloads).toEqual([
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+      {
+        sessionId: SESSION_A,
+        dropped: '#44 (issues)',
+        archiveState: 'archived',
+      },
+    ]);
+  });
+
+  it('reports an archived-only malformed sidecar, and shares one warning with the status surface', async () => {
+    await seedSession(SESSION_A);
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      sessionService
+        .getPrSessionPathForArchiveState(SESSION_A, 'active')
+        .replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // The archived half must be reported at all, and labelled as archived.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      {
+        sessionId: SESSION_A,
+        dropped: '#44 (issues)',
+        archiveState: 'archived',
+      },
+    );
+
+    // A status poll reads the ACTIVE half. Give it the same malformed content
+    // and the same logger: the two surfaces must not each emit a line for the
+    // same file.
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    const afterSweep = daemonLog.warn.mock.calls.length;
+    // The sweep heals the file, so restore the malformed content before the
+    // status read: otherwise it reads a clean sidecar and never warns, which
+    // would make this assertion hold for any identity at all.
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await hydrateSessionPrsForStatus(
+      activePath,
+      SESSION_A,
+      {},
+      daemonLog as never,
+    );
+    expect(daemonLog.warn.mock.calls.length).toBe(afterSweep);
+  });
+
+  it('keeps one warning per sidecar when a session has a clean archived half', async () => {
+    // The sweep reads both halves of a session. Keying the dedupe on the
+    // session alone lets the clean half re-arm the corrupt half every sweep.
+    await seedSession(SESSION_A);
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(activePath), { recursive: true });
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(
+      archivedPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 45,
+            url: 'https://github.com/o/r/pull/45',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const archivedTranscript = archivedPath.replace(/\.pr\.json$/, '.jsonl');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedTranscript,
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open'), pr(45, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, []],
+        [45, []],
+      ]),
+    );
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // Re-corrupt the active half so a second sweep reads it malformed again.
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+  });
+
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {
     // The bind path accepts any http(s) url: `/files`, `www.`, `http:`,
     // `.diff`, `.patch` all name the same PR and must receive its issues,
@@ -2057,18 +2934,18 @@ describe('refreshWorkspaceSessionPrStates', () => {
             'github.com/o/r#44',
           ]),
         );
-        const closed = readPrWatchStateSync(watchDir, identity42);
+        const closed = await readPrWatchState(watchDir, identity42);
         expect(closed.kind).toBe('state');
         if (closed.kind !== 'state') throw new Error('unreachable');
         expect(closed.state.state).toBe('closed');
         expect(closed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
         // A draft is still open in the watch snapshot.
-        const draft = readPrWatchStateSync(watchDir, {
+        const draft = await readPrWatchState(watchDir, {
           ...identity42,
           number: 43,
         });
         expect(draft.kind === 'state' && draft.state.state).toBe('open');
-        const merged = readPrWatchStateSync(watchDir, {
+        const merged = await readPrWatchState(watchDir, {
           ...identity42,
           number: 44,
         });
@@ -2081,7 +2958,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('projects full-detail activity without confusing listing and detail freshness', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -2125,7 +3002,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             author: 'octocat',
           },
         });
-        const listed = readPrWatchStateSync(watchDir, identity42);
+        const listed = await readPrWatchState(watchDir, identity42);
         expect(listed.kind).toBe('state');
         if (listed.kind === 'state') {
           expect(listed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
@@ -2148,7 +3025,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('projects watch activity even when the open PR is absent from gh pr list', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -2192,7 +3069,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'merged',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -2238,7 +3115,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         state: 'closed',
       });
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, foreignIdentity, {
+        await writePrWatchState(watchDir, foreignIdentity, {
           pr: foreignIdentity,
           state: 'open',
           observedAt: '2026-11-10T00:00:00.000Z',
@@ -2274,7 +3151,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'merged',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -2334,7 +3211,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         state: 'open',
       });
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, foreignIdentity, {
+        await writePrWatchState(watchDir, foreignIdentity, {
           pr: foreignIdentity,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -2368,7 +3245,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       const watchDir = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'pr-watch-listing-'),
       );
-      writePrWatchStateSync(watchDir, identity42, {
+      await writePrWatchState(watchDir, identity42, {
         pr: identity42,
         state: 'open',
         headSha: 'b'.repeat(40),
@@ -2390,7 +3267,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         await refreshWorkspaceSessionPrStates(runtime, undefined, {
           prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -2447,7 +3324,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The keys are still reported: they describe what the listing saw,
         // not what this daemon was allowed to write.
         expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
       } finally {
         await removeTempTree(watchDir);
       }
@@ -2506,11 +3385,15 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The identity is the watch file path, not the logical key.
         expect(attempts).toEqual([prWatchFilePath(watchDir, identity42)]);
         // The lock is held by someone else, so the write must still be waiting.
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
         openGate();
         await held;
         await pending;
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
       } finally {
         openGate();
         await held;
@@ -2546,7 +3429,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             log: (m) => logged.push(m),
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -2578,11 +3461,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(result.listedKeys).toEqual(
           new Set(['github.com/o/r#42', 'github.com/o/r#43']),
         );
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
         // But the unbound one gets no file: the drain deletes unbound files on
         // a complete scan, so writing it would churn every tick.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 43 }))
+            .kind,
         ).toBe('absent');
       } finally {
         await removeTempTree(watchDir);
@@ -2618,11 +3504,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(result.listedKeys).toEqual(
           new Set(['github.com/o/r#42', 'github.com/o/r#43']),
         );
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'state',
+        );
         // The binder scan the observation and drain share excludes archived
         // sessions, so this PR is unbound to them despite having a sidecar.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 43 }))
+            .kind,
         ).toBe('absent');
       } finally {
         await removeTempTree(watchDir);
@@ -2632,7 +3521,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('fires the state_change the skipped view would have fired', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -2650,7 +3539,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -2677,7 +3566,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       // transition it implies.
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -2696,7 +3585,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -2710,7 +3599,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       // transition the first one filtered.
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -2730,7 +3619,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('merged');
@@ -2743,7 +3632,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await withWatchDir(async (watchDir) => {
         // Seed a baselined open watch file with headSha so an accidental
         // subscription would actually emit a state_change into `pending`.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-09T00:00:00.000Z',
           state: 'open',
@@ -2763,7 +3652,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        const stored = readPrWatchStateSync(watchDir, identity42);
+        const stored = await readPrWatchState(watchDir, identity42);
         expect(stored.kind).toBe('state');
         if (stored.kind === 'state') {
           expect(stored.state.state).toBe('merged');
@@ -2779,7 +3668,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         'active',
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-09T00:00:00.000Z',
           state: 'open',
@@ -2834,7 +3723,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         ]),
       );
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-10T00:00:00.000Z',
           detailObservedAt: '2026-11-10T00:00:00.000Z',
@@ -2867,7 +3756,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
         expect(saved?.[0]?.activity?.latestComment?.id).toBe('IC_newer');
 
         // Contrastive arm: a newer watch snapshot IS projected.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           observedAt: '2026-11-14T00:00:00.000Z',
           detailObservedAt: '2026-11-14T00:00:00.000Z',
@@ -2896,7 +3785,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await withWatchDir(async (watchDir) => {
         // A slim file: state and observedAt only, exactly what a previous
         // listing write leaves. The view path initialises silently on it too.
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           observedAt: '2026-11-09T00:00:00.000Z',
@@ -2912,7 +3801,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             allowedHosts,
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.state).toBe('closed');
@@ -2923,7 +3812,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
     it('does not fire again for a PR already recorded as closed', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'closed',
           headSha: 'c'.repeat(40),
@@ -2940,7 +3829,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             allowedHosts,
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.pending).toBeUndefined();
@@ -2977,7 +3866,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // The shared scan drops hidden-catalog sessions, so the drain would
         // delete this file on every complete scan.
         expect(
-          readPrWatchStateSync(watchDir, { ...identity42, number: 47 }).kind,
+          (await readPrWatchState(watchDir, { ...identity42, number: 47 }))
+            .kind,
         ).toBe('absent');
       });
     });
@@ -3004,7 +3894,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
         // delivers pending with no host check, so writing here would deliver
         // an event for a host the observation refuses to view.
         expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
+          'absent',
+        );
       });
     });
 
@@ -3031,7 +3923,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             // Still unreadable: the write goes through temp-file-and-rename,
             // which succeeds over an unreadable target, so without the
             // fail-closed return this file would have been replaced.
-            expect(readPrWatchStateSync(watchDir, identity42).kind).toBe(
+            expect((await readPrWatchState(watchDir, identity42)).kind).toBe(
               'error',
             );
           } finally {
@@ -3050,7 +3942,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
           summary: 'CI failed',
           detectedAt: '2026-11-09T00:00:00.000Z',
         }));
-        writePrWatchStateSync(watchDir, identity42, {
+        await writePrWatchState(watchDir, identity42, {
           pr: identity42,
           state: 'open',
           headSha: 'c'.repeat(40),
@@ -3070,7 +3962,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
             log: (m) => logged.push(m),
           },
         });
-        const after = readPrWatchStateSync(watchDir, identity42);
+        const after = await readPrWatchState(watchDir, identity42);
         expect(after.kind).toBe('state');
         if (after.kind !== 'state') throw new Error('unreachable');
         expect(after.state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
@@ -3204,7 +4096,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // workspace, so every other workspace's bindings are absent from the rows:
     // declaring the coverage complete would delete this file as unbound.
     const orphan = { host: 'github.com', repo: 'other/repo', number: 99 };
-    writePrWatchStateSync(watchDir, orphan, {
+    await writePrWatchState(watchDir, orphan, {
       pr: orphan,
       state: 'open',
       headSha: 'a'.repeat(40),
@@ -3236,7 +4128,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     try {
       await handle?.drainNow(trustedCwd);
-      expect(readPrWatchStateSync(watchDir, orphan).kind).toBe('state');
+      expect((await readPrWatchState(watchDir, orphan)).kind).toBe('state');
     } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
@@ -3255,8 +4147,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // entry would have to claim and write, and this would redden.
     const getPrDrainDeps = vi.fn(() => undefined);
     const store = await import('./pr-watch-store.js');
-    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
-    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnership');
+    const write = vi.spyOn(store, 'writePrWatchState');
     const handle = startSessionPrRefreshTimer({
       workspaceRegistry: registry,
       env: {},
@@ -3459,7 +4351,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -3556,7 +4448,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     const key = 'k-leader-other-workspace';
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -3626,19 +4518,18 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     try {
       await handle?.drainNow(cwdA);
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
       // The transition goes to the leader, not to the live local binder. With
       // a one-workspace row set the leader is invisible and this admission
       // would name S_alt instead, consuming what the leader is owed.
-      expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
-      expect(admitPrompt).toHaveBeenCalledTimes(1);
-      expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
-      const after = readPrWatchStateSync(watchDir, identity);
-      expect(after.kind).toBe('state');
-      if (after.kind !== 'state') throw new Error('unreachable');
-      expect(after.state.delivered ?? []).toContain(key);
+      await vi.waitFor(async () => {
+        expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
+        expect(admitPrompt).toHaveBeenCalledTimes(1);
+        expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
+        const after = await readPrWatchState(watchDir, identity);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.delivered ?? []).toContain(key);
+      });
     } finally {
       handle?.dispose();
       await removeTempTree(watchDir);
@@ -3661,7 +4552,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     const now = () => Date.parse('2026-11-08T00:00:00.000Z');
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       state: 'open',
       headSha: 'a'.repeat(40),
@@ -3790,8 +4681,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     const getPrWatchDeps = vi.fn(() => undefined);
     const store = await import('./pr-watch-store.js');
-    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
-    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnership');
+    const write = vi.spyOn(store, 'writePrWatchState');
     vi.useFakeTimers();
 
     const handle = startSessionPrRefreshTimer({
@@ -3838,7 +4729,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       getPrWatchDeps.mockClear();
       getPrDrainDeps.mockClear();
       const store = await import('./pr-watch-store.js');
-      const release = vi.spyOn(store, 'releaseOwnedPrWatchSync');
+      const release = vi.spyOn(store, 'releaseOwnedPrWatch');
       await handle?.stopWatch();
       // Shutdown must not read a seam the off state never reads, nor even
       // attempt to release an owner record this daemon never claimed.
@@ -3921,13 +4812,15 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     try {
       await vi.advanceTimersByTimeAsync(60_000);
       // The observation claimed the watch; shutdown must hand it back.
-      await vi.waitFor(() => {
+      await vi.waitFor(async () => {
         expect(
-          readPrWatchStateSync(watchDir, {
-            host: 'github.com',
-            repo: 'o/r',
-            number: 42,
-          }).kind,
+          (
+            await readPrWatchState(watchDir, {
+              host: 'github.com',
+              repo: 'o/r',
+              number: 42,
+            })
+          ).kind,
         ).toBe('state');
       });
       await handle?.stopWatch();
@@ -4038,7 +4931,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const clock = Date.parse('2026-11-08T00:00:00.000Z');
     const now = () => clock;
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -4202,7 +5095,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const identity = { host: 'github.com', repo: 'o/r', number: 42 };
     // The transition the observation queues; the view below reports the same
     // head, so the observation preserves it and the drain delivers it.
-    writePrWatchStateSync(watchDir, identity, {
+    await writePrWatchState(watchDir, identity, {
       pr: identity,
       observedAt: new Date(clock).toISOString(),
       state: 'open',
@@ -4287,6 +5180,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(admitPrompt).toHaveBeenCalledTimes(1);
       });
+      await handle?.whenIdle();
       expect(admitPrompt.mock.calls[0][3]).toBe('k-timer-drain');
       // The drain sees the covered list (trusted plus primary), never the
       // untrusted non-primary workspace the timer filters out.
@@ -4294,7 +5188,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       expect(scannedCwds).toContain(trustedCwd);
       expect(scannedCwds).toContain(untrustedCwd);
       expect(scannedCwds).not.toContain(unCwd);
-      const stored = readPrWatchStateSync(watchDir, identity);
+      const stored = await readPrWatchState(watchDir, identity);
       expect(stored.kind).toBe('state');
       if (stored.kind === 'state') {
         expect(stored.state.pending).toBeUndefined();
@@ -4535,6 +5429,51 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     });
     // The untrusted workspace's sidecar must never be read or rewritten.
     expect((await readSessionPrs(untrustedPrPath))?.[0]?.state).toBe('open');
+
+    handle?.dispose();
+  });
+
+  it('hands its daemonLog to the sweep so dropped snapshots are reported', async () => {
+    // Pins the timer→sweep forward itself. The sweep's own suite passes a
+    // logger directly, and the serve-entry assertion inspects a stubbed timer,
+    // so neither covers this hop.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const daemonLog = { warn: vi.fn() };
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      daemonLog: daemonLog as never,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => {
+      expect(daemonLog.warn).toHaveBeenCalledWith(
+        'session PR sidecar dropped malformed derived snapshot',
+        { sessionId: SESSION_A, dropped: '#42 (issues)' },
+      );
+    });
 
     handle?.dispose();
   });
@@ -5006,7 +5945,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     // because registry coverage is partial (draining entry), an
     // observation-only tick must NOT prune it.
     const watchIdentity = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, watchIdentity, {
+    await writePrWatchState(watchDirA, watchIdentity, {
       pr: watchIdentity,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5046,7 +5985,9 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.whenIdle();
       expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
       // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
-      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
+      expect((await readPrWatchState(watchDirA, watchIdentity)).kind).toBe(
+        'state',
+      );
 
       // Contrastive check: once the draining entry finishes (full coverage),
       // the very next tick prunes the unbound watch file in watchDirA.
@@ -5059,7 +6000,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
+      expect((await readPrWatchState(watchDirA, watchIdentity)).kind).toBe(
         'absent',
       );
 
@@ -5105,7 +6046,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
     // Seed a frozen baselined file in watchDirA (open, head 'a', passing).
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5180,7 +6121,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      const afterSwitchBack = await readPrWatchState(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
         expect(afterSwitchBack.state.headSha).toBe('b'.repeat(40));
@@ -5199,7 +6140,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         { timeout: SETTLE_WAIT_MS },
       );
       await handle?.whenIdle();
-      const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
+      const afterNextTick = await readPrWatchState(watchDirA, pr42);
       expect(afterNextTick.kind).toBe('state');
       if (afterNextTick.kind === 'state') {
         expect(afterNextTick.state.headSha).toBe('c'.repeat(40));
@@ -5272,7 +6213,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // then a live foreign record appears before shutdown, so stopWatch DOES
       // attempt a release and DOES log the refusal. Without this arm the
       // negative assertion below would silently disarm if the log line were
-      // ever reworded, because `releaseOwnedPrWatchSync` refuses to remove a
+      // ever reworded, because `releaseOwnedPrWatch` refuses to remove a
       // live foreign record either way.
       const owning = makeHandle();
       await owning?.drainNow(trustedCwd);
@@ -5332,7 +6273,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5416,7 +6357,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       );
       await handle?.whenIdle();
 
-      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      const afterSwitchBack = await readPrWatchState(watchDirA, pr42);
       expect(afterSwitchBack.kind).toBe('state');
       if (afterSwitchBack.kind === 'state') {
         expect(afterSwitchBack.state.state).toBe('closed');
@@ -5455,7 +6396,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
     const pr43 = { host: 'github.com', repo: 'o/r', number: 43 };
     for (const identity of [pr42, pr43]) {
-      writePrWatchStateSync(watchDirA, identity, {
+      await writePrWatchState(watchDirA, identity, {
         pr: identity,
         observedAt: '2026-11-10T00:00:00.000Z',
         state: 'open',
@@ -5538,13 +6479,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       currentDir = watchDirA;
       failViewFor43 = true;
       await advanceTick(3);
-      const refreshed42 = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed42 = await readPrWatchState(watchDirA, pr42);
       expect(refreshed42.kind).toBe('state');
       if (refreshed42.kind === 'state') {
         expect(refreshed42.state.headSha).toBe('b'.repeat(40));
         expect(refreshed42.state.pending ?? []).toEqual([]);
       }
-      const stillFrozen43 = readPrWatchStateSync(watchDirA, pr43);
+      const stillFrozen43 = await readPrWatchState(watchDirA, pr43);
       expect(stillFrozen43.kind).toBe('state');
       if (stillFrozen43.kind === 'state') {
         expect(stillFrozen43.state.headSha).toBe('a'.repeat(40));
@@ -5554,7 +6495,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // still be silent — a one-tick flag would replay the gap's head_change.
       failViewFor43 = false;
       await advanceTick(4);
-      const lateRefresh43 = readPrWatchStateSync(watchDirA, pr43);
+      const lateRefresh43 = await readPrWatchState(watchDirA, pr43);
       expect(lateRefresh43.kind).toBe('state');
       if (lateRefresh43.kind === 'state') {
         expect(lateRefresh43.state.headSha).toBe('b'.repeat(40));
@@ -5565,7 +6506,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // so suppression ended with that key's own refresh rather than never.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr43);
+      const afterNewChange = await readPrWatchState(watchDirA, pr43);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(afterNewChange.state.headSha).toBe('c'.repeat(40));
@@ -5605,12 +6546,12 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await fsp.mkdir(watchDirA, { recursive: true });
     await fsp.mkdir(watchDirB, { recursive: true });
     // A regular file in the parent path makes readdirSync throw ENOTDIR, which
-    // `listPrWatchStateFilesSync` rethrows (only ENOENT is swallowed).
+    // `listPrWatchStateFiles` rethrows (only ENOENT is swallowed).
     const blocker = path.join(root, 'blocker');
     await fsp.writeFile(blocker, 'not a directory', 'utf8');
     const unlistableDir = path.join(blocker, 'sub');
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5683,7 +6624,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await advanceTick(3);
       const logged = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
       expect(logged).toContain('failed to list');
-      const untouched = readPrWatchStateSync(watchDirA, pr42);
+      const untouched = await readPrWatchState(watchDirA, pr42);
       expect(untouched.kind).toBe('state');
       if (untouched.kind === 'state') {
         expect(untouched.state.headSha).toBe('a'.repeat(40));
@@ -5694,7 +6635,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // gap's head change is absorbed silently rather than replayed.
       currentDir = watchDirA;
       await advanceTick(4);
-      const recovered = readPrWatchStateSync(watchDirA, pr42);
+      const recovered = await readPrWatchState(watchDirA, pr42);
       expect(recovered.kind).toBe('state');
       if (recovered.kind === 'state') {
         expect(recovered.state.headSha).toBe('b'.repeat(40));
@@ -5704,7 +6645,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Contrastive arm: a later genuine change is detected normally.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      const afterNewChange = await readPrWatchState(watchDirA, pr42);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(
@@ -5743,7 +6684,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
     );
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5820,7 +6761,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       currentDir = watchDirA;
       failView = true;
       await advanceTick(3);
-      const carried = readPrWatchStateSync(watchDirA, pr42);
+      const carried = await readPrWatchState(watchDirA, pr42);
       expect(carried.kind).toBe('state');
       if (carried.kind === 'state') {
         expect(carried.state.headSha).toBe('a'.repeat(40));
@@ -5830,7 +6771,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // The first successful view after the switch must still be silent.
       failView = false;
       await advanceTick(4);
-      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed = await readPrWatchState(watchDirA, pr42);
       expect(refreshed.kind).toBe('state');
       if (refreshed.kind === 'state') {
         expect(refreshed.state.headSha).toBe('b'.repeat(40));
@@ -5840,7 +6781,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Contrastive arm: a later genuine change is detected normally.
       currentHead = 'c'.repeat(40);
       await advanceTick(5);
-      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      const afterNewChange = await readPrWatchState(watchDirA, pr42);
       expect(afterNewChange.kind).toBe('state');
       if (afterNewChange.kind === 'state') {
         expect(
@@ -5878,7 +6819,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     await fsp.writeFile(blocker, 'not a directory', 'utf8');
     const unlistableDir = path.join(blocker, 'sub');
     const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
-    writePrWatchStateSync(watchDirA, pr42, {
+    await writePrWatchState(watchDirA, pr42, {
       pr: pr42,
       observedAt: '2026-11-10T00:00:00.000Z',
       state: 'open',
@@ -5946,7 +6887,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // Tick 3 switches BACK to A. The wildcard must not survive into A.
       currentDir = watchDirA;
       await advanceTick(3);
-      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      const refreshed = await readPrWatchState(watchDirA, pr42);
       expect(refreshed.kind).toBe('state');
       if (refreshed.kind === 'state') {
         expect(refreshed.state.headSha).toBe('b'.repeat(40));
@@ -5957,7 +6898,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       // unscoped wildcard used to swallow every one of them forever.
       currentHead = 'c'.repeat(40);
       await advanceTick(4);
-      const after = readPrWatchStateSync(watchDirA, pr42);
+      const after = await readPrWatchState(watchDirA, pr42);
       expect(after.kind).toBe('state');
       if (after.kind === 'state') {
         expect(after.state.headSha).toBe('c'.repeat(40));
@@ -5969,6 +6910,117 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await handle?.stopWatch();
       handle?.dispose();
       await removeTempTree(root);
+    }
+  });
+
+  it('stopWatch waits for an in-flight drainNow claim via isBusy and releases owner.pid (R1-8)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-isbusy-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let releaseClaimGate: (() => void) | undefined;
+    let enteredClaim: (() => void) | undefined;
+    const claimEntered = new Promise<void>((resolve) => {
+      enteredClaim = resolve;
+    });
+    const claimGate = new Promise<void>((resolve) => {
+      releaseClaimGate = resolve;
+    });
+    const realClaim = store.claimPrWatchOwnership;
+    const claimSpy = vi
+      .spyOn(store, 'claimPrWatchOwnership')
+      .mockImplementationOnce(async (dir, log) => {
+        enteredClaim?.();
+        await claimGate;
+        return realClaim(dir, log);
+      });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      // Start drainNow and pause it inside the async claim before onClaimed
+      // has set activeWatchDir. `running` is false, so `isBusy` is the only
+      // signal stopping stopWatch from returning early without releasing.
+      const drainPromise = handle!.drainNow(trustedCwd);
+      await claimEntered;
+      const stopPromise = handle!.stopWatch();
+      releaseClaimGate?.();
+      await Promise.all([drainPromise, stopPromise]);
+      expect(existsSync(path.join(watchDir, 'owner.pid'))).toBe(false);
+    } finally {
+      claimSpy.mockRestore();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('tracks and releases pr-refresh-tick and pr-watch-drain via trackBackgroundTask (R1-9)', async () => {
+    vi.useFakeTimers();
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-track-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const active = new Map<string, number>();
+    const started: string[] = [];
+    const released: string[] = [];
+    const trackBackgroundTask = vi.fn((name: string) => {
+      started.push(name);
+      active.set(name, (active.get(name) ?? 0) + 1);
+      return () => {
+        released.push(name);
+        const next = (active.get(name) ?? 1) - 1;
+        if (next <= 0) active.delete(name);
+        else active.set(name, next);
+      };
+    });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      trackBackgroundTask,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle?.whenIdle();
+      expect(started).toContain('pr-refresh-tick');
+      expect(released).toContain('pr-refresh-tick');
+      expect(active.size).toBe(0);
+
+      await handle?.drainNow(trustedCwd);
+      expect(started).toContain('pr-watch-drain');
+      expect(released).toContain('pr-watch-drain');
+      expect(active.size).toBe(0);
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDir);
     }
   });
 });

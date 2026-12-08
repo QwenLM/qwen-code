@@ -33,6 +33,7 @@ final class AgentTurnExecution {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final JdbcJournalPacks packs;
+    private final Duration leaseDuration;
 
     AgentTurnExecution(AgentEventJournal eventJournal,
             AgentMessageProjection messageProjection,
@@ -41,7 +42,8 @@ final class AgentTurnExecution {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock,
-            JdbcJournalPacks packs) {
+            JdbcJournalPacks packs,
+            Duration leaseDuration) {
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.sessionCommands = sessionCommands;
@@ -50,6 +52,7 @@ final class AgentTurnExecution {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.packs = packs;
+        this.leaseDuration = leaseDuration;
     }
 
     long databaseNow() {
@@ -501,8 +504,8 @@ final class AgentTurnExecution {
             for (EventRecord event : deltas) {
                 if (event.sourceKey() == null
                         || (!bounded && !event.sourceKey().startsWith(sourcePrefix))
-                        || sourceIdOf(event.sourceKey()) < fromSourceId
-                        || (bounded && sourceIdOf(event.sourceKey()) > throughSourceId)) {
+                        || AgentEventJournal.harnessSourceId(event.sourceKey()) < fromSourceId
+                        || (bounded && AgentEventJournal.harnessSourceId(event.sourceKey()) > throughSourceId)) {
                     continue;
                 }
                 Map<String, Object> data = new LinkedHashMap<>(event.data());
@@ -535,18 +538,6 @@ final class AgentTurnExecution {
                 eventEpoch, retractionSourceId, now);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
-        }
-    }
-
-    // A Harness source key ends in the journal sequence of its journal event;
-    // the boot and epoch prefixes are colon-free by construction but the
-    // suffix is what the range compares.
-    static long sourceIdOf(String sourceKey) {
-        try {
-            return Long.parseLong(
-                    sourceKey.substring(sourceKey.lastIndexOf(':') + 1));
-        } catch (NumberFormatException error) {
-            return -1;
         }
     }
 
@@ -610,6 +601,19 @@ final class AgentTurnExecution {
         eventJournal.publishAfterCommit(committed);
     }
 
+    // Only a terminal event recorded from the Harness journal carries a
+    // source key; the ones Java writes when it fails or cancels a Turn
+    // itself have none.
+    boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        List<Boolean> terminal = jdbc.queryForList("SELECT e.source_key IS NOT NULL FROM ma_turn t"
+                        + " JOIN ma_public_event e ON e.tenant_id = t.tenant_id AND e.session_id = t.session_id"
+                        + " AND e.turn_id = t.turn_id WHERE t.tenant_id = ? AND t.session_id = ? AND t.prompt_id = ?"
+                        + " AND e.stream_kind = 'SESSION' AND e.is_terminal = 1"
+                        + " ORDER BY e.sequence_id DESC LIMIT 1",
+                Boolean.class, tenantId, sessionId, promptId);
+        return !terminal.isEmpty() && terminal.getFirst();
+    }
+
     int updateHarnessCursor(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch,
             long lastSourceId, long now) {
@@ -617,17 +621,22 @@ final class AgentTurnExecution {
         // retry budget restarts: it counts consecutive failures without
         // progress. retry_count is not reset — it paces the backoff (review
         // round 8, R8-3).
+        // A Harness that pushes its events has no renewal timer, so the
+        // write that records a push also renews its lease.
         return jdbc.update("UPDATE ma_turn SET"
                         + " harness_event_epoch = ?,"
                         + " harness_last_event_id = ?, consecutive_failures = 0,"
                         + " budget_exempt_failures = 0,"
+                        + " dispatch_lease_until = CASE WHEN dispatch_owner LIKE '"
+                        + AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + "%' THEN "
+                        + ManagedSchemaTime.SQL_NOW + " + ? ELSE dispatch_lease_until END,"
                         + " gmt_modified = ?,"
                         + " version = version + 1 WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ? AND"
                         + " dispatch_owner = ? AND dispatch_lease_until"
                         + " >= " + ManagedSchemaTime.SQL_NOW,
-                eventEpoch, lastSourceId, now, tenantId, sessionId, turnId,
-                owner);
+                eventEpoch, lastSourceId, leaseDuration.toMillis(), now,
+                tenantId, sessionId, turnId, owner);
     }
 
     int completeHarnessTurn(String tenantId, String sessionId,

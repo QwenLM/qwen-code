@@ -27,11 +27,11 @@ import {
   buildSkillSettingsListsProvider,
   isValidSessionId,
   loadCliConfig,
-  parseArguments,
   SessionIdConflictError,
   type CliArgs,
   resetOutputStyleWarningsForTesting,
 } from './config.js';
+import { parseArguments } from './parse-arguments.js';
 import type { Settings } from './settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
@@ -1934,7 +1934,7 @@ describe('loadCliConfig', () => {
     await loadCliConfig(
       {
         tools: {
-          codeModeOnly: true,
+          mode: 'repl',
           truncateToolOutputThreshold: 2500,
           shell: { defaultTimeoutMs: 45000 },
         },
@@ -1944,7 +1944,7 @@ describe('loadCliConfig', () => {
     );
     expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        codeModeOnly: false,
+        toolMode: 'direct',
         disableAllHooks: true,
         mcpServers: {},
         overrideExtensions: [],
@@ -5287,6 +5287,22 @@ describe('mergeExcludeTools', () => {
     expect(codeMode.getToolMode()).toBe('code_mode_only');
   });
 
+  it.each(['direct', 'code_mode', 'repl'] as const)(
+    'selects %s ahead of the legacy flag',
+    async (mode) => {
+      process.argv = ['node', 'script.js'];
+      const config = await loadCliConfig(
+        { tools: { mode, codeModeOnly: mode === 'direct', freeform: true } },
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      expect(config.getCodeModeOnly()).toBe(mode !== 'direct');
+      expect(config.getFreeform()).toBe(mode !== 'direct');
+      expect(!!config.getCodeModeSession()).toBe(mode === 'repl');
+    },
+  );
+
   it('should only enable tools.freeform inside CodeModeOnly', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -5315,13 +5331,14 @@ describe('mergeExcludeTools', () => {
       process.argv = ['node', 'script.js', flag];
       const argv = await parseArguments();
       const config = await loadCliConfig(
-        { tools: { codeModeOnly: true, freeform: true } },
+        { tools: { mode: 'repl', freeform: true } },
         argv,
         undefined,
         [],
       );
 
       expect(config.getCodeModeOnly()).toBe(false);
+      expect(config.getCodeModeSession()).toBeUndefined();
       expect(config.getFreeform()).toBe(false);
     },
   );

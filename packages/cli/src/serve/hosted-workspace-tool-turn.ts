@@ -43,7 +43,10 @@ import {
 } from './hosted-file-history.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PDF_MAX_PAGES_PER_READ } from '@qwen-code/qwen-code-core/utils/pdf.js';
+import {
+  HOSTED_PAGED_READ_FILE_TOOL,
+  HOSTED_WORKSPACE_FILE_TOOLS,
+} from './hosted-workspace-file-tools.js';
 import {
   checkHostedGlobPattern,
   HOSTED_GLOB_TOO_COMPLEX,
@@ -67,6 +70,12 @@ import {
   HOSTED_TODO_MAX_DEPENDENCIES,
   HOSTED_TODO_MAX_ITEMS,
 } from './hosted-workspace-tool-input.js';
+import {
+  CONFINED_SHELL_PROFILE,
+  CONFINEMENT_DENIED,
+  CONFINEMENT_UNAVAILABLE,
+  PRIVATE_ROOT_CAPABILITY_DIGEST,
+} from './managed-private-root.js';
 import {
   HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
   HOSTED_WORKSPACE_FILE_PROFILE,
@@ -111,7 +120,6 @@ import {
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ClassifierResult } from '@qwen-code/qwen-code-core/permissions/classifier.js';
-import { evaluateHostedPermissionRules } from './hosted-permission-policy.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import { hostedSkillDiagnostic } from './hosted-skill-diagnostics.js';
@@ -285,6 +293,8 @@ import {
   HOSTED_TOOL_INPUT_ORDER,
   HostedHookInputConflictError,
   hostedHookOccurrenceId,
+  readHostedHookInput,
+  readHostedHookPlanInput,
   recordedToolHookFields,
   semanticInputDigest,
 } from './hosted-hook-session.js';
@@ -298,6 +308,12 @@ import {
   HOSTED_SKILL_BATCH_REFUSAL,
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
+import {
+  activateHostedSkillResponse,
+  evaluateHostedPermissionWithSkillGrants,
+  evaluateHostedPreparedRequestPermission,
+  type HostedSkillGrantRuntime,
+} from './hosted-skill-grants.js';
 import {
   expandHostedExtensionCommand,
   HostedCommandExpansionRefusedError,
@@ -335,6 +351,7 @@ export {
   isHostedWorkspaceReadProfile,
   type HostedWorkspaceToolProfile,
 };
+export { HOSTED_WORKSPACE_FILE_TOOLS } from './hosted-workspace-file-tools.js';
 
 const ACQUIRE_BUSY_POLL_MS = 250;
 export function isRetryableWorkspaceAcquisition(
@@ -640,71 +657,6 @@ export const HOSTED_CHILD_MOUNT_REFUSALS = {
     "the Session's Hook catalog or MCP owner holds or will acquire the Workspace mount",
   turn: 'this Turn holds the Workspace mount',
 } as const;
-
-const pathProperty = {
-  type: 'string',
-  description:
-    'Path relative to the saved Session working directory in its remote Workspace. Never use the Harness host path.',
-};
-const HOSTED_READ_FILE_TOOL = {
-  name: 'read_file',
-  description:
-    'Read a file in the remote Workspace. Read before editing an existing file.',
-  parametersJsonSchema: {
-    type: 'object',
-    properties: {
-      file_path: pathProperty,
-      offset: { type: 'integer', minimum: 0 },
-      limit: { type: 'integer', minimum: 1 },
-    },
-    required: ['file_path'],
-    additionalProperties: false,
-  },
-};
-const HOSTED_PAGED_READ_FILE_TOOL: FunctionDeclaration = {
-  ...HOSTED_READ_FILE_TOOL,
-  parametersJsonSchema: {
-    ...HOSTED_READ_FILE_TOOL.parametersJsonSchema,
-    properties: {
-      ...HOSTED_READ_FILE_TOOL.parametersJsonSchema.properties,
-      pages: {
-        type: ['string', 'null'],
-        description: `Optional PDF page range to extract as text, such as '3' or '1-5'. Pages start at 1; at most ${PDF_MAX_PAGES_PER_READ} pages per request. Open-ended ranges are unsupported. Omit or set to null for other files.`,
-      },
-    },
-  },
-};
-// Resident/CSI keeps this restricted schema; ordinary reads use the paged one.
-export const HOSTED_WORKSPACE_FILE_TOOLS: FunctionDeclaration[] = [
-  HOSTED_READ_FILE_TOOL,
-  {
-    name: 'write_file',
-    description:
-      'Write a file in the remote Workspace. Read before overwriting an existing file.',
-    parametersJsonSchema: {
-      type: 'object',
-      properties: { file_path: pathProperty, content: { type: 'string' } },
-      required: ['file_path', 'content'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'edit',
-    description:
-      'Replace exact text in a remote Workspace file that you have read.',
-    parametersJsonSchema: {
-      type: 'object',
-      properties: {
-        file_path: pathProperty,
-        old_string: { type: 'string' },
-        new_string: { type: 'string' },
-        replace_all: { type: 'boolean' },
-      },
-      required: ['file_path', 'old_string', 'new_string'],
-      additionalProperties: false,
-    },
-  },
-];
 
 const HOSTED_WEB_FETCH_TOOL: FunctionDeclaration = {
   name: 'web_fetch',
@@ -2297,6 +2249,7 @@ export class HostedWorkspaceToolTurn {
   private readonly wakeKick?: () => void;
   private readonly backgroundLane?: HostedShellTurnOptions;
   private readonly childAgents?: HostedChildAgentSession;
+  private readonly childWait: () => () => void;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
   private readonly childLaunchEnabled: () => boolean;
@@ -2305,6 +2258,7 @@ export class HostedWorkspaceToolTurn {
     model: string,
     route: PublicChildModelRoute,
     extensionAgent?: PublicChildExtensionAgent,
+    extensionApprovalMode?: string,
   ) => Promise<PublicChildLaunchSnapshot>;
   private childModelResolver?: (
     model: string,
@@ -2312,6 +2266,7 @@ export class HostedWorkspaceToolTurn {
   private readonly extensionAgents: ReadonlyArray<{
     name: string;
     model?: string;
+    approvalMode?: string;
     tools?: readonly string[];
     disallowedTools?: readonly string[];
     descriptor: PublicChildExtensionAgent;
@@ -2326,6 +2281,7 @@ export class HostedWorkspaceToolTurn {
   /** H4e-b3: the member's command funnel to its parent, beside its messages. */
   private readonly commands?: HostedSessionCommandSession;
   private readonly skills?: HostedSkillCatalog;
+  private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
@@ -2353,7 +2309,7 @@ export class HostedWorkspaceToolTurn {
       model: string,
       identity?: Pick<
         ChatRecord,
-        'uuid' | 'timestamp' | 'clientInitiatedSkills'
+        'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
       >,
       diagnostics?: readonly ManagedInvocationObservation[],
     ) => Promise<string>,
@@ -2396,6 +2352,7 @@ export class HostedWorkspaceToolTurn {
           model: string,
           route: PublicChildModelRoute,
           extensionAgent?: PublicChildExtensionAgent,
+          extensionApprovalMode?: string,
         ) => Promise<PublicChildLaunchSnapshot>;
         readonly depth: number;
         /** #13753 I2: the host serves child Workspaces. */
@@ -2403,15 +2360,19 @@ export class HostedWorkspaceToolTurn {
         /** #13753 I3: the host serves read-only snapshots too. */
         readonly childSnapshots?: boolean;
         readonly queueConsumption: (childRunId: string) => void;
+        /** Marks the Turn as waiting for a child; returns the end of the wait. */
+        readonly childWait?: () => () => void;
       };
       messages?: HostedSessionMessageSession;
       teams?: HostedTeamSession;
       commands?: HostedSessionCommandSession;
       skills?: HostedSkillCatalog;
+      skillGrants?: HostedSkillGrantRuntime;
       extensionConfig?: HostedExtensionToolConfig;
       extensionAgents?: ReadonlyArray<{
         name: string;
         model?: string;
+        approvalMode?: string;
         tools?: readonly string[];
         disallowedTools?: readonly string[];
         descriptor: PublicChildExtensionAgent;
@@ -2454,6 +2415,7 @@ export class HostedWorkspaceToolTurn {
           extras!.teams,
           extras!.commands,
           extras!.extensionConfig,
+          extras!.skillGrants,
           extras!.allowedToolNames,
         ].some((lane) => lane !== undefined) ||
         (extras!.extensionAgents?.length ?? 0) > 0 ||
@@ -2502,10 +2464,12 @@ export class HostedWorkspaceToolTurn {
       this.childWorkspaces && extras?.childAgents?.childSnapshots === true;
     this.childConsumption =
       extras?.childAgents?.queueConsumption ?? (() => undefined);
+    this.childWait = extras?.childAgents?.childWait ?? (() => () => undefined);
     this.messages = this.foregroundOnly ? undefined : extras?.messages;
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
     this.extensionAgents = extras?.extensionAgents ?? [];
     this.allowedToolNames = extras?.allowedToolNames;
     this.memberPlanMode = extras?.memberPlanMode === true;
@@ -2558,7 +2522,16 @@ export class HostedWorkspaceToolTurn {
         ? Promise.resolve()
         : this.mcp
           ? this.mcp.ensureReady()
-          : this.broker.warm();
+          : this.confined
+            ? this.broker.resolveCapabilities().then(() => {
+                if (
+                  this.broker.capabilityDigest !==
+                  PRIVATE_ROOT_CAPABILITY_DIGEST
+                )
+                  throw new Error(CONFINEMENT_UNAVAILABLE);
+                return this.broker.warm();
+              })
+            : this.broker.warm();
     // Warmup runs alongside inference; a text-only answer need not wait for it.
     void this.warmed.catch(() => undefined);
   }
@@ -2568,12 +2541,17 @@ export class HostedWorkspaceToolTurn {
     return isHostedWorkspaceGlobProfile(this.profile);
   }
 
+  private get confined(): boolean {
+    return this.profile === CONFINED_SHELL_PROFILE;
+  }
+
   private get fileBackupsEnabled(): boolean {
     return (
-      !this.mcp ||
-      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE ||
-      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
-      this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4
+      !this.confined &&
+      (!this.mcp ||
+        this.profile === HOSTED_WORKSPACE_SHELL_PROFILE ||
+        this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
+        this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4)
     );
   }
 
@@ -2728,6 +2706,17 @@ export class HostedWorkspaceToolTurn {
 
   async declarations(signal: AbortSignal): Promise<FunctionDeclaration[]> {
     signal.throwIfAborted();
+    if (this.confined) {
+      await waitForTurn(this.warmed, signal);
+      this.advertised = [
+        {
+          ...hostedForegroundShellTool(),
+          description:
+            'Run one foreground command from /workspace in the private Runtime. Network access is closed. Output is bounded.',
+        },
+      ];
+      return this.advertised;
+    }
     await this.memory?.ready();
     if (this.memoryOnly) {
       this.planning =
@@ -3216,7 +3205,9 @@ export class HostedWorkspaceToolTurn {
         return;
     }
     await this.warmed;
-    const saved = await readHostedFileHistory(this.session);
+    const saved = this.confined
+      ? null
+      : await readHostedFileHistory(this.session);
     if (saved?.pendingTurn) {
       this.uncertain = true;
       try {
@@ -3538,7 +3529,7 @@ export class HostedWorkspaceToolTurn {
    */
   private async fetchWorkspaceContext(signal: AbortSignal): Promise<void> {
     const slot = this.context;
-    if (!slot) return;
+    if (this.confined || !slot) return;
     try {
       const files = await waitForTurn(this.broker.workspaceContext(), signal);
       // `''` means "the Workspace has none", so an aborted turn must not
@@ -3616,17 +3607,16 @@ export class HostedWorkspaceToolTurn {
               );
               if (!marker) return undefined;
               const record = parseHookExecution(marker.record);
-              const [inputBytes, resultBytes] = await Promise.all([
-                this.session.resources.read(record.inputRef),
+              const [original, resultBytes] = await Promise.all([
+                readHostedHookInput<{
+                  tool_input?: Record<string, unknown>;
+                  tool_use_id?: string;
+                  tool_name?: string;
+                }>(this.session.resources, record.inputRef),
                 record.resultRef
                   ? this.session.resources.read(record.resultRef)
                   : undefined,
               ]);
-              const original = JSON.parse(inputBytes.toString()) as {
-                tool_input?: Record<string, unknown>;
-                tool_use_id?: string;
-                tool_name?: string;
-              };
               const saved = resultBytes
                 ? (JSON.parse(resultBytes.toString()) as {
                     output?: HookOutput;
@@ -4036,17 +4026,22 @@ export class HostedWorkspaceToolTurn {
     const plan = JSON.parse(
       (await this.session.resources.read(record.planRef)).toString(),
     ) as {
-      input: Record<string, unknown>;
+      input?: Record<string, unknown>;
+      inputRef?: ManagedSessionDurableRef;
       refusedInputDigest?: string;
       toolInputOrder?: unknown;
     };
+    const input = await readHostedHookPlanInput<Record<string, unknown>>(
+      this.session.resources,
+      plan,
+    );
     const saved = record.resultRef
       ? (JSON.parse(
           (await this.session.resources.read(record.resultRef)).toString(),
         ) as { output?: HookOutput })
       : undefined;
     return {
-      input: plan.input,
+      input,
       refusedInputDigest: plan.refusedInputDigest,
       toolInputOrder: plan.toolInputOrder,
       output: saved?.output,
@@ -4327,7 +4322,20 @@ export class HostedWorkspaceToolTurn {
             return [fact];
           })
         : undefined;
-    return this.commitRecord(type, parts, model, identity, facts);
+    return this.commitRecord(
+      type,
+      parts,
+      model,
+      identity ??
+        (type === 'assistant'
+          ? {
+              uuid: randomUUID(),
+              timestamp: new Date().toISOString(),
+              hostedModelRound: this.logicalRound,
+            }
+          : undefined),
+      facts,
+    );
   }
 
   private async refuseBatch(
@@ -4556,7 +4564,7 @@ export class HostedWorkspaceToolTurn {
           digest: item.requestDigest,
           argsDigest: item.argsDigest,
           inputDigest:
-            item.call.name === 'run_shell_command'
+            item.call.name === 'run_shell_command' && !this.confined
               ? managedToolDigest(input.input)
               : undefined,
           isShell: item.call.name === 'run_shell_command',
@@ -4656,10 +4664,12 @@ export class HostedWorkspaceToolTurn {
     if (
       batch.requests.some(
         (request) =>
+          (this.confined && request.call.name !== 'run_shell_command') ||
           !(
             singlePlanExit ||
             singleQuestion ||
             request.memory ||
+            (this.confined && request.call.name === 'run_shell_command') ||
             request.mcp ||
             (commandStep && request.call.name === 'skill') ||
             (this.publicChildren && request.call.name === 'agent') ||
@@ -4746,7 +4756,9 @@ export class HostedWorkspaceToolTurn {
         ),
         refusal: batch.refusals[ordinal] ?? null,
         actionId: batch.actionIds.get(ordinal) ?? null,
-        ...(request.isShell ? { publicationId: request.publicationId } : {}),
+        ...(request.isShell && !this.confined
+          ? { publicationId: request.publicationId }
+          : {}),
         ...(hookResults ? { hookResults: hookResults[ordinal] } : {}),
       });
     }
@@ -4861,6 +4873,8 @@ export class HostedWorkspaceToolTurn {
       const ids = new Set<string>();
       return source.map((call) => {
         const runtimeCallId = randomUUID();
+        if (this.confined && call.name !== 'run_shell_command')
+          throw new Error(CONFINEMENT_DENIED);
         const mcpInput = this.mcp?.toolInput(
           call.name,
           call.args,
@@ -5011,6 +5025,13 @@ export class HostedWorkspaceToolTurn {
           // H3: a background request is admitted exactly when this Session
           // owns its child_run orchestrator and the domain is enabled — the
           // deliberate refusals below keep their texts otherwise.
+          if (
+            this.confined &&
+            ((Object.hasOwn(args, 'is_background') &&
+              args['is_background'] !== false) ||
+              args['extension_context'] !== undefined)
+          )
+            validationError = denied(CONFINEMENT_DENIED);
           const backgroundRequested =
             args['is_background'] === true ||
             (typeof args['is_background'] === 'string' &&
@@ -6237,7 +6258,7 @@ export class HostedWorkspaceToolTurn {
             (await this.broker.prepare(
               request.runtimeCallId,
               request.digest,
-              request.inputDigest,
+              this.confined ? undefined : request.inputDigest,
               this.promptId,
             ));
         } catch (cause) {
@@ -7227,9 +7248,10 @@ export class HostedWorkspaceToolTurn {
               : undefined,
           this.mcp !== undefined,
         );
-        const shellResult = request.isShell
-          ? parseToolResultEnvelope(result)
-          : undefined;
+        const shellResult =
+          request.isShell && !this.confined
+            ? parseToolResultEnvelope(result)
+            : undefined;
         const receipt = shellResult?.capture
           ? await this.publisher!.receipt(executionCallId, shellResult)
           : undefined;
@@ -8437,6 +8459,7 @@ export class HostedWorkspaceToolTurn {
           childModel?.modelId ?? model,
           childModel!.route,
           descriptor,
+          extensionAgent?.approvalMode,
         )))
       : undefined;
     if (
@@ -9344,13 +9367,20 @@ export class HostedWorkspaceToolTurn {
     }
   }
 
+  private async awaitChildToolResult(
+    ...wait: Parameters<HostedWorkspaceToolTurn['pollChildToolResult']>
+  ): Promise<Part[]> {
+    const end = this.childWait();
+    return this.pollChildToolResult(...wait).finally(end);
+  }
+
   /**
    * The foreground arm: the call's answer always re-derives from the
    * committed chain — a crashed Session resumes into this same wait and
    * answers from the settled run and its acceptance, never from relay
    * memory. A failed or cancelled child is read and told, never revived.
    */
-  private async awaitChildToolResult(
+  private async pollChildToolResult(
     children: HostedChildAgentSession,
     request: { call: Pick<ToolCallRequestInfo, 'name' | 'callId'> },
     childRunId: string,
@@ -10271,10 +10301,20 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
   ): Promise<Part[]> {
     const command = this.skills!.command(call.args);
-    if (!command)
-      return convertToFunctionResponse(call.name, call.callId, [
-        { text: this.skills!.response(call.args) },
-      ]);
+    if (!command) {
+      try {
+        const text = await activateHostedSkillResponse({
+          skill: this.skills!.skill(call.args),
+          text: this.skills!.response(call.args),
+          skillGrants: this.skillGrants,
+          promptId: this.promptId,
+          callId: call.callId,
+        });
+        return convertToFunctionResponse(call.name, call.callId, [{ text }]);
+      } catch (cause) {
+        throw new HostedToolRecoveryRequiredError(cause);
+      }
+    }
     if (!this.extensionConfig)
       throw new Error('The command has no pinned extension configuration.');
     try {
@@ -10416,9 +10456,10 @@ export class HostedWorkspaceToolTurn {
     if (hostedShellInputError(name, call.args))
       return { ...result, input: call.args };
     const mustAsk = pre !== undefined && new PreToolUseHookOutput(pre).isAsk();
-    let policy = await evaluateHostedPermissionRules(
-      settings.permissionRules,
+    let policy = await evaluateHostedPermissionWithSkillGrants(
+      settings,
       call,
+      this.skillGrants,
     );
     if (policy === 'deny') return { ...result, input: call.args };
     let hookAllowed =
@@ -10448,9 +10489,10 @@ export class HostedWorkspaceToolTurn {
     }
     if (hostedShellInputError(name, call.args))
       return { ...result, input: call.args, permissionHookOccurrence };
-    policy = await evaluateHostedPermissionRules(
-      settings.permissionRules,
+    policy = await evaluateHostedPermissionWithSkillGrants(
+      settings,
       call,
+      this.skillGrants,
     );
     if (policy === 'deny')
       return { ...result, input: call.args, permissionHookOccurrence };
@@ -10908,49 +10950,13 @@ export class HostedWorkspaceToolTurn {
     request: HostedPreparedRequest,
     settings?: HostedApprovalSettings,
   ) {
-    const selected = settings ?? (await this.readApprovalSettings());
-    if (!selected.permissionRules) return 'default';
-    const input = request.mcp
-      ? (request.input as unknown as import('@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js').ManagedMcpInvoke)
-      : undefined;
-    const clientFilesTool = request.clientFiles
-      ? this.clientFiles?.resolve(request.call.name)
-      : undefined;
-    const identity =
-      input?.request.kind === 'tool_call'
-        ? { serverName: input.serverId, serverToolName: input.request.name }
-        : clientFilesTool
-          ? {
-              serverName: this.clientFiles!.catalogs()[0].serverId,
-              serverToolName: clientFilesTool.name,
-            }
-          : undefined;
-    const identities = [
-      ...(this.mcp?.getCatalogs().flatMap((catalog) =>
-        catalog.tools.map((tool) => ({
-          serverName: catalog.serverId,
-          serverToolName: tool.name,
-        })),
-      ) ?? []),
-      ...(this.clientFiles?.catalogs().flatMap((catalog) =>
-        catalog.tools.map((tool) => ({
-          serverName: catalog.serverId,
-          serverToolName: tool.name,
-        })),
-      ) ?? []),
-    ];
-    return evaluateHostedPermissionRules(
-      selected.permissionRules,
-      {
-        ...request.call,
-        args:
-          input?.request.kind === 'tool_call'
-            ? input.request.arguments
-            : request.input,
-      },
-      identity,
-      identities,
-    );
+    return evaluateHostedPreparedRequestPermission({
+      settings: settings ?? (await this.readApprovalSettings()),
+      request,
+      skillGrants: this.skillGrants,
+      mcp: this.mcp,
+      clientFiles: this.clientFiles,
+    });
   }
 
   private async readApprovalSettings(): Promise<HostedApprovalSettings> {

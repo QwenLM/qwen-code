@@ -202,11 +202,13 @@ describe('Configuration Integration Tests', () => {
   });
 
   describe('Approval Mode Integration Tests', () => {
-    let parseArguments: typeof import('./config.js').parseArguments;
+    let parseArguments: typeof import('./parse-arguments.js').parseArguments;
 
     beforeEach(async () => {
       // Import the argument parsing function for integration testing
-      const { parseArguments: parseArgs } = await import('./config.js');
+      const { parseArguments: parseArgs } = await import(
+        './parse-arguments.js'
+      );
       parseArguments = parseArgs;
     });
 

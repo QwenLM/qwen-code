@@ -894,7 +894,8 @@ public class HarnessCoordinator {
                     admission = ingest
                             ? harness.submit(session.tenantId(), session.sessionId(),
                                     current.promptId(), current.input(),
-                                    current.payloadDigest(), current.turnId())
+                                    current.payloadDigest(), current.turnId(),
+                                    () -> !leaseLost.get())
                             : harness.submit(session.tenantId(),
                                     session.sessionId(), current.promptId(),
                                     current.input(), current.payloadDigest());
@@ -1060,14 +1061,16 @@ public class HarnessCoordinator {
     // cursor. A failed push leaves the lease to lapse into today's recovery.
     private boolean handOffToHolder(TurnRecord turn, String holderBoot, AtomicBoolean leaseLost) {
         requireLease(leaseLost);
+        long deadlineNanos = System.nanoTime() + leaseDuration.toNanos();
         if (!store.recordStreamHandOff(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
                 turn.harnessEventEpoch(), AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + holderBoot,
                 leaseDuration)) {
             throw new IllegalStateException("Turn dispatch lease was lost before the hand-off");
         }
         try {
-            harness.pushEvents(turn.tenantId(), turn.sessionId(), turn.turnId(), turn.promptId(),
-                    turn.harnessEventEpoch(), turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId());
+            harness.pushEvents(turn.tenantId(), turn.sessionId(), holderBoot, turn.turnId(), turn.promptId(),
+                    turn.harnessEventEpoch(), turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId(),
+                    deadlineNanos);
         } catch (RuntimeException failure) {
             LOG.warn("Managed Harness event push failed; the Turn waits for its lease to lapse tenant={}"
                             + " session={} turn={} failure={}", turn.tenantId(), turn.sessionId(),
@@ -1085,7 +1088,7 @@ public class HarnessCoordinator {
                 incoming));
         HarnessEventRecorder recorder = new HarnessEventRecorder(store,
                 projector, turn, owner, bootId, stream.eventEpoch(),
-                batchMaxEvents, batchMaxBytes, () -> requireLease(leaseLost));
+                batchMaxEvents, batchMaxBytes, true, () -> requireLease(leaseLost));
         long flushAt = 0;
         long statusAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();

@@ -3,7 +3,10 @@
   "bundle": {
     "linux": {
       "rpm": {
-        "depends": ["libwebkit2gtk-4.1.so.0", "glibc >= 2.39"]
+        "depends": [
+          "libwebkit2gtk-4.1.so.0()(64bit)",
+          "libc.so.6(GLIBC_2.39)(64bit)"
+        ]
       }
     }
   }

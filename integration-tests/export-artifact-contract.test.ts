@@ -79,12 +79,6 @@ const { toHtml } = await import(
   '../packages/cli/src/ui/utils/export/formatters/html.js'
 );
 
-declare global {
-  // Mirrors the vite define in packages/web-shell/vite.config.ts; the
-  // integration program never sees packages/web-shell/client/vite-env.d.ts.
-  var __WEB_SHELL_VERSION__: string;
-}
-
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 afterEach(() => {

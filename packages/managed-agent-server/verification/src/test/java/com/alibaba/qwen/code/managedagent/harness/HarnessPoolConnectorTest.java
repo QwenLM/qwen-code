@@ -41,16 +41,19 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -59,6 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -303,6 +307,54 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void anIngestSubmissionKeepsItsQueuedExchangesRenewedOnlyWhileTheDispatchLeaseHolds() throws Exception {
+        var placements = placementStore();
+        var requests = mock(HarnessRequestStore.class);
+        var channelLeaf = leaf();
+        var channelClient = client("a");
+        String boot = channelClient.capabilities().getBootId();
+        var placement = new Placement("tenant", "session", "workspace", "a", boot, 1, "ACTIVE");
+        when(placements.holder("tenant", "session")).thenReturn(new Holder(placement, true, true));
+        when(placements.placementOf("a", boot, "session")).thenReturn(placement);
+        Set<String> renewed = ConcurrentHashMap.newKeySet();
+        when(requests.extendQueued(eq("tenant"), anyString())).thenAnswer(call -> renewed.add(call.getArgument(1)));
+        when(requests.find(eq("tenant"), anyString())).thenAnswer(call -> renewed.contains(call.<String>getArgument(1))
+                ? new HarnessRequestStore.Outcome(HarnessRequestStore.State.ANSWERED, true,
+                        new HarnessRequestStore.Reply(202, Map.of(), null))
+                : new HarnessRequestStore.Outcome(HarnessRequestStore.State.PENDING, false, null));
+        when(requests.close(eq("tenant"), anyString()))
+                .thenReturn(new HarnessRequestStore.Outcome(HarnessRequestStore.State.EXPIRED, false, null));
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        var transport = ArgumentCaptor.forClass(HttpClient.class);
+        var prompt = HttpRequest.newBuilder(URI.create("http://holder-channel.invalid/session/session/prompt"))
+                .timeout(Duration.ofMillis(400)).POST(HttpRequest.BodyPublishers.noBody()).build();
+        // The leaf sends its prompt through the holder's channel, as the SDK client does.
+        when(channelLeaf.submit(eq("tenant"), eq("session"), eq("prompt"), any(), eq(DIGEST), eq("turn"),
+                any(BooleanSupplier.class))).thenAnswer(call -> {
+                    verify(builder, atLeastOnce()).httpClient(transport.capture());
+                    try {
+                        return new HarnessConnector.Admission(
+                                transport.getValue().send(prompt, HttpResponse.BodyHandlers.discarding()).statusCode(),
+                                "epoch");
+                    } catch (HttpTimeoutException lapsed) {
+                        return new HarnessConnector.Admission(-1, "epoch");
+                    }
+                });
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = pool(placements, requests, () -> channelLeaf)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+
+            assertThat(pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> true)
+                    .lastEventId()).isEqualTo(202);
+            assertThat(renewed).hasSize(1);
+            assertThat(pool.submit("tenant", "session", "prompt", List.of(), DIGEST, "turn", () -> false)
+                    .lastEventId()).isEqualTo(-1);
+            verify(requests, times(1)).extendQueued(eq("tenant"), anyString());
+        }
+    }
+
+    @Test
     void unattachedRecoveryReadsOnlyTheActiveOwnerAndRejectsAChangedPlacement() {
         var placements = placementStore();
         var leafB = leaf();
@@ -461,8 +513,12 @@ class HarnessPoolConnectorTest {
             pool.clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
             verify(channelLeaf).clientFilesOperation("tenant", "session", Map.of("action", "unregister"));
             assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
-            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
-            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            pool.observeTerminal("tenant", "session", "former-boot", "prompt");
+            verify(channelLeaf, never()).observeTerminal(anyString(), anyString(), anyString(), anyString());
+            pool.observeTerminal("tenant", "session", boot, "prompt");
+            verify(channelLeaf).observeTerminal("tenant", "session", boot, "prompt");
 
             // A holder that no longer owns anything gives its channel client back on cleanup.
             pool.cleanup();
@@ -855,6 +911,13 @@ class HarnessPoolConnectorTest {
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             failure -> assertThat(failure.getStatus()).isEqualTo(503));
             verify(requests).enqueueUnaddressed(eq("tenant"), anyString(), any(), anyLong());
+            assertThatThrownBy(() -> pool.preparePackage(Map.of("tenantId", "tenant"),
+                    new ByteArrayInputStream(new byte[1]), Instant.now().minusSeconds(1)))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                        assertThat(failure.getStatus()).isEqualTo(504);
+                        assertThat(failure.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                    });
+            verify(requests, times(1)).enqueueUnaddressed(anyString(), anyString(), any(), anyLong());
         }
         assertThatThrownBy(() -> pool.previewPackage(Map.of("tenantId", "tenant"),
                 new ByteArrayInputStream(new byte[1])))
@@ -1305,7 +1368,8 @@ class HarnessPoolConnectorTest {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
 
             // When no live pull holder exists, pushEvents fails fast and never records claim demand.
-            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4))
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4,
+                    Long.MAX_VALUE))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("placement is unavailable");
             verify(placements, never()).recordDemand(anyString(), anyString());
@@ -1313,8 +1377,13 @@ class HarnessPoolConnectorTest {
             // When a live pull holder exists, pushEvents routes to that holder's channel.
             var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
             doReturn(new Holder(held, true, true)).when(placements).holder("tenant", "session");
-            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
-            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            assertThatThrownBy(() -> pool.pushEvents("tenant", "session", "former-boot", "turn", "prompt", "epoch", 4,
+                    Long.MAX_VALUE))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("placement is unavailable");
+            verify(channelLeaf, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                    anyString(), anyLong(), anyLong());
+            pool.pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
+            verify(channelLeaf).pushEvents("tenant", "session", boot, "turn", "prompt", "epoch", 4, Long.MAX_VALUE);
         }
     }
 

@@ -1218,6 +1218,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.collapseComposer': '收起輸入框',
   'composerMobile.expandComposer': '展開輸入框',
   'composerMobile.expandComposerWithDraft': '展開輸入框（有未傳送草稿）',
+  'composerMobile.expandComposerRunning': '展開輸入框（正在產生回覆）',
+  'composerMobile.expandComposerRunningWithDraft':
+    '展開輸入框（正在產生回覆，有未傳送草稿）',
   'composerMobile.done': '完成',
   'composerMobile.photos': '照片',
   'composerMobile.camera': '拍照',
@@ -2195,6 +2198,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.start': '自動修復',
   'autofixPr.action.startHint': (v) =>
     `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `在本會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
   'autofixPr.action.resume': '恢復監視',
   'autofixPr.action.resumeHint': (v) =>
     `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
@@ -3137,7 +3142,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'skilldesc.extensionCreator': '建立、測試和定製 Qwen Code 擴充',
   'skilldesc.goalDraft': '將模糊意圖改寫為可驗證的 /goal 目標',
   'skilldesc.loop': '按計劃或自定節奏迴圈執行提示詞',
-  'skilldesc.newApp': '從零構建新應用的工作流',
   'skilldesc.qcHelper': '解答 Qwen Code 使用相關問題',
   'skilldesc.review': '審查程式碼變更的正確性、安全、品質與效能',
   'skilldesc.simplify': '清理近期程式碼變更（複用與精簡）',
@@ -6292,7 +6296,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '任務完成後顯示上下文相關的後續建議。按 Tab 或右方向鍵插入，按 Enter 接受並提交。',
   'settings.label.ui.followupSuggestionCount': '後續建議條數',
   'settings.description.ui.followupSuggestionCount':
-    '每次回答後產生的可點擊後續問題數量。1 保留輸入框內的一條建議；2-3 改為在輸入框上方顯示可點擊列表。',
+    '每次回答後產生的可點擊後續問題數量。1 保留輸入框內的一條建議；2-3 改為在最新回答下方顯示可點擊列表。',
   'settings.label.ui.compactMode': '緊湊模式',
   'settings.description.ui.compactMode':
     '已退役：緊湊檢視在 TUI 和 Web Shell 中都始終開啟。保留此鍵是為了讓既有設定檔案不再出現告警。',
@@ -6377,9 +6381,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.tools.listDirectory.enabled': '啟用 ListDirectory',
   'settings.description.tools.listDirectory.enabled':
     '啟用內建 list_directory 工具。預設關閉；當它被顯式列入 coreTools 白名單（--core-tools / tools.core）時會自動啟用。',
-  'settings.label.tools.codeModeOnly': '僅程式碼模式（實驗性）',
-  'settings.description.tools.codeModeOnly':
-    '普通工具只透過隔離的 exec JavaScript 工具暴露給模型。直接控制類工具仍然可用。在 safe 和 bare 模式下忽略。',
+  'settings.label.tools.mode': '工具呼叫模式',
+  'settings.description.tools.mode':
+    '直接呼叫、在獨立沙箱執行程式碼，或在主工作階段保留 REPL 變數。安全和精簡模式直接呼叫。',
+  'settings.option.tools.mode.direct': '直接呼叫',
+  'settings.option.tools.mode.code_mode': '程式碼模式',
+  'settings.option.tools.mode.repl': '持久化 REPL',
   'settings.label.tools.todoWrite.enabled': '啟用 Todo Write',
   'settings.description.tools.todoWrite.enabled':
     '啟用內建 todo_write 工具及其系統提示詞引導。',
@@ -6434,7 +6441,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
   'settings.label.experimental.unifiedAgentLoop': '統一 Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時它們都用各自的 loop，headless、ACP 會話、兩個 TUI 和子代理也是。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時 ACP 會話和兩個 TUI 都用各自的 loop。headless 會話和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
     '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這四個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',

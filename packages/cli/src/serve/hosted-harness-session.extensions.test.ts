@@ -32,6 +32,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import { publishManagedExtensionContributions } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-contributions.js';
+import { HostedModelRoundLimitError } from './hosted-harness-model.js';
 import { reloadStableOwnerIds } from './hosted-harness-session.js';
 import {
   type HostedHookSession,
@@ -43,7 +45,10 @@ import {
 } from './hosted-workspace-broker.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { ManagedExtensionRuntime } from './managed-extension-runtime.js';
-import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
+import {
+  HostedToolRecoveryRequiredError,
+  hostedRuntimeSessionId,
+} from './hosted-workspace-tool-turn.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookCatalog } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import type { ManagedExtensionPreparedPackage } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
@@ -2035,5 +2040,779 @@ describe('Hosted Harness tool approvals', () => {
     expect(refused.status).toBe(409);
     expect(refused.body.reason).toBe('restore_verification_failed');
     await new Promise<void>((resolve) => plain.close(() => resolve()));
+  });
+
+  it('enforces pinned subagent maxTurns on child Sessions, preserves defaults/independence, rejects corrupt descriptors, and keeps consumed rounds on recovery', async () => {
+    const pkgRoot = path.join(state.root, 'bounded-pkg');
+    await mkdir(path.join(pkgRoot, 'agents'), { recursive: true });
+    await mkdir(path.join(pkgRoot, 'skills', 'check'), { recursive: true });
+    await writeFile(
+      path.join(pkgRoot, 'qwen-extension.json'),
+      JSON.stringify({ name: 'review-ext', version: '1.0.0' }),
+    );
+    await writeFile(
+      path.join(pkgRoot, 'skills', 'check', 'SKILL.md'),
+      '---\nname: check\ndescription: Check workspace\n---\nRun check.',
+    );
+    await writeFile(
+      path.join(pkgRoot, 'agents', 'bounded-review.md'),
+      [
+        '---',
+        'name: bounded-review',
+        'description: Review a workspace using read-only tools.',
+        'maxTurns: 2',
+        '---',
+        'Inspect the requested file and summarize it.',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(pkgRoot, 'agents', 'open-review.md'),
+      [
+        '---',
+        'name: open-review',
+        'description: Unbounded workspace review.',
+        '---',
+        'Inspect freely.',
+      ].join('\n'),
+    );
+    await writeFile(
+      path.join(pkgRoot, 'agents', 'deep-review.md'),
+      [
+        '---',
+        'name: deep-review',
+        'description: Review a workspace over several rounds.',
+        'maxTurns: 3',
+        '---',
+        'Inspect the requested files and summarize them.',
+      ].join('\n'),
+    );
+    const archive = path.join(state.root, 'bounded-pkg.tar.gz');
+    await createTar({ cwd: pkgRoot, file: archive, gzip: true }, [
+      'qwen-extension.json',
+      'agents',
+      'skills',
+    ]);
+    const target = { platform: 'linux', arch: 'any' } as const;
+    const prepared = await prepareManagedPackageImport(
+      archive,
+      {
+        sourceKind: 'extension',
+        sourceDigest: createHash('sha256')
+          .update(await readFile(archive))
+          .digest('hex'),
+        target,
+        compilerVersion: 1,
+      },
+      { destination: path.join(state.root, 'bounded-compiled') },
+    );
+    const compiled = await compileManagedExtensionPackage(pkgRoot, { target });
+    const pin = {
+      extensionId: 'ext_11111111-1111-4111-8111-111111111111',
+      packageRevision: 1,
+      packageDigest: prepared.packageDigest,
+    };
+
+    const activeRuntime = new Set<string>();
+    const runtime = new ManagedExtensionRuntime({
+      executionMode: 'developer-process-group',
+      directory: path.join(state.root, 'bounded-runtime'),
+      admitted: async (sessionId) => activeRuntime.has(sessionId),
+      idle: () => true,
+      compile: async (root) =>
+        (await compileManagedExtensionPackage(root, { target })).contributions,
+      drain: async () => undefined,
+      install: async () => undefined,
+    });
+    await runtime.cache.upload(
+      prepared.packageDigest,
+      createReadStream(prepared.archivePath),
+    );
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'capabilityDigest',
+      'get',
+    ).mockReturnValue(MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
+    vi.mocked(HostedWorkspaceBroker.prototype.warm).mockImplementation(
+      async function (this: HostedWorkspaceBroker) {
+        this.runtime = {
+          bindingId: 'binding',
+          generation: '1',
+          workspaceGeneration: '1',
+        };
+      },
+    );
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'extensionControl',
+    ).mockImplementation(async (operation) => {
+      const targetSession = [...activeRuntime].at(-1)!;
+      switch (operation.kind) {
+        case 'extension-status':
+          return {
+            ...(await runtime.operationStatus(
+              targetSession,
+              operation.operationId,
+            )),
+          };
+        case 'extension-prepare':
+          return {
+            ...(await runtime.prepare(
+              targetSession,
+              operation.command,
+              operation,
+            )),
+          };
+        case 'extension-activate':
+          return {
+            ...(await runtime.activate(targetSession, operation.operationId)),
+          };
+        default:
+          throw new Error(`Unexpected extension operation: ${operation.kind}`);
+      }
+    });
+
+    const publishChildBinding = async (
+      childSessionId: string,
+      agentName: string,
+      contributionsOverride = compiled.contributions,
+    ) => {
+      const resources = LocalManagedSessionResourceStore.create({
+        runtimeBaseDir: state.root,
+        sessionKey: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          sessionId: childSessionId,
+        },
+      });
+      const contributionsRef = await publishManagedExtensionContributions(
+        resources,
+        contributionsOverride,
+      );
+      const effectiveConfigRef = await resources.publish(
+        'managed-extension-config-bundle',
+        Buffer.from(
+          JSON.stringify({
+            kind: 'managed-extension-config-bundle',
+            formatVersion: 1,
+            configRevision: 1,
+            executionMode: 'developer-process-group',
+            mcpRevision: 0,
+            independentMcpSelections: [],
+            baseMcpServers: [],
+            baseHookCatalog: null,
+            packages: [
+              {
+                pin,
+                assetRoot: `extension://${pin.extensionId}/`,
+                contributionsRef,
+              },
+            ],
+            mcpServers: [],
+            hookCatalog: null,
+          }),
+        ),
+      );
+      return {
+        effectiveConfigRef,
+        extensionAgent: {
+          configRevision: 1,
+          bundleRef: effectiveConfigRef,
+          pin,
+          contributionsRef,
+          agentName,
+          toolNames: ['read_file', 'skill'],
+        },
+      };
+    };
+
+    const childModelRoute = {
+      authType: 'openai',
+      endpointDigest: 'b'.repeat(64),
+      providerPin: 'c'.repeat(64),
+    };
+    const server = await app(true);
+
+    // 1. Child with maxTurns: 2 receives maxRounds: 2 and settles with
+    // hosted_turn_limit_exceeded when the limit is hit.
+    const boundedChildId = '44444444-4444-4444-8444-444444444444';
+    activeRuntime.add(boundedChildId);
+    const boundedBinding = await publishChildBinding(
+      boundedChildId,
+      'review-ext:bounded-review',
+    );
+    const boundedCreated = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: boundedChildId,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-shell/1',
+        publicChildAgentsVersion: 1,
+        publicChildModelRoute: childModelRoute,
+        publicChildExtensionAgent: boundedBinding,
+        lineage: {
+          parentSessionId: SESSION_ID,
+          rootSessionId: SESSION_ID,
+          parentChildRunId: 'run-bounded-1',
+          depth: 1,
+        },
+      })
+      .expect(200);
+    let boundedCall: { maxRounds?: number } | undefined;
+    state.model.mockImplementationOnce(async ({ maxRounds }) => {
+      boundedCall = { maxRounds };
+      throw new HostedModelRoundLimitError();
+    });
+    const prompt = [{ type: 'text', text: 'Inspect README.md' }];
+    const payloadDigest = `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
+    await headers(supertest(server).post(`/session/${boundedChildId}/prompt`))
+      .set('X-Qwen-Client-Id', boundedCreated.body.clientId)
+      .send({ promptId: PROMPT_ID, prompt, payloadDigest })
+      .expect(202);
+    await waitFor(async () => {
+      const status = await headers(
+        supertest(server).get(`/session/${boundedChildId}/status`),
+      )
+        .set('X-Qwen-Client-Id', boundedCreated.body.clientId)
+        .expect(200);
+      expect(status.body).toMatchObject({
+        hasActivePrompt: false,
+        recoveryBlocked: false,
+      });
+    });
+    expect(boundedCall).toEqual({ maxRounds: 2 });
+    const boundedTranscript = await headers(
+      supertest(server).get(`/session/${boundedChildId}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', boundedCreated.body.clientId)
+      .expect(200);
+    expect(boundedTranscript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_error',
+          promptId: PROMPT_ID,
+          data: expect.objectContaining({
+            code: 'hosted_turn_limit_exceeded',
+          }),
+        }),
+      ]),
+    );
+    await headers(
+      supertest(server).delete(`/session/${boundedChildId}`),
+    ).expect(204);
+
+    // 2. Child without maxTurns retains the default (maxRounds omitted), and
+    // parent Session round budget stays independent.
+    const openChildId = '55555555-5555-4555-8555-555555555555';
+    activeRuntime.add(openChildId);
+    const openBinding = await publishChildBinding(
+      openChildId,
+      'review-ext:open-review',
+    );
+    const openCreated = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: openChildId,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-shell/1',
+        publicChildAgentsVersion: 1,
+        publicChildModelRoute: childModelRoute,
+        publicChildExtensionAgent: openBinding,
+        lineage: {
+          parentSessionId: SESSION_ID,
+          rootSessionId: SESSION_ID,
+          parentChildRunId: 'run-open-1',
+          depth: 1,
+        },
+      })
+      .expect(200);
+    let openCall: { maxRounds?: number } | undefined;
+    state.model.mockImplementationOnce(async ({ maxRounds }) => {
+      openCall = { maxRounds };
+      return { text: 'unbounded ok', model: 'test-model' };
+    });
+    const openPromptId = '66666666-6666-4666-8666-666666666666';
+    await headers(supertest(server).post(`/session/${openChildId}/prompt`))
+      .set('X-Qwen-Client-Id', openCreated.body.clientId)
+      .send({
+        promptId: openPromptId,
+        prompt,
+        payloadDigest,
+      })
+      .expect(202);
+    await waitFor(async () => {
+      const status = await headers(
+        supertest(server).get(`/session/${openChildId}/status`),
+      )
+        .set('X-Qwen-Client-Id', openCreated.body.clientId)
+        .expect(200);
+      expect(status.body.hasActivePrompt).toBe(false);
+    });
+    expect(openCall).toEqual({ maxRounds: undefined });
+    const openTranscript = await headers(
+      supertest(server).get(`/session/${openChildId}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', openCreated.body.clientId)
+      .expect(200);
+    expect(openTranscript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_complete',
+          promptId: openPromptId,
+        }),
+      ]),
+    );
+    await headers(supertest(server).delete(`/session/${openChildId}`)).expect(
+      204,
+    );
+
+    activeRuntime.add(SESSION_ID);
+    const parentCreated = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-shell/1',
+        publicChildAgentsVersion: 1,
+        initialSelection: {
+          operationId: randomUUID(),
+          actorKey: 'a'.repeat(64),
+          expectedRevision: 0,
+          extensions: [pin],
+        },
+      })
+      .expect(200);
+    let parentCall: { maxRounds?: number } | undefined;
+    state.model.mockImplementationOnce(async ({ maxRounds }) => {
+      parentCall = { maxRounds };
+      return { text: 'parent ok', model: 'test-model' };
+    });
+    const parentPromptId = '77777777-7777-4777-8777-777777777777';
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', parentCreated.body.clientId)
+      .send({
+        promptId: parentPromptId,
+        prompt,
+        payloadDigest,
+      })
+      .expect(202);
+    await waitFor(async () => {
+      const status = await headers(
+        supertest(server).get(`/session/${SESSION_ID}/status`),
+      )
+        .set('X-Qwen-Client-Id', parentCreated.body.clientId)
+        .expect(200);
+      expect(status.body.hasActivePrompt).toBe(false);
+    });
+    expect(parentCall).toEqual({ maxRounds: undefined });
+    const parentTranscript = await headers(
+      supertest(server).get(`/session/${SESSION_ID}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', parentCreated.body.clientId)
+      .expect(200);
+    expect(parentTranscript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_complete',
+          promptId: parentPromptId,
+        }),
+      ]),
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).expect(
+      204,
+    );
+
+    // 3. Corrupted maxTurns in contributions fails closed on child session open.
+    const corruptChildId = '88888888-8888-4888-8888-888888888888';
+    activeRuntime.add(corruptChildId);
+    const corruptContributions = {
+      ...compiled.contributions,
+      agents: compiled.contributions.agents.map((entry) =>
+        entry.name === 'review-ext:bounded-review'
+          ? { ...entry, maxTurns: 0 }
+          : entry,
+      ),
+    };
+    const corruptBinding = await publishChildBinding(
+      corruptChildId,
+      'review-ext:bounded-review',
+      corruptContributions,
+    );
+    const corruptRefused = await headers(
+      supertest(server).post('/session'),
+    ).send({
+      sessionId: corruptChildId,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-shell/1',
+      publicChildAgentsVersion: 1,
+      publicChildModelRoute: childModelRoute,
+      publicChildExtensionAgent: corruptBinding,
+      lineage: {
+        parentSessionId: SESSION_ID,
+        rootSessionId: SESSION_ID,
+        parentChildRunId: 'run-corrupt-1',
+        depth: 1,
+      },
+    });
+    expect(corruptRefused.status).toBe(503);
+
+    // 4. Reload + skill-park recovery keeps the pinned maxRounds and resumes
+    // at the live round across two recoveries. Round 0 is a Stop-hook
+    // continuation, which commits no record, so the resumed round must come
+    // from the parked batch rather than from counting records.
+    const recoveredChildId = '99999999-9999-4999-8999-999999999999';
+    const recoveredPromptId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    activeRuntime.add(recoveredChildId);
+    const recoveredBinding = await publishChildBinding(
+      recoveredChildId,
+      'review-ext:deep-review',
+    );
+    const recoveredCreated = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: recoveredChildId,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-shell/1',
+        publicChildAgentsVersion: 1,
+        publicChildModelRoute: childModelRoute,
+        publicChildExtensionAgent: recoveredBinding,
+        lineage: {
+          parentSessionId: SESSION_ID,
+          rootSessionId: SESSION_ID,
+          parentChildRunId: 'run-recovered-1',
+          depth: 1,
+        },
+      })
+      .expect(200);
+    const parkSkillRound = async (
+      toolTurn: NonNullable<Parameters<typeof state.model>[0]['toolTurn']>,
+      round: number,
+      signal: AbortSignal,
+    ): Promise<never> => {
+      toolTurn.setModelRound(round);
+      await toolTurn.execute(
+        [
+          {
+            name: 'skill',
+            args: { skill: 'review-ext:check' },
+            callId: `call-round-${round}`,
+            prompt_id: recoveredPromptId,
+            isClientInitiated: false,
+          },
+        ],
+        [
+          {
+            functionCall: {
+              id: `call-round-${round}`,
+              name: 'skill',
+              args: { skill: 'review-ext:check' },
+            },
+          },
+        ],
+        'test-model',
+        signal,
+      );
+      throw new HostedToolRecoveryRequiredError(
+        new Error(`parked after round ${round}`),
+      );
+    };
+    // A client-initiated skill does not count as a model round.
+    state.model.mockImplementationOnce(async ({ signal, toolTurn }) => {
+      await toolTurn!.execute(
+        [
+          {
+            name: 'skill',
+            args: { skill: 'review-ext:check' },
+            callId: 'call-client-skill',
+            prompt_id: recoveredPromptId,
+            isClientInitiated: true,
+          },
+        ],
+        [
+          {
+            functionCall: {
+              id: 'call-client-skill',
+              name: 'skill',
+              args: { skill: 'review-ext:check' },
+            },
+          },
+        ],
+        'test-model',
+        signal,
+      );
+      return parkSkillRound(toolTurn!, 1, signal);
+    });
+    await headers(supertest(server).post(`/session/${recoveredChildId}/prompt`))
+      .set('X-Qwen-Client-Id', recoveredCreated.body.clientId)
+      .send({ promptId: recoveredPromptId, prompt, payloadDigest })
+      .expect(202);
+    await waitFor(async () => {
+      const status = await headers(
+        supertest(server).get(`/session/${recoveredChildId}/status`),
+      )
+        .set('X-Qwen-Client-Id', recoveredCreated.body.clientId)
+        .expect(200);
+      expect(status.body).toMatchObject({
+        hasActivePrompt: false,
+        recoveryBlocked: true,
+      });
+    });
+    await headers(
+      supertest(server).delete(`/session/${recoveredChildId}`),
+    ).expect(204);
+
+    const recoveredCalls: Array<{
+      maxRounds?: number;
+      initialRound?: number;
+      resumeCount: number;
+    }> = [];
+    const reloadRecovered = async (recoveryBlocked: boolean) => {
+      const reloaded = await headers(
+        supertest(server).post(`/session/${recoveredChildId}/load`),
+      )
+        .send({
+          managedSessionStore: store(),
+          toolProfile: 'hosted-workspace-shell/1',
+          publicChildAgentsVersion: 1,
+          publicChildModelRoute: childModelRoute,
+          publicChildExtensionAgent: recoveredBinding,
+          driveRuntimeRecovery: true,
+        })
+        .expect(200);
+      const clientId = reloaded.body.clientId as string;
+      expect(clientId).toBeTruthy();
+      await waitFor(async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${recoveredChildId}/status`),
+        )
+          .set('X-Qwen-Client-Id', clientId)
+          .expect(200);
+        expect(status.body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked,
+        });
+      });
+      return clientId;
+    };
+    // The first recovery spends one more model round and parks again.
+    state.model.mockImplementationOnce(
+      async ({
+        signal,
+        toolTurn,
+        maxRounds,
+        initialRound,
+        resumeFromToolResults,
+      }) => {
+        recoveredCalls.push({
+          maxRounds,
+          initialRound,
+          resumeCount: resumeFromToolResults?.length ?? 0,
+        });
+        return parkSkillRound(toolTurn!, initialRound!, signal);
+      },
+    );
+    await reloadRecovered(true);
+    await headers(
+      supertest(server).delete(`/session/${recoveredChildId}`),
+    ).expect(204);
+    state.model.mockImplementationOnce(
+      async ({ maxRounds, initialRound, resumeFromToolResults }) => {
+        recoveredCalls.push({
+          maxRounds,
+          initialRound,
+          resumeCount: resumeFromToolResults?.length ?? 0,
+        });
+        throw new HostedModelRoundLimitError();
+      },
+    );
+    const reloadedClientId = await reloadRecovered(false);
+    expect(recoveredCalls).toMatchObject([
+      { maxRounds: 3, initialRound: 2 },
+      { maxRounds: 3, initialRound: 3 },
+    ]);
+    for (const call of recoveredCalls)
+      expect(call.resumeCount).toBeGreaterThan(0);
+    const recoveredTranscript = await headers(
+      supertest(server).get(`/session/${recoveredChildId}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', reloadedClientId)
+      .expect(200);
+    expect(recoveredTranscript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_error',
+          promptId: recoveredPromptId,
+          data: expect.objectContaining({
+            code: 'hosted_turn_limit_exceeded',
+          }),
+        }),
+      ]),
+    );
+    await headers(
+      supertest(server).delete(`/session/${recoveredChildId}`),
+    ).expect(204);
+
+    // 5. Runtime takeover (/managed-runtime/continue) on a pinned child
+    // extension subagent preserves both maxRounds: 2 and initialRound: 1.
+    const takeoverChildId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const takeoverPromptId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    activeRuntime.add(takeoverChildId);
+    const takeoverBinding = await publishChildBinding(
+      takeoverChildId,
+      'review-ext:bounded-review',
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
+      'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    );
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'cancel').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockRejectedValueOnce(
+      new HostedWorkspaceBrokerRejection(
+        503,
+        'runtime_reconciliation_required',
+      ),
+    );
+    const takeoverCreated = await headers(supertest(server).post('/session'))
+      .send({
+        sessionId: takeoverChildId,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-shell/1',
+        publicChildAgentsVersion: 1,
+        publicChildModelRoute: childModelRoute,
+        publicChildExtensionAgent: takeoverBinding,
+        lineage: {
+          parentSessionId: SESSION_ID,
+          rootSessionId: SESSION_ID,
+          parentChildRunId: 'run-takeover-1',
+          depth: 1,
+        },
+      })
+      .expect(200);
+    state.model.mockImplementationOnce(
+      async ({ signal, toolTurn }) =>
+        toolTurn!.execute(
+          [
+            {
+              name: 'read_file',
+              args: { file_path: 'README.md' },
+              callId: 'call-read-0',
+              prompt_id: takeoverPromptId,
+              isClientInitiated: false,
+            },
+          ],
+          [
+            {
+              functionCall: {
+                id: 'call-read-0',
+                name: 'read_file',
+                args: { file_path: 'README.md' },
+              },
+            },
+          ],
+          'test-model',
+          signal,
+        ) as never,
+    );
+    await headers(supertest(server).post(`/session/${takeoverChildId}/prompt`))
+      .set('X-Qwen-Client-Id', takeoverCreated.body.clientId)
+      .send({ promptId: takeoverPromptId, prompt, payloadDigest })
+      .expect(202);
+    await waitFor(async () => {
+      const status = await headers(
+        supertest(server).get(`/session/${takeoverChildId}/status`),
+      )
+        .set('X-Qwen-Client-Id', takeoverCreated.body.clientId)
+        .expect(200);
+      expect(status.body).toMatchObject({
+        hasActivePrompt: false,
+        recoveryBlocked: true,
+      });
+    });
+    await headers(
+      supertest(server).delete(`/session/${takeoverChildId}`),
+    ).expect(204);
+
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ text: 'README content' }],
+    } as never);
+    const takeoverLoaded = await headers(
+      supertest(server).post(`/session/${takeoverChildId}/load`),
+    )
+      .send({
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-shell/1',
+        publicChildAgentsVersion: 1,
+        publicChildModelRoute: childModelRoute,
+        publicChildExtensionAgent: takeoverBinding,
+        driveRuntimeRecovery: true,
+      })
+      .expect(200);
+    const recoveryMeta = takeoverLoaded.body._meta?.[
+      'qwen.daemon.managedRuntimeRecovery'
+    ] as { checkpointId: string; activationId: string };
+    let takeoverCall:
+      | {
+          maxRounds?: number;
+          initialRound?: number;
+          resumeCount: number;
+        }
+      | undefined;
+    state.model.mockImplementationOnce(
+      async ({ maxRounds, initialRound, resumeFromToolResults }) => {
+        takeoverCall = {
+          maxRounds,
+          initialRound,
+          resumeCount: resumeFromToolResults?.length ?? 0,
+        };
+        throw new HostedModelRoundLimitError();
+      },
+    );
+    await headers(
+      supertest(server).post(
+        `/session/${takeoverChildId}/managed-runtime/continue`,
+      ),
+    )
+      .set('X-Qwen-Client-Id', takeoverLoaded.body.clientId)
+      .send({
+        promptId: takeoverPromptId,
+        checkpointId: recoveryMeta.checkpointId,
+        activationId: recoveryMeta.activationId,
+      })
+      .expect(200);
+    await waitFor(async () => {
+      const status = await headers(
+        supertest(server).get(`/session/${takeoverChildId}/status`),
+      )
+        .set('X-Qwen-Client-Id', takeoverLoaded.body.clientId)
+        .expect(200);
+      expect(status.body).toMatchObject({
+        hasActivePrompt: false,
+        recoveryBlocked: false,
+      });
+    });
+    expect(takeoverCall).toMatchObject({ maxRounds: 2, initialRound: 1 });
+    expect(takeoverCall?.resumeCount).toBeGreaterThan(0);
+    const takeoverTranscript = await headers(
+      supertest(server).get(`/session/${takeoverChildId}/transcript`),
+    )
+      .set('X-Qwen-Client-Id', takeoverLoaded.body.clientId)
+      .expect(200);
+    expect(takeoverTranscript.body.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'turn_error',
+          promptId: takeoverPromptId,
+          data: expect.objectContaining({
+            code: 'hosted_turn_limit_exceeded',
+          }),
+        }),
+      ]),
+    );
+    await headers(
+      supertest(server).delete(`/session/${takeoverChildId}`),
+    ).expect(204);
   });
 });

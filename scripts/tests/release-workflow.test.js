@@ -24,7 +24,11 @@ import { globSync } from 'glob';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { PUBLISHED_PACKAGES } from '../assert-release-version.mjs';
-import { RELEASE_WORKSPACES } from '../release-packages.mjs';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  RELEASE_WORKSPACES,
+} from '../release-packages.mjs';
 import { isAlreadyPublishedDryRunFailure } from '../../packages/cua-driver/scripts/publish-dry-run-skip.mjs';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 
@@ -754,8 +758,18 @@ describe('release workflow', () => {
       expect(result.status, result.stderr).toBe(0);
       expect([
         '@qwen-code/qwen-code',
+        ...NATIVE_PLATFORM_PACKAGES,
         ...result.stdout.trim().split('\n'),
       ]).toEqual(PUBLISHED_PACKAGES);
+      const nativeIds = spawnSync(
+        process.execPath,
+        [join(process.cwd(), 'scripts/release-packages.mjs'), '--native-ids'],
+        { cwd: directory, encoding: 'utf8' },
+      );
+      expect(nativeIds.status, nativeIds.stderr).toBe(0);
+      expect(nativeIds.stdout.trim().split('\n')).toEqual(
+        NATIVE_PLATFORM_SPECS.map((spec) => spec.id),
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -924,6 +938,401 @@ describe('release workflow', () => {
           expect(args.includes('--dry-run'), cwd).toBe(dryRun === 'true');
         }
         expect(publishCalls[0][1].includes('--force')).toBe(dryRun === 'true');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'publishes staged dist-native platform packages via npm before dist and fails closed if missing',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'release-native-publish-'));
+      const bin = join(directory, 'bin');
+      const publishLog = join(directory, 'publish.log');
+      mkdirSync(bin);
+      mkdirSync(join(directory, 'dist'));
+      writeFileSync(
+        join(directory, 'dist', 'package.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '1.2.3',
+          optionalDependencies: Object.fromEntries(
+            NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+          ),
+        }),
+      );
+      writeFileSync(
+        join(bin, 'npm'),
+        '#!/bin/sh\nif [ "$1" = "view" ]; then exit 1; fi\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(bin, 'corepack'),
+        '#!/bin/sh\nprintf "%s\\t%s\\n" "$PWD" "$*" >> "$PUBLISH_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      try {
+        const env = {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          IS_DRY_RUN: 'false',
+          NPM_TAG: 'latest',
+          PUBLISH_AUDIO_CAPTURE: 'false',
+          PUBLISH_EXTERNAL_CONTEXT_MEM0: 'false',
+          PUBLISH_LOG: publishLog,
+          RELEASE_VERSION: '1.2.3',
+        };
+        const missing = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missing.status).not.toBe(0);
+        expect(missing.stdout + missing.stderr).toContain(
+          'dist-native/ is missing',
+        );
+
+        writeFileSync(publishLog, '');
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const nativePkgDir = join(directory, 'dist-native', spec.id);
+          mkdirSync(nativePkgDir, { recursive: true });
+          writeFileSync(
+            join(nativePkgDir, 'package.json'),
+            JSON.stringify({ name: spec.packageName, version: '1.2.3' }),
+          );
+        }
+        const ok = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(ok.status, ok.stderr).toBe(0);
+        const canonicalDirectory = realpathSync(directory);
+        const calls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(calls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...NATIVE_PLATFORM_SPECS.map((spec) =>
+            join(canonicalDirectory, 'dist-native', spec.id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+        for (const [, args] of calls.slice(1)) {
+          expect(args).toMatch(/^publish --provenance /);
+          expect(args).not.toContain('pnpm');
+        }
+
+        // 6-package manifest missing dist-native/linux-riscv64 must fail before
+        // publishing any workspace, native package, or dist.
+        rmSync(join(directory, 'dist-native', 'linux-riscv64'), {
+          recursive: true,
+          force: true,
+        });
+        writeFileSync(publishLog, '');
+        const missingRiscv = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missingRiscv.status).not.toBe(0);
+        expect(missingRiscv.stdout + missingRiscv.stderr).toContain(
+          'dist-native/linux-riscv64/package.json is missing',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // A historical 5-package release ref (frozen to the 5 pre-riscv64
+        // platform IDs so adding future ripgrep platforms cannot silently mask
+        // a compatibility regression) must publish all 5 native packages
+        // followed by dist cleanly.
+        const historicalFivePlatformIds = [
+          'linux-x64',
+          'linux-arm64',
+          'darwin-arm64',
+          'darwin-x64',
+          'win32-x64',
+        ];
+        const historicalFiveOptionalDeps = Object.fromEntries(
+          historicalFivePlatformIds.map((id) => [
+            `@qwen-code/native-${id}`,
+            '1.2.3',
+          ]),
+        );
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: historicalFiveOptionalDeps,
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const fivePkgOk = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(fivePkgOk.status, fivePkgOk.stderr).toBe(0);
+        const fivePkgCalls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(fivePkgCalls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...historicalFivePlatformIds.map((id) =>
+            join(canonicalDirectory, 'dist-native', id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+
+        // Even if a stale dist-native/linux-riscv64 directory sits on disk, a
+        // 5-package manifest must not publish the undeclared sixth package.
+        mkdirSync(join(directory, 'dist-native', 'linux-riscv64'), {
+          recursive: true,
+        });
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/native-linux-riscv64',
+            version: '1.2.3',
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const fivePkgWithStray = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(fivePkgWithStray.status, fivePkgWithStray.stderr).toBe(0);
+        const strayCalls = readFileSync(publishLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('\t'));
+        expect(strayCalls.map(([cwd]) => cwd)).toEqual([
+          canonicalDirectory,
+          ...historicalFivePlatformIds.map((id) =>
+            join(canonicalDirectory, 'dist-native', id),
+          ),
+          join(canonicalDirectory, 'dist'),
+        ]);
+
+        // A split manifest missing a core platform must fail closed before publishing.
+        const missingLinuxX64Deps = { ...historicalFiveOptionalDeps };
+        delete missingLinuxX64Deps['@qwen-code/native-linux-x64'];
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: missingLinuxX64Deps,
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const missingCore = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missingCore.status).not.toBe(0);
+        expect(missingCore.stdout + missingCore.stderr).toContain(
+          '@qwen-code/native-linux-x64',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // A split manifest declaring an unknown @qwen-code/native-* package
+        // must fail closed in strict publish mode before publishing anything.
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: {
+              ...Object.fromEntries(
+                NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+              ),
+              '@qwen-code/native-linux-loong64': '1.2.3',
+            },
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const unknownNativePkg = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(unknownNativePkg.status).not.toBe(0);
+        expect(unknownNativePkg.stdout + unknownNativePkg.stderr).toContain(
+          'Unexpected native optionalDependency in CLI package.json: @qwen-code/native-linux-loong64',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // A 6-package manifest with a stale version or wrong name in
+        // dist-native/linux-riscv64/package.json must fail before any publish.
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/native-linux-riscv64',
+            version: '1.2.2',
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const staleNativeVersion = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(staleNativeVersion.status).not.toBe(0);
+        expect(staleNativeVersion.stdout + staleNativeVersion.stderr).toContain(
+          'version (1.2.2) !== 1.2.3',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/native-linux-x64',
+            version: '1.2.3',
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const wrongNativeName = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(wrongNativeName.status).not.toBe(0);
+        expect(wrongNativeName.stdout + wrongNativeName.stderr).toContain(
+          'name (@qwen-code/native-linux-x64) !== @qwen-code/native-linux-riscv64',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        // Non-object CLI package.json and misused --verify-dir without manifest must fail closed.
+        writeFileSync(join(directory, 'dist', 'package.json'), 'null\n');
+        writeFileSync(publishLog, '');
+        const nullManifest = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(nullManifest.status).not.toBe(0);
+        expect(nullManifest.stdout + nullManifest.stderr).toContain(
+          'CLI package.json must be a JSON object',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        const verifyWithoutManifest = spawnSync(
+          process.execPath,
+          [
+            join(process.cwd(), 'scripts/release-packages.mjs'),
+            '--native-ids',
+            '--verify-dir',
+            join(directory, 'dist-native'),
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(verifyWithoutManifest.status).not.toBe(0);
+        expect(
+          verifyWithoutManifest.stdout + verifyWithoutManifest.stderr,
+        ).toContain('--verify-dir requires a manifest path');
+
+        // Trailing --verify-dir with no directory value must fail closed instead
+        // of silently skipping native package pre-flight verification.
+        const verifyMissingDir = spawnSync(
+          process.execPath,
+          [
+            join(process.cwd(), 'scripts/release-packages.mjs'),
+            '--native-ids',
+            join(directory, 'dist', 'package.json'),
+            '--verify-dir',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(verifyMissingDir.status).not.toBe(0);
+        expect(verifyMissingDir.stdout + verifyMissingDir.stderr).toContain(
+          '--verify-dir requires a directory path',
+        );
+
+        // Non-object optionalDependencies (e.g. array), missing CLI version on a
+        // split manifest, and non-object staged native package.json must all
+        // fail closed before publishing anything.
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: ['@qwen-code/native-linux-x64'],
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const arrayOptionalDeps = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(arrayOptionalDeps.status).not.toBe(0);
+        expect(arrayOptionalDeps.stdout + arrayOptionalDeps.stderr).toContain(
+          'CLI package.json optionalDependencies must be an object',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        writeFileSync(publishLog, '');
+        const missingCliVersion = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(missingCliVersion.status).not.toBe(0);
+        expect(missingCliVersion.stdout + missingCliVersion.stderr).toContain(
+          'missing version for split native optionalDependencies',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
+
+        writeFileSync(
+          join(directory, 'dist', 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        writeFileSync(
+          join(directory, 'dist-native', 'linux-riscv64', 'package.json'),
+          'null\n',
+        );
+        writeFileSync(publishLog, '');
+        const nullNativeManifest = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'publish-packages'],
+          { cwd: directory, encoding: 'utf8', env },
+        );
+        expect(nullNativeManifest.status).not.toBe(0);
+        expect(nullNativeManifest.stdout + nullNativeManifest.stderr).toContain(
+          'expected JSON object',
+        );
+        expect(readFileSync(publishLog, 'utf8')).toBe('');
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -1804,7 +2213,9 @@ describe('release workflow', () => {
     // that matches nothing, and tar would then ship only the two hardcoded
     // paths while the symptom lands in downstream consumers.
     expect(releaseStepScript).toContain('printf');
-    expect(releaseStepScript).toContain('${#build_paths[@]} -gt 2');
+    expect(releaseStepScript).toContain(
+      '${#build_paths[@]} -gt ${base_path_count}',
+    );
   });
 
   it('keeps the dist producer ahead of the pack step', () => {
@@ -4630,6 +5041,155 @@ esac`,
       setupMs / 1000 + spawnMs / 1000 + aroundTheSpawnSeconds,
     ).toBeLessThanOrEqual(
       releaseYaml.jobs.quality_scripts['timeout-minutes'] * 60,
+    );
+  });
+
+  // Pinned here, not parsed out of the files under test: a witness that reads
+  // its expectation from the scrub it checks stays green when that scrub is
+  // emptied, narrowed, or moved somewhere the probe never enters.
+  const SESSION_STAMPS = [
+    'NODE_OPTIONS',
+    'BUN_OPTIONS',
+    'CLI_VERSION',
+    'QWEN_CODE_RELAUNCH_ARGS',
+  ];
+  // The child is a real node, so NODE_OPTIONS must parse: a quoted preload
+  // path loses its backslashes on Windows. The witness is the key's absence.
+  const stampEnv = () => {
+    const env = { ...process.env };
+    for (const key of SESSION_STAMPS)
+      env[key] = key === 'NODE_OPTIONS' ? '--max-old-space-size=4096' : '9.9.9';
+    return env;
+  };
+
+  it.skipIf(process.platform === 'win32')(
+    'isolates the standalone runtime suite from inherited session stamps',
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), 'standalone-stamps-'));
+      try {
+        const probe = join(dir, 'child-env');
+        const stub = join(dir, 'pinned-runtime');
+        // Names only: the release lane's job env carries secrets the runner
+        // does not mask, and a worker killed at the step cap never reaches
+        // the cleanup below, so no value may touch disk at all.
+        writeFileSync(
+          stub,
+          '#!/bin/sh\nenv | cut -d= -f1 > "$STAMP_PROBE_OUT"\n',
+        );
+        chmodSync(stub, 0o755);
+        // Both entrances: --ci hands the driver to the pinned runtime, a bare
+        // invocation runs the identity probes in its own process. A scrub
+        // placed inside ci() covers only the first.
+        for (const [mode, args] of [
+          ['--ci', ['--ci']],
+          ['direct', []],
+        ]) {
+          rmSync(probe, { force: true });
+          const env = stampEnv();
+          env.PINNED_NODE = stub;
+          env.PINNED_BUN = stub;
+          env.STAMP_PROBE_OUT = probe;
+          // The lane exports a host-wide archive cache; this probe downloads
+          // nothing and must not sweep it.
+          delete env.QWEN_STANDALONE_RUNTIME_CACHE;
+          // The stub is not a real runtime, so the bare invocation aborts just
+          // after its identity probes; the dump they wrote is the witness.
+          const result = spawnSync(
+            process.execPath,
+            ['scripts/test-standalone-runtimes.mjs', ...args],
+            { env, encoding: 'utf8', timeout: 60_000 },
+          );
+          expect(
+            existsSync(probe),
+            `the stub never ran: ${mode} (status=${result.status} signal=${result.signal} error=${result.error?.code})\n${result.stderr ?? ''}`,
+          ).toBe(true);
+          const dump = readFileSync(probe, 'utf8').split('\n').filter(Boolean);
+          // A full-env dump matches no bare stamp name, so pin the shape too.
+          expect(
+            dump.every((name) => !name.includes('=')),
+            `probe dump is not names-only: ${mode}`,
+          ).toBe(true);
+          // The stub's own redirect target: an empty dump cannot contain it.
+          expect(dump, `probe dump is empty: ${mode}`).toContain(
+            'STAMP_PROBE_OUT',
+          );
+          const leaked = dump.filter((key) => SESSION_STAMPS.includes(key));
+          expect(leaked, `child env carries session stamps: ${mode}`).toEqual(
+            [],
+          );
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  const SUITE_STAMP_PROBE = 'QWEN_SUITE_STAMP_PROBE';
+  it('isolates the scripts unit suite from inherited session stamps', () => {
+    if (process.env[SUITE_STAMP_PROBE]) {
+      // Inside the spawned suite: scripts/tests/test-setup.ts has already run
+      // in this worker, so its scrub is observable without reading its source.
+      writeFileSync(
+        process.env[SUITE_STAMP_PROBE],
+        SESSION_STAMPS.filter((key) => key in process.env).join('\n'),
+      );
+    } else {
+      const dir = mkdtempSync(join(tmpdir(), 'suite-stamps-'));
+      try {
+        const out = join(dir, 'leaked');
+        const env = stampEnv();
+        env[SUITE_STAMP_PROBE] = out;
+        const result = spawnSync(
+          process.execPath,
+          [
+            'node_modules/vitest/vitest.mjs',
+            'run',
+            '--config',
+            'scripts/tests/vitest.config.ts',
+            'scripts/tests/release-workflow.test.js',
+            '-t',
+            'isolates the scripts unit suite',
+          ],
+          { env, encoding: 'utf8', timeout: 60_000 },
+        );
+        // vitest exits 0 when -t matches nothing, so the file the probe writes
+        // witnesses that it ran; the child's exit code cannot.
+        expect(
+          existsSync(out),
+          `the spawned suite never ran the probe (status=${result.status} signal=${result.signal} error=${result.error?.code})\n${result.stderr ?? ''}`,
+        ).toBe(true);
+        expect(readFileSync(out, 'utf8').split('\n').filter(Boolean)).toEqual(
+          [],
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('declares the pinned session stamps at both test:scripts entry points', () => {
+    // Neither delete loop assigns meaning to order, so compare sets. The
+    // probes above pin what each entrance actually drops; this pins that both
+    // declare exactly the keys those probes inject, so a new stamp cannot
+    // reach one half — or both — without extending the witnesses too.
+    const pinned = [...SESSION_STAMPS].sort();
+    // Every candidate loop, not the first one in the file: an unrelated scrub
+    // added above this one must not be mistaken for it.
+    const declares = (file, pattern) => {
+      const lists = [...readFileSync(file, 'utf8').matchAll(pattern)].map((m) =>
+        [...m[1].matchAll(/'([A-Z0-9_]+)'/g)].map((k) => k[1]).sort(),
+      );
+      expect(lists, `stamp list not declared in ${file}`).toContainEqual(
+        pinned,
+      );
+    };
+    declares(
+      'scripts/tests/test-setup.ts',
+      /for \(const key of \[([^\]]*)\]\)\s*\{?\s*delete process\.env\[key\];/g,
+    );
+    declares(
+      'scripts/test-standalone-runtimes.mjs',
+      /const SESSION_STAMP_ENV = \[([^\]]*)\];/g,
     );
   });
 

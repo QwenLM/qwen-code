@@ -3065,6 +3065,88 @@ describe('App PR watches from another context', () => {
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
     expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
   });
+
+  it('scopes AutofixPrContext.getWatchListForWorkspace strictly to each operable workspace without cross-workspace leakage', async () => {
+    const primaryWatch = {
+      pr: 91,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/91',
+      headRefName: 'feat/primary',
+      headSha: 'a'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 'sess-primary',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      watch: { every: 2, reply: true, instructions: '', task: null },
+      ended: null,
+      needsHuman: [],
+      worktreeExists: true,
+      fix: null,
+    };
+    const secondaryWatch = {
+      ...primaryWatch,
+      pr: 92,
+      url: 'https://github.com/o/r/pull/92',
+      session: 'sess-secondary',
+    };
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaceCwd: '/tmp/project',
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          name: 'project',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'secondary',
+          cwd: '/tmp/second',
+          name: 'second',
+          primary: false,
+          trusted: true,
+        },
+        {
+          id: 'untrusted',
+          cwd: '/tmp/untrusted',
+          name: 'untrusted',
+          primary: false,
+          trusted: false,
+        },
+      ],
+    };
+    mockWorkspaceActions.listAutofixPrWatches.mockImplementation(
+      async (workspaceId?: string) => ({
+        available: true,
+        watches:
+          workspaceId === 'secondary' ? [secondaryWatch] : [primaryWatch],
+      }),
+    );
+
+    renderApp();
+    await flush();
+
+    const getWatchListForWorkspace =
+      testState.autofixCtx?.getWatchListForWorkspace;
+    expect(typeof getWatchListForWorkspace).toBe('function');
+    expect(
+      getWatchListForWorkspace!('/tmp/project')?.watches.map((w) => w.pr),
+    ).toEqual([91]);
+    expect(
+      getWatchListForWorkspace!('/tmp/second')?.watches.map((w) => w.pr),
+    ).toEqual([92]);
+    // Untrusted and unregistered workspaces fail closed rather than falling
+    // back to the primary watch list.
+    expect(getWatchListForWorkspace!('/tmp/untrusted')).toBeUndefined();
+    expect(getWatchListForWorkspace!('/tmp/unknown')).toBeUndefined();
+  });
 });
 
 describe('App /goal command', () => {

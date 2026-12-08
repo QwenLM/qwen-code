@@ -2913,6 +2913,41 @@ describe('DaemonSessionProvider', () => {
     );
   });
 
+  it('sends the expected workspace generation on restore', async () => {
+    sdkMocks.sessions.push(
+      createMockSession({
+        sessionId: 'remote-child',
+        workspaceCwd: '/mock-workspace',
+        events: createIdleEvents(),
+      }),
+    );
+    let actions: DaemonSessionActions | undefined;
+
+    function Harness() {
+      actions = useDaemonActions();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      sessionId: undefined,
+      workspaceGeneration: 'generation-b',
+    });
+    let loadPromise!: Promise<void>;
+    await act(async () => {
+      loadPromise = requireActions(actions).loadSession('remote-child');
+      await flushPromises();
+    });
+    await expect(loadPromise).resolves.toBeUndefined();
+
+    expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'remote-child',
+      expect.objectContaining({ workspaceGeneration: 'generation-b' }),
+      expect.any(String),
+    );
+  });
+
   it('omits restore-time attribution for standalone sessions', async () => {
     // BridgeStandaloneRestoreSessionRequest deliberately omits sourceType; the
     // host's restore-time attribution must not leak into that path.
@@ -19290,6 +19325,58 @@ describe('DaemonSessionProvider', () => {
     expect(eventsCalls).toBe(1);
   });
 
+  it('stops reconnecting once the workspace generation it expects is gone', async () => {
+    sdkMocks.capabilities.mockResolvedValue({
+      v: 1,
+      mode: 'http-bridge',
+      features: [],
+      modelServices: [],
+      workspaceCwd: '/mock-workspace',
+    });
+    let eventsCalls = 0;
+    const message =
+      'This workspace was registered again since the session started.';
+    const changed = new DaemonHttpError(
+      409,
+      { error: message, code: 'workspace_changed' },
+      message,
+    );
+    sdkMocks.sessions.push(
+      createMockSession({
+        events: async function* changedEvents() {
+          eventsCalls += 1;
+          await Promise.resolve();
+          yield* [];
+          throw changed;
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+      workspaceGeneration: 'generation-b',
+    });
+    await act(async () => {
+      await wait(50);
+      await flushPromises();
+    });
+
+    expect(connection).toMatchObject({
+      status: 'disconnected',
+      error: message,
+      errorStatus: 409,
+    });
+    expect(eventsCalls).toBe(1);
+  });
+
   it('stops reconnecting and surfaces the error on 413 transcript_too_large', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       v: 1,
@@ -23940,7 +24027,6 @@ describe('DaemonSessionProvider', () => {
   it.each(['idle_timeout', 'last_client_detached'] as const)(
     'does NOT stop reconnect on session_closed with reason "%s"',
     async (reason) => {
-      const onReconnect = createDeferred<void>();
       let subscriptions = 0;
       // session_closed with idle_timeout or last_client_detached should
       // NOT prevent reconnection — these are server-initiated closes,
@@ -23951,7 +24037,6 @@ describe('DaemonSessionProvider', () => {
           opts: { signal?: AbortSignal } = {},
         ) {
           if (subscriptions++ > 0) {
-            onReconnect.resolve();
             await untilAborted(opts.signal);
             return;
           }
@@ -23982,7 +24067,11 @@ describe('DaemonSessionProvider', () => {
         await flushPromises();
       });
       await act(async () => {
-        await onReconnect.promise;
+        // A failed reconnect must reject inside act, before the test runner
+        // times out and leaves an open act scope for the remaining cases.
+        await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+          timeout: 5_000,
+        });
         await flushPromises();
       });
 
@@ -23997,14 +24086,12 @@ describe('DaemonSessionProvider', () => {
     // Defensive: if the server sends session_closed without a reason
     // field (older daemon versions), treat it as non-client_close and
     // let the normal reconnect path handle it.
-    const onReconnect = createDeferred<void>();
     let subscriptions = 0;
     const session = createMockSession({
       events: async function* noReasonEvents(
         opts: { signal?: AbortSignal } = {},
       ) {
         if (subscriptions++ > 0) {
-          onReconnect.resolve();
           await untilAborted(opts.signal);
           return;
         }
@@ -24035,7 +24122,9 @@ describe('DaemonSessionProvider', () => {
       await flushPromises();
     });
     await act(async () => {
-      await onReconnect.promise;
+      await vi.waitFor(() => expect(subscriptions).toBeGreaterThan(1), {
+        timeout: 5_000,
+      });
       await flushPromises();
     });
 
