@@ -410,6 +410,44 @@ describe('isAllowedPrSelectorHost', () => {
     ).toBe(false);
   });
 
+  it('refuses GH_HOST values carrying userinfo credentials, fail-closed', async () => {
+    // Empty GH_CONFIG_DIR isolates the test from any real ~/.config/gh/hosts.yml.
+    const emptyConfigDir = path.join(root, 'empty-gh-userinfo');
+    mkdirSync(emptyConfigDir, { recursive: true });
+    for (const ghHost of [
+      'https://user:tok@ghe.corp.example',
+      'https://deploy@ghe.corp.example',
+      'https://:tok@ghe.corp.example',
+      'deploy:tok@ghe.corp.example',
+    ]) {
+      expect(
+        await isAllowedPrSelectorHost(
+          'ghe.corp.example',
+          notARepo(),
+          {
+            GH_CONFIG_DIR: emptyConfigDir,
+            GH_HOST: ghHost,
+            GH_ENTERPRISE_TOKEN: 'x',
+          },
+          { allowWorkspaceRemote: false },
+        ),
+      ).toBe(false);
+    }
+    // Control: the same host without userinfo is still trusted.
+    expect(
+      await isAllowedPrSelectorHost(
+        'ghe.corp.example',
+        notARepo(),
+        {
+          GH_CONFIG_DIR: emptyConfigDir,
+          GH_HOST: 'https://ghe.corp.example',
+          GH_ENTERPRISE_TOKEN: 'x',
+        },
+        { allowWorkspaceRemote: false },
+      ),
+    ).toBe(true);
+  });
+
   it('allows the GH_HOST override, port included', async () => {
     expect(
       await isAllowedPrSelectorHost('ghe.corp.example:8443', notARepo(), {

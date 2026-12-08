@@ -4499,6 +4499,90 @@ describe('refreshWorkspaceSessionPrStates', () => {
     expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
   });
 
+  it('bails cleanly without recording fallbackRepoFailed when the known-repo closing-issue call aborts', async () => {
+    // When the fallback listing already named `knownRepo`, an abort during the
+    // known-repo closing-issue call must bail before recording
+    // `fallbackRepoFailed` or `fallbackRepoConsumed`.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    const controller = new AbortController();
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'not_a_repo' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        pullRequests: [pr(42, 'merged')],
+      });
+    fetchGitHubPullRequestIssuesMock.mockImplementationOnce(
+      async (_cwd, _env, _numbers, repo, opts) => {
+        expect(repo).toBe('github.com/o/r');
+        expect(opts?.signal).toBe(controller.signal);
+        controller.abort();
+        return { kind: 'failed', message: 'aborted', gitRoot: workspaceCwd };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      signal: controller.signal,
+    });
+
+    expect(result).toEqual({ scanned: 1, updated: 0 });
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    const saved = (await readSessionPrs(prPath))?.[0];
+    expect(saved?.state).toBe('open');
+    expect(saved?.issues).toBeUndefined();
+  });
+
+  it('skips merged-only fallback recovery when the initial bare issues call aborts', async () => {
+    // If the initial bare issues lookup aborts with a structural-looking error,
+    // the sweep must bail immediately — before even deriving the repo window
+    // (reading hosts.yml / asserting generation) or spawning a fallback call.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await upsertSessionPr(prPath, {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'merged',
+    });
+    const assertOpen = vi.fn();
+    const guardedRuntime = {
+      ...runtime,
+      generationGuard: { assertOpen },
+    } as unknown as WorkspaceRuntime;
+    const controller = new AbortController();
+    let assertOpenBeforeAbort = 0;
+    fetchGitHubPullRequestIssuesMock.mockImplementationOnce(
+      async (_cwd, _env, _numbers, repo, opts) => {
+        expect(repo).toBeUndefined();
+        expect(opts?.signal).toBe(controller.signal);
+        assertOpenBeforeAbort = assertOpen.mock.calls.length;
+        controller.abort();
+        return { kind: 'not_a_repo' };
+      },
+    );
+
+    const result = await refreshWorkspaceSessionPrStates(
+      guardedRuntime,
+      undefined,
+      { signal: controller.signal },
+    );
+
+    expect(result).toEqual({ scanned: 1, updated: 0 });
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(assertOpen).toHaveBeenCalledTimes(assertOpenBeforeAbort);
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toBeUndefined();
+  });
+
   it('retires an issuesDropped merged binding on the fallback path in a no-repo workspace without touching workspace attribution', async () => {
     // In a no-repo workspace `fetchAttributionRepoKeys` returns `{}`. Without
     // selector-based attestation, a merged+issuesDropped binding whose PR is
