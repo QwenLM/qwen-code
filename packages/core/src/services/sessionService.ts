@@ -94,6 +94,7 @@ import {
   isManagedFirstRecord,
   isManagedSessionTranscriptSync,
   managedSessionResourceRoot,
+  readManagedExecutionEvidenceStrictSync,
   readManagedSessionTitleInfoSync,
   readManagedSessionSourceSync,
   readLastJsonStringFieldSync,
@@ -187,6 +188,7 @@ import {
   type SealedManagedMaintenanceLease,
   type SessionWriterProcessKind,
 } from './session-writer-lease.js';
+import { appendLegacySessionTranscriptLine } from './legacy-session-transcript-writer.js';
 import {
   parseBranchCheckpointPayload,
   resolveBranchPoints,
@@ -1338,12 +1340,19 @@ export class SessionService {
   }
 
   assertLegacySessionExecution(sessionId: string): void {
-    if (
-      isManagedExecutionTranscriptSync(this.getSessionTranscriptPath(sessionId))
-    ) {
+    const evidence = readManagedExecutionEvidenceStrictSync(
+      this.getSessionTranscriptPath(sessionId),
+    );
+    if (evidence === true) {
       throw new SessionExecutionEngineError(
         sessionId,
         'belongs to managed, cannot execute with legacy',
+      );
+    }
+    if (evidence === undefined) {
+      throw new SessionExecutionEngineError(
+        sessionId,
+        'ownership could not be verified',
       );
     }
   }
@@ -4260,7 +4269,11 @@ export class SessionService {
     await guards.assertStorageUnchanged();
     guards.assertCanMutate();
     this.assertMaintainableSessionUnchanged(sessionId, state.physical);
-    jsonl.writeLineSync(state.identity.filePath, record);
+    await appendLegacySessionTranscriptLine(
+      state.identity.filePath,
+      sessionId,
+      record,
+    );
     // Keep the derived list cache in step with the journal edit (this path
     // bypasses the recording service). Best-effort, like every sidecar
     // write. Count the restorable survivors — the same set the load seed
@@ -6072,7 +6085,7 @@ export class SessionService {
       if (physicalSnapshot) {
         this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       }
-      jsonl.writeLineSync(filePath, titleRecord);
+      await appendLegacySessionTranscriptLine(filePath, sessionId, titleRecord);
       // This fallback path has no live recording service to mirror the write
       // into the list-label sidecar, so persist it here as well.
       writeSessionTitleSidecar(

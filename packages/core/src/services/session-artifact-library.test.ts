@@ -216,6 +216,29 @@ describe('persisted artifact library', () => {
     },
   );
 
+  it.runIf(process.platform !== 'win32')(
+    'tightens a world-readable transcript when removing artifacts',
+    async () => {
+      await seed();
+      await fs.chmod(file, 0o644);
+      const lease = await service.acquireSessionWriterLease(id, {
+        processKind: 'daemon',
+        reclaimPolicy: 'never',
+      });
+      try {
+        await expect(
+          service.removeSessionArtifactsForLibrary(id, [artifactId], {
+            assertStorageUnchanged: () => lease.assertOwnedAndUnchanged(),
+            assertCanMutate: () => {},
+          }),
+        ).resolves.toEqual([artifactId]);
+      } finally {
+        await lease.release();
+      }
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    },
+  );
+
   it('rejects groups exceeding the persisted event limit before writing', async () => {
     await seed();
     const before = await fs.readFile(file, 'utf8');

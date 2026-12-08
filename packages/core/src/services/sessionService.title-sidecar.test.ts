@@ -8,7 +8,9 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -141,6 +143,32 @@ describe('SessionService - title sidecar fallback', () => {
       source: 'manual',
     });
   });
+
+  it.runIf(process.platform !== 'win32')(
+    'tightens a world-readable transcript when renaming through the fallback path',
+    async () => {
+      writeHeadlessTranscript([record('system', { subtype: 'ui_telemetry' })]);
+      chmodSync(transcriptPath, 0o644);
+
+      await expect(service.renameSession(SESSION_ID, '手动改名')).resolves.toBe(
+        true,
+      );
+
+      const records = readFileSync(transcriptPath, 'utf8')
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line) as ChatRecord);
+      expect(records.at(-1)).toMatchObject({
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { customTitle: '手动改名', titleSource: 'manual' },
+      });
+      // The fallback rename must use the same fd-bound writer as live
+      // recording: a pre-existing 0644 transcript is tightened, not left
+      // world-readable by the generic JSONL append.
+      expect(statSync(transcriptPath).mode & 0o777).toBe(0o600);
+    },
+  );
 
   it('writes the title sidecar for a forked session', async () => {
     writeHeadlessTranscript([
