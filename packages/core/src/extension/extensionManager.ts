@@ -983,6 +983,7 @@ export class ExtensionManager {
         (result.pruned.length > 0 || result.removedWorkspaceRefs > 0)
       ) {
         const warnings = [...(result.warnings ?? [])];
+        const prunedIds = new Set(result.pruned.map((item) => item.id));
         for (const item of result.pruned) {
           try {
             await clearWorkspaceExtensionSettings(item.name, item.id);
@@ -993,6 +994,23 @@ export class ExtensionManager {
             });
           }
           this.dropCachedExtension(item.id);
+        }
+        for (const item of result.removedWorkspaces ?? []) {
+          if (prunedIds.has(item.id)) continue;
+          try {
+            await clearWorkspaceExtensionSettings(item.name, item.id, {
+              workspaceDir: item.workspacePath,
+              workspaceEnvFilePath: this.extensionStore.workspaceEnvFilePath(
+                item.id,
+                item.workspacePath,
+              ),
+            });
+          } catch (error) {
+            warnings.push({
+              code: 'extension_private_data_cleanup_failed',
+              error: getErrorMessage(error),
+            });
+          }
         }
         this.applyStoreActivation(result.snapshot);
         if (warnings.length > 0) {

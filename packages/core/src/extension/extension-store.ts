@@ -159,6 +159,11 @@ export interface PruneUnusedVersionsResult {
   snapshot: ExtensionStoreSnapshot;
   pruned: PrunedExtensionVersion[];
   removedWorkspaceRefs: number;
+  removedWorkspaces?: Array<{
+    id: string;
+    name: string;
+    workspacePath: string;
+  }>;
   warnings?: Array<{ code: string; error: string }>;
 }
 
@@ -2000,6 +2005,9 @@ export class ExtensionStore {
         : undefined;
       let removedWorkspaceRefs = 0;
       const detachedWorkspaceEnvs: string[] = [];
+      const removedWorkspaces: NonNullable<
+        PruneUnusedVersionsResult['removedWorkspaces']
+      > = [];
 
       if (uninstall && uninstallWorkspace !== undefined) {
         const { id, name } = uninstall.identity;
@@ -2048,6 +2056,11 @@ export class ExtensionStore {
               delete policy.workspaceOverrides[workspace];
               clearSkillWorkspaceOverrides(policy, workspace);
               removedWorkspaceRefs += 1;
+              removedWorkspaces.push({
+                id,
+                name: policy.name,
+                workspacePath: workspace,
+              });
               detachedWorkspaceEnvs.push(
                 this.workspaceEnvFilePath(id, workspace),
               );
@@ -2160,6 +2173,7 @@ export class ExtensionStore {
         snapshot: committedSnapshot,
         pruned: committedPruned,
         removedWorkspaceRefs,
+        ...(removedWorkspaces.length ? { removedWorkspaces } : {}),
         ...(warnings.length ? { warnings } : {}),
       };
     });

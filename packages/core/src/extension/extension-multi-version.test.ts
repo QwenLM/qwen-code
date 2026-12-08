@@ -569,6 +569,43 @@ describe('single-store multi-version extensions', () => {
         )['API_TOKEN'],
       ).toBe('secret-a');
 
+      // Deleting wsA on disk and running prune --missing-workspaces clears wsA's
+      // Keychain entry even while wsB still references the shared slot.
+      await fs.rm(wsA, { recursive: true, force: true });
+      const missingCleaned = await mgrB.pruneUnusedVersions({
+        pruneMissingWorkspaces: true,
+      });
+      expect(missingCleaned.removedWorkspaceRefs).toBe(1);
+      expect(missingCleaned.pruned).toEqual([]);
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.WORKSPACE,
+            optsA,
+          )
+        )['API_TOKEN'],
+      ).toBeUndefined();
+      expect(
+        (
+          await getScopedEnvContents(
+            installedA.config,
+            installedA.id,
+            ExtensionSettingScope.WORKSPACE,
+            optsB,
+          )
+        )['API_TOKEN'],
+      ).toBe('secret-b');
+
+      // Re-create wsA, re-install, and verify explicit uninstall clears only wsA.
+      await fs.mkdir(wsA, { recursive: true });
+      await installWorkspaceVersion(
+        mgrA,
+        wsA,
+        { type: 'local', source: secretSrc },
+        async () => 'secret-a-fresh',
+      );
       await mgrA.uninstallExtensionById(installedA.id, false);
       expect(
         (
