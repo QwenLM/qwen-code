@@ -592,7 +592,6 @@ import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
   TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   isValidTrustedModelPrompt,
-  WORKTREE_MCP_DEFER_META_KEY,
   type ClientMcpOverWsRuntimeConfig,
   type BridgeConversationDirectoryExpectation,
   type BridgeLoadReplayEnvelope,
@@ -612,6 +611,7 @@ import {
 } from '../ui/commands/contextCommand.js';
 import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
+import * as initialCwd from './initial-cwd.js';
 import {
   formatCommandHook,
   isCommandHookArgs,
@@ -1539,11 +1539,6 @@ function getSessionSource(params: {
       ? { daemonOwnedStandaloneCreation: true }
       : {}),
   };
-}
-
-function shouldDeferMcpDiscovery(params: { _meta?: unknown }): boolean {
-  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
-  return meta?.[WORKTREE_MCP_DEFER_META_KEY] === true;
 }
 
 function getLoadReplayPageSize(params: LoadSessionRequest): number | undefined {
@@ -6342,7 +6337,15 @@ class QwenAgent implements Agent {
             );
           }
           this.adoptRequestSettings(settings, cwd);
-          const deferMcpDiscovery = shouldDeferMcpDiscovery(params);
+          const { initialWorkingDir, initializeOptions } =
+            await initialCwd.resolveNewSessionCwdOptions(
+              params,
+              settings,
+              this.isTrustedManagedParent(),
+              executionEngine,
+              sessionSource?.sourceType,
+              initializationDeadline?.signal,
+            );
           const configProviderRevision = this.modelProviderReloadRevision;
           const config = await profiler.time('config_setup', () =>
             this.newSessionConfig(
@@ -6352,18 +6355,12 @@ class QwenAgent implements Agent {
               sessionSource,
               requestedSessionId,
               undefined,
-              initializationDeadline || deferMcpDiscovery
-                ? {
-                    ...(initializationDeadline
-                      ? { signal: initializationDeadline.signal }
-                      : {}),
-                    ...(deferMcpDiscovery ? { skipMcpDiscovery: true } : {}),
-                  }
-                : undefined,
+              initializeOptions,
               undefined,
               undefined,
               executionEngine,
               startupSubscriptionModel,
+              initialWorkingDir,
             ),
           );
           let session: Session;
@@ -6407,13 +6404,7 @@ class QwenAgent implements Agent {
             withExecutionEngineReceipt<NewSessionResponse>(
               {
                 sessionId: session.getId(),
-                ...(config.getBundledGeneratedUiStatus?.()
-                  ? {
-                      _meta: {
-                        generatedUi: config.getBundledGeneratedUiStatus(),
-                      },
-                    }
-                  : {}),
+                ...initialCwd.responseMeta(config, initialWorkingDir),
                 models: this.buildAvailableModels(config),
                 modes: this.buildModesData(config),
                 configOptions: this.buildConfigOptions(
@@ -17654,6 +17645,7 @@ class QwenAgent implements Agent {
     restoreOptions?: SelectiveSessionRestoreOptions,
     executionEngine?: SessionExecutionEngine,
     startupSubscriptionModel?: string,
+    initialWorkingDir?: string,
   ): Promise<Config> {
     // Transcript replay is the only recording-disabled Config and must remain
     // id-less; it borrows the validated target session context from extMethod.
@@ -17692,6 +17684,7 @@ class QwenAgent implements Agent {
             sessionIdGenerated,
             executionEngine,
             startupSubscriptionModel,
+            initialWorkingDir,
           );
         }),
       );
@@ -17733,6 +17726,7 @@ class QwenAgent implements Agent {
     sessionIdGenerated?: boolean,
     executionEngine?: SessionExecutionEngine,
     startupSubscriptionModel?: string,
+    initialWorkingDir?: string,
   ): Promise<Config> {
     const provisionalWorkspace = isReservedStandaloneSessionSourceType(
       sessionSource?.sourceType,
@@ -17924,6 +17918,7 @@ class QwenAgent implements Agent {
       this.managedToolInvocationGuard ||
         restoreOptions ||
         provisionalWorkspace ||
+        initialWorkingDir ||
         agentHostReadOnly ||
         executionEngine ||
         workflowAncestorTrustProvider ||
@@ -17947,6 +17942,7 @@ class QwenAgent implements Agent {
             ...(provisionalWorkspace
               ? { provisionalWorkspace: true as const }
               : {}),
+            ...(initialWorkingDir ? { initialWorkingDir } : {}),
             ...(executionEngine ? { executionEngine } : {}),
             ...(agentHostReadOnly ? { agentHostReadOnly: true as const } : {}),
             // Only the Managed host accepts `managed`: its tools run in the
@@ -18026,6 +18022,7 @@ class QwenAgent implements Agent {
     }
     try {
       this.assertManagedSessionAdmission(executionEngine);
+      initialCwd.assertConfigAllowed(config, initialWorkingDir);
       if (this.isTrustedManagedParent()) {
         // A child carrying the Conversations provenance marker writes through
         // the mandatory session writer lease and may reclaim a provably dead

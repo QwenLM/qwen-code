@@ -64,7 +64,6 @@
     "packages/cli/src/runtime/validate-server-name.ts",
     "packages/cli/src/runtime/workspace-memory-remember-constants.ts",
     "packages/cli/src/runtime/workspace-memory-summaries.ts",
-    "packages/cli/src/runtime/workspace-remember-errors.ts",
     "packages/cli/src/runtime/workspace-skills-mapping.ts",
     "packages/cli/src/services/prompt-processors/injectionParser.ts",
     "packages/cli/src/services/setup-github.ts",
