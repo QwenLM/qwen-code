@@ -16769,7 +16769,11 @@ class QwenAgent implements Agent {
               !model.realtimeOnly,
           )
           .map((model) => model.id);
-        reloadEnvironment(merged, cwd);
+        // `cwd` is request-supplied, so enforce the workspace boundary here
+        // rather than trusting every reload route to pass a daemon-own cwd.
+        if (this.isDaemonOwnWorkspace(cwd)) {
+          reloadEnvironment(merged, cwd);
+        }
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
@@ -16882,7 +16886,9 @@ class QwenAgent implements Agent {
         this.settings.reloadScopeFromDisk(SettingScope.Workspace);
         const newMerged = this.settings.merged;
 
-        const envResult = reloadEnvironment(newMerged, cwd);
+        const envResult = this.isDaemonOwnWorkspace(cwd)
+          ? reloadEnvironment(newMerged, cwd)
+          : { updatedKeys: [], removedKeys: [] };
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
         if (

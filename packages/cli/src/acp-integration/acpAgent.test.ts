@@ -8086,6 +8086,48 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('workspaceReload reloads the shared env only for the daemon-own workspace', async () => {
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      vi.mocked(reloadEnvironment).mockClear();
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+        cwd: '/tmp/worktree-reload-boundary',
+      });
+      expect(reloadEnvironment).not.toHaveBeenCalled();
+
+      // Positive control: the same route on the daemon's own workspace still
+      // reloads, so the assertion above is not a route that never reloads.
+      await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+        cwd: '/tmp',
+      });
+      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('workspaceModelProvidersReload reloads the shared env only for the daemon-own workspace', async () => {
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      vi.mocked(reloadEnvironment).mockClear();
+      await agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+        { cwd: '/tmp/worktree-providers-boundary' },
+      );
+      expect(reloadEnvironment).not.toHaveBeenCalled();
+
+      await agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+        { cwd: '/tmp' },
+      );
+      expect(reloadEnvironment).toHaveBeenCalledWith(expect.anything(), '/tmp');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('applies a reloaded Generated UI setting to live sessions', async () => {
     const innerConfig = Object.assign(
       await setupSessionMocks('session-generated-ui-reload'),

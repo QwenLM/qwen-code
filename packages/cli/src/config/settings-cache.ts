@@ -169,6 +169,10 @@ export function loadSettingsCached(
   preResolveHomeEnvOverrides();
   const key = path.resolve(workspaceDir);
   const skipLoadEnvironment = options?.skipLoadEnvironment === true;
+  // The two entries deliberately diverge in their SIDE EFFECTS, not just their
+  // contents: a skip-env read must never publish a worktree's `.env` into the
+  // shared process, so it can neither share an entry with nor be served from a
+  // read that did.
   const cacheKey = skipLoadEnvironment ? `${key}\0skipEnv` : key;
 
   const entry = cache.get(cacheKey);
