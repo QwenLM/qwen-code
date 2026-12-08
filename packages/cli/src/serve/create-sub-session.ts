@@ -957,7 +957,13 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
-  readStoredParentId: (sessionId: string) => Promise<string | undefined>,
+  readStoredParent: (sessionId: string) => Promise<
+    | {
+        parentSessionId?: string;
+        personInitiated?: true;
+      }
+    | undefined
+  >,
   isolatedWorkspace?: IsolatedWorkspace,
   standaloneService?: StandaloneSubSessionService,
 ): Promise<void> {
@@ -972,7 +978,9 @@ async function deliverSentCompletion(
   if (initialDelivery === 'accepted') return;
 
   if (standaloneService) {
-    await standaloneService.resume(parentSessionId);
+    await standaloneService.resume(parentSessionId, {
+      interactiveClient: false,
+    });
     let ownerBridge: AcpSessionBridge | undefined;
     let ownerSessionId = '';
     let lastEventId = 0;
@@ -1036,14 +1044,12 @@ async function deliverSentCompletion(
     : undefined;
   let materializedDirectoryUnused = isolatedCwd !== undefined;
   try {
-    const storedParentId = await readStoredParentId(parentSessionId);
+    const storedParent = await readStoredParent(parentSessionId);
     restoredParent = await bridge.resumeSession({
       sessionId: parentSessionId,
       workspaceCwd: boundWorkspace,
       interactiveClient: false,
-      ...(storedParentId !== undefined
-        ? { parentSessionId: storedParentId }
-        : {}),
+      ...storedParent,
     });
     if (isolatedCwd !== undefined) {
       if (
@@ -1497,7 +1503,7 @@ export function createSubSessionLauncher(
     });
   };
 
-  const readStoredParentId = async (sessionId: string) => {
+  const readStoredParent = async (sessionId: string) => {
     const service = await getWorkspaceSessionService();
     const storedId = await resolveSessionIdForRestore(service, sessionId);
     if (storedId === undefined) return undefined;
@@ -1505,7 +1511,15 @@ export function createSubSessionLauncher(
       storedId,
       'active',
     );
-    return metadata?.parentSessionId;
+    if (!metadata) return undefined;
+    return {
+      ...(metadata.parentSessionId !== undefined
+        ? { parentSessionId: metadata.parentSessionId }
+        : {}),
+      ...(metadata.personInitiated
+        ? { personInitiated: metadata.personInitiated }
+        : {}),
+    };
   };
 
   /**
@@ -1529,7 +1543,7 @@ export function createSubSessionLauncher(
     const service = await getWorkspaceSessionService();
     const storedId = await resolveSessionIdForRestore(service, sessionId);
     let metadata:
-      | { parentSessionId?: string; sourceType?: string; sourceId?: string }
+      | Awaited<ReturnType<SessionService['readCreationMetadata']>>
       | undefined;
     let isLive = false;
     try {
@@ -2293,7 +2307,7 @@ export function createSubSessionLauncher(
                   info.callerSessionId,
                   notification,
                   stopAc.signal,
-                  readStoredParentId,
+                  readStoredParent,
                   isolatedWorkspace,
                   standaloneService,
                 );
@@ -2811,7 +2825,7 @@ export function createSubSessionLauncher(
             info.callerSessionId,
             notification,
             stopAc.signal,
-            readStoredParentId,
+            readStoredParent,
           );
         },
         ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
@@ -2942,7 +2956,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
-          readStoredParentId,
+          readStoredParent,
         ).catch((error: unknown) => {
           writeStderrLine(
             `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,

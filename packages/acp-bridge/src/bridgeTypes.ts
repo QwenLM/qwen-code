@@ -607,6 +607,8 @@ export interface BridgeRestoreSessionRequest {
    * for a top-level session.
    */
   parentSessionId?: string;
+  /** Persisted indication that a person initiated this sub-session. */
+  personInitiated?: true;
   /** Persisted creator attribution recovered from the transcript. */
   sourceType?: string;
   /** Optional persisted identifier paired with `sourceType`. */

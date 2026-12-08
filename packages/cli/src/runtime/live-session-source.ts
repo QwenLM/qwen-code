@@ -12,6 +12,7 @@ export { STANDALONE_SESSION_SOURCE_TYPE };
 
 export interface LiveSessionCreationMetadata {
   parentSessionId?: string;
+  personInitiated?: true;
   sourceType?: string;
   sourceId?: string;
 }

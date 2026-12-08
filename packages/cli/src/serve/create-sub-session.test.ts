@@ -1296,7 +1296,9 @@ describe('sub-session launcher', () => {
         expect.stringContaining('could not be observed: observer failed'),
       ]),
     );
-    expect(resume).toHaveBeenCalledWith(parentSessionId);
+    expect(resume).toHaveBeenCalledWith(parentSessionId, {
+      interactiveClient: false,
+    });
     expect(continueSession).toHaveBeenCalledWith(
       parentSessionId,
       expect.any(Function),
@@ -2298,7 +2300,10 @@ describe('sub-session launcher', () => {
       .mockResolvedValue('parent-reaped');
     const read = vi
       .spyOn(SessionService.prototype, 'readCreationMetadataIfReadable')
-      .mockResolvedValue({ parentSessionId: 'grandparent' });
+      .mockResolvedValue({
+        parentSessionId: 'grandparent',
+        personInitiated: true,
+      });
     const fake = makeFakeBridge({
       events: (pid) => [chunk('durable result'), turnComplete(pid)],
       reapedParentSessionId: 'parent-reaped',
@@ -2327,6 +2332,7 @@ describe('sub-session launcher', () => {
           workspaceCwd: WS,
           interactiveClient: false,
           parentSessionId: 'grandparent',
+          personInitiated: true,
         },
       ]);
       expect(fake.notifications).toHaveLength(1);

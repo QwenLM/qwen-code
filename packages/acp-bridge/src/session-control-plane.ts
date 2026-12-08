@@ -6084,7 +6084,6 @@ export function createSessionControlPlane(
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
       const clientId = registerClient(entry, requestedClientId);
-      if (personInitiated === true) entry.personInitiated = true;
       initSpawnPermissionSessionState(entry, clientId, personInitiated);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
@@ -6136,6 +6135,7 @@ export function createSessionControlPlane(
                   {
                     sessionId: entry.sessionId,
                     parentSessionId: entry.parentSessionId,
+                    ...(entry.personInitiated ? { personInitiated: true } : {}),
                   },
                 ),
                 remaining,
@@ -7766,6 +7766,7 @@ export function createSessionControlPlane(
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
       parentSessionId?: string;
+      personInitiated?: true;
       sourceType?: string;
       sourceId?: string;
       worktree?: {
@@ -7789,6 +7790,7 @@ export function createSessionControlPlane(
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
         : {}),
+      ...(options.personInitiated ? { personInitiated: true } : {}),
       ...(options.sourceType ? { sourceType: options.sourceType } : {}),
       ...(options.sourceId !== undefined ? { sourceId: options.sourceId } : {}),
       ...(options.worktree ? { worktree: options.worktree } : {}),
@@ -9911,11 +9913,11 @@ export function createSessionControlPlane(
         {
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
-          // Re-seed the persisted parent lineage the caller recovered from the
-          // transcript, so a restored sub-session's status reports its parent.
+          // Re-seed the lineage and creation mode recovered from the transcript.
           ...(req.parentSessionId
             ? { parentSessionId: req.parentSessionId }
             : {}),
+          ...(req.personInitiated ? { personInitiated: true } : {}),
           ...(req.sourceType ? { sourceType: req.sourceType } : {}),
           ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
         },

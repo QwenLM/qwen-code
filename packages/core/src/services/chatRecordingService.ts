@@ -840,6 +840,7 @@ export interface CustomTitleRecordPayload {
 export interface ParentSessionRecordPayload {
   /** Id of the session that spawned this one. */
   parentSessionId: string;
+  personInitiated?: true;
 }
 
 /** Immutable attribution describing which integration created the session. */
@@ -5348,17 +5349,21 @@ export class ChatRecordingService {
    *   fire-and-forget `appendRecord`, whose failure is only observable through
    *   a later `flush()` and cannot determine this call's return value.
    */
-  async recordParentSession(parentSessionId: string): Promise<boolean> {
-    // Idempotent: the lineage is immutable and written once. A bridge retry
-    // (the write succeeded but its response was lost) must not append a second
-    // record — the session would then carry two `parent_session` entries.
+  async recordParentSession(
+    parentSessionId: string,
+    personInitiated?: boolean,
+  ): Promise<boolean> {
+    // A bridge retry must not append a second immutable lineage record.
     if (this.currentParentSessionId === parentSessionId) return true;
     try {
       const record: ChatRecord = {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'parent_session',
-        systemPayload: { parentSessionId },
+        systemPayload: {
+          parentSessionId,
+          ...(personInitiated ? { personInitiated: true } : {}),
+        },
       };
       await this.appendRecordStrict(record);
       this.currentParentSessionId = parentSessionId;

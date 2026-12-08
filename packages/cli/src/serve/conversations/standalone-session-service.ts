@@ -285,6 +285,7 @@ export interface ListStandaloneSessionsResult {
 export type RestoreStandaloneSessionOptions = Pick<
   BridgeRestoreSessionRequest,
   | 'clientId'
+  | 'interactiveClient'
   | 'historyPageSize'
   | 'liveReplayMode'
   | 'compactedReplayMode'
@@ -2429,6 +2430,12 @@ export class StandaloneSessionService {
                 : {}),
               ...(options.clientId !== undefined
                 ? { clientId: options.clientId }
+                : {}),
+              ...(options.interactiveClient === false
+                ? { interactiveClient: false }
+                : {}),
+              ...(durable.source.metadata.personInitiated
+                ? { personInitiated: true }
                 : {}),
               ...(action === 'load' && options.historyPageSize !== undefined
                 ? { historyPageSize: options.historyPageSize }

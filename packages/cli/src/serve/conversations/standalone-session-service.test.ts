@@ -3194,6 +3194,7 @@ describe('StandaloneSessionService', () => {
         ? {
             sourceType: 'standalone',
             parentSessionId,
+            personInitiated: true,
           }
         : undefined,
     );
@@ -3222,7 +3223,9 @@ describe('StandaloneSessionService', () => {
       });
 
     await expect(
-      harness.service.resumeForInternalTask(sessionId),
+      harness.service.resumeForInternalTask(sessionId, {
+        interactiveClient: false,
+      }),
     ).resolves.toMatchObject({
       sessionId,
       sourceType: 'standalone',
@@ -3235,6 +3238,8 @@ describe('StandaloneSessionService', () => {
         sessionId,
         workspaceCwd: root.canonicalRoot,
         parentSessionId,
+        personInitiated: true,
+        interactiveClient: false,
       },
     );
   });

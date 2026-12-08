@@ -13378,14 +13378,12 @@ class QwenAgent implements Agent {
         }
         const session = this.sessionOrThrow(sessionId);
         const recording = session.getConfig().getChatRecordingService();
-        let ok = false;
-        if (recording) {
-          // Awaited: `recordParentSession` resolves only once the record is
-          // durably written, so `persisted` never claims success for a write
-          // that silently failed.
-          ok = await recording.recordParentSession(parentSessionId);
-        }
-        return { sessionId, parentSessionId, persisted: ok };
+        // Report persistence only after the durable write succeeds.
+        const persisted = await recording?.recordParentSession(
+          parentSessionId,
+          params['personInitiated'] === true,
+        );
+        return { sessionId, parentSessionId, persisted: persisted === true };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionSource: {
         const sessionId = params['sessionId'];

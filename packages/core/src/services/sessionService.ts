@@ -995,6 +995,13 @@ async function copyFileHistoryBackupsToStaging(
   return copiedNames;
 }
 
+interface SessionCreationMetadata {
+  parentSessionId?: string;
+  personInitiated?: true;
+  sourceType?: string;
+  sourceId?: string;
+}
+
 /**
  * Service for managing chat sessions.
  *
@@ -1572,11 +1579,9 @@ export class SessionService {
   }
 
   /** Reads immutable creation metadata for an active or archived session. */
-  async readCreationMetadata(sessionId: string): Promise<{
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  }> {
+  async readCreationMetadata(
+    sessionId: string,
+  ): Promise<SessionCreationMetadata> {
     return (
       (await this.readCreationMetadataInternal(
         sessionId,
@@ -1590,14 +1595,7 @@ export class SessionService {
   async readCreationMetadataIfReadable(
     sessionId: string,
     state: SessionArchiveState,
-  ): Promise<
-    | {
-        parentSessionId?: string;
-        sourceType?: string;
-        sourceId?: string;
-      }
-    | undefined
-  > {
+  ): Promise<SessionCreationMetadata | undefined> {
     return this.readCreationMetadataInternal(sessionId, [state], true);
   }
 
@@ -1605,14 +1603,7 @@ export class SessionService {
     sessionId: string,
     states: readonly SessionArchiveState[],
     requireCompleteLines: boolean,
-  ): Promise<
-    | {
-        parentSessionId?: string;
-        sourceType?: string;
-        sourceId?: string;
-      }
-    | undefined
-  > {
+  ): Promise<SessionCreationMetadata | undefined> {
     for (const state of states) {
       const filePath = this.getSessionFilePath(sessionId, state);
       try {
@@ -2594,24 +2585,24 @@ export class SessionService {
    * within that window. No extra file open, unlike the title (which re-anchors
    * at EOF and needs its own tail-then-head scan).
    */
-  private extractCreationMetadataFromRecords(records: ChatRecord[]): {
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  } {
+  private extractCreationMetadataFromRecords(
+    records: ChatRecord[],
+  ): SessionCreationMetadata {
     let parentSessionId: string | undefined;
+    let personInitiated: true | undefined;
     let sourceType: string | undefined;
     let sourceId: string | undefined;
     for (const record of records) {
       if (record.type === 'system' && record.subtype === 'parent_session') {
         const payload = record.systemPayload as
-          | { parentSessionId?: unknown }
+          | { parentSessionId?: unknown; personInitiated?: unknown }
           | undefined;
         if (
           parentSessionId === undefined &&
           typeof payload?.parentSessionId === 'string'
         ) {
           parentSessionId = payload.parentSessionId;
+          if (payload.personInitiated === true) personInitiated = true;
         }
       }
       if (record.type === 'system' && record.subtype === 'session_source') {
@@ -2630,6 +2621,7 @@ export class SessionService {
     }
     return {
       ...(parentSessionId ? { parentSessionId } : {}),
+      ...(personInitiated ? { personInitiated } : {}),
       ...(sourceType ? { sourceType } : {}),
       ...(sourceId !== undefined ? { sourceId } : {}),
     };
@@ -2641,11 +2633,7 @@ export class SessionService {
     tailBuffer?: Buffer,
     knownManaged?: boolean,
     catalogTailSource?: CatalogTranscriptMetadata['source'],
-  ): {
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  } {
+  ): SessionCreationMetadata {
     const metadata = this.extractCreationMetadataFromRecords(records);
     if (metadata.sourceType !== undefined) return metadata;
 

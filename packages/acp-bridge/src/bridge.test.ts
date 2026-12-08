@@ -49592,6 +49592,44 @@ describe('unattached sub-session permission bound (#19253)', () => {
     await bridge.shutdown();
   });
 
+  it('keeps permission pending after background restore of a human-started child', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      unattachedPermissionTimeoutMs: 40,
+    });
+    try {
+      const restored = await bridge.resumeSession({
+        sessionId: 'cold-human-started-sub',
+        workspaceCwd: WS_A,
+        parentSessionId: 'parent-1',
+        personInitiated: true,
+        interactiveClient: false,
+      });
+      const permission = handle.agentConnection.requestPermission({
+        sessionId: restored.sessionId,
+        toolCall: { toolCallId: 'call-cold-human', title: 'Write file' },
+        options: [
+          { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+        ],
+      });
+      await vi.waitFor(() =>
+        expect(
+          bridge.getSessionPendingPermissionIds(restored.sessionId),
+        ).toHaveLength(1),
+      );
+      const delayed = new Promise((resolve) =>
+        setTimeout(resolve, 80, 'pending'),
+      );
+      await expect(Promise.race([permission, delayed])).resolves.toBe(
+        'pending',
+      );
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('(k) refcounts reused clientId across spawn/attach/detach and handles multi-client partial detach cleanly', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({
