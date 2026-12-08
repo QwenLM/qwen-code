@@ -40,10 +40,16 @@ Status: implemented
   `sdk-typescript` (including `DaemonPendingUserQuestion`), transcript export
   schema, `hosted-user-question.ts`, `ManagedUserQuestions.java`,
   `ManagedAcpFrames.java`, OpenAPI (`ActionOption`, `WebShellActionOption`,
-  bumping `info.version` to `1.136.0`), and generated Web Shell managed API
+  bumping `info.version` to `1.137.0`), and generated Web Shell managed API
   types.
 - Fill the three missing CLI AskUserQuestion footer shortcut keys and the
   localized recommended suffix across all 10 CLI locales.
+- Share the legacy-marker stripper between Feishu and DingTalk through
+  `channel-base`, the only runtime dependency both already have. The remaining
+  renderers keep local copies: Web Shell's browser bundle deliberately imports
+  nothing from `acp-bridge`/core at runtime, and the SDK and Harness packages
+  share no dependency that could host one helper without adding a new
+  cross-package edge.
 
 ### Out of Scope (Deferred to P1/P2)
 

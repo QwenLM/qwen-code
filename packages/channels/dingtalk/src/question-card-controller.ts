@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  ChannelUserInputRequestContext,
-  UserInputPresentationResult,
+import {
+  formatChannelRecommendedLabel,
+  type ChannelUserInputRequestContext,
+  type UserInputPresentationResult,
 } from '@qwen-code/channel-base';
 import {
   QUESTION_CARD_TEMPLATE_ID,
@@ -457,18 +458,12 @@ export class QuestionCardController {
   }
 
   private formatOptionLabel(label: string, recommended?: boolean): string {
-    if (recommended !== true) return label;
-    // One marker per match keeps the scan linear; a nested quantifier over the
-    // leading whitespace backtracks quadratically on long non-matching labels.
-    const markerRe =
-      /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
-    let stripped = label.trim();
-    for (let i = 0; i < 8; i++) {
-      const next = stripped.replace(markerRe, '');
-      if (next === stripped) break;
-      stripped = next.trim();
-    }
-    return stripped ? `${stripped} (Recommended)` : '(Recommended)';
+    return formatChannelRecommendedLabel(
+      label,
+      recommended,
+      '(Recommended)',
+      ' ',
+    );
   }
 
   private fallbackText(context: ChannelUserInputRequestContext): string {
