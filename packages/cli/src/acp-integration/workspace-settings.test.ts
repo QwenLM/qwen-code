@@ -43,6 +43,9 @@ const {
   loadSessionSettings,
   loadFreshSettingsForWorkspace,
   reloadWorkspaceEnvironment,
+  workspaceCwd,
+  sessionWorkspaceRoot,
+  safeWorkspaceCwd,
 } = await import('./workspace-settings.js');
 
 describe('workspace-settings boundary', () => {
@@ -122,8 +125,14 @@ describe('workspace-settings boundary', () => {
   });
 
   it('reloads env for a subdirectory but not for a nested worktree', () => {
-    reloadWorkspaceEnvironment(root, sub, {});
-    expect(reloadEnvironment).toHaveBeenCalledWith({}, sub);
+    // A sentinel payload and a sentinel result: passing `{}` and asserting
+    // `{}` would witness neither forwarding the caller's merged settings nor
+    // returning the loader's real result.
+    const merged = { env: { SENTINEL: '1' } } as never;
+    const result = { updatedKeys: ['SENTINEL'], removedKeys: [] };
+    reloadEnvironment.mockReturnValueOnce(result);
+    expect(reloadWorkspaceEnvironment(root, sub, merged)).toBe(result);
+    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub);
 
     reloadEnvironment.mockClear();
     expect(reloadWorkspaceEnvironment(root, worktree, {})).toEqual({
@@ -213,6 +222,28 @@ describe('workspace-settings boundary', () => {
     // A child below that root is still own; a nested checkout below it is not.
     expect(isDaemonOwnWorkspace(root, sub)).toBe(true);
     expect(isDaemonOwnWorkspace(root, worktree)).toBe(false);
+  });
+
+  it('separates the admission root from the live cwd and tolerates a throwing getter', () => {
+    type Cfg = Parameters<typeof workspaceCwd>[0];
+    const config = {
+      getTargetDir: () => sub,
+      storage: { getProjectRoot: () => root },
+    } as unknown as Cfg;
+    // The two coordinates must stay distinct: a session admitted at the root
+    // can move into a subdirectory, and the boundary decides on the directory
+    // it is about to load, not on the admission root.
+    expect(workspaceCwd(config)).toBe(sub);
+    expect(sessionWorkspaceRoot(config)).toBe(root);
+    expect(safeWorkspaceCwd(config)).toBe(sub);
+
+    const throwing = {
+      getTargetDir: () => {
+        throw new Error('config gone');
+      },
+      storage: { getProjectRoot: () => root },
+    } as unknown as Cfg;
+    expect(safeWorkspaceCwd(throwing)).toBe('');
   });
 
   it('canonicalises both coordinates of the cache-adoption gate', () => {
