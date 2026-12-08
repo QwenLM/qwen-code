@@ -3767,8 +3767,7 @@ it.each(['image', 'voice'] as const)(
   'saves the selected subscription %s route alongside its selector',
   async (scene) => {
     const setValue = vi.fn();
-    const id =
-      scene === 'image' ? 'qwen-image-3.0' : 'qwen-audio-3.0-asr-flash';
+    const id = scene === 'image' ? 'qwen-image-3.0' : 'qwen3-asr-flash';
     const model = {
       id,
       label: id,
@@ -3819,6 +3818,40 @@ it.each(['image', 'voice'] as const)(
     );
   },
 );
+
+it('rejects a subscription qwen-audio voice model instead of saving it', async () => {
+  const setValue = vi.fn();
+  const id = 'qwen-audio-3.0-asr-flash';
+  const model = {
+    id,
+    label: id,
+    authType: AuthType.QWEN_SUBSCRIPTION,
+    baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+    subscriptionScenes: ['voice'],
+    subscriptionChatModel: false,
+    voiceOnly: true,
+  };
+  const config = {
+    getAllConfiguredModels: vi.fn().mockReturnValue([model]),
+    getAvailableModelsForAuthType: vi.fn().mockReturnValue([model]),
+    refreshSubscriptionScenes: vi
+      .fn()
+      .mockResolvedValue({ scenes: { voice: [{ id }] }, cached: false }),
+  };
+  const context = createMockCommandContext({
+    services: { config, settings: createMockSettings(setValue) },
+  });
+  const result = await modelCommand.action!(
+    context,
+    `--voice qwen-subscription:${id}`,
+  );
+  expect(result).toMatchObject({
+    type: 'message',
+    messageType: 'error',
+    content: expect.stringContaining('cannot be used for transcription'),
+  });
+  expect(setValue).not.toHaveBeenCalled();
+});
 
 it.each(['image', 'voice'] as const)(
   'does not select a saved subscription %s model absent from fresh discovery',

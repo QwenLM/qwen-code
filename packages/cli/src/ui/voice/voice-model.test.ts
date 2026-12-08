@@ -10,6 +10,7 @@ import {
   isBatchVoiceTransport,
   isSelectableVoiceModel,
   isTranscribableVoiceModel,
+  resolveVoiceModelTransport,
   type VoiceTransport,
 } from './voice-model.js';
 
@@ -60,6 +61,30 @@ describe('voice model guards', () => {
         model({ id: 'qwen-audio-3.0-asr-flash-streaming' }),
       ),
     ).toBe(false);
+  });
+
+  it('keeps subscription ASR models on chat transport except the qwen-audio family', () => {
+    const subscription = (id: string): AvailableModel =>
+      model({
+        id,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://gateway.example/v1',
+        subscriptionScenes: ['voice'],
+      });
+    // The gateway has no subscription multimodal-ASR route, so the qwen-audio
+    // family cannot be served by the chat/completions endpoint either.
+    expect(
+      resolveVoiceModelTransport(subscription('qwen-audio-3.0-asr-flash')),
+    ).toBe('unsupported');
+    expect(
+      isSelectableVoiceModel(
+        subscription('qwen-audio-3.0-asr-flash-2026-06-15'),
+      ),
+    ).toBe(false);
+    expect(resolveVoiceModelTransport(subscription('qwen3-asr-flash'))).toBe(
+      'qwen-asr-chat',
+    );
+    expect(isSelectableVoiceModel(subscription('qwen3-asr-flash'))).toBe(true);
   });
 
   const transportCases: Array<[VoiceTransport, boolean]> = [

@@ -1361,7 +1361,7 @@ describe('applyModelSelection', () => {
       const { settings, written } = createFakeSettings();
       const entries = [
         modelRow({
-          id: 'qwen-audio-3.0-asr-flash',
+          id: 'qwen3-asr-flash',
           authType: AuthType.QWEN_SUBSCRIPTION,
           baseUrl: 'https://gateway.example/v1',
           subscriptionScenes: ['voice'],
@@ -1386,8 +1386,35 @@ describe('applyModelSelection', () => {
       expect(written).toContainEqual({
         scope: SettingScope.User,
         key: 'voiceModel',
-        value: 'qwen-subscription:qwen-audio-3.0-asr-flash',
+        value: `qwen-subscription:${entries[0].modelId}`,
       });
+    });
+
+    it('voice mode rejects a subscription qwen-audio model', async () => {
+      const { settings, written } = createFakeSettings();
+      const entries = [
+        modelRow({
+          id: 'qwen-audio-3.0-asr-flash',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: 'https://gateway.example/v1',
+          subscriptionScenes: ['voice'],
+        }),
+      ];
+      const config = resolvedConfig({
+        getAllConfiguredModels: () => entries.map((entry) => entry.model!),
+      });
+      const outcome = await applyModelSelection({
+        config,
+        settings,
+        entries,
+        mode: 'voice',
+        selectionKey: entries[0].key,
+      });
+      expect(outcome.ok).toBe(false);
+      if (!outcome.ok) {
+        expect(outcome.error).toContain('cannot be used for transcription');
+      }
+      expect(written).toEqual([]);
     });
 
     it('voice mode strips private endpoints from workspace settings', async () => {

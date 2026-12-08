@@ -21,6 +21,24 @@ export type VoiceTransport =
   | 'dashscope-multimodal-asr'
   | 'unsupported';
 
+// qwen-audio-3.0-asr-flash / -2026-xx-xx only. The end anchor keeps the
+// -streaming and -filetrans siblings out: they use different APIs.
+const QWEN_AUDIO_ASR_PATTERN =
+  /^qwen-audio-\d+\.\d+-asr-flash(?:-\d{4}-\d{2}-\d{2})?$/;
+
+/**
+ * The subscription gateway advertises this family but exposes no subscription
+ * multimodal-ASR route, and the family has no OpenAI-compatible
+ * chat/completions route, so it cannot be transcribed under QWEN_SUBSCRIPTION.
+ * docs/design/subscription-image-asr.md:57-63 claims the opposite (both
+ * advertised ASR families work over chat/completions); that is unreachable
+ * here, so this branch rejects it instead. Decision taken by the owner of
+ * fix/voice-qwen-audio-asr.
+ */
+function isSubscriptionUnsupportedAsrId(id: string): boolean {
+  return QWEN_AUDIO_ASR_PATTERN.test(id);
+}
+
 /** Map a model id to the ASR transport it uses, or 'unsupported'. */
 export function resolveVoiceTransport(model: string): VoiceTransport {
   let selector;
@@ -29,8 +47,10 @@ export function resolveVoiceTransport(model: string): VoiceTransport {
   } catch {
     return 'unsupported';
   }
-  if (selector?.authType === AuthType.QWEN_SUBSCRIPTION) return 'qwen-asr-chat';
   const id = selector?.modelId.toLowerCase() ?? '';
+  if (selector?.authType === AuthType.QWEN_SUBSCRIPTION) {
+    return isSubscriptionUnsupportedAsrId(id) ? 'unsupported' : 'qwen-asr-chat';
+  }
   if (/^qwen3-asr-flash-realtime(?:-|$)/.test(id)) {
     return 'qwen-asr-realtime';
   }
@@ -40,9 +60,7 @@ export function resolveVoiceTransport(model: string): VoiceTransport {
   if (/^(fun-asr|paraformer).*realtime(?:-|$)/.test(id)) {
     return 'dashscope-task-realtime';
   }
-  // qwen-audio-3.0-asr-flash / -2026-xx-xx only. The end anchor keeps the
-  // -streaming and -filetrans siblings out: they use different APIs.
-  if (/^qwen-audio-\d+\.\d+-asr-flash(?:-\d{4}-\d{2}-\d{2})?$/.test(id)) {
+  if (QWEN_AUDIO_ASR_PATTERN.test(id)) {
     return 'dashscope-multimodal-asr';
   }
   return 'unsupported';
@@ -98,9 +116,10 @@ export function resolveVoiceModelTransport(
   model: AvailableModel,
 ): VoiceTransport {
   if (model.authType === AuthType.QWEN_SUBSCRIPTION) {
-    return model.subscriptionScenes?.includes('voice')
-      ? 'qwen-asr-chat'
-      : 'unsupported';
+    if (!model.subscriptionScenes?.includes('voice')) return 'unsupported';
+    return isSubscriptionUnsupportedAsrId(model.id.toLowerCase())
+      ? 'unsupported'
+      : 'qwen-asr-chat';
   }
   return resolveVoiceTransport(model.id);
 }

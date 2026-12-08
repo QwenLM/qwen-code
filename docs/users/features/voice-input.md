@@ -27,6 +27,12 @@ prompt. For a realtime spoken conversation with the agent, see
     generic OpenAI-compatible HTTP gateway cannot serve them. Audio is captured
     at 16 kHz, so 8 kHz-only models (such as `fun-asr-flash-8k-realtime`) do not
     match the capture rate.
+  - `qwen-audio-<version>-asr-flash` (for example `qwen-audio-3.0-asr-flash`,
+    with optional dated snapshots) — batch transcription over the
+    DashScope-native multimodal-generation endpoint, built from the origin of
+    the route's `baseUrl` (its path is ignored). A Qwen subscription login has
+    no route for this family, so selecting it fails with an error message
+    before any request is sent.
 - Voice dictation enabled with `general.voice.enabled: true`.
 - A [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts):
   open the Web Shell via `localhost` / `127.0.0.1` or over HTTPS. Browsers block
