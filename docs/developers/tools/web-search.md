@@ -579,10 +579,10 @@ Replace `${SPECSTREAM_API_KEY}` with your actual API key, or set it as an enviro
 
 ### Parallel
 
-A hosted MCP server from Parallel with web search, page reading, research, evidence-backed decisions, image search and vertical search. Search objectives and queries, the URLs you ask it to read, and research, decision, image or vertical-search inputs are sent to Parallel.
+A hosted MCP server from Parallel with web search, page reading, research, evidence-backed decisions, image search and vertical search. Search objectives and queries, the URLs you ask it to read, and research, decision, image or vertical-search inputs are sent to Parallel. See Parallel's [Privacy Policy](https://parallel.ai/privacy-policy) and [Terms of Service](https://parallel.ai/terms-of-service) for data handling details.
 
 - **Documentation:** https://docs.parallel.ai/integrations/mcp
-- **Cost:** Free without an API key at lower rate limits; an API key adds `web_research` and higher limits, with authenticated calls billed at API rates after any included free usage
+- **Cost:** Free without an API key at lower rate limits; an API key adds `web_research` and higher limits (see [Parallel pricing](https://parallel.ai/pricing))
 - **Get API Key:** https://platform.parallel.ai
 - **Best for:** Web search and page reading without an API key, with optional research and higher limits for authenticated users
 
