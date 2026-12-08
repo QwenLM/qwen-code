@@ -343,7 +343,7 @@ class WorkspaceRuntimeTransportTest {
     }
 
     @Test
-    void externalVerifierRunsBeforeClaimAndAfterActivationAndReclaim() throws Exception {
+    void externalVerifierRunsBeforeClaimAndOnUnheldReclaimOnly() throws Exception {
         var events = new java.util.ArrayList<String>();
         var activation = new CompletableFuture<Void>();
         var fixture = externalFixture(runtime -> {
@@ -372,10 +372,17 @@ class WorkspaceRuntimeTransportTest {
         assertThat(events).containsExactly("verify", "claim", "install", "activate");
         activation.complete(null);
         acquired.join();
-        assertThat(events).containsExactly("verify", "claim", "install", "activate", "verify", "assertHeld");
+        assertThat(events).containsExactly("verify", "claim", "install", "activate", "assertHeld");
         events.clear();
+        // When the mount is not held (e.g. after handback), reclaim verifies before claiming.
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(false);
         fixture.transport().reclaimMount(fixture.lease(), fixture.session()).toCompletableFuture().join();
         assertThat(events).containsExactly("verify", "claim", "assertHeld");
+        events.clear();
+        // When the mount is already held, reclaim skips redundant remote verification.
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+        fixture.transport().reclaimMount(fixture.lease(), fixture.session()).toCompletableFuture().join();
+        assertThat(events).containsExactly("assertHeld");
         verify(fixture.resolver(), never()).verifyInstallable(any(), any());
     }
 
