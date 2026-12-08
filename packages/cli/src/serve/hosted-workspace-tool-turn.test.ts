@@ -1629,7 +1629,10 @@ it('answers a foreground Shell start failure as not_started when cancel and clos
     bindingGeneration: '1',
   });
   broker.executeV3.mockRejectedValue(
-    new Error('Managed Runtime publication is closed.'),
+    new HostedWorkspaceBrokerRejection(
+      409,
+      'managed_runtime_publication_closed',
+    ),
   );
   broker.cancel.mockResolvedValue(undefined);
   broker.status.mockResolvedValue({
@@ -1662,7 +1665,7 @@ it('answers a foreground Shell start failure as not_started when cancel and clos
   );
   expect(result[0]?.functionResponse?.response).toMatchObject({
     executionStatus: 'not_started',
-    error: expect.stringContaining('Managed Runtime publication is closed.'),
+    error: expect.stringContaining('managed_runtime_publication_closed'),
   });
   expect(broker.cancel).toHaveBeenCalledWith('shell-start-refused');
   expect(owner.request).toHaveBeenCalledWith(
@@ -1672,50 +1675,86 @@ it('answers a foreground Shell start failure as not_started when cancel and clos
   );
 });
 
-it('still requires recovery after a foreground Shell start failure when not_started is unproven', async () => {
-  const call = {
-    ...calls[0],
-    name: 'run_shell_command',
-    args: { command: 'printf hi' },
-  };
-  const shellParts: Part[] = [
-    { functionCall: { id: call.callId, name: call.name, args: call.args } },
-  ];
-  broker.prepareV3.mockResolvedValue({
-    executionCallId: 'shell-start-unproven',
-    runtimeBindingId: 'binding-1',
-    bindingGeneration: '1',
-  });
-  broker.executeV3.mockRejectedValue(
-    new Error('Managed Runtime publication is closed.'),
-  );
-  broker.cancel.mockResolvedValue(undefined);
-  broker.status.mockResolvedValue({
-    state: 'settled',
-    executionStatus: 'cancelled',
-  });
-  const owner = {
-    owner: async () => ({ writerId: 'worker', writerGeneration: 1 }),
-    request: vi.fn(async (route: string, body: { operation: string }) => {
-      expect(route).toBe('/grants');
+it.each(['unproven', 'aborted', 'native write'] as const)(
+  'does not synthesize not_started when recovery is still required (%s)',
+  async (scenario) => {
+    const shell = {
+      ...calls[1],
+      name: 'run_shell_command',
+      args: { command: 'printf hi' },
+    };
+    const todo = {
+      ...calls[0],
+      name: 'todo_write',
+      args: {
+        todos: [{ id: 'a', content: 'already updated', status: 'pending' }],
+      },
+    };
+    const batch = scenario === 'native write' ? [todo, shell] : [shell];
+    const batchParts = batch.map((call) => ({
+      functionCall: { id: call.callId, name: call.name, args: call.args },
+    }));
+    const controller = new AbortController();
+    broker.prepareV3.mockResolvedValue({
+      executionCallId: 'shell-start-unproven',
+      runtimeBindingId: 'binding-1',
+      bindingGeneration: '1',
+    });
+    broker.executeV3.mockRejectedValue(
+      new HostedWorkspaceBrokerRejection(
+        409,
+        'managed_runtime_publication_closed',
+      ),
+    );
+    broker.status.mockImplementation(async () => {
+      if (scenario === 'aborted') controller.abort();
       return {
-        state: body.operation === 'close_not_started' ? 'NOT_STARTED' : 'OPEN',
+        state: 'settled',
+        executionStatus: scenario === 'unproven' ? 'cancelled' : 'not_started',
       };
-    }),
-  } as unknown as HttpToolPublicationOwner;
-  turn = new HostedWorkspaceToolTurn(
-    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-    session,
-    harness,
-    'prompt',
-    commit,
-    messageFitsInline,
-    { owner, captureBytes: 1024 * 1024 },
-  );
-  await expect(
-    turn.execute([call], shellParts, 'model', new AbortController().signal),
-  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
-});
+    });
+    messageFitsInline.mockImplementation(
+      (type, parts) =>
+        type !== 'tool_result' ||
+        !parts.some(
+          (part) =>
+            part.functionResponse?.name === 'todo_write' &&
+            part.functionResponse.response?.['executionStatus'] === 'success',
+        ),
+    );
+    const owner = {
+      owner: async () => ({ writerId: 'worker', writerGeneration: 1 }),
+      request: vi.fn(async (route: string, body: { operation: string }) => {
+        expect(route).toBe('/grants');
+        return {
+          state:
+            body.operation === 'close_not_started' ? 'NOT_STARTED' : 'OPEN',
+        };
+      }),
+    } as unknown as HttpToolPublicationOwner;
+    turn = new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      'prompt',
+      commit,
+      messageFitsInline,
+      { owner, captureBytes: 1024 * 1024 },
+      undefined,
+      undefined,
+      scenario === 'native write'
+        ? { profile: 'hosted-workspace-shell/1' }
+        : undefined,
+    );
+    await expect(
+      turn.execute(batch, batchParts, 'model', controller.signal),
+    ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+    if (scenario === 'native write') {
+      expect(await turn.todoInstructions()).toContain('already updated');
+      expect(broker.executeV3).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it('closes proven unstarted reservations after a later batch reservation fails', async () => {
   const shellCalls = [0, 1].map((index) => ({
