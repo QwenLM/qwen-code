@@ -22,7 +22,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Runs a WebShell composer command under the existing user-terminal authority. */
 public final class WorkspaceUserShellService {
@@ -30,6 +32,8 @@ public final class WorkspaceUserShellService {
     private static final String PROCESS_SUFFIX = ":process";
     private static final int MAX_WORKER_BODY_BYTES = 128 * 1024;
     private static final int MAX_PREVIEW_CHARS = 8192;
+    private static final Duration BODY_READ_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(30);
 
     private final ManagedAgentService sessions;
     private final RuntimeBrokerOperations broker;
@@ -80,13 +84,18 @@ public final class WorkspaceUserShellService {
             UserShellCommandResult result = invoke(current.getLease(), sessionId, executionId, cwd, command);
             sessions.recordUserShellCompleted(tenantId, sessionId, result);
             recorded = true;
+            if (!settle(tenantId, sessionId, executionId, hold, invocationId, dispatched, recorded)) {
+                throw unavailable("The Session did not settle the shell execution; retry shortly.");
+            }
             return result;
         } finally {
-            settle(tenantId, sessionId, executionId, hold, invocationId, dispatched, recorded);
+            if (!recorded) {
+                settle(tenantId, sessionId, executionId, hold, invocationId, dispatched, recorded);
+            }
         }
     }
 
-    private void settle(String tenantId, String sessionId, String executionId, ToolExecutionRecord hold,
+    private boolean settle(String tenantId, String sessionId, String executionId, ToolExecutionRecord hold,
             String invocationId, boolean dispatched, boolean recorded) {
         String runtimeSessionId = hold.getRuntimeSessionId();
         try {
@@ -99,12 +108,15 @@ public final class WorkspaceUserShellService {
                     ? broker.release(sessionId, runtimeSessionId, false, null)
                     : CompletableFuture.completedFuture(false)).exceptionally(error -> false);
             if (recorded) {
-                // Allow consecutive composer commands without discarding the hold on timeout.
-                settledAndReleased.toCompletableFuture().copy()
-                        .completeOnTimeout(null, 3, TimeUnit.SECONDS).exceptionally(error -> null).join();
+                return Boolean.TRUE.equals(settledAndReleased.toCompletableFuture()
+                        .orTimeout(SETTLE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
+                        .exceptionally(error -> false)
+                        .join());
             }
+            return false;
         } catch (RuntimeException ignored) {
             // The original hold remains observable by the Broker lifecycle.
+            return false;
         }
     }
 
@@ -125,11 +137,12 @@ public final class WorkspaceUserShellService {
                     .build();
             HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() != 200) {
+                closeQuietly(response.body());
                 throw unavailable("The Session worker did not return a shell result.");
             }
             byte[] body;
             try (InputStream bodyStream = response.body()) {
-                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES);
+                body = readBounded(bodyStream, MAX_WORKER_BODY_BYTES, BODY_READ_TIMEOUT);
             }
             if (body == null) {
                 throw unavailable("The Session worker did not return a shell result.");
@@ -168,6 +181,38 @@ public final class WorkspaceUserShellService {
             out.write(buffer, 0, read);
         }
         return out.toByteArray();
+    }
+
+    static byte[] readBounded(InputStream in, int limit, Duration deadline) throws IOException {
+        CompletableFuture<byte[]> read = CompletableFuture.supplyAsync(() -> {
+            try {
+                return readBounded(in, limit);
+            } catch (IOException error) {
+                throw new CompletionException(error);
+            }
+        });
+        try {
+            return read.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while reading the worker response", interrupted);
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof CompletionException completion && completion.getCause() instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("Failed to read the worker response", cause);
+        } catch (TimeoutException timeout) {
+            throw new IOException("Timed out reading the worker response", timeout);
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // The response is already unusable; nothing to reclaim.
+        }
     }
 
     private static boolean sameBinding(RuntimeBindingRecord left, RuntimeBindingRecord right) {
