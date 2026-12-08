@@ -5515,7 +5515,7 @@ export function createSessionControlPlane(
     token: symbol,
     response: NewSessionResponse | undefined,
     requestedSessionId: string | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const lateSessionId = response?.sessionId;
     telemetry.event('session.new.late_result', {
       'qwen-code.daemon.session_new.result':
@@ -5537,9 +5537,9 @@ export function createSessionControlPlane(
         !isAddressableSessionId(lateSessionId)
       ) {
         await cleanupUnregisteredSession(ci, undefined);
-        return;
+        return true;
       }
-      if (!lateSessionId) return;
+      if (!lateSessionId) return true;
       while (byId.get(lateSessionId)?.channel !== ci.channel) {
         const restoreOwner = inFlightRestores.get(lateSessionId);
         if (restoreOwner) {
@@ -5574,7 +5574,7 @@ export function createSessionControlPlane(
           'qwen-code.daemon.acp_channel.id': ci.id,
           'session.id': lateSessionId,
         });
-        return;
+        return false;
       }
       if (ci.harness.isDying || !harness.has(ci.harness)) {
         await ci.channel.exited;
@@ -5584,7 +5584,7 @@ export function createSessionControlPlane(
           'qwen-code.daemon.acp_channel.id': ci.id,
           'session.id': lateSessionId,
         });
-        return;
+        return true;
       }
       try {
         const closeResult = await raceLongLived(
@@ -5607,6 +5607,7 @@ export function createSessionControlPlane(
           'qwen-code.daemon.acp_channel.id': ci.id,
           'session.id': lateSessionId,
         });
+        return true;
       } catch (error) {
         if (isAcpSessionResourceNotFound(error, lateSessionId)) {
           telemetry.event('session.new.cleanup', {
@@ -5615,7 +5616,7 @@ export function createSessionControlPlane(
             'qwen-code.daemon.acp_channel.id': ci.id,
             'session.id': lateSessionId,
           });
-          return;
+          return true;
         }
         if (ci.harness.isDying || !harness.has(ci.harness)) {
           await ci.channel.exited;
@@ -5625,7 +5626,7 @@ export function createSessionControlPlane(
             'qwen-code.daemon.acp_channel.id': ci.id,
             'session.id': lateSessionId,
           });
-          return;
+          return true;
         }
         ci.newSessionCleanupFailed = true;
         writeStderrLine(
@@ -5645,6 +5646,7 @@ export function createSessionControlPlane(
           );
         }
         await ci.channel.exited;
+        return true;
       } finally {
         ci.client.markSessionClosed(lateSessionId);
       }
@@ -5758,14 +5760,8 @@ export function createSessionControlPlane(
     parentSessionId?: string,
     sourceType?: string,
     sourceId?: string,
-    worktree?: {
-      slug: string;
-      path: string;
-      branch: string;
-      baseCommit?: string;
-      baseBranch?: string;
-    },
-    branch?: { name: string; baseBranch: string; baseCommit?: string },
+    worktree?: BridgeSpawnRequest['worktree'],
+    branch?: BridgeSpawnRequest['branch'],
     baseCommit?: string,
     requestedSessionId?: string,
     daemonOwnedStandaloneCreation = false,
@@ -5774,7 +5770,9 @@ export function createSessionControlPlane(
     selection?: BridgeExecutionSelection,
     startupConfig?: SessionStartupConfig,
     mcpServers?: BridgeSpawnRequest['mcpServers'],
+    worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
+    const { initialCwd, onFailedSpawnTeardown } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5839,6 +5837,7 @@ export function createSessionControlPlane(
     const abandonedToken = Symbol(requestedSessionId ?? 'newSession');
     let newSessionResp: {
       sessionId: string;
+      _meta?: Record<string, unknown> | null;
       models?: { currentModelId?: unknown } | null;
       modes?: { currentModeId?: unknown } | null;
     };
@@ -5895,6 +5894,7 @@ export function createSessionControlPlane(
             const newSessionRequest = harness.withWorktreeInitialization(
               request,
               !!worktree,
+              initialCwd,
             );
             onNewSessionDispatch?.();
             const rawNewSession = raceChannelUnavailable(
@@ -5904,7 +5904,7 @@ export function createSessionControlPlane(
             );
             const lifecycle: {
               phase: 'active' | 'abandoned';
-              resolveSettlement?: () => void;
+              resolveSettlement?: (closed: boolean) => void;
             } = { phase: 'active' };
             const response = await new Promise<Awaited<typeof rawNewSession>>(
               (resolve, reject) => {
@@ -5912,14 +5912,12 @@ export function createSessionControlPlane(
                   if (lifecycle.phase !== 'active') return;
                   lifecycle.phase = 'abandoned';
                   ci.unsettledAbandonedNewSessions.add(abandonedToken);
-                  const settlement = new Promise<void>((resolveSettlement) => {
-                    lifecycle.resolveSettlement = resolveSettlement;
-                  });
-                  abandonedNewSessionSettlements.add(settlement);
-                  void settlement.finally(() => {
-                    abandonedNewSessionSettlements.delete(settlement);
-                  });
-                  onNewSessionAbandoned?.(settlement);
+                  lifecycle.resolveSettlement =
+                    harness.createAbandonedSettlement(
+                      abandonedNewSessionSettlements,
+                      onNewSessionAbandoned,
+                      onFailedSpawnTeardown,
+                    );
                   const channelWasEmpty = recordNewSessionPublicTimeout(
                     ci,
                     requestedSessionId,
@@ -5935,6 +5933,18 @@ export function createSessionControlPlane(
                 }, initTimeoutMs);
                 timer.unref();
 
+                const finishAbandoned = (value?: NewSessionResponse) => {
+                  void settleAbandonedNewSession(
+                    ci,
+                    abandonedToken,
+                    value,
+                    requestedSessionId,
+                  ).then(
+                    (closed) => lifecycle.resolveSettlement?.(closed),
+                    () => lifecycle.resolveSettlement?.(false),
+                  );
+                };
+
                 void rawNewSession.then(
                   (value) => {
                     if (lifecycle.phase === 'active') {
@@ -5942,15 +5952,7 @@ export function createSessionControlPlane(
                       resolve(value);
                       return;
                     }
-                    void settleAbandonedNewSession(
-                      ci,
-                      abandonedToken,
-                      value,
-                      requestedSessionId,
-                    ).then(
-                      () => lifecycle.resolveSettlement?.(),
-                      () => lifecycle.resolveSettlement?.(),
-                    );
+                    finishAbandoned(value);
                   },
                   (error: unknown) => {
                     if (lifecycle.phase === 'active') {
@@ -5968,15 +5970,7 @@ export function createSessionControlPlane(
                       }
                       return;
                     }
-                    void settleAbandonedNewSession(
-                      ci,
-                      abandonedToken,
-                      undefined,
-                      requestedSessionId,
-                    ).then(
-                      () => lifecycle.resolveSettlement?.(),
-                      () => lifecycle.resolveSettlement?.(),
-                    );
+                    finishAbandoned(undefined);
                   },
                 );
               },
@@ -6006,10 +6000,11 @@ export function createSessionControlPlane(
           // stays set until OS reap so `killAllSync` mid-SIGTERM still
           // finds a target (BkUyD invariant).
           emptyFailureTeardownStarted = true;
-          void harness.killChannelWithLog(
+          const emptyFailureKill = harness.killChannelWithLog(
             ci.harness,
             'empty newSession failure',
           );
+          onFailedSpawnTeardown?.(emptyFailureKill);
         } else {
           ci.harness.emptyReapPending = true;
         }
@@ -6021,6 +6016,7 @@ export function createSessionControlPlane(
       // admitted immediately ahead of the fatal frame.
       await Promise.resolve();
       if (ci.harness.isDying) {
+        harness.notifyTeardown(onFailedSpawnTeardown, ci.channel.exited);
         throw new BridgeChannelClosedError('after newSession');
       }
 
@@ -6028,6 +6024,7 @@ export function createSessionControlPlane(
       // while we were in `connection.newSession` (~1s on cold start).
       if (shuttingDown) {
         // Don't kill the channel — see comment above. Just throw.
+        harness.notifyTeardown(onFailedSpawnTeardown, ci.channel.exited);
         throw new Error('AcpSessionBridge is shutting down');
       }
 
@@ -6060,6 +6057,7 @@ export function createSessionControlPlane(
           });
           abandonedNewSessionSettlements.add(settlement);
           onNewSessionAbandoned?.(settlement);
+          harness.notifyTeardown(onFailedSpawnTeardown, settlement);
           throw error;
         }
       }
@@ -6080,6 +6078,10 @@ export function createSessionControlPlane(
         boundWorkspace,
         undefined,
         {
+          effectiveCwd: harness.extractAppliedInitialCwd(
+            newSessionResp,
+            initialCwd,
+          ),
           parentSessionId,
           sourceType,
           sourceId,
@@ -6224,7 +6226,7 @@ export function createSessionControlPlane(
             });
             sessionRemovedDuringInitialization = true;
           } catch {
-            /* preserve the preparation failure */
+            onFailedSpawnTeardown?.(Promise.resolve(false));
           }
           throw error;
         }
@@ -6240,7 +6242,7 @@ export function createSessionControlPlane(
             });
             sessionRemovedDuringInitialization = true;
           } catch {
-            /* best-effort; preserve the approval-mode failure */
+            onFailedSpawnTeardown?.(Promise.resolve(false));
           }
           throw err;
         }
@@ -6269,6 +6271,9 @@ export function createSessionControlPlane(
       return {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
+        ...(entry.effectiveCwd !== entry.workspaceCwd
+          ? { currentCwd: entry.effectiveCwd }
+          : {}),
         attached: false,
         clientId,
         createdAt: entry.createdAt,
@@ -7692,17 +7697,12 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      effectiveCwd?: string;
       parentSessionId?: string;
       sourceType?: string;
       sourceId?: string;
-      worktree?: {
-        slug: string;
-        path: string;
-        branch: string;
-        baseCommit?: string;
-        baseBranch?: string;
-      };
-      branch?: { name: string; baseBranch: string; baseCommit?: string };
+      worktree?: BridgeSpawnRequest['worktree'];
+      branch?: BridgeSpawnRequest['branch'];
       baseCommit?: string;
     } = {},
   ): SessionEntry => {
@@ -7711,7 +7711,7 @@ export function createSessionControlPlane(
     const entry: SessionEntry = {
       sessionId,
       workspaceCwd,
-      effectiveCwd: workspaceCwd,
+      effectiveCwd: options.effectiveCwd ?? workspaceCwd,
       createdAt: new Date().toISOString(),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
@@ -11726,6 +11726,7 @@ export function createSessionControlPlane(
           : undefined,
         startupConfig,
         req.mcpServers,
+        req,
       );
       // Track in-flight spawns regardless of scope. Under `single`
       // this also serves the coalescing path above (a parallel
