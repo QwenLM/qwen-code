@@ -2409,7 +2409,9 @@ describe('ShellTool', () => {
       expect(validate('sleep 30')).toContain('use the Monitor tool');
 
       expect(
-        validate('sleep 601s # intentional-sleep: wait for MCP rate limit reset'),
+        validate(
+          'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+        ),
       ).toContain('or Monitor');
     });
 
