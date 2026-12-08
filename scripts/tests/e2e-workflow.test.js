@@ -1182,6 +1182,13 @@ describe('e2e workflow', () => {
     expect(e2eRunScript).toContain(
       'if [ "$sandbox" != \'sandbox:docker\' ]; then',
     );
+    // The append must sit inside the docker-exclusion guard, not merely be
+    // present: re-listing qwen-serve-liveness-grace in the docker leg would be
+    // silently dropped by vitest's discovery-time exclude, losing the serial
+    // coverage this guard exists to preserve.
+    expect(e2eRunScript).toMatch(
+      /if \[ "\$sandbox" != 'sandbox:docker' \]; then[ \t]*\n(?:[ \t]*#[^\n]*\n)*[ \t]*serial_suites\+=\(cli\/qwen-serve-liveness-grace\.test\.ts\)[ \t]*\n[ \t]*fi/,
+    );
     expect(e2eRunScript).not.toContain('--poolOptions.forks.singleFork');
     // The arrangement is load-bearing: the batch must run first and the
     // isolated suites second, joined by `&&` with no other command between

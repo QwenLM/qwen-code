@@ -241,6 +241,18 @@ describe.skipIf(os.platform() === 'win32')(
           .split('\n')
           .filter((line) => /^\s*(COPY|ADD)\s/i.test(line)),
       ).toEqual([BUILDER_TARBALL_COPY_LINE]);
+      // The staged slice must also carry the ARG/ENV declarations the runtime
+      // stage depends on: hoisting a default above the marker (e.g. keeping a
+      // bare `ARG SANDBOX_NAME` in the stage) would ship an image with SANDBOX
+      // unset while this COPY/ADD pin stays green.
+      for (const decl of [
+        'ARG SANDBOX_NAME="qwen-code-sandbox"',
+        'ARG CLI_VERSION_ARG',
+        'ARG APT_MIRROR',
+        'ENV SANDBOX="$SANDBOX_NAME"',
+      ]) {
+        expect(runtimeStage).toContain(decl);
+      }
     });
   },
 );
