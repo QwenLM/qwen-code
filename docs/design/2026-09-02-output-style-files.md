@@ -44,10 +44,15 @@ works in both.
   explicit `QWEN_HOME` relocates the primary root with it; confining that level
   to the relocated directory alone drops the same documented setup even though
   the target is still the user's own file. The catalog therefore passes
-  `[getUserOutputStylesRoot(), os.homedir()]` and accepts a target inside
+  `[getUserOutputStylesRoot(), safeHomedir()]` and accepts a target inside
   either. An empty root, or one that cannot canonicalize, grants nothing and
-  does not abort the walk, so a refusal still names the roots that could
-  canonicalize, each once. The project level keeps its single root. A relocated
+  does not abort the walk, so a refusal names the roots that could
+  canonicalize, each once, and falls back to the configured roots when none do.
+  `safeHomedir()` treats a throwing `os.homedir()` (`$HOME` past the platform
+  path limit, `ENOBUFS`) as an absent home, so that root grants nothing; when
+  the styles directory itself had to resolve through it, the user level is
+  skipped while the built-ins and the project level stay available. The project
+  level keeps its single root. A relocated
   `QWEN_HOME` should stay exclusively user-writable: on a shared or system
   directory, whoever can write there can name a file in the invoking user's
   home, and its body reaches the model.

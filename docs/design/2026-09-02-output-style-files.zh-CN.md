@@ -36,9 +36,13 @@ kebab-case：它们正是为其他 CLI agent 编写的样式文件已经在用�
   本来就是 home 目录，所以 `~/.qwen/output-styles/x.md -> ~/dotfiles/x.md` 能解析。
   显式的 `QWEN_HOME` 会把主根一起迁走；若把该级只 confine 到迁移后的目录，就会丢掉
   同样这套文档认可的用法，尽管目标仍是用户自己的文件。因此 catalog 传入
-  `[getUserOutputStylesRoot(), os.homedir()]`，目标落在任一根内即接受。空根、或无法
-  规范化的根，不授予任何权限，也不会中断遍历，因此拒绝诊断仍会把能规范化的那些根
-  各列一次。project 级保持单根。迁移后的 `QWEN_HOME` 应当仅由该用户可写：在共享或
+  `[getUserOutputStylesRoot(), safeHomedir()]`，目标落在任一根内即接受。空根、或无法
+  规范化的根，不授予任何权限，也不会中断遍历，因此拒绝诊断会把能规范化的那些根各列
+  一次，并在没有一个能规范化时回落到配置的根。
+  `safeHomedir()` 把抛错的 `os.homedir()`（`$HOME` 超过平台路径上限、`ENOBUFS`）当作
+  home 不存在，因此该根不授予任何权限；当样式目录本身必须经它解析时，user 级被跳过，
+  而内置样式与 project 级保持可用。project 级保持单根。迁移后的 `QWEN_HOME` 应当仅由
+  该用户可写：在共享或
   系统目录上，任何能写该目录的人都能指名调用用户 home 内的文件，而其正文会送达
   模型。
 - **`--bare` 与 `--safe-mode` 只保留内置样式。** 这两种模式本就忽略该设置并拒绝
