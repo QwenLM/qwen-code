@@ -2622,6 +2622,45 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     }
   });
 
+  it('keeps batchEnabled false when capability is advertised but client lacks getSessionsLiveState', async () => {
+    mockConnection.capabilities.features = [
+      'workspace_session_live_state',
+      'workspace_session_live_state_batch',
+    ];
+    delete (
+      mockWorkspace.client as unknown as {
+        getSessionsLiveState?: ReturnType<typeof vi.fn>;
+      }
+    ).getSessionsLiveState;
+    mockWorkspace.capabilities = {
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'pane', cwd: '/tmp/pane', primary: false, trusted: true },
+      ],
+    };
+
+    renderApp({ sidebar: false, splitSessionIds: ['s1', 's2'] });
+    await flush();
+
+    act(() => {
+      testState.latestSplitViewProps!.onPaneWorkspacesChange!([
+        '/tmp/project',
+        '/tmp/pane',
+      ]);
+    });
+
+    expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+      mockWorkspace.client,
+      {
+        enabled: true,
+        batchEnabled: false,
+        pollIntervalMs: undefined,
+        workspaceCwds: ['/tmp/project', '/tmp/pane'],
+        groupWorkspaceCwds: [],
+      },
+    );
+  });
+
   it('ignores deprecated loadingPhrases prop and legacy enableLoadingPhrases setting', async () => {
     testState.sessionHasActivePrompt = true;
     testState.settings = [

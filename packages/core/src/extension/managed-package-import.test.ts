@@ -137,6 +137,7 @@ describe('Managed package import', () => {
         serverName: 'tools',
         recipe: {
           httpUrl: '${MCP_URL}',
+          includeTools: ['fixture_sse_probe'],
           headers: {
             Authorization: 'Bearer ${TOKEN}',
             'X-Auth-Token': '${TOKEN}',
@@ -167,6 +168,7 @@ describe('Managed package import', () => {
         redacted: false,
         recipe: {
           httpUrl: '${MCP_URL}',
+          includeTools: ['fixture_sse_probe'],
           headers: {
             Authorization: 'Bearer ${TOKEN}',
             'X-Auth-Token': '${TOKEN}',
@@ -458,6 +460,9 @@ describe('Managed MCP recipe validation', () => {
       headers: { X: 'value\r\nInjected: true' },
     },
     { command: 'node', timeout: 600_001 },
+    { command: 'node', includeTools: 'probe' },
+    { command: 'node', includeTools: [42] },
+    { command: 'node', includeTools: [''] },
     { command: 'node', trust: 'true' },
     { command: 'node', trust: 1 },
     { command: 'node', discoveryTimeoutMs: 0 },
@@ -513,6 +518,7 @@ describe('Managed MCP recipe validation', () => {
             command: 'node',
             args: ['${extensionPath}/server.mjs'],
             env: { TOKEN: '${API_TOKEN}' },
+            includeTools: ['${API_TOKEN}'],
             description:
               'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
           },
@@ -527,6 +533,7 @@ describe('Managed MCP recipe validation', () => {
       environment: { API_TOKEN: 'super-secret-value' },
     });
     expect(compiled.contributions.mcpServers['browser']).toMatchObject({
+      includeTools: ['${API_TOKEN}'],
       description:
         'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
       env: { TOKEN: 'super-secret-value' },
