@@ -1884,13 +1884,16 @@ describe('postedCommentIdsForTranscript (streaming scan)', () => {
     const path = join(dir, 'session.jsonl');
     // A CJK character is 3 raw bytes but 1 UTF-16 code unit, so accounting by
     // `line.toString('utf8').length` UNDER-counts by 2 bytes per character and
-    // regresses the cached offset. The re-read window then pairs the orphan
-    // result with the still-live pending call and attributes ic:10 — a comment
-    // the session never posted, which would suppress the genuine event. Cover a
-    // marker-less telemetry line and a marker-carrying non-creation line so both
-    // whole-line and marker-only code-unit accounting are pinned. Both lines
-    // stay below getSessionTranscriptMaxLineBytes(), which would otherwise skip
-    // decoding entirely and stop exercising decoded accounting.
+    // regresses the cached offset. Re-read ORDER is what makes that observable:
+    // the regressed window reaches the orphan result before the call line that
+    // would re-index its id, so the orphan still finds the pending command
+    // carried over from the first scan and attributes ic:10 — a comment the
+    // session never posted, which would suppress the genuine event. Both
+    // code-unit mutants fail here with `expected [ 'ic:10' ] to deeply equal []`.
+    // Cover a marker-less telemetry line and a marker-carrying non-creation line
+    // so both whole-line and marker-only code-unit accounting are pinned. Both
+    // lines stay below getSessionTranscriptMaxLineBytes(), which would otherwise
+    // skip decoding entirely and stop exercising decoded accounting.
     const cjk = '中'.repeat(600);
     const cjkTelemetry = JSON.stringify({ type: 'ui_telemetry', note: cjk });
     const cjkRead = JSON.stringify(shellResult('gh pr view 1', cjk));
