@@ -114,11 +114,11 @@ describe('DaemonInFlightTracker', () => {
       ),
     ).toBeUndefined();
     expect(
-      normalizeInFlightRoute(fakeReq('GET', '/session-events')),
+      normalizeInFlightRoute(fakeReq('GET', '/agent/session-events')),
     ).toBeUndefined();
     expect(
       normalizeInFlightRoute(
-        fakeReq('GET', '/workspaces/%2Ftmp%2Frepo/session-events'),
+        fakeReq('GET', '/workspaces/%2Ftmp%2Frepo/agent/session-events'),
       ),
     ).toBeUndefined();
     expect(normalizeInFlightRoute(fakeReq('GET', '/acp'))).toBeUndefined();
