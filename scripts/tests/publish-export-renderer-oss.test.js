@@ -257,6 +257,73 @@ appendFileSync(${JSON.stringify(ossLogPath)}, JSON.stringify(process.argv.slice(
     );
   });
 
+  it('does not let upload retries consume the post-upload verification budget', async () => {
+    const { dir, manifestPath, manifest, jsBytes, cssBytes } =
+      createTempFixture();
+    const attemptPath = join(dir, 'upload-attempts.txt');
+    const fakeOssutil = join(dir, 'fake-ossutil.mjs');
+    writeFileSync(
+      fakeOssutil,
+      `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const p = ${JSON.stringify(attemptPath)};
+const n = existsSync(p) ? parseInt(readFileSync(p, 'utf8'), 10) : 0;
+writeFileSync(p, String(n + 1));
+process.exit(n < 2 ? 1 : 0);
+`,
+    );
+    chmodSync(fakeOssutil, 0o755);
+
+    // First probe returns 404 (asset not live), later probes return the bytes.
+    const probeCounts = new Map();
+    const fetchImpl = vi.fn(async (url) => {
+      const count = probeCounts.get(url) ?? 0;
+      probeCounts.set(url, count + 1);
+      if (count === 0) {
+        return new Response('Not Found', { status: 404 });
+      }
+      const body = url.endsWith('.js') ? jsBytes : cssBytes;
+      return new Response(body, {
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+      });
+    });
+
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--bucket',
+      'qwen-code-assets',
+      '--config',
+      join(dir, '.ossutilconfig'),
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '0',
+    ]);
+
+    // The first two ossutil attempts fail, backing off 2s + 4s = 6s total,
+    // which exceeds --max-time 5. The verification budget must start only
+    // after publication, so this still resolves instead of failing.
+    let nowMs = 0;
+    await expect(
+      publishOrVerifyExportRenderer(args, {
+        fetchImpl,
+        ossutilCommand: process.execPath,
+        ossutilCommandArgs: [fakeOssutil],
+        sleep: (ms) => {
+          nowMs += ms;
+        },
+        sleepAsync: async () => {},
+        now: () => nowMs,
+      }),
+    ).resolves.toBeUndefined();
+
+    const probedUrls = fetchImpl.mock.calls.map(([url]) => url);
+    expect(probedUrls).toContain(manifest.assets[0].url);
+    expect(probedUrls).toContain(manifest.assets[1].url);
+  });
+
   it('wires OSS publish in release.yml before GitHub Release and short OSS verification in release-vscode-companion.yml', () => {
     const releaseYml = parse(
       readFileSync('.github/workflows/release.yml', 'utf8'),

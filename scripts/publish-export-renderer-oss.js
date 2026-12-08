@@ -328,12 +328,15 @@ async function publishOrVerifyExportRenderer(
   } = {},
 ) {
   const assets = readAndVerifyManifest(args.manifest);
-  const deadline = now() + args.maxTimeSec * 1000;
-  for (const asset of assets) {
-    if (!args.verifyOnly) {
+  // Publication has its own retry budget and must not eat the verification
+  // budget: a slow-but-successful upload or its retries would otherwise
+  // exhaust a deadline started before it and fail the release over a live
+  // asset. Start the shared deadline only after publication.
+  if (!args.verifyOnly) {
+    for (const asset of assets) {
       const existing = await probeRemoteAsset(asset.url, asset.integrity, {
         fetchImpl,
-        signal: timeoutSignal(Math.max(1, Math.ceil(deadline - now()))),
+        signal: timeoutSignal(Math.max(1, args.maxTimeSec * 1000)),
       });
       if (existing.ok) {
         console.log(
@@ -350,6 +353,9 @@ async function publishOrVerifyExportRenderer(
         { ossutilCommand, ossutilCommandArgs, sleep },
       );
     }
+  }
+  const deadline = now() + args.maxTimeSec * 1000;
+  for (const asset of assets) {
     await verifyRemoteAssetWithRetry(asset.url, asset.integrity, {
       deadline,
       retryDelaySec: args.retryDelaySec,
