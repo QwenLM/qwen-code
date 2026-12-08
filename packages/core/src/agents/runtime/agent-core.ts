@@ -50,10 +50,7 @@ import {
   type RuntimeContentGeneratorView,
 } from './agent-context.js';
 import {
-  createDuplicateProviderToolCallResponse,
-  findRepeatedDuplicateProviderToolCall,
   LlmEventType,
-  markDuplicateProviderToolCallResponseSent,
   type ServerLlmStreamEvent,
   type ToolCallRequestInfo,
   type Turn,
@@ -81,16 +78,11 @@ import {
 import type {
   ToolConfirmationOutcome,
   ToolCallConfirmationDetails,
-  ToolArtifact,
   ToolResultDisplay,
 } from '../../tools/tools.js';
 import { isShellProgressData } from '../../tools/tools.js';
 import { buildAdvisorReminder } from '../../core/advisor-policy.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
-import {
-  finalizeToolResponses,
-  type ToolResponseBudgetEntry,
-} from '../../tools/tool-response-finalizer.js';
 import {
   isToolResultBoundaryDiagnosticsEnabled,
   observeToolResultBoundary,
@@ -106,16 +98,10 @@ import type {
   FunctionDeclaration,
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
-import { LlmChat, type StreamEvent } from '../../core/llm-chat.js';
+import { LlmChat } from '../../core/llm-chat.js';
 import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
 import { assembleSystemPrompt } from '../../core/prompts.js';
-import {
-  dedupeToolCallsById,
-  getFunctionCallFingerprint,
-  getProviderToolCallId,
-  isReplayOfHandledToolCall,
-  recordHandledToolCall,
-} from '../../core/toolCallIdUtils.js';
+import { getProviderToolCallId } from '../../core/toolCallIdUtils.js';
 import type {
   PromptConfig,
   ModelConfig,
@@ -144,11 +130,8 @@ import type { ToolRegistry } from '../../tools/tool-registry.js';
 import { getToolExposure, ToolMode } from '../../tools/code-mode.js';
 import { DEFAULT_QWEN_MODEL } from '../../config/models.js';
 import { type ContextState, templateString } from './agent-headless.js';
-import { getResponseText } from '../../utils/partUtils.js';
-import { getThoughtSummary } from '../../utils/thoughtUtils.js';
 import {
   bindRetryWaitObserver,
-  runWithRetryWaitObserver,
   type RetryWaitEvent,
 } from '../../utils/retry-wait.js';
 import {
@@ -434,7 +417,6 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /** Observes the retry waits of one round's request. */
 interface RetryWaitScope {
-  run<T>(fn: () => T): T;
   bind<T>(iterator: AsyncIterator<T>): AsyncIterableIterator<T>;
   /** True once the time limit aborted the round during a retry wait. */
   timedOut(): boolean;
@@ -516,7 +498,7 @@ Important Rules:
  * - Chat/model session creation (`createChat`)
  * - Tool list preparation (`prepareTools`)
  * - The inner reasoning loop (`runReasoningLoop`)
- * - Tool call scheduling and execution (`processFunctionCalls`)
+ * - Tool call scheduling and execution (`scheduleToolCalls`)
  * - Statistics tracking and event emission
  *
  * It does NOT manage lifecycle (start/stop/terminate), abort signals,
@@ -1144,15 +1126,13 @@ export class AgentCore {
     const checkSubagentLoop = (event: ServerLlmStreamEvent): boolean =>
       toolCallCap.check(event);
 
-    // On the shared agent loop (`experimental.unifiedAgentLoop`), each model
-    // round is the loop's round on a `Turn` over this agent's chat.
-    const onSharedLoop =
-      this.runtimeContext.isUnifiedAgentLoopEnabled?.('agent-core') === true;
+    // Each model round is the shared agent loop's round on a `Turn` over this
+    // agent's chat.
     logAgentLoopEntry(this.runtimeContext, 'agent-core');
 
     while (true) {
       // Check abort before starting a new round — prevents unnecessary API
-      // calls after processFunctionCalls was unblocked by an abort signal.
+      // calls after a tool batch was unblocked by an abort signal.
       if (abortController.signal.aborted) {
         terminateMode = AgentTerminateMode.CANCELLED;
         break;
@@ -1207,7 +1187,6 @@ export class AgentCore {
             ...(currentMessages[0]?.parts || []),
           ],
           config: {
-            abortSignal: roundAbortController.signal,
             tools: toolsList.length
               ? [{ functionDeclarations: toolsList }]
               : [],
@@ -1248,283 +1227,49 @@ export class AgentCore {
           }
           return false;
         };
-        const sharedRound = onSharedLoop
-          ? await this.runSharedRound({
-              chat,
-              messageParams,
-              promptId,
-              round: turnCounter,
-              runId,
-              retryWaitScope,
-              abortController: roundAbortController,
-              toolsList,
-              duplicates: {
-                handled: handledToolCallFingerprints,
-                responded: duplicateProviderToolCallResponseIds,
-              },
-              refusedDuplicates,
-              checkSubagentLoop,
-              onMaxOutputTokensEscalated: (limit) => {
-                stickyMaxOutputTokens = limit;
-              },
-              finishModelRound,
-            })
-          : undefined;
-        const sendMessage = () =>
-          chat.sendMessageStream(
-            this.modelConfig.model ||
-              this.runtimeContext.getModel() ||
-              DEFAULT_QWEN_MODEL,
-            messageParams,
-            promptId,
-          );
-        // The request (and any send-time compaction) runs partly before the
-        // stream is returned and partly while it is iterated; both belong to
-        // this round's retry-wait observer.
-        const responseStream:
-          | AsyncIterable<StreamEvent>
-          | Iterable<StreamEvent> = sharedRound
-          ? []
-          : retryWaitScope
-            ? retryWaitScope.bind(await retryWaitScope.run(sendMessage))
-            : await sendMessage();
-        if (!sharedRound)
-          this.eventEmitter?.emit(AgentEventType.ROUND_START, {
-            subagentId: this.subagentId,
-            round: turnCounter,
-            promptId,
-            timestamp: Date.now(),
-          } as AgentRoundEvent);
-
-        const functionCalls: FunctionCall[] = [];
-        // callIds already counted toward the tool-call cap this attempt.
-        // Mirrors dedupeToolCallsById (which collapses execution to one call
-        // per id): a provider can emit the same call id twice in one
-        // response, and that call runs once, so it counts once.
-        const loopGuardStreamedCallIds = new Set<string>();
-        let roundText = '';
-        let roundThoughtText = '';
-        let lastUsage: GenerateContentResponseUsageMetadata | undefined =
-          undefined;
-        let currentResponseId: string | undefined = undefined;
-        let wasOutputTruncated = false;
-        let loopDetectedInStream = false;
-
-        for await (const streamEvent of responseStream) {
-          if (roundAbortController.signal.aborted) {
-            return {
-              text: finalText,
-              terminateMode: retryWaitScope?.timedOut()
-                ? AgentTerminateMode.TIMEOUT
-                : AgentTerminateMode.CANCELLED,
-              turnsUsed: turnCounter,
-            };
-          }
-
-          // Handle retry events — reset all per-attempt state so a successful
-          // retry does not inherit stale data (e.g. wasOutputTruncated) from a
-          // previous attempt that may have hit MAX_TOKENS.
-          if (streamEvent.type === 'retry') {
-            if (
-              checkSubagentLoop({
-                type: LlmEventType.Retry,
-                ...('isContinuation' in streamEvent
-                  ? { isContinuation: streamEvent.isContinuation }
-                  : {}),
-              })
-            ) {
-              terminateMode = AgentTerminateMode.LOOP_DETECTED;
-              loopDetectedInStream = true;
-              break;
-            }
-            if (streamEvent.maxOutputTokensEscalated !== undefined) {
-              stickyMaxOutputTokens = streamEvent.maxOutputTokensEscalated;
-            }
-            functionCalls.length = 0;
-            loopGuardStreamedCallIds.clear();
-            roundText = '';
-            roundThoughtText = '';
-            lastUsage = undefined;
-            currentResponseId = undefined;
-            wasOutputTruncated = false;
-            continue;
-          }
-
-          // LlmChat already mutated its own history; surface to the debug
-          // log so subagent compactions show up alongside the main session's.
-          if (streamEvent.type === 'compressed') {
-            this.runtimeContext
-              .getDebugLogger()
-              .debug(
-                `[AGENT-COMPACT] subagent=${this.subagentId} round=${turnCounter} ` +
-                  `tokens ${streamEvent.info.originalTokenCount} -> ${streamEvent.info.newTokenCount}`,
-              );
-            continue;
-          }
-
-          // Handle chunk events
-          if (streamEvent.type === 'chunk') {
-            const resp = streamEvent.value;
-            // Track the response ID for tool call correlation
-            if (resp.responseId) {
-              currentResponseId = resp.responseId;
-            }
-            const chunkFunctionCalls = resp.functionCalls ?? [];
-            functionCalls.push(...chunkFunctionCalls);
-            if (
-              resp.candidates?.[0]?.finishReason === FinishReason.MAX_TOKENS
-            ) {
-              wasOutputTruncated = true;
-            }
-            const content = resp.candidates?.[0]?.content;
-            const parts = content?.parts || [];
-            for (const p of parts) {
-              const txt = p.text;
-              const isThought = p.thought ?? false;
-              if (txt && isThought) roundThoughtText += txt;
-              if (txt && !isThought) roundText += txt;
-              if (txt)
-                this.eventEmitter?.emit(AgentEventType.STREAM_TEXT, {
-                  subagentId: this.subagentId,
-                  runId,
-                  round: turnCounter,
-                  text: txt,
-                  thought: isThought,
-                  timestamp: Date.now(),
-                });
-            }
-            if (resp.usageMetadata) lastUsage = resp.usageMetadata;
-
-            const thoughtSummary = getThoughtSummary(resp);
-            if (
-              thoughtSummary &&
-              checkSubagentLoop({
-                type: LlmEventType.Thought,
-                value: thoughtSummary,
-              })
-            ) {
-              terminateMode = AgentTerminateMode.LOOP_DETECTED;
-              loopDetectedInStream = true;
-              break;
-            }
-
-            const responseText = getResponseText(resp);
-            if (
-              responseText &&
-              checkSubagentLoop({
-                type: LlmEventType.Content,
-                value: responseText,
-              })
-            ) {
-              terminateMode = AgentTerminateMode.LOOP_DETECTED;
-              loopDetectedInStream = true;
-              break;
-            }
-
-            for (const fc of chunkFunctionCalls) {
-              const toolName = String(fc.name);
-              // Provider-duplicate emissions of an already-streamed call id
-              // execute once (dedupeToolCallsById collapses them), so they
-              // count once. Id-less calls are never deduped, mirroring
-              // dedupeToolCallsById.
-              if (fc.id) {
-                if (loopGuardStreamedCallIds.has(fc.id)) {
-                  continue;
-                }
-                loopGuardStreamedCallIds.add(fc.id);
-              }
-              if (
-                checkSubagentLoop({
-                  type: LlmEventType.ToolCallRequest,
-                  value: {
-                    callId: fc.id ?? `${toolName}-${Date.now()}`,
-                    providerCallId: getProviderToolCallId(fc),
-                    name: toolName,
-                    args: (fc.args ?? {}) as Record<string, unknown>,
-                    isClientInitiated: false,
-                    prompt_id: promptId,
-                    response_id: currentResponseId,
-                    wasOutputTruncated,
-                  },
-                })
-              ) {
-                terminateMode = AgentTerminateMode.LOOP_DETECTED;
-                loopDetectedInStream = true;
-                break;
-              }
-            }
-            if (loopDetectedInStream) {
-              break;
-            }
-
-            const finishReason = resp.candidates?.[0]?.finishReason;
-            if (
-              finishReason &&
-              checkSubagentLoop({
-                type: LlmEventType.Finished,
-                value: {
-                  reason: finishReason,
-                  usageMetadata: resp.usageMetadata,
-                },
-              })
-            ) {
-              terminateMode = AgentTerminateMode.LOOP_DETECTED;
-              loopDetectedInStream = true;
-              break;
-            }
-          }
+        const sharedRound = await this.runSharedRound({
+          chat,
+          messageParams,
+          promptId,
+          round: turnCounter,
+          runId,
+          retryWaitScope,
+          abortController: roundAbortController,
+          toolsList,
+          duplicates: {
+            handled: handledToolCallFingerprints,
+            responded: duplicateProviderToolCallResponseIds,
+          },
+          refusedDuplicates,
+          checkSubagentLoop,
+          onMaxOutputTokensEscalated: (limit) => {
+            stickyMaxOutputTokens = limit;
+          },
+          finishModelRound,
+        });
+        // A round cancelled before its batch ends the run at once; a
+        // cancelled batch keeps its results, and the run ends at the next
+        // round's check.
+        if (sharedRound.stop === 'cancelled' && !sharedRound.toolStep) {
+          return {
+            text: finalText,
+            terminateMode: retryWaitScope?.timedOut()
+              ? AgentTerminateMode.TIMEOUT
+              : AgentTerminateMode.CANCELLED,
+            turnsUsed: turnCounter,
+          };
         }
-
-        if (sharedRound) {
-          // A round cancelled before its batch ends the run at once; a
-          // cancelled batch keeps its results, and the run ends at the next
-          // round's check.
-          if (sharedRound.stop === 'cancelled' && !sharedRound.toolStep) {
-            return {
-              text: finalText,
-              terminateMode: retryWaitScope?.timedOut()
-                ? AgentTerminateMode.TIMEOUT
-                : AgentTerminateMode.CANCELLED,
-              turnsUsed: turnCounter,
-            };
-          }
-          roundText = sharedRound.text;
-          if (sharedRound.stop === 'loop_detected') {
-            terminateMode = AgentTerminateMode.LOOP_DETECTED;
-            loopDetectedInStream = true;
-          } else if (sharedRound.timedOut) {
-            terminateMode = AgentTerminateMode.TIMEOUT;
-            break;
-          }
-        }
-
-        if (loopDetectedInStream) {
+        const roundText = sharedRound.text;
+        if (sharedRound.stop === 'loop_detected') {
+          terminateMode = AgentTerminateMode.LOOP_DETECTED;
           break;
         }
-
-        if (
-          !sharedRound &&
-          finishModelRound(roundText, roundThoughtText, lastUsage)
-        ) {
+        if (sharedRound.timedOut) {
           terminateMode = AgentTerminateMode.TIMEOUT;
           break;
         }
 
-        const toolCallResult = sharedRound
-          ? sharedRound.toolStep
-          : functionCalls.length > 0
-            ? await this.processFunctionCalls(
-                functionCalls,
-                roundAbortController,
-                promptId,
-                turnCounter,
-                toolsList,
-                currentResponseId,
-                wasOutputTruncated,
-                handledToolCallFingerprints,
-                duplicateProviderToolCallResponseIds,
-              )
-            : undefined;
+        const toolCallResult = sharedRound.toolStep;
         if (toolCallResult) {
           if (toolCallResult.repeatedDuplicateProviderToolCall) {
             terminateMode = AgentTerminateMode.LOOP_DETECTED;
@@ -1545,7 +1290,7 @@ export class AgentCore {
           if (externalInputs.length > 0) {
             // Append to the tool-response user message so external input rides
             // alongside the tool results the model is about to see.
-            // processFunctionCalls always returns exactly one user-role entry.
+            // A tool step always returns exactly one user-role entry.
             const last = currentMessages[currentMessages.length - 1];
             last.parts!.push(
               ...this.externalInputsToParts(externalInputs, true),
@@ -1748,7 +1493,6 @@ export class AgentCore {
       if (active.size === 0) clearTimer();
     };
     return {
-      run: (fn) => runWithRetryWaitObserver(observer, fn),
       bind: (iterator) => bindRetryWaitObserver(observer, iterator),
       timedOut: () => timedOut,
       close: () => {
@@ -1762,11 +1506,10 @@ export class AgentCore {
   }
 
   /**
-   * One round on the shared agent loop (`experimental.unifiedAgentLoop`): the
-   * model round and its tool batch run in one `runAgentLoop` call, on the
-   * event-bus kernel under `experimental.eventBusAgentLoop`. The round is a
-   * `Turn` over this agent's chat, whose events are mapped as the current
-   * round maps its chunks; the batch runs on this agent's scheduler.
+   * One round on the shared agent loop: the model round and its tool batch
+   * run in one `runAgentLoop` call, on the event-bus kernel under
+   * `experimental.eventBusAgentLoop`. The round is a `Turn` over this agent's
+   * chat; the batch runs on this agent's scheduler.
    */
   private async runSharedRound(params: {
     chat: LlmChat;
@@ -1828,7 +1571,7 @@ export class AgentCore {
           tools,
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         },
-        // A failed request ends the run as it does on the current round.
+        // A failed request ends the run.
         throwErrors: true,
         onStreamReady: () => {
           this.eventEmitter?.emit(AgentEventType.ROUND_START, {
@@ -2086,7 +1829,7 @@ export class AgentCore {
             : params.duplicates;
         },
         // The results of an aborted batch stay; the run ends at the next
-        // round's abort check, as on the current tool step.
+        // round's abort check.
         keepCancelledResults: true,
         // Results are left unrecorded: they belong to the agent's chat.
         deferRecording: true,
@@ -2161,7 +1904,7 @@ export class AgentCore {
             response.error?.message ??
             'Duplicate provider tool call was ignored.';
           debugLogger.debug(
-            `[processFunctionCalls] Suppressing duplicate provider tool-call id: ${request.providerCallId ?? request.callId} (tool: ${request.name}, round: ${round})`,
+            `[AgentCore] Suppressing duplicate provider tool-call id: ${request.providerCallId ?? request.callId} (tool: ${request.name}, round: ${round})`,
           );
           this.emitSyntheticToolError({
             callId: `${request.callId}:duplicate:${round}:${replayIndex++}`,
@@ -2178,7 +1921,7 @@ export class AgentCore {
       finish: (batch) => {
         if (batch.reason === 'duplicate_provider_call') {
           debugLogger.debug(
-            `[processFunctionCalls] Dropping batch after a repeated duplicate provider tool-call id (round: ${round})`,
+            `[AgentCore] Dropping batch after a repeated duplicate provider tool-call id (round: ${round})`,
           );
           return {
             messages: [{ role: 'user', parts: [] }],
@@ -2592,256 +2335,6 @@ export class AgentCore {
         serverToolName.startsWith(pattern.slice(toolPatternPrefix.length, -1))
       );
     });
-  }
-
-  /**
-   * Processes a list of function calls via CoreToolScheduler.
-   *
-   * Validates each call against the allowed tools list, schedules authorized
-   * calls, collects results, and emits events for each call/result.
-   *
-   * Validates each call, schedules authorized calls, collects results, and emits events.
-   */
-  async processFunctionCalls(
-    functionCalls: FunctionCall[],
-    abortController: AbortController,
-    promptId: string,
-    currentRound: number,
-    toolsList: FunctionDeclaration[],
-    responseId?: string,
-    wasOutputTruncated = false,
-    handledToolCallFingerprints = new Map<string, string>(),
-    duplicateProviderToolCallResponseIds = new Set<string>(),
-  ): Promise<ToolStepResult> {
-    if (this.codeModeToolsUnprepared()) await this.prepareTools();
-    const responseByCallId = new Map<
-      string,
-      {
-        toolName: string;
-        responseParts: Part[];
-        persistedOutputFiles?: string[];
-        artifacts?: ToolArtifact[];
-        durationMs?: number;
-      }
-    >();
-    const uniqueFunctionCalls = dedupeToolCallsById(functionCalls);
-    const generatedCallIdBase = randomUUID();
-    const callIdByFunctionCall = new Map(
-      uniqueFunctionCalls.map((functionCall, index) => [
-        functionCall,
-        functionCall.id ??
-          `${functionCall.name ?? 'tool'}-${generatedCallIdBase}-${index}`,
-      ]),
-    );
-
-    // The model-visible declarations and the execution allowlist are separate:
-    // forks keep the parent's declaration prefix for cache sharing while
-    // optionally narrowing which declared tools may actually run.
-    const declaredToolNames = new Set(toolsList.map((t) => t.name));
-    const isReplayOfHandledCall = (fc: FunctionCall): boolean => {
-      const providerCallId = getProviderToolCallId(fc) ?? fc.id;
-      return providerCallId
-        ? isReplayOfHandledToolCall(
-            handledToolCallFingerprints,
-            providerCallId,
-            getFunctionCallFingerprint(fc),
-          )
-        : false;
-    };
-    const repeatedDuplicateCall = findRepeatedDuplicateProviderToolCall(
-      uniqueFunctionCalls,
-      (fc) => getProviderToolCallId(fc) ?? fc.id,
-      isReplayOfHandledCall,
-      duplicateProviderToolCallResponseIds,
-    );
-    if (repeatedDuplicateCall) {
-      const providerCallId =
-        getProviderToolCallId(repeatedDuplicateCall) ??
-        repeatedDuplicateCall.id;
-      this.runtimeContext
-        .getDebugLogger()
-        ?.debug(
-          `[processFunctionCalls] Dropping batch after repeated duplicate provider tool-call id: ${providerCallId} (tool: ${String(repeatedDuplicateCall.name)}, round: ${currentRound})`,
-        );
-      return {
-        messages: [{ role: 'user', parts: [] }],
-        repeatedDuplicateProviderToolCall: true,
-      };
-    }
-
-    // Filter unauthorized tool calls before scheduling
-    const authorizedCalls: FunctionCall[] = [];
-    let duplicateEventIndex = 0;
-    for (const fc of uniqueFunctionCalls) {
-      const callId = callIdByFunctionCall.get(fc)!;
-      const providerCallId = getProviderToolCallId(fc) ?? fc.id;
-      const toolName = String(fc.name);
-      const args = (fc.args ?? {}) as Record<string, unknown>;
-
-      const errorMessage = this.toolCallRefusal(fc.name, declaredToolNames);
-
-      if (errorMessage) {
-        const functionResponsePart = {
-          functionResponse: {
-            id: callId,
-            name: toolName,
-            response: { error: errorMessage },
-          },
-        };
-
-        this.emitSyntheticToolError({
-          callId,
-          name: toolName,
-          args,
-          errorMessage,
-          responseParts: [functionResponsePart],
-          resultDisplay: errorMessage,
-          currentRound,
-        });
-
-        responseByCallId.set(callId, {
-          toolName,
-          responseParts: [functionResponsePart],
-          durationMs: 0,
-        });
-        continue;
-      }
-
-      if (providerCallId) {
-        if (isReplayOfHandledCall(fc)) {
-          markDuplicateProviderToolCallResponseSent(
-            providerCallId,
-            duplicateProviderToolCallResponseIds,
-          );
-
-          const request: ToolCallRequestInfo = {
-            callId,
-            providerCallId,
-            name: toolName,
-            args,
-            isClientInitiated: true,
-            prompt_id: promptId,
-            response_id: responseId,
-            wasOutputTruncated,
-          };
-          const response = createDuplicateProviderToolCallResponse(request);
-          const errorMessage =
-            response.error?.message ??
-            'Duplicate provider tool call was ignored.';
-          const eventCallId = `${callId}:duplicate:${currentRound}:${duplicateEventIndex++}`;
-
-          this.runtimeContext
-            .getDebugLogger()
-            ?.debug(
-              `[processFunctionCalls] Suppressing duplicate provider tool-call id: ${providerCallId} (tool: ${toolName}, round: ${currentRound})`,
-            );
-
-          this.emitSyntheticToolError({
-            callId: eventCallId,
-            name: toolName,
-            args,
-            errorMessage,
-            responseParts: response.responseParts,
-            resultDisplay: response.resultDisplay,
-            currentRound,
-          });
-
-          responseByCallId.set(callId, {
-            toolName,
-            responseParts: response.responseParts,
-            persistedOutputFiles: response.persistedOutputFiles,
-            durationMs: 0,
-          });
-          continue;
-        }
-        recordHandledToolCall(
-          handledToolCallFingerprints,
-          providerCallId,
-          getFunctionCallFingerprint(fc),
-        );
-      }
-      authorizedCalls.push(fc);
-    }
-
-    const requests = authorizedCalls.map((fc) =>
-      this.buildToolCallRequest(
-        fc,
-        callIdByFunctionCall.get(fc)!,
-        promptId,
-        responseId,
-        wasOutputTruncated,
-      ),
-    );
-    await this.scheduleToolCalls({
-      requests,
-      abortController,
-      currentRound,
-      declaredToolNames,
-      onSettled: ({ request, response, durationMs }) =>
-        responseByCallId.set(response.callId, {
-          toolName: request.name,
-          responseParts: response.responseParts,
-          persistedOutputFiles: response.persistedOutputFiles,
-          artifacts: response.artifacts,
-          durationMs,
-        }),
-    });
-
-    const orderedResponses: ToolResponseBudgetEntry[] =
-      uniqueFunctionCalls.flatMap((fc) => {
-        const callId = callIdByFunctionCall.get(fc) ?? fc.id ?? '';
-        const response = responseByCallId.get(callId);
-        if (!response) return [];
-        return [
-          {
-            callId,
-            toolName: response.toolName,
-            responseParts: response.responseParts,
-            persistedOutputFiles: response.persistedOutputFiles,
-            artifacts: response.artifacts,
-          },
-        ];
-      });
-    if (functionCalls.length > 0 && orderedResponses.length === 0) {
-      orderedResponses.push({
-        callId: 'tool-call-batch',
-        toolName: 'tool-call-batch',
-        responseParts: [
-          {
-            text: 'All tool calls failed. Please analyze the errors and try an alternative approach.',
-          },
-        ],
-        persistedOutputFiles: [],
-      });
-    }
-    const finalizedResponses = await finalizeToolResponses(
-      this.runtimeContext,
-      orderedResponses,
-      new Map(orderedResponses.map((response) => [response.callId, promptId])),
-    );
-    const toolResponseParts = finalizedResponses.flatMap(
-      (response) => response.responseParts,
-    );
-    this.eventEmitter?.emit(AgentEventType.TOOL_RESPONSES_FINALIZED, {
-      subagentId: this.subagentId,
-      round: currentRound,
-      responses: finalizedResponses.map((response) => {
-        const collected = responseByCallId.get(response.callId);
-        return {
-          callId: response.callId,
-          responseParts: response.responseParts,
-          ...(collected?.durationMs !== undefined
-            ? { durationMs: collected.durationMs }
-            : {}),
-        };
-      }),
-      timestamp: Date.now(),
-    });
-
-    return {
-      messages: [{ role: 'user', parts: toolResponseParts }],
-      repeatedDuplicateProviderToolCall: false,
-    };
   }
 
   /** Code mode needs its allowlist before a call is built. */
@@ -3391,7 +2884,7 @@ export class AgentCore {
         };
       });
 
-      // Auto-resolve on abort so processFunctionCalls doesn't block forever
+      // Auto-resolve on abort so the tool step doesn't block forever
       // when tools are awaiting approval or executing without abort support.
       const onAbort = () => {
         clearApprovalDeliveries();

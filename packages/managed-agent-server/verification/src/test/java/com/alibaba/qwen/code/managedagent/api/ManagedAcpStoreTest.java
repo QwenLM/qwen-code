@@ -464,4 +464,47 @@ class ManagedAcpStoreTest {
                 .extracting("code")
                 .isEqualTo("acp_stream_closed");
     }
+
+    @Test
+    void preAttachBuffersControlAndSessionWorkWhileClosedBindingReturns410AndListsTrackingBindings() {
+        String id = store.createConnection(tenant, false);
+        String hash = ManagedAcpStore.hash(id);
+
+        // Pre-attach control request buffers in SQL while control_stream_gen == 0 and drains on open.
+        var ctrl = store.reserveControlPending(hash, "2", "session/new", null, "ws", ".");
+        assertThat(store.completeControlRequest(ctrl.id(), "s1", "{\"sessionId\":\"s1\"}")).isTrue();
+        var control = store.openControlStream(tenant, id, null);
+        assertThat(control.generation()).isEqualTo(1L);
+        assertThat(store.listControlRequestsFrom(hash, 1L)).hasSize(1);
+
+        // Pre-attach session binding (stream_gen == 0) permits requireOpenBinding and reservePrompt.
+        assertThat(store.bindSession(hash, "s1", 0L, null, 0L)).isTrue();
+        assertThat(store.bindSession(hash, "s2", 0L, null, 0L)).isTrue();
+        assertThat(store.requireOpenBinding(hash, "s1").streamGen()).isZero();
+        String key = store.reservePrompt(hash, "s1", "3");
+        assertThat(store.markPromptTracking(hash, "s1", key, "turn-pre"))
+                .isEqualTo(ManagedAcpStore.TrackingResult.TRACKING);
+        assertThat(store.listTrackingBindings(hash))
+                .extracting(ManagedAcpStore.SessionBinding::sessionId)
+                .containsExactly("s1");
+
+        // Closing the binding rejects further requireOpenBinding and reservePrompt with 410 acp_stream_closed.
+        store.markPromptDone(hash, "s1", key);
+        store.closeSessionBinding(hash, "s1");
+        assertThat(store.listTrackingBindings(hash)).isEmpty();
+        assertThatThrownBy(() -> store.requireOpenBinding(hash, "s1"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException refused = (ManagedAgentException) error;
+                    assertThat(refused.getStatus()).isEqualTo(410);
+                    assertThat(refused.getCode()).isEqualTo("acp_stream_closed");
+                });
+        assertThatThrownBy(() -> store.reservePrompt(hash, "s1", "4"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException refused = (ManagedAgentException) error;
+                    assertThat(refused.getStatus()).isEqualTo(410);
+                    assertThat(refused.getCode()).isEqualTo("acp_stream_closed");
+                });
+    }
 }
