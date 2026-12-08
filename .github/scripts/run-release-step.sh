@@ -660,7 +660,6 @@ BODY
     ossutil_sha256="${OSSUTIL_SHA256:-dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343}"
     oss_endpoint="${ALIYUN_OSS_ENDPOINT:-https://oss-cn-hangzhou.aliyuncs.com}"
     oss_bucket="${ALIYUN_OSS_BUCKET:-qwen-code-assets}"
-    oss_public_base_url="${ALIYUN_OSS_PUBLIC_BASE_URL:-https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com}"
 
     tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ossutil-export-renderer.XXXXXX")"
     ossutil_config="${tmp_dir}/.ossutilconfig"
@@ -692,8 +691,7 @@ BODY
 
     node scripts/publish-export-renderer-oss.js \
       --bucket "${oss_bucket}" \
-      --config "${ossutil_config}" \
-      --base-url "${oss_public_base_url}"
+      --config "${ossutil_config}"
     ;;
 
   *)

@@ -157,14 +157,11 @@ jobs:
         # Aliyun OSS URLs guarded by sha384 SRI digests and CORS (Origin: null
         # for file:// opens). release.yml publishes and verifies these assets
         # before creating the GitHub Release, so a short bounded retry suffices.
-        env:
-          ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}"
         run: |-
           node scripts/publish-export-renderer-oss.js \
             --verify-only \
             --max-time 60 \
-            --retry-delay 5 \
-            --base-url "${ALIYUN_OSS_PUBLIC_BASE_URL}"
+            --retry-delay 5
 
       - name: 'Get the version'
         id: 'version'

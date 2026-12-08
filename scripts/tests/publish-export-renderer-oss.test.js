@@ -22,7 +22,6 @@ import {
   probeRemoteAsset,
   publishOrVerifyExportRenderer,
   readAndVerifyManifest,
-  resolvePublicAssetUrl,
   sha384Integrity,
 } from '../publish-export-renderer-oss.js';
 
@@ -89,15 +88,6 @@ describe('publish-export-renderer-oss', () => {
     );
   });
 
-  it('joins --base-url with each asset objectKey', () => {
-    const { manifest } = createTempFixture();
-    const [jsAsset] = manifest.assets;
-    expect(resolvePublicAssetUrl(jsAsset, 'https://cdn.example.com/')).toBe(
-      `https://cdn.example.com/${jsAsset.objectKey}`,
-    );
-    expect(resolvePublicAssetUrl(jsAsset, '')).toBe(jsAsset.url);
-  });
-
   it('requires Access-Control-Allow-Origin: * for Origin: null probes', async () => {
     const bytes = Buffer.from('ok');
     const integrity = sha384Integrity(bytes);
@@ -125,6 +115,72 @@ describe('publish-export-renderer-oss', () => {
       },
     );
     expect(withCors).toEqual({ ok: true });
+  });
+
+  it('treats an interrupted response body read as a retryable probe failure', async () => {
+    const integrity = sha384Integrity(Buffer.from('ok'));
+    const result = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async () => ({
+          status: 200,
+          headers: { get: () => '*' },
+          arrayBuffer: async () => {
+            throw new Error('connection reset mid-download');
+          },
+        }),
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('body read failed');
+  });
+
+  it('reports a remote sha384 digest mismatch as a probe failure', async () => {
+    const integrity = sha384Integrity(Buffer.from('expected'));
+    const result = await probeRemoteAsset(
+      'https://oss.example/test.js',
+      integrity,
+      {
+        fetchImpl: async () =>
+          new Response(Buffer.from('tampered'), {
+            status: 200,
+            headers: { 'access-control-allow-origin': '*' },
+          }),
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain('sha384 mismatch');
+  });
+
+  it('shares one verification deadline across all assets', async () => {
+    const { manifestPath, manifest } = createTempFixture();
+    const args = parseArgs([
+      '--manifest',
+      manifestPath,
+      '--verify-only',
+      '--max-time',
+      '5',
+      '--retry-delay',
+      '1',
+    ]);
+    const fetchImpl = vi.fn(
+      async () => new Response('Not Found', { status: 404 }),
+    );
+    let nowMs = 0;
+    const sleepAsync = vi.fn(async (ms) => {
+      nowMs += ms;
+    });
+    await expect(
+      publishOrVerifyExportRenderer(args, {
+        fetchImpl,
+        sleepAsync,
+        now: () => nowMs,
+      }),
+    ).rejects.toThrow(/Failed to verify published export renderer/);
+    const probedUrls = fetchImpl.mock.calls.map(([url]) => url);
+    expect(probedUrls).toContain(manifest.assets[0].url);
+    expect(probedUrls).not.toContain(manifest.assets[1].url);
   });
 
   it('skips upload when asset is already live and uploads missing ones with immutable metadata', async () => {

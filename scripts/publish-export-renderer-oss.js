@@ -46,7 +46,6 @@ Options:
   --verify-only       Only verify public availability, CORS, and sha384 bytes
   --bucket NAME       OSS bucket name (required unless --verify-only)
   --config PATH       ossutil config path (required unless --verify-only)
-  --base-url URL      Public OSS/CDN origin (joined with each asset objectKey)
   --max-time SEC      Total verification retry budget in seconds (default: 60)
   --retry-delay SEC   Delay between verification retries in seconds (default: 5)
   -h, --help          Show this help message
@@ -67,7 +66,6 @@ function parseArgs(argv) {
     verifyOnly: false,
     bucket: '',
     config: '',
-    baseUrl: '',
     maxTimeSec: 60,
     retryDelaySec: 5,
     help: false,
@@ -95,11 +93,6 @@ function parseArgs(argv) {
     }
     if (arg === '--config') {
       args.config = readOptionValue(argv, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === '--base-url') {
-      args.baseUrl = readOptionValue(argv, index, arg).replace(/\/+$/, '');
       index += 1;
       continue;
     }
@@ -180,19 +173,10 @@ function readAndVerifyManifest(manifestPath) {
   });
 }
 
-function resolvePublicAssetUrl(asset, baseUrl) {
-  if (!baseUrl) {
-    return asset.url;
-  }
-  const normalizedBase = baseUrl.replace(/\/+$/, '');
-  const normalizedKey = asset.objectKey.replace(/^\/+/, '');
-  return `${normalizedBase}/${normalizedKey}`;
-}
-
 async function probeRemoteAsset(
   url,
   expectedIntegrity,
-  { fetchImpl = fetch } = {},
+  { fetchImpl = fetch, signal } = {},
 ) {
   let response;
   try {
@@ -200,6 +184,7 @@ async function probeRemoteAsset(
       method: 'GET',
       headers: { Origin: 'null' },
       redirect: 'error',
+      signal,
     });
   } catch (error) {
     return {
@@ -217,7 +202,15 @@ async function probeRemoteAsset(
       reason: `missing or unexpected Access-Control-Allow-Origin header (${JSON.stringify(allowOrigin)})`,
     };
   }
-  const body = Buffer.from(await response.arrayBuffer());
+  let body;
+  try {
+    body = Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `body read failed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
   const actualIntegrity = sha384Integrity(body);
   if (actualIntegrity !== expectedIntegrity) {
     return {
@@ -226,6 +219,13 @@ async function probeRemoteAsset(
     };
   }
   return { ok: true };
+}
+
+function timeoutSignal(ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  timer.unref?.();
+  return controller.signal;
 }
 
 function uploadAssetToOss(
@@ -279,25 +279,36 @@ function uploadAssetToOss(
 async function verifyRemoteAssetWithRetry(
   url,
   expectedIntegrity,
-  { maxTimeSec, retryDelaySec, fetchImpl = fetch, sleepAsync = delayAsync },
+  {
+    deadline,
+    retryDelaySec,
+    fetchImpl = fetch,
+    sleepAsync = delayAsync,
+    now = Date.now,
+  },
 ) {
-  const deadline = Date.now() + maxTimeSec * 1000;
   let lastReason = 'unknown error';
   for (let attempt = 1; ; attempt += 1) {
-    const result = await probeRemoteAsset(url, expectedIntegrity, {
-      fetchImpl,
-    });
-    if (result.ok) {
-      return;
-    }
-    lastReason = result.reason;
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - now();
     if (remainingMs <= 0) {
       fail(
         `Failed to verify published export renderer ${url} after ${attempt} attempt(s): ${lastReason}`,
       );
     }
-    const waitMs = Math.min(retryDelaySec * 1000, remainingMs);
+    const result = await probeRemoteAsset(url, expectedIntegrity, {
+      fetchImpl,
+      signal: timeoutSignal(Math.ceil(remainingMs)),
+    });
+    if (result.ok) {
+      return;
+    }
+    lastReason = result.reason;
+    const waitMs = Math.min(retryDelaySec * 1000, deadline - now());
+    if (waitMs <= 0) {
+      fail(
+        `Failed to verify published export renderer ${url} after ${attempt} attempt(s): ${lastReason}`,
+      );
+    }
     console.warn(
       `Verification attempt ${attempt} for ${url} failed (${lastReason}); retrying in ${(waitMs / 1000).toFixed(1)}s...`,
     );
@@ -313,18 +324,20 @@ async function publishOrVerifyExportRenderer(
     ossutilCommandArgs = [],
     sleep = sleepSync,
     sleepAsync = delayAsync,
+    now = Date.now,
   } = {},
 ) {
   const assets = readAndVerifyManifest(args.manifest);
+  const deadline = now() + args.maxTimeSec * 1000;
   for (const asset of assets) {
-    const publicUrl = resolvePublicAssetUrl(asset, args.baseUrl);
     if (!args.verifyOnly) {
-      const existing = await probeRemoteAsset(publicUrl, asset.integrity, {
+      const existing = await probeRemoteAsset(asset.url, asset.integrity, {
         fetchImpl,
+        signal: timeoutSignal(Math.max(1, Math.ceil(deadline - now()))),
       });
       if (existing.ok) {
         console.log(
-          `Export renderer ${asset.file} already live and verified at ${publicUrl}; skipping upload.`,
+          `Export renderer ${asset.file} already live and verified at ${asset.url}; skipping upload.`,
         );
         continue;
       }
@@ -337,13 +350,14 @@ async function publishOrVerifyExportRenderer(
         { ossutilCommand, ossutilCommandArgs, sleep },
       );
     }
-    await verifyRemoteAssetWithRetry(publicUrl, asset.integrity, {
-      maxTimeSec: args.maxTimeSec,
+    await verifyRemoteAssetWithRetry(asset.url, asset.integrity, {
+      deadline,
       retryDelaySec: args.retryDelaySec,
       fetchImpl,
       sleepAsync,
+      now,
     });
-    console.log(`Verified published export renderer: ${publicUrl}`);
+    console.log(`Verified published export renderer: ${asset.url}`);
   }
 }
 
@@ -362,7 +376,6 @@ export {
   probeRemoteAsset,
   publishOrVerifyExportRenderer,
   readAndVerifyManifest,
-  resolvePublicAssetUrl,
   sha384Integrity,
   uploadAssetToOss,
 };
