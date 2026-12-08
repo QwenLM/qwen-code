@@ -368,6 +368,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/sessions/{sessionId}/hook-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getSessionHookCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/tool-results/get": {
         parameters: {
             query?: never;
@@ -2441,6 +2459,27 @@ export interface components {
         };
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
+        PublicHookCatalog: {
+            /** @constant */
+            object: "agent.hook_catalog";
+            /** Format: uuid */
+            session_id: string;
+            catalogs: {
+                catalog_id: string;
+                catalog_revision: number;
+                hooks: {
+                    hook_id: string;
+                    event_name: string;
+                    /** @enum {string} */
+                    type: "command" | "http" | "prompt" | "function";
+                    sequential: boolean;
+                    async: boolean;
+                    fail_closed: boolean;
+                    once: boolean;
+                    matcher?: string;
+                }[];
+            }[];
+        };
         ToolResultPreview: {
             text: string;
             truncated: boolean;
@@ -4153,6 +4192,7 @@ export interface components {
     };
     parameters: {
         IdempotencyKey: string;
+        SessionId: string;
     };
     requestBodies: never;
     headers: {
@@ -4830,6 +4870,32 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    getSessionHookCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sanitized planning summary of the latest settled Hook registration in this Session. A pending or failed replacement preserves the previous catalog. Hook recipes, prompts, credentials and handler implementations are never returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHookCatalog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     getWebShellToolResult: {

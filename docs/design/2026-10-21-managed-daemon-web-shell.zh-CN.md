@@ -26,7 +26,8 @@ Workspace 路由，避免为 daemon 的传输与安全边界再实现一层代�
 
 启动器通过私有依赖配置，在 daemon 认证之后、JSON body 解析之前，挂载既有
 Managed boot 与签名 Java 代理路由。`/managed/boot` 属于进程级作用域。Java
-WebShell 与精确附件内容路由保留 Java 的 tenant、actor、Workspace 与 Session
+WebShell、精确附件内容 GET/HEAD 与精确 Session Hook 目录 GET 路由保留 Java 的
+tenant、actor、Workspace 与 Session
 授权，绝不回退普通 daemon handler。`/capabilities` 返回真实 daemon 能力。
 Java 内部、writer、Broker 和维护接口继续保持私有。
 
