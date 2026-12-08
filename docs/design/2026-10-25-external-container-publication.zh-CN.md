@@ -40,7 +40,7 @@ external 准入成功后，在容器内启动普通 worker 监听端口 `43190` 
 - `/internal/managed-runtime/v2/publication:read`：`{ protocolVersion: 2, channelId, streamId, sequence, acknowledgedSequence }`。stream 为 `stdout` 或 `stderr`。sequence 从零开始，acknowledgement 从 `-1` 开始，只能推进到已交付的 sequence。前台 capture finalize 前返回 `pending`，之后返回 `ready`，含 base64 字节与持久回执：channel、stream、sequence、长度、SHA-256 digest 和 EOF。每个 `ready` 回包还携带进程结局的 `exitCode` 与 `signal`，缺失时为显式 JSON null（信号 kill 时 exit code 为 null，正常退出时 signal 为 null）。`exitCode` 是有符号 32 位范围整数，`signal` 匹配 `SIG[A-Z0-9]{1,16}`，两个键始终存在。每块不超过 32 KiB。EOF 是独立空 sequence。确认收到 EOF 时，重读该 sequence，并将 `acknowledgedSequence` 设置为 EOF sequence。停止后仍可重放旧 sequence。
 - `/internal/managed-runtime/v2/publication:stop-drained`：`{ protocolVersion: 2, channel: "all" }`。封闭新执行与新 publication。未结束或未确认的 channel 返回 `undrained` 及 channel ID。每个 stream 的 EOF 都确认后，现有 executor retirement 检查要求结果已 committed acknowledgement，并证明进程组已停止。证明缺失或失败返回 `unknown`。成功 retirement 后，先持久化 worker 域的 stop 回执，再返回 `drained`；所有 channel lease 仍有效时，重试返回同一证明。
 
-未知 channel、过期 publication lease、冲突输入或过时 Runtime 域均关闭式拒绝。到期不构成 drain 证明，即使已有 stop 证明，也拒绝到期后的重放。64 个 channel 的上限按 worker 整个生命周期计算；过期 channel 保留其证据，不会被静默回收。不会静默替换 channel，也不会回退为无 capture 执行。重启创建新的私有 publication 目录，不认识旧 channel，因此不能证明旧 channel 已排空。
+读取遇到未知 channel、过期 publication lease、冲突输入或过时 Runtime 域时关闭式拒绝。worker 最多保留 64 路 capture，需要腾出空间时，只能回收所有 stream 的 EOF 均已确认的 capture；到期本身不构成 drain 证明。以 `not_started` 结束的前台 Shell 没有需要排空的字节，其 channel 会立即回收；已启动的执行（包括失败或未产出完整 capture 的执行）在排空前会保留其 channel。回收后，相同的 `begin` 仍返回原 channel ID，但不会重新打开 capture，也不能再读取原始字节。worker 本地的 stop 证明包含已回收的回执，大小受限的回包只列仍驻留的回执。重启会创建新的私有 publication 目录，不能证明旧 channel 已排空。不会回退为无 capture 执行。
 
 ## 存储与失败语义
 
