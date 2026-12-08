@@ -5513,6 +5513,7 @@ export const ChatEditor = memo(
                     aria-haspopup="listbox"
                     aria-expanded={hasAtMenu}
                     title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => core.pressEditingKey('at')}
                   >

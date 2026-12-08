@@ -6588,18 +6588,24 @@ describe('ChatEditor mobile composer actions', () => {
       option.dispatchEvent(new Event('touchend', { bubbles: true }));
     });
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Hide keyboard');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
 
     // Expanding the mobile editor or opening AddMenu closes an open slash menu.
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Expand editor');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
     await clickButton('Done');
 
     composerCoreState.closeSlashMenu.mockClear();
+    composerCoreState.closeAtMenu.mockClear();
     await clickButton('Add to message');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
+    expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
   });
 
   it('caps mobile slash panel max-height to visible room above composer using visualViewport', () => {
@@ -7824,7 +7830,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).toBe('Accept suggestion');
   });
 
-  it('wires the editing-row direction and slash keys to the composer core', async () => {
+  it('wires the editing-row direction and completion keys to the composer core', async () => {
     mobileComposer('draft');
     const container = renderChatEditor({ visibleToolbarActions: [] });
     for (const [hook, key] of [
@@ -7832,6 +7838,7 @@ describe('ChatEditor mobile composer actions', () => {
       ['[data-web-shell-mobile-caret-down]', 'down'],
       ['[data-web-shell-mobile-caret-right]', 'right'],
       ['[data-web-shell-mobile-insert-slash]', 'slash'],
+      ['[data-web-shell-mobile-insert-at]', 'at'],
     ] as const) {
       const button = container.querySelector<HTMLButtonElement>(hook)!;
       expect(button).not.toBeNull();
@@ -7840,7 +7847,7 @@ describe('ChatEditor mobile composer actions', () => {
       });
       expect(composerCoreState.pressEditingKey).toHaveBeenCalledWith(key);
     }
-    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(4);
+    expect(composerCoreState.pressEditingKey).toHaveBeenCalledTimes(5);
   });
 
   it('announces the accept on the right key exactly when a completion matches', () => {

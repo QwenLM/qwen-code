@@ -432,6 +432,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
               'Move cursor down',
               'Move cursor right',
               'Insert slash',
+              'Insert @',
               'Input history',
               ...(hasKeyboard ? ['Hide keyboard'] : []),
               'Expand editor',
@@ -442,7 +443,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
             );
             const expand = rects.at(-1)!;
             const expandRight = expand.x + expand.width;
-            // All seven stay strictly on one compact row; the tail never wraps.
+            // All editing keys stay in the same compact row.
             const groupBounds = group.getBoundingClientRect();
             if (
               !rects.every(
@@ -506,7 +507,7 @@ test('@smoke mobile editing controls keep the keyboard and expand tail right ali
   await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
   await expect(textarea).not.toBeFocused();
   await checkTail(false);
-  await expect(keys.getByRole('button')).toHaveCount(6);
+  await expect(keys.getByRole('button')).toHaveCount(7);
   await expect(
     page.getByRole('button', { name: 'Hide keyboard', exact: true }),
   ).toHaveCount(0);

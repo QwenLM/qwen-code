@@ -1473,6 +1473,9 @@ test('mobile @ shortcut opens the reference menu at the selection @smoke', async
   await expect(textarea).toBeFocused();
   await expect(referenceMenu).toBeVisible();
   await expect(insertAt).toHaveAttribute('aria-expanded', 'true');
+  await insertAt.tap();
+  await expect(textarea).toHaveValue('@');
+  await expect(referenceMenu).toBeVisible();
   await textarea.press('Escape');
   await expect(referenceMenu).toBeHidden();
   await expect(textarea).toHaveValue('@');
@@ -2226,7 +2229,7 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
 
     await expectInlineEditingKeysUsable(actions, editingKeys, width);
 
-    if (width >= 480) {
+    if (width >= 460) {
       const workspaceBox = (await workspace.boundingBox())!;
       const caretUpBox = (await editingKeys
         .locator('[data-web-shell-mobile-caret-up]')

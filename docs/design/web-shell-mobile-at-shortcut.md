@@ -21,7 +21,8 @@ screens.
 ## Acceptance criteria
 
 - Tapping `@` inserts it at the cursor or replaces only the selected text,
-  then opens the reference menu.
+  then opens the reference menu. If the caret is directly after the active
+  `@`, tapping again reuses that trigger and keeps the menu open.
 - Picking a file adds its reference, restores editor focus, and keeps the
   surrounding draft text. Dismissing the menu leaves the draft editable.
 - All eight editing keys fit on one row at supported widths.
