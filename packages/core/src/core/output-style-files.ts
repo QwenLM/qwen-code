@@ -290,11 +290,13 @@ async function resolveStyleFileToRead(
     return null;
   }
   const realPath = await fs.realpath(filePath);
+  // `os.homedir()` is '' on a machine with no home directory; an absent root
+  // grants nothing rather than becoming `realpath('')`.
+  const configuredRoots = (
+    typeof confineTo === 'string' ? [confineTo] : confineTo
+  ).filter((root) => root !== '');
   const realRoots: string[] = [];
-  for (const root of typeof confineTo === 'string' ? [confineTo] : confineTo) {
-    // `os.homedir()` is '' on a machine with no home directory; an absent
-    // root grants nothing rather than becoming `realpath('')`.
-    if (!root) continue;
+  for (const root of configuredRoots) {
     let realRoot: string;
     try {
       realRoot = await fs.realpath(root);
@@ -310,8 +312,14 @@ async function resolveStyleFileToRead(
     }
     if (!realRoots.includes(realRoot)) realRoots.push(realRoot);
   }
+  // A refusal has to name something actionable. When no supplied root could
+  // canonicalize there is no resolved root to list, so fall back to the roots
+  // as configured rather than ending the sentence after "outside".
+  const escaped = realRoots.length > 0 ? realRoots : configuredRoots;
   debugLogger.warn(
-    `Skipping output style ${filePath}: it resolves outside ${realRoots.join(' and ')}`,
+    `Skipping output style ${filePath}: it resolves outside ${
+      escaped.join(' and ') || 'the configured roots, none of which resolved'
+    }`,
   );
   return null;
 }
@@ -423,6 +431,25 @@ export async function loadOutputStylesFromDir(
   return styles;
 }
 
+/**
+ * `os.homedir()` throws instead of returning '' when `$HOME` cannot be
+ * represented -- past the platform path limit `uv_os_homedir` fails with
+ * `ENOBUFS`. That is the same absence an empty home already is, so it degrades
+ * to "no home" rather than escaping the catalog.
+ */
+function safeHomedir(): string {
+  try {
+    return os.homedir();
+  } catch (error) {
+    debugLogger.warn(
+      `Treating the home directory as absent: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return '';
+  }
+}
+
 export function getUserOutputStylesDir(): string {
   return path.join(Storage.getGlobalQwenDir(), OUTPUT_STYLES_DIR_NAME);
 }
@@ -440,7 +467,31 @@ export function getUserOutputStylesRoot(): string {
   if (envDir) {
     return Storage.getGlobalQwenDir();
   }
-  return os.homedir() || path.dirname(Storage.getGlobalQwenDir());
+  return safeHomedir() || path.dirname(Storage.getGlobalQwenDir());
+}
+
+/**
+ * Where the user level reads from and the roots its files must resolve inside,
+ * or null when the home directory cannot be resolved at all: without a
+ * `QWEN_HOME` the styles directory itself resolves through `os.homedir()`, so
+ * an unusable home leaves nothing to read. Unresolvable input degrades the way
+ * a missing directory does -- the user level is skipped and the built-ins stay
+ * available -- rather than throwing out of the catalog.
+ */
+function resolveUserStyleLevel(): { dir: string; roots: string[] } | null {
+  try {
+    return {
+      dir: getUserOutputStylesDir(),
+      roots: [getUserOutputStylesRoot(), safeHomedir()],
+    };
+  } catch (error) {
+    debugLogger.warn(
+      `Skipping user output styles: cannot resolve the home directory (${
+        error instanceof Error ? error.message : String(error)
+      })`,
+    );
+    return null;
+  }
 }
 
 export function getProjectOutputStylesDir(projectRoot: string): string {
@@ -468,14 +519,16 @@ export async function loadOutputStyleCatalog(
   options: OutputStyleCatalogOptions = {},
 ): Promise<readonly OutputStyleDefinition[]> {
   const projectRoot = options.projectRoot;
+  const userLevel = resolveUserStyleLevel();
   // Compare the directories that would actually be read: the user level
   // resolves through `QWEN_HOME`, so `projectRoot` vs `os.homedir()` both
   // drops a legitimate project level and lets a relocated `QWEN_HOME` load
   // the user's own files a second time, labelled `(project)`.
   const includeProject =
     projectRoot !== undefined &&
-    path.resolve(getProjectOutputStylesDir(projectRoot)) !==
-      path.resolve(getUserOutputStylesDir());
+    (userLevel === null ||
+      path.resolve(getProjectOutputStylesDir(projectRoot)) !==
+        path.resolve(userLevel.dir));
   const [projectStyles, userStyles] = await Promise.all([
     includeProject
       ? loadOutputStylesFromDir(
@@ -484,10 +537,9 @@ export async function loadOutputStyleCatalog(
           projectRoot,
         )
       : Promise.resolve([]),
-    loadOutputStylesFromDir(getUserOutputStylesDir(), 'user', [
-      getUserOutputStylesRoot(),
-      os.homedir(),
-    ]),
+    userLevel === null
+      ? Promise.resolve([])
+      : loadOutputStylesFromDir(userLevel.dir, 'user', userLevel.roots),
   ]);
 
   const winners = new Map<string, OutputStyleDefinition>();

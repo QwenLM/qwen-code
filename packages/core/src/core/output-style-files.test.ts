@@ -17,9 +17,18 @@ import {
 import { BUILT_IN_OUTPUT_STYLES } from './output-styles.js';
 
 let fakeHome: string;
+// A `$HOME` past the platform path limit makes `os.homedir()` throw rather
+// than return '', so the mock has to be able to do both.
+let homeDirError: Error | undefined;
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
-  return { ...actual, homedir: () => fakeHome };
+  return {
+    ...actual,
+    homedir: () => {
+      if (homeDirError) throw homeDirError;
+      return fakeHome;
+    },
+  };
 });
 
 // The loader's only report of a skipped file is a debug-log line, which the
@@ -287,6 +296,33 @@ describe('loadOutputStylesFromDir', () => {
     ).toEqual([]);
   });
 
+  // A refusal is only actionable if it says where the loader looked. When no
+  // supplied root can canonicalize there is no resolved root to list, so the
+  // message falls back to the roots as configured instead of ending after
+  // "outside". Only a caller supplying its own root list can reach this: the
+  // catalog's primary root has to exist for the styles dir to be readable.
+  it('names the configured roots in a refusal when none of them resolve', async () => {
+    const missingA = path.join(dir, 'missing-a');
+    const missingB = path.join(dir, 'missing-b');
+    await writeFiles(dir, { 'a.md': 'Style A' });
+
+    styleDebugLogger.warn.mockClear();
+    const styles = await loadOutputStylesFromDir(dir, 'user', [
+      missingA,
+      missingB,
+    ]);
+
+    // The refusal outcome is unchanged; only the diagnostic is under test.
+    expect(styles).toEqual([]);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md') && m.includes('resolves outside'));
+    expect(refusal).toBeDefined();
+    const listedRoots = (refusal ?? '').split('resolves outside ')[1] ?? '';
+    expect(listedRoots).toContain(missingA);
+    expect(listedRoots).toContain(missingB);
+  });
+
   it('loads *.md files in name order and skips everything else', async () => {
     await writeFiles(dir, {
       'b.md': 'Style B',
@@ -462,6 +498,7 @@ describe('loadOutputStyleCatalog', () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    homeDirError = undefined;
     await fs.rm(root, { recursive: true, force: true });
   });
 
@@ -712,6 +749,44 @@ describe('loadOutputStyleCatalog', () => {
       source: 'project',
       keepCodingInstructions: false,
     });
+  });
+
+  // An oversized `$HOME` makes `os.homedir()` throw -- `uv_os_homedir` fails
+  // with `ENOBUFS` -- instead of returning ''. Without a QWEN_HOME the styles
+  // directory itself resolves through the home directory, so there is no user
+  // level left to read. That is still bad input like any other: the catalog
+  // skips what it cannot resolve and keeps the rest rather than throwing.
+  it('keeps the built-ins and the project level when the home directory throws', async () => {
+    vi.stubEnv('QWEN_HOME', '');
+    homeDirError = new Error(
+      'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
+    );
+    await writeFiles(userDir, { 'mine.md': 'Mine' });
+    await writeFiles(projectDir, { 'team.md': 'Team' });
+
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toEqual([
+      ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+      'team:project',
+    ]);
+  });
+
+  // The relocated layout can still read its own styles: only the additional
+  // home-directory root is unusable, so that root is dropped rather than
+  // taking the whole user level with it.
+  it('keeps a relocated user level when the home directory throws', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    homeDirError = new Error(
+      'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
+    );
+    await fs.mkdir(path.join(relocated, 'output-styles'), { recursive: true });
+    await writeFiles(path.join(relocated, 'output-styles'), {
+      'qwenhome.md': 'Relocated',
+    });
+
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toContain('qwenhome:user');
   });
 
   it('returns only built-ins when there are no style files', async () => {

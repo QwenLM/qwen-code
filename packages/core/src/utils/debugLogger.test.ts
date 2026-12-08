@@ -429,6 +429,35 @@ describe('debugLogger', () => {
       expect(isDebugLoggingDegraded()).toBe(true);
     });
 
+    // An unusable `$HOME` makes the log path itself unresolvable: past the
+    // platform path limit `uv_os_homedir` fails with ENOBUFS instead of
+    // returning ''. Diagnostics are best-effort, so a warning about a broken
+    // environment must not become the crash it was reporting -- callers that
+    // degrade on bad input (the output-style catalog, for one) warn from
+    // inside their own catch blocks.
+    it('does not throw when the log path cannot be resolved', async () => {
+      resetDebugLoggingState();
+      const spy = vi
+        .spyOn(Storage, 'getDebugLogPath')
+        .mockImplementation(() => {
+          throw new Error(
+            'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
+          );
+        });
+
+      try {
+        const logger = createDebugLogger();
+        expect(() => logger.warn('test')).not.toThrow();
+
+        await vi.runAllTimersAsync();
+
+        expect(isDebugLoggingDegraded()).toBe(true);
+        expect(fs.appendFile).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('does not blame a successful append for a throwing observer', async () => {
       const logger = createDebugLogger();
       logger.warnWithDelivery?.(() => {
