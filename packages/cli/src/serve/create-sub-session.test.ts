@@ -5465,7 +5465,12 @@ describe('launches on a linked daemon', () => {
   /** A caller launcher on A with one link, `devbox`, to `url`. */
   function caller(
     url: string,
-    opts?: { canAcceptBackgroundNotifications?: boolean },
+    opts?: {
+      canAcceptBackgroundNotifications?: boolean;
+      firstTurnTimeoutMs?: number;
+      maxConcurrentPerCaller?: number;
+      isTrusted?: () => boolean;
+    },
   ) {
     const a = makeFakeBridge({
       approvalModes: { caller: 'default' },
@@ -5484,8 +5489,14 @@ describe('launches on a linked daemon', () => {
       getBridge: () => a.bridge,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
       boundWorkspace: WS_A,
-      isTrusted: () => true,
+      isTrusted: opts?.isTrusted ?? (() => true),
       readDaemonLinks: () => [link],
+      ...(opts?.firstTurnTimeoutMs !== undefined
+        ? { firstTurnTimeoutMs: opts.firstTurnTimeoutMs }
+        : {}),
+      ...(opts?.maxConcurrentPerCaller !== undefined
+        ? { maxConcurrentPerCaller: opts.maxConcurrentPerCaller }
+        : {}),
     });
     return { a, launcherA };
   }
@@ -5720,4 +5731,67 @@ describe('launches on a linked daemon', () => {
       );
     },
   );
+
+  /** A target that accepts each launch and holds its stream open. */
+  async function heldTarget() {
+    const streams: http.ServerResponse[] = [];
+    const url = await listen((req, res) => {
+      if (req.url?.endsWith('/resolve')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ protocolVersion: 1, ...BINDING }));
+        return;
+      }
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.write(
+        `event: accepted\ndata: ${JSON.stringify({ sessionId: `child-${streams.length + 1}`, ...BINDING })}\n\n`,
+      );
+      streams.push(res);
+    });
+    return { url, streams };
+  }
+
+  it('answers a first turn the target never ends, and frees its launch slot', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = caller(url, {
+      firstTurnTimeoutMs: 20,
+      maxConcurrentPerCaller: 1,
+    });
+    await expect(launcherA.launch(launchInfo('first-turn'))).resolves.toEqual({
+      sessionId: 'child-1',
+      workspaceCwd: WS_B,
+      result: '',
+      stopReason: 'timeout',
+    });
+    // The row still follows the target; the launch no longer counts.
+    expect(launcherA.listOutgoing('caller')[0]?.status).toBe('running');
+    await expect(launcherA.launch(launchInfo('sent'))).resolves.toMatchObject({
+      sessionId: 'child-2',
+    });
+    expect(streams).toHaveLength(2);
+  }, 15_000);
+
+  it('does not deliver a completion after the caller workspace loses trust', async () => {
+    const { url, streams } = await heldTarget();
+    let trusted = true;
+    const { a, launcherA } = caller(url, { isTrusted: () => trusted });
+    await launcherA.launch(launchInfo('sent'));
+    trusted = false;
+    const completion = {
+      notification: {
+        displayText: 'x',
+        modelText:
+          '<task-notification><task-id>t</task-id><status>completed</status><summary>s</summary><result>done</result></task-notification>',
+        taskId: 't',
+        status: 'completed',
+        kind: 'agent',
+      },
+    };
+    streams[0]!.end(
+      `event: completion\ndata: ${JSON.stringify(completion)}\n\nevent: settled\ndata: {"status":"completed"}\n\n`,
+    );
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    expect(a.notifications).toEqual([]);
+  });
 });

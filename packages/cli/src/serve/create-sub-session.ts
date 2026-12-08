@@ -140,6 +140,10 @@ export const MAX_CONCURRENT_SUB_SESSIONS_TOTAL = 24;
  * the caller forever. On timeout we return whatever text accumulated so far. */
 const FIRST_TURN_TIMEOUT_MS = 5 * 60_000;
 
+/** A linked target starts its own first-turn timer before it accepts a
+ * launch; this covers only the delivery of its answer. */
+const LINKED_FIRST_TURN_SLACK_MS = 5_000;
+
 const SENT_MODE_DISPATCH_TIMEOUT_MS = 30_000;
 
 /** Active-time ceiling for the sent-mode background drain. Generous enough for
@@ -2871,11 +2875,17 @@ export function createSubSessionLauncher(
     const record = releaseListed ? report : undefined;
     inflight.set(key, (inflight.get(key) ?? 0) + 1);
     inflightTotal += 1;
+    let launchReleased = false;
+    const releaseLaunch = () => {
+      if (launchReleased) return;
+      launchReleased = true;
+      release(key);
+    };
     let released = false;
     const releaseSlot = () => {
       if (released) return;
       released = true;
-      release(key);
+      releaseLaunch();
       releaseListed?.();
     };
     try {
@@ -2911,9 +2921,14 @@ export function createSubSessionLauncher(
       type FinalStatus = BridgeBackgroundNotification['status'];
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
       const answer = (result: CreateSubSessionResult | Error) => {
         if (answered) return;
         answered = true;
+        clearTimeout(firstTurnTimer);
+        // As for a local launch, an answered first turn stops counting
+        // against the caps; its row keeps following the target.
+        if (!sent) releaseLaunch();
         if (result instanceof Error) reject(result);
         else resolve(result);
       };
@@ -2922,13 +2937,16 @@ export function createSubSessionLauncher(
       const deliver = (notification: BridgeBackgroundNotification) => {
         if (deliveredStatus !== undefined) return;
         deliveredStatus = notification.status;
-        void deliverSentCompletion(
-          bridge,
-          boundWorkspace,
-          callerSessionId,
-          notification,
-          stopAc.signal,
-        ).catch((error: unknown) => {
+        void (async () => {
+          assertCallerCurrent();
+          await deliverSentCompletion(
+            bridge,
+            boundWorkspace,
+            callerSessionId,
+            notification,
+            stopAc.signal,
+          );
+        })().catch((error: unknown) => {
           writeStderrLine(
             `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -2939,7 +2957,7 @@ export function createSubSessionLauncher(
         request,
         (event) => {
           switch (event.type) {
-            case 'accepted':
+            case 'accepted': {
               if (sessionId !== undefined) return;
               sessionId = event.sessionId;
               workspaceCwd = event.workspaceCwd;
@@ -2953,8 +2971,25 @@ export function createSubSessionLauncher(
                 workspaceId: event.workspaceId,
                 workspaceGeneration: event.workspaceGeneration,
               });
-              if (sent) answer({ sessionId, workspaceCwd, taskId: sessionId });
+              if (sent) {
+                answer({ sessionId, workspaceCwd, taskId: sessionId });
+                return;
+              }
+              // Bounded here too, whatever the target does.
+              const timedOut: CreateSubSessionResult = {
+                sessionId,
+                workspaceCwd,
+                result: '',
+                stopReason: 'timeout',
+              };
+              const timer = setTimeout(
+                () => answer(timedOut),
+                firstTurnTimeoutMs + LINKED_FIRST_TURN_SLACK_MS,
+              );
+              timer.unref();
+              firstTurnTimer = timer;
               return;
+            }
             case 'waiting':
               record?.waiting(event.waitingForInput);
               return;

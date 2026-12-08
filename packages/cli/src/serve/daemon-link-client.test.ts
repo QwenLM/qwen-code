@@ -398,6 +398,69 @@ describe('following a launch on a linked daemon', () => {
     },
   );
 
+  it.each([
+    {
+      code: 'ECONNREFUSED',
+      expected: { code: 'unreachable', mayHaveStarted: false },
+    },
+    {
+      code: 'ENOTFOUND',
+      expected: { code: 'unreachable', mayHaveStarted: false },
+    },
+    {
+      code: 'ECONNRESET',
+      expected: { code: 'lost_contact', mayHaveStarted: true },
+    },
+  ])(
+    'reports a $code request failure by whether it connected',
+    async ({ code, expected }) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+        new TypeError('fetch failed', {
+          cause: Object.assign(new Error(code), { code }),
+        }),
+      );
+      try {
+        await expect(
+          streamLinkedLaunch(
+            {
+              name: 'devbox',
+              url: 'https://devbox.example',
+              secret: 'secret',
+              createdAt: '',
+            },
+            REQUEST,
+            () => undefined,
+            new AbortController().signal,
+          ),
+        ).rejects.toMatchObject(expected);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
+  it('reports a refused loopback connection as never started', async () => {
+    const server = http.createServer();
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    await expect(
+      streamLinkedLaunch(
+        {
+          name: 'devbox',
+          url: `http://127.0.0.1:${port}`,
+          secret: 'secret',
+          createdAt: '',
+        },
+        REQUEST,
+        () => undefined,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'unreachable', mayHaveStarted: false });
+  });
+
   it('reports lost contact when the stream ends before it settles, and never resends', async () => {
     const link = await serve((_req, res) => {
       res.end(sse('accepted', { sessionId: 'child', ...BINDING }));
