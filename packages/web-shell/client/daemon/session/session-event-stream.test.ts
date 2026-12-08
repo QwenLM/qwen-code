@@ -364,11 +364,25 @@ describe('session-event-stream helpers', () => {
       };
       teardownRef.current.effectAbort = effectCtrl;
       const adapterOwned = new WeakSet<DaemonSessionClient>();
+      const creatingEndpoint = {
+        baseUrl: 'http://localhost:4170',
+        token: 'tok-old',
+      };
+      // The active and restored sessions were adopted against 4170/tok-old.
+      const adoptionGuard = createInFlightSessionGuard(
+        teardownRef.current,
+        adapterOwned,
+        creatingEndpoint,
+      );
+      for (const adopted of [session, restored]) {
+        adoptionGuard.set(adopted);
+        adoptionGuard.take(adopted);
+      }
       const inFlightGuard = createInFlightSessionGuard(
         teardownRef.current,
         adapterOwned,
+        creatingEndpoint,
       );
-      inFlightGuard.set(inFlightSession);
 
       const pendingReject = vi.fn();
       const pendingTimeout = setTimeout(() => {}, 60_000);
@@ -392,9 +406,12 @@ describe('session-event-stream helpers', () => {
       });
 
       try {
-        // Endpoint updates after registration must be picked up without re-registering.
+        // The host re-renders onto a different daemon BEFORE the in-flight
+        // session is registered, so the recorded snapshot must not be the live
+        // endpoint.
         teardownRef.current.baseUrl = 'http://localhost:4171';
         teardownRef.current.token = 'tok-new';
+        inFlightGuard.set(inFlightSession);
 
         // bfcache freeze must not abort, settle pending load, or detach.
         window.dispatchEvent(
@@ -429,16 +446,30 @@ describe('session-event-stream helpers', () => {
           'AbortError',
         );
         expect(fetchMock).toHaveBeenCalledTimes(3);
-        expect(fetchMock).toHaveBeenCalledWith(
-          'http://localhost:4170/session/sess-inflight/detach',
-          expect.objectContaining({ method: 'POST', keepalive: true }),
-        );
-        for (const sid of ['sess-restored', 'sess-active']) {
-          expect(fetchMock).toHaveBeenCalledWith(
-            `http://localhost:4171/session/${sid}/detach`,
-            expect.objectContaining({ method: 'POST', keepalive: true }),
+        // Every release goes to the endpoint that created the session, with
+        // that endpoint's bearer token — never the live 4171/tok-new.
+        for (const [sid, clientId] of [
+          ['sess-inflight', 'client-inflight'],
+          ['sess-restored', 'client-restored'],
+          ['sess-active', 'client-active'],
+        ]) {
+          const call = fetchMock.mock.calls.find(
+            ([url]) =>
+              String(url) === `http://localhost:4170/session/${sid}/detach`,
           );
+          expect(call, `detach for ${sid}`).toBeDefined();
+          const init = call?.[1] as RequestInit;
+          const headers = new Headers(init.headers);
+          expect(init.method).toBe('POST');
+          expect(init.keepalive).toBe(true);
+          expect(headers.get('authorization')).toBe('Bearer tok-old');
+          expect(headers.get('x-qwen-client-id')).toBe(clientId);
         }
+        expect(
+          fetchMock.mock.calls.filter(([url]) =>
+            String(url).includes(':4171/'),
+          ),
+        ).toHaveLength(0);
 
         // Subsequent inFlight.release() or repeated pagehide must not double-detach.
         expect(inFlightGuard.release(inFlightSession)).toBe(false);

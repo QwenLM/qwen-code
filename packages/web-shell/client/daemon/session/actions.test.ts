@@ -8523,6 +8523,7 @@ function createActionsHarness(
     restartEventStream?: ReturnType<typeof vi.fn>;
     isPageHidden?: () => boolean;
     detachSessionOnPageHide?: ReturnType<typeof vi.fn>;
+    retainSessionForPageHide?: ReturnType<typeof vi.fn>;
     session?: ReturnType<typeof createMockSession>;
     getSessionAdapter?: () => WebShellSessionAdapter | undefined;
     setAttachSessionNonce?: ReturnType<typeof vi.fn>;
@@ -8622,6 +8623,8 @@ function createActionsHarness(
       opts.isEventStreamLive ?? (() => connection.status === 'connected'),
     isPageHidden: opts.isPageHidden ?? (() => false),
     detachSessionOnPageHide: opts.detachSessionOnPageHide ?? vi.fn(),
+    retainSessionForPageHide:
+      opts.retainSessionForPageHide ?? vi.fn(() => vi.fn()),
     getCapabilities: opts.getCapabilities ?? (() => connection.capabilities),
     acceptedPermissions:
       opts.acceptedPermissions ?? createAcceptedPermissionTracker(),
@@ -11175,5 +11178,76 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     expect(sessionA.setConfigOption).toHaveBeenCalledOnce();
     expect(abortEventStream).not.toHaveBeenCalled();
     expect(sessionRef.current).toBe(sessionB);
+  });
+
+  it('keeps the outgoing session retained for the pagehide sweep until its switch detach settles', async () => {
+    const sessionA = createMockSession('session-retain-a');
+    let resolveDetach!: () => void;
+    const releaseRetained = vi.fn();
+    const retainSessionForPageHide = vi.fn(() => releaseRetained);
+    sessionA.detach.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveDetach = resolve;
+        }),
+    );
+    const { actions } = createActionsHarness({
+      session: sessionA,
+      retainSessionForPageHide,
+      connection: {
+        status: 'connected',
+        sessionId: 'session-retain-a',
+        workspaceCwd: '/workspace',
+      },
+    });
+
+    void actions.loadSession('session-retain-b').catch(() => {});
+    expect(retainSessionForPageHide).toHaveBeenCalledWith(sessionA);
+    expect(releaseRetained).not.toHaveBeenCalled();
+
+    resolveDetach();
+    await vi.waitFor(() => {
+      expect(releaseRetained).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('guards the active-session standalone create branch against a mid-flight pagehide', async () => {
+    const active = createMockSession('standalone-active');
+    const created = createMockSession('standalone-created-mid-hide');
+    let hidden = false;
+    let resolveCreate!: (value: typeof created) => void;
+    const detachSessionOnPageHide = vi.fn();
+    const { actions } = createActionsHarness({
+      session: active,
+      isPageHidden: () => hidden,
+      detachSessionOnPageHide,
+      connection: {
+        status: 'connected',
+        sessionId: 'standalone-active',
+        sessionContext: { kind: 'standalone' },
+      },
+      createDetachedStandaloneSession: vi.fn(
+        () =>
+          new Promise<typeof created>((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ) as never,
+    });
+
+    const pending = actions.createSession({ keepOnNavigation: true });
+    hidden = true;
+    resolveCreate(created);
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(detachSessionOnPageHide).toHaveBeenCalledWith(created);
+  });
+
+  it('detaches with keepalive on clearSession so an unload cannot cancel the release', async () => {
+    const session = createMockSession('session-clear-keepalive');
+    const { actions } = createActionsHarness({ session });
+
+    await actions.clearSession();
+
+    expect(session.detach).toHaveBeenCalledWith({ keepalive: true });
   });
 });

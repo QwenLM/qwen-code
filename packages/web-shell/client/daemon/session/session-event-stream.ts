@@ -139,6 +139,9 @@ export interface SessionEndpoint {
 export interface SessionPageHideState {
   effectAbort: AbortController | undefined;
   inFlightSessions: Map<DaemonSessionClient, SessionEndpoint>;
+  // A session kept across a same-session reload outlives the endpoint props,
+  // so releasing it must not follow the live endpoint.
+  sessionEndpoints: WeakMap<DaemonSessionClient, SessionEndpoint>;
   pageHidden: boolean;
   baseUrl: string | undefined;
   token: string | undefined;
@@ -151,10 +154,34 @@ export function createSessionPageHideState(
   return {
     effectAbort: undefined,
     inFlightSessions: new Map(),
+    sessionEndpoints: new WeakMap(),
     pageHidden: false,
     baseUrl,
     token,
   };
+}
+
+/** First writer wins: the creating endpoint, never a later re-render's. */
+function rememberSessionEndpoint(
+  state: SessionPageHideState,
+  session: DaemonSessionClient,
+  endpoint: SessionEndpoint,
+): void {
+  if (!state.sessionEndpoints.has(session)) {
+    state.sessionEndpoints.set(session, endpoint);
+  }
+}
+
+function resolveSessionEndpoint(
+  state: SessionPageHideState,
+  session: DaemonSessionClient,
+): SessionEndpoint {
+  return (
+    state.sessionEndpoints.get(session) ?? {
+      baseUrl: state.baseUrl,
+      token: state.token,
+    }
+  );
 }
 
 export type DetachableDaemonSession =
@@ -198,14 +225,29 @@ export function createSessionEventStreamControls(opts: {
     isEventStreamLive: (sessionId: string) =>
       isSessionEventStreamLive(opts.eventStreamRef.current, sessionId),
     isPageHidden: () => opts.teardownRef.current.pageHidden,
-    detachSessionOnPageHide: (session: DetachableDaemonSession) =>
+    detachSessionOnPageHide: (session: DetachableDaemonSession) => {
+      const state = opts.teardownRef.current;
       detachDaemonSessionBestEffort({
         session,
         adapterOwnedSessions: opts.adapterOwnedSessions,
-        baseUrl: opts.teardownRef.current.baseUrl,
-        token: opts.teardownRef.current.token,
+        ...('detach' in session && typeof session.detach === 'function'
+          ? resolveSessionEndpoint(state, session)
+          : { baseUrl: state.baseUrl, token: state.token }),
         keepalive: true,
-      }),
+      });
+    },
+    // Keeps an outgoing session reachable by the pagehide sweep while its
+    // live-page detach POST is still in flight; the caller releases on settle.
+    retainSessionForPageHide: (session: DaemonSessionClient) => {
+      const state = opts.teardownRef.current;
+      const endpoint = resolveSessionEndpoint(state, session);
+      state.inFlightSessions.set(session, endpoint);
+      return () => {
+        if (state.inFlightSessions.get(session) === endpoint) {
+          state.inFlightSessions.delete(session);
+        }
+      };
+    },
   };
 }
 
@@ -255,6 +297,26 @@ export function detachDaemonSessionBestEffort(opts: {
   });
 }
 
+/**
+ * The outgoing session has already left sessionRef and the in-flight registry,
+ * so keep it reachable by the pagehide sweep until its detach POST settles.
+ */
+export function detachOutgoingSession(
+  session: DaemonSessionClient,
+  retainSessionForPageHide: (session: DaemonSessionClient) => () => void,
+): Promise<void> {
+  const releaseRetained = retainSessionForPageHide(session);
+  return session
+    .detach()
+    .catch((error: unknown) => {
+      console.warn(
+        '[DaemonSessionActions] detach before session switch failed:',
+        error,
+      );
+    })
+    .finally(releaseRetained);
+}
+
 export function createInFlightSessionGuard(
   teardown: SessionPageHideState,
   adapterOwnedSessions: WeakSet<DaemonSessionClient>,
@@ -268,6 +330,7 @@ export function createInFlightSessionGuard(
     set(session: DaemonSessionClient) {
       owned = session;
       teardown.inFlightSessions.set(session, endpoint);
+      rememberSessionEndpoint(teardown, session, endpoint);
     },
     take(expectedSession: DaemonSessionClient): boolean {
       if (owned === expectedSession) owned = undefined;
@@ -301,8 +364,7 @@ export interface PageHidePendingLoad {
 function rejectPendingLoadOnPageHide(opts: {
   pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
-  baseUrl: string | undefined;
-  token: string | undefined;
+  state: SessionPageHideState;
 }): void {
   const pending = opts.pendingSessionLoadRef.current;
   if (!pending) return;
@@ -314,8 +376,7 @@ function rejectPendingLoadOnPageHide(opts: {
     detachDaemonSessionBestEffort({
       session: restored,
       adapterOwnedSessions: opts.adapterOwnedSessions,
-      baseUrl: opts.baseUrl,
-      token: opts.token,
+      ...resolveSessionEndpoint(opts.state, restored),
       keepalive: true,
     });
   }
@@ -344,8 +405,7 @@ export function registerSessionPageHideRelease(opts: {
     rejectPendingLoadOnPageHide({
       pendingSessionLoadRef: opts.pendingSessionLoadRef,
       adapterOwnedSessions: opts.adapterOwnedSessions,
-      baseUrl: state.baseUrl,
-      token: state.token,
+      state,
     });
     const session = opts.sessionRef.current;
     opts.sessionRef.current = undefined;
@@ -366,8 +426,7 @@ export function registerSessionPageHideRelease(opts: {
       detachDaemonSessionBestEffort({
         session,
         adapterOwnedSessions: opts.adapterOwnedSessions,
-        baseUrl: state.baseUrl,
-        token: state.token,
+        ...resolveSessionEndpoint(state, session),
         keepalive: true,
       });
     }

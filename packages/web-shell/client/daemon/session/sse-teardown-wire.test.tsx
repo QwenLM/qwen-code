@@ -32,6 +32,7 @@ interface WireServerOptions {
   eventsStatus?: 200 | 503;
   createDelayMs?: number;
   loadDelayBySessionId?: Record<string, number>;
+  detachDelayMs?: number;
 }
 
 interface DetachRecord {
@@ -46,7 +47,12 @@ interface WireServerHandle {
   workspaceCwd: string;
   openStreamCount: (sessionId?: string) => number;
   eventRequests: Array<{ sessionId: string; clientId: string | undefined }>;
-  allRequests: Array<{ method: string; path: string }>;
+  allRequests: Array<{
+    method: string;
+    path: string;
+    authorization: string | undefined;
+    clientId: string | undefined;
+  }>;
   detaches: DetachRecord[];
   close: () => Promise<void>;
 }
@@ -83,7 +89,12 @@ async function startTeardownWireServer(
     sessionId: string;
     clientId: string | undefined;
   }> = [];
-  const allRequests: Array<{ method: string; path: string }> = [];
+  const allRequests: Array<{
+    method: string;
+    path: string;
+    authorization: string | undefined;
+    clientId: string | undefined;
+  }> = [];
   const detaches: DetachRecord[] = [];
   let clientCounter = 0;
 
@@ -91,11 +102,31 @@ async function startTeardownWireServer(
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
     const method = req.method ?? 'GET';
-    allRequests.push({ method, path });
     const clientIdHeader =
       typeof req.headers['x-qwen-client-id'] === 'string'
         ? req.headers['x-qwen-client-id']
         : undefined;
+    const authHeader =
+      typeof req.headers['authorization'] === 'string'
+        ? req.headers['authorization']
+        : undefined;
+    allRequests.push({
+      method,
+      path,
+      authorization: authHeader,
+      clientId: clientIdHeader,
+    });
+
+    // A real daemon authenticates the session routes too, not just /detach.
+    const isSessionRoute =
+      path === '/session' ||
+      path === '/sessions' ||
+      /^\/session\/[^/]+\/(load|context|events|detach)$/.test(path);
+    if (isSessionRoute && authHeader !== `Bearer ${token}`) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
 
     if (method === 'GET' && path === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -217,20 +248,16 @@ async function startTeardownWireServer(
     const detachMatch = /\/session\/([^/]+)\/detach$/.exec(path);
     if (method === 'POST' && detachMatch) {
       await readJsonBody(req);
-      const authHeader =
-        typeof req.headers['authorization'] === 'string'
-          ? req.headers['authorization']
-          : undefined;
-      if (authHeader !== `Bearer ${token}`) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Unauthorized' }));
-        return;
-      }
       detaches.push({
         sessionId: decodeURIComponent(detachMatch[1]!),
         clientId: clientIdHeader,
         authorization: authHeader,
       });
+      if (opts.detachDelayMs) {
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, opts.detachDelayMs),
+        );
+      }
       // Intentionally do NOT close open SSE sockets on /detach here: the tests
       // verify that the client itself aborts its own HTTP stream even against a
       // pre-#19456 daemon or slow detach path.
@@ -1276,20 +1303,28 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
       reloadPromise = harness.getActions().loadSession('sess-reload-1');
     });
 
-    // While the same-session reload /load is in flight, startSessionSwitch must NOT
-    // synchronously abort the live stream or detach before reload completes.
-    await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    // Deterministic checkpoint: the RELOAD's own /load is on the wire (the
+    // mount issued the first one), so the window below is the reload's.
+    await vi.waitFor(
+      () => {
+        expect(
+          timeline.filter(
+            (e) => e === 'request:POST:/session/sess-reload-1/load',
+          ).length,
+        ).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 5_000 },
+    );
+    // Inside that window the outgoing attachment must NOT be detached: the
+    // reload defers the detach until it settles. (The companion invariant that
+    // the action layer does not call abortEventStream on a same-session reload
+    // is pinned by actions.test.ts, which observes the injected abort spy.)
     expect(
       wireServer.detaches.filter((d) => d.clientId === liveClientId),
     ).toHaveLength(0);
-    const firstAbortIdx = timeline.indexOf(
-      'abort:/session/sess-reload-1/events',
+    expect(timeline.indexOf('request:POST:/session/sess-reload-1/detach')).toBe(
+      -1,
     );
-    const firstDetachIdx = timeline.indexOf(
-      'request:POST:/session/sess-reload-1/detach',
-    );
-    expect(firstDetachIdx).toBe(-1);
-    expect(firstAbortIdx === -1 || firstAbortIdx > 0).toBe(true);
 
     await reloadPromise;
     await vi.waitFor(
@@ -1315,5 +1350,229 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
       method: 'POST',
       body: { k: 1 },
     });
+  });
+
+  it('releases a session kept across a same-session reload at its creating daemon when pagehide lands mid-reload after an endpoint change', async () => {
+    wireServer = await startTeardownWireServer({
+      token: 'tok-peer1',
+      eventsStatus: 200,
+      loadDelayBySessionId: { 'sess-kept-1': 400 },
+    });
+    const peer2 = await startTeardownWireServer({
+      token: 'tok-peer2',
+      eventsStatus: 200,
+    });
+    globalThis.fetch = createLoopbackFetch();
+
+    try {
+      const harness = await mountProvider(wireServer, {
+        sessionId: 'sess-kept-1',
+      });
+      await vi.waitFor(
+        () => {
+          expect(wireServer!.openStreamCount('sess-kept-1')).toBe(1);
+        },
+        { timeout: 5_000 },
+      );
+      const peer1ClientId = wireServer.eventRequests.find(
+        (r) => r.sessionId === 'sess-kept-1',
+      )?.clientId;
+      expect(peer1ClientId).toBeTruthy();
+
+      // Same-session reload keeps sessionRef pointing at peer1's session while
+      // the endpoint props move to peer2.
+      await act(async () => {
+        void harness
+          .getActions()
+          .loadSession('sess-kept-1')
+          .catch(() => undefined);
+      });
+      await vi.waitFor(
+        () => {
+          expect(
+            wireServer!.allRequests.some(
+              (r) => r.path === '/session/sess-kept-1/load',
+            ),
+          ).toBe(true);
+        },
+        { timeout: 5_000 },
+      );
+      await act(async () => {
+        root!.render(
+          <DaemonSessionProvider
+            baseUrl={peer2.baseUrl}
+            token={peer2.token}
+            workspaceCwd={peer2.workspaceCwd}
+            sessionId="sess-kept-1"
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+            heartbeatIntervalMs={0}
+          >
+            {null}
+          </DaemonSessionProvider>,
+        );
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event('pagehide'));
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(
+            wireServer!.detaches.filter((d) => d.sessionId === 'sess-kept-1'),
+          ).toHaveLength(1);
+        },
+        { timeout: 5_000 },
+      );
+      expect(wireServer.detaches[0]).toEqual({
+        sessionId: 'sess-kept-1',
+        clientId: peer1ClientId,
+        authorization: 'Bearer tok-peer1',
+      });
+      expect(
+        peer2.detaches.filter((d) => d.sessionId === 'sess-kept-1'),
+      ).toHaveLength(0);
+    } finally {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+        root = null;
+      }
+      await peer2.close();
+    }
+  });
+
+  it('releases an in-flight load at its creating daemon when the endpoint switches before adoption', async () => {
+    wireServer = await startTeardownWireServer({
+      token: 'tok-load-a',
+      eventsStatus: 200,
+      loadDelayBySessionId: { 'sess-inflight-ep': 400 },
+    });
+    const peerB = await startTeardownWireServer({
+      token: 'tok-load-b',
+      eventsStatus: 200,
+    });
+    globalThis.fetch = createLoopbackFetch();
+
+    try {
+      await mountProvider(wireServer, { sessionId: 'sess-inflight-ep' });
+      await vi.waitFor(
+        () => {
+          expect(
+            wireServer!.allRequests.some(
+              (r) => r.path === '/session/sess-inflight-ep/load',
+            ),
+          ).toBe(true);
+        },
+        { timeout: 5_000 },
+      );
+
+      // Host re-renders onto daemon B while A's /load is still in flight.
+      await act(async () => {
+        root!.render(
+          <DaemonSessionProvider
+            baseUrl={peerB.baseUrl}
+            token={peerB.token}
+            workspaceCwd={peerB.workspaceCwd}
+            sessionId="sess-inflight-ep"
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+            heartbeatIntervalMs={0}
+          >
+            {null}
+          </DaemonSessionProvider>,
+        );
+      });
+
+      await vi.waitFor(
+        () => {
+          expect(
+            wireServer!.detaches.filter(
+              (d) => d.sessionId === 'sess-inflight-ep',
+            ),
+          ).toHaveLength(1);
+        },
+        { timeout: 5_000 },
+      );
+      expect(wireServer.detaches[0]?.authorization).toBe('Bearer tok-load-a');
+      expect(
+        peerB.detaches.filter((d) => d.sessionId === 'sess-inflight-ep'),
+      ).toHaveLength(0);
+    } finally {
+      if (root) {
+        await act(async () => {
+          root!.unmount();
+        });
+        root = null;
+      }
+      await peerB.close();
+    }
+  });
+
+  it('keeps the outgoing session releasable by pagehide while its switch detach POST is still in flight', async () => {
+    wireServer = await startTeardownWireServer({
+      eventsStatus: 200,
+      detachDelayMs: 600,
+      loadDelayBySessionId: { 'sess-switch-slow-b': 200 },
+    });
+    const fetchLog: Array<{
+      method: string;
+      pathname: string;
+      keepalive: boolean | undefined;
+    }> = [];
+    globalThis.fetch = createLoopbackFetch((info) => fetchLog.push(info));
+
+    const harness = await mountProvider(wireServer, {
+      sessionId: 'sess-switch-slow-a',
+    });
+    await vi.waitFor(
+      () => {
+        expect(wireServer!.openStreamCount('sess-switch-slow-a')).toBe(1);
+      },
+      { timeout: 5_000 },
+    );
+    const outgoingClientId = wireServer.eventRequests.find(
+      (r) => r.sessionId === 'sess-switch-slow-a',
+    )?.clientId;
+    expect(outgoingClientId).toBeTruthy();
+
+    await act(async () => {
+      void harness
+        .getActions()
+        .loadSession('sess-switch-slow-b')
+        .catch(() => undefined);
+    });
+    // The outgoing detach is on the wire but has not settled.
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.detaches.filter(
+            (d) => d.sessionId === 'sess-switch-slow-a',
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    // pagehide must still find the outgoing session and release it with
+    // keepalive so the browser does not cancel it on unload.
+    await vi.waitFor(
+      () => {
+        const releases = fetchLog.filter(
+          (e) =>
+            e.method === 'POST' &&
+            e.pathname === '/session/sess-switch-slow-a/detach' &&
+            e.keepalive === true,
+        );
+        expect(releases.length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 5_000 },
+    );
   });
 });

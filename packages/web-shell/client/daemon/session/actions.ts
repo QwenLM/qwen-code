@@ -85,6 +85,7 @@ import {
   type SessionConfigSync,
 } from './session-config-sync.js';
 import {
+  detachOutgoingSession,
   rejectIfPageHidden,
   type DetachableDaemonSession,
 } from './session-event-stream.js';
@@ -340,6 +341,7 @@ export interface CreateDaemonSessionActionsArgs {
   detachSessionOnPageHide: (
     session: DaemonSessionClient | { sessionId: string; clientId?: string },
   ) => void;
+  retainSessionForPageHide: (session: DaemonSessionClient) => () => void;
   getCapabilities: () => DaemonCapabilities | undefined;
   acceptedPermissions: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
@@ -560,6 +562,7 @@ export function createDaemonSessionActions({
   isEventStreamLive,
   isPageHidden,
   detachSessionOnPageHide,
+  retainSessionForPageHide,
   getCapabilities,
   acceptedPermissions,
   addNotice,
@@ -1256,12 +1259,7 @@ export function createDaemonSessionActions({
     }
     if (currentSession) {
       const detachCurrentSession = () =>
-        currentSession.detach().catch((error: unknown) => {
-          console.warn(
-            '[DaemonSessionActions] detach before session switch failed:',
-            error,
-          );
-        });
+        detachOutgoingSession(currentSession, retainSessionForPageHide);
       if (reloadingCurrentSession) {
         skipNextCleanupDetachSessionRef.current = currentSession;
         void loadPromise
@@ -3252,6 +3250,8 @@ export function createDaemonSessionActions({
               }),
               (created) => created.detach(),
             );
+            const standaloneHideErr = checkPageHidden(nextClient);
+            if (standaloneHideErr) throw standaloneHideErr;
             persistStableClientId(nextClient.clientId, nextClient.sessionId);
             return nextClient.session;
           }
@@ -3475,7 +3475,10 @@ export function createDaemonSessionActions({
       }
       if (session) {
         try {
-          await withActionTimeout(session.detach(), 'Clear session timed out');
+          await withActionTimeout(
+            session.detach({ keepalive: true }),
+            'Clear session timed out',
+          );
         } catch (error) {
           console.warn('[DaemonSessionActions] detach on clear failed:', error);
         }
