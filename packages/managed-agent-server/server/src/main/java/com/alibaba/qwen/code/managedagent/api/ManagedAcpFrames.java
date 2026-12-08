@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
@@ -27,6 +29,19 @@ import java.util.function.Consumer;
 
 final class ManagedAcpFrames {
     private static final String WORKSPACES = "/workspaces/";
+    static final List<String> QWEN_VENDOR_METHODS = List.of(
+            "_qwen/health",
+            "_qwen/session/artifacts",
+            "_qwen/session/context",
+            "_qwen/session/context_usage",
+            "_qwen/session/detach",
+            "_qwen/session/heartbeat",
+            "_qwen/session/tasks",
+            "_qwen/session/tasks/cancel",
+            "_qwen/session/update_metadata",
+            "_qwen/sessions/archive",
+            "_qwen/sessions/delete",
+            "_qwen/sessions/unarchive");
 
     private ManagedAcpFrames() {
     }
@@ -62,6 +77,10 @@ final class ManagedAcpFrames {
         ObjectNode sessionCaps = agent.putObject("sessionCapabilities");
         sessionCaps.putObject("list");
         sessionCaps.putObject("resume");
+        ArrayNode vendorMethods = agent.putObject("_meta").putObject("qwen").putArray("methods");
+        for (String method : QWEN_VENDOR_METHODS) {
+            vendorMethods.add(method);
+        }
         return capabilities;
     }
 
@@ -334,6 +353,244 @@ final class ManagedAcpFrames {
             return base;
         }
         return base + "/" + rel;
+    }
+
+    static String virtualWorkspaceRoot(PublicWorkspace workspace) {
+        if (workspace == null || StringUtils.isBlank(workspace.workspaceId())) {
+            return null;
+        }
+        return WORKSPACES + workspace.workspaceId();
+    }
+
+    static ObjectNode sessionContextResult(String sessionId, PublicWorkspace workspace, ArrayNode configOptions) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId);
+        String cwd = virtualCwd(workspace);
+        result.put("workspaceCwd", cwd == null ? "" : cwd);
+        ObjectNode state = result.putObject("state");
+        attachSessionState(state, configOptions);
+        return result;
+    }
+
+    static ObjectNode sessionContextUsageResult(String sessionId, PublicWorkspace workspace,
+            JsonNode diagnostics, boolean detail) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId);
+        String cwd = virtualCwd(workspace);
+        result.put("workspaceCwd", cwd == null ? "" : cwd);
+        String root = virtualWorkspaceRoot(workspace);
+        if (root != null) {
+            result.put("workspaceRoot", root);
+        }
+        JsonNode context = diagnostics == null ? null : diagnostics.path("context");
+        boolean recorded = context != null && context.isObject();
+        long totalTokens = recorded && context.path("inputTokens").isNumber()
+                ? Math.max(0L, context.path("inputTokens").asLong()) : 0L;
+        long contextWindowSize = recorded && context.path("contextWindowSize").isNumber()
+                ? Math.max(0L, context.path("contextWindowSize").asLong()) : 0L;
+        ObjectNode usage = result.putObject("usage")
+                .put("modelName", recorded ? context.path("model").asText("") : "")
+                .put("totalTokens", totalTokens)
+                .put("contextWindowSize", contextWindowSize);
+        JsonNode rawBreakdown = recorded ? context.path("breakdown") : null;
+        long systemPrompt = counter(rawBreakdown, "systemPrompt");
+        long builtinToolsTokens = counter(rawBreakdown, "builtinTools");
+        long mcpToolsTokens = counter(rawBreakdown, "mcpTools");
+        long instructionFilesTokens = counter(rawBreakdown, "instructionFiles");
+        long memoryFilesTokens = counter(rawBreakdown, "memoryFiles");
+        long skillsTokens = counter(rawBreakdown, "skills");
+        long startupContextTokens = counter(rawBreakdown, "startupContext");
+        long messagesTokens = counter(rawBreakdown, "messages");
+        long attributed = systemPrompt + builtinToolsTokens + mcpToolsTokens + instructionFilesTokens
+                + memoryFilesTokens + skillsTokens + startupContextTokens + messagesTokens;
+        long autocompactBuffer = 0L;
+        if (recorded && contextWindowSize > 0L && context.path("thresholds").path("auto").isNumber()) {
+            double autoRatio = context.path("thresholds").path("auto").asDouble();
+            if (Double.isFinite(autoRatio) && autoRatio >= 0.0 && autoRatio <= 1.0) {
+                autocompactBuffer = Math.max(0L, contextWindowSize - Math.round(contextWindowSize * autoRatio));
+            }
+        }
+        long freeSpace = contextWindowSize > 0L
+                ? Math.max(0L, contextWindowSize - totalTokens - autocompactBuffer) : 0L;
+        ObjectNode breakdown = usage.putObject("breakdown")
+                .put("systemPrompt", systemPrompt)
+                .put("builtinTools", builtinToolsTokens)
+                .put("mcpTools", mcpToolsTokens)
+                .put("instructionFiles", instructionFilesTokens)
+                .put("memoryFiles", memoryFilesTokens)
+                .put("skills", skillsTokens)
+                .put("startupContext", startupContextTokens)
+                .put("messages", messagesTokens);
+        long unattributed = Math.max(0L, totalTokens - attributed);
+        if (unattributed > 0L || (recorded && !context.path("attributionComplete").asBoolean(true))) {
+            breakdown.put("unattributed", unattributed);
+        }
+        if (recorded && context.path("cachedTokens").isNumber()) {
+            breakdown.put("cachedTokens", Math.max(0L, context.path("cachedTokens").asLong()));
+        }
+        breakdown.put("freeSpace", freeSpace).put("autocompactBuffer", autocompactBuffer);
+        ArrayNode builtinTools = usage.putArray("builtinTools");
+        ArrayNode mcpTools = usage.putArray("mcpTools");
+        ArrayNode instructionFiles = usage.putArray("instructionFiles");
+        ArrayNode memoryFiles = usage.putArray("memoryFiles");
+        ArrayNode skills = usage.putArray("skills");
+        if (recorded && context.path("details").isArray()) {
+            for (JsonNode entry : context.path("details")) {
+                String category = entry.path("category").asText();
+                String name = entry.path("name").asText();
+                long tokens = Math.max(0L, entry.path("tokens").asLong());
+                if (name.isEmpty()) {
+                    continue;
+                }
+                if ("builtinTools".equals(category)) {
+                    builtinTools.addObject().put("name", name).put("tokens", tokens);
+                } else if ("mcpTools".equals(category)) {
+                    mcpTools.addObject().put("name", name).put("tokens", tokens);
+                } else if ("instructionFiles".equals(category)) {
+                    instructionFiles.addObject().put("path", name).put("tokens", tokens);
+                } else if ("memoryFiles".equals(category)) {
+                    memoryFiles.addObject().put("path", name).put("tokens", tokens);
+                } else if ("skills".equals(category)) {
+                    skills.addObject().put("name", name).put("tokens", tokens);
+                }
+            }
+        }
+        usage.put("isEstimated", diagnostics == null || diagnostics.path("estimated").asBoolean(true))
+                .put("showDetails", detail);
+        String formattedText;
+        if (recorded && contextWindowSize > 0L) {
+            formattedText = String.format(Locale.ROOT, "Context usage: %d / %d tokens (%.1f%%)",
+                    totalTokens, contextWindowSize, (totalTokens * 100.0) / contextWindowSize);
+        } else if (recorded) {
+            formattedText = String.format(Locale.ROOT, "Context usage: %d tokens", totalTokens);
+        } else {
+            formattedText = "Context usage not recorded yet.";
+        }
+        result.put("formattedText", formattedText);
+        return result;
+    }
+
+    static ObjectNode sessionArtifactsResult(String sessionId, List<ArtifactResponse> items,
+            long nowMillis, int maxArtifacts) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId);
+        ArrayNode artifacts = result.putArray("artifacts");
+        if (items != null) {
+            for (ArtifactResponse item : items) {
+                if (item == null || item.artifact() == null || !item.artifact().isObject()) {
+                    continue;
+                }
+                JsonNode descriptor = item.artifact();
+                String id = descriptor.path("id").asText();
+                if (id.isEmpty()) {
+                    continue;
+                }
+                String streamRole = descriptor.path("stream_role").asText("");
+                String title = streamRole.isBlank() ? id : "Tool output (" + streamRole + ")";
+                String availability = descriptor.path("availability").asText("available");
+                long createdMillis = descriptor.path("created_at").isNumber()
+                        ? descriptor.path("created_at").asLong() : nowMillis;
+                String timestamp = Instant.ofEpochMilli(createdMillis).toString();
+                ObjectNode entry = artifacts.addObject()
+                        .put("id", id)
+                        .put("kind", "other")
+                        .put("storage", "managed")
+                        .put("source", "tool")
+                        .put("status", "available".equals(availability) ? "available" : "missing")
+                        .put("title", title)
+                        .put("managedId", id)
+                        .put("mimeType", descriptor.path("media_type").asText("application/octet-stream"));
+                if (descriptor.path("byte_length").isNumber()) {
+                    entry.put("sizeBytes", Math.max(0L, descriptor.path("byte_length").asLong()));
+                }
+                ObjectNode meta = entry.putObject("metadata");
+                putIfNonBlank(meta, "resultId", descriptor.path("result_id").asText(""));
+                putIfNonBlank(meta, "revision", descriptor.path("revision").asText(""));
+                putIfNonBlank(meta, "streamRole", streamRole);
+                putIfNonBlank(meta, "sha256", descriptor.path("sha256").asText(""));
+                if (item.access() != null) {
+                    meta.put("canReadContent", item.access().canReadContent());
+                }
+                entry.put("retention", "restorable")
+                        .put("clientRetained", false)
+                        .put("createdAt", timestamp)
+                        .put("updatedAt", timestamp);
+            }
+        }
+        result.put("generatedAt", Instant.ofEpochMilli(nowMillis).toString());
+        result.putObject("limits").put("maxArtifacts", maxArtifacts);
+        return result;
+    }
+
+    static ObjectNode sessionTasksResult(String sessionId, PublicWorkspace workspace,
+            List<PublicTask> tasks, long nowMillis) {
+        ObjectNode result = object().put("v", 1).put("sessionId", sessionId).put("now", nowMillis);
+        ArrayNode list = result.putArray("tasks");
+        String cwd = virtualCwd(workspace);
+        if (tasks != null) {
+            for (PublicTask task : tasks) {
+                if (task == null || StringUtils.isBlank(task.id())) {
+                    continue;
+                }
+                String daemonKind = switch (task.kind() == null ? "" : task.kind()) {
+                    case "child_agent" -> "agent";
+                    case "background_shell" -> "shell";
+                    case "monitor" -> "monitor";
+                    default -> null;
+                };
+                if (daemonKind == null) {
+                    continue;
+                }
+                long startTime = task.startedAt() != null ? task.startedAt() : task.createdAt();
+                Long endTime = task.settledAt();
+                long runtimeMs = Math.max(0L, (endTime != null ? endTime : nowMillis) - startTime);
+                String status = mapTaskStatus(task.state());
+                String label = task.childSessionId() != null && !task.childSessionId().isBlank()
+                        ? task.childSessionId() : task.id();
+                String description = StringUtils.isNotBlank(task.runtimeState()) ? task.runtimeState() : daemonKind;
+                ObjectNode entry = list.addObject()
+                        .put("kind", daemonKind)
+                        .put("id", task.id())
+                        .put("label", label)
+                        .put("description", description)
+                        .put("status", status)
+                        .put("startTime", startTime);
+                if (endTime != null) {
+                    entry.put("endTime", endTime);
+                }
+                entry.put("runtimeMs", runtimeMs);
+                if ("agent".equals(daemonKind)) {
+                    entry.put("isBackgrounded", true);
+                } else if ("shell".equals(daemonKind)) {
+                    entry.put("command", "").put("cwd", cwd == null ? "" : cwd);
+                } else if ("monitor".equals(daemonKind)) {
+                    entry.put("command", "")
+                            .put("eventCount", 0)
+                            .put("lastEventTime", endTime != null ? endTime : startTime)
+                            .put("droppedLines", 0);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static long counter(JsonNode node, String field) {
+        return node != null && node.path(field).isNumber() ? Math.max(0L, node.path(field).asLong()) : 0L;
+    }
+
+    private static void putIfNonBlank(ObjectNode target, String field, String value) {
+        if (StringUtils.isNotBlank(value)) {
+            target.put(field, value);
+        }
+    }
+
+    private static String mapTaskStatus(String state) {
+        if (state == null) {
+            return "running";
+        }
+        return switch (state) {
+            case "completed" -> "completed";
+            case "failed" -> "failed";
+            case "cancelled" -> "cancelled";
+            default -> "running";
+        };
     }
 
     private static ObjectNode update(String sessionId, ObjectNode update) {

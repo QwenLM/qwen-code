@@ -554,4 +554,20 @@ class ManagedAcpStoreTest {
         assertThat(store.completeControlRequest(perm2.id(), "s1", "{}")).isTrue();
         assertThat(store.completeControlRequest(nextNew.id(), "s3", "{}")).isTrue();
     }
+
+    @Test
+    void reservesAndCompletesAllP2aQwenVendorMethodsUnderSchemaConstraint() {
+        String id = store.createConnection(tenant, false);
+        String hash = ManagedAcpStore.hash(id);
+        int rpcId = 100;
+        for (String method : ManagedAcpFrames.QWEN_VENDOR_METHODS) {
+            var reservation = store.reserveControlPending(hash, Integer.toString(rpcId++), method,
+                    method.startsWith("_qwen/session/") ? "s1" : null, null, null);
+            assertThat(store.completeControlRequest(reservation.id(),
+                    method.startsWith("_qwen/session/") ? "s1" : null, "{\"ok\":true}")).isTrue();
+        }
+        assertThat(store.listControlRequestsFrom(hash, 1L))
+                .extracting(ManagedAcpStore.ControlRequest::method)
+                .containsExactlyElementsOf(ManagedAcpFrames.QWEN_VENDOR_METHODS);
+    }
 }
