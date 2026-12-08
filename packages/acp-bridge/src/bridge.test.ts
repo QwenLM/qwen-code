@@ -9749,8 +9749,8 @@ describe('createAcpSessionBridge', () => {
         bookkeepingType === 'settings_changed'
       ) {
         // The successful model-switch path publishes `model_switched`
-        // followed by a workspace-broadcast `settings_changed` with no
-        // `skipSessionId` — both land in every session's journal.
+        // followed by a workspace-broadcast `settings_changed` — both land in
+        // every session's journal.
         await bridge.setSessionModel(session.sessionId, {
           sessionId: session.sessionId,
           modelId: 'new-model',
@@ -32409,8 +32409,8 @@ describe('createAcpSessionBridge', () => {
     }
   });
 
-  it.each([true, false])(
-    'keeps peer Plan and execution state unchanged when persisting DAC planMode=%s',
+  it.each([true, false, undefined])(
+    'keeps peer Plan and execution state unchanged when persisting approval mode with planMode=%s',
     async (planMode) => {
       const modesById = new Map<
         string,
@@ -32488,15 +32488,25 @@ describe('createAcpSessionBridge', () => {
         3,
       );
       const abort = new AbortController();
-      const modeEvents: unknown[][] = [[], [], []];
+      // Collect EVERY frame, not just approval_mode_changed: the workspace
+      // notice must fire for every planMode variant, so narrowing the
+      // broadcast condition back to `planMode === undefined` has to go red.
+      const busEvents: Array<Array<{ type: string; data: unknown }>> = [
+        [],
+        [],
+        [],
+      ];
       const collecting = sessions.map(async (session, index) => {
         for await (const event of bridge.subscribeEvents(session.sessionId, {
           signal: abort.signal,
         })) {
-          if (event.type === 'approval_mode_changed')
-            modeEvents[index]!.push(event.data);
+          busEvents[index]!.push({ type: event.type, data: event.data });
         }
       });
+      const modeEventsOf = (index: number) =>
+        busEvents[index]!.filter((e) => e.type === 'approval_mode_changed');
+      const noticesOf = (index: number) =>
+        busEvents[index]!.filter((e) => e.type === 'settings_changed');
       try {
         await expect(
           bridge.setSessionApprovalMode(
@@ -32528,17 +32538,33 @@ describe('createAcpSessionBridge', () => {
             expect(event?.data).toMatchObject({ planExecutionMode: 'default' });
           else expect(event?.data).not.toHaveProperty('planExecutionMode');
         }
-        await vi.waitFor(() => expect(modeEvents[0]).toHaveLength(1));
-        expect(modeEvents[0]![0]).toMatchObject({
+        await vi.waitFor(() => {
+          expect(modeEventsOf(0)).toHaveLength(1);
+          for (let index = 0; index < 3; index++)
+            expect(noticesOf(index)).toHaveLength(1);
+        });
+        expect(modeEventsOf(0)[0]!.data).toMatchObject({
           next: planMode ? 'plan' : 'yolo',
           persisted: true,
         });
         if (planMode)
-          expect(modeEvents[0]![0]).toMatchObject({
+          expect(modeEventsOf(0)[0]!.data).toMatchObject({
             planExecutionMode: 'yolo',
           });
-        else expect(modeEvents[0]![0]).not.toHaveProperty('planExecutionMode');
-        expect(modeEvents.slice(1)).toEqual([[], []]);
+        else
+          expect(modeEventsOf(0)[0]!.data).not.toHaveProperty(
+            'planExecutionMode',
+          );
+        // The notice carries the REQUESTED mode, not `response.current`
+        // (which is 'plan' on the planMode legs).
+        for (let index = 0; index < 3; index++) {
+          expect(noticesOf(index)[0]!.data).toEqual({
+            key: 'tools.approvalMode',
+            value: 'yolo',
+          });
+        }
+        expect(modeEventsOf(1)).toEqual([]);
+        expect(modeEventsOf(2)).toEqual([]);
       } finally {
         abort.abort();
         await Promise.all(collecting);
@@ -33303,12 +33329,12 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
-    it('broadcasts approval_mode_changed to peer sessions when persisted (#4282 fold-in 4 S2)', async () => {
+    it('broadcasts settings_changed (not approval_mode_changed) to peer sessions when persisted', async () => {
       // When `persist:true` succeeds the change becomes the workspace
-      // default, so a peer session needs to know its next ACP child
-      // will spawn into a different mode. The session-scoped publish
-      // remains the authoritative signal for the requester; the
-      // workspace broadcast is the informational mirror for peers.
+      // default for future sessions, while each live session keeps its
+      // own approval mode. The requesting session receives its own
+      // session-scoped `approval_mode_changed` once, and all live
+      // sessions receive a workspace-level `settings_changed` notice.
       const { factory } = approvalModeFactoryWithCallTracker();
       const bridge = makeBridge({
         channelFactory: factory,
@@ -33335,10 +33361,6 @@ describe('createAcpSessionBridge', () => {
         { persist: true },
         undefined,
       );
-      // #4297 fold-in 1: requester gets the event exactly once (via
-      // its own session-scoped publish); the broadcast skips the
-      // requester so the SDK reducer's `approvalModeChangedCount`
-      // increments by 1, not 2, on the requesting client.
       const aFirst = await itA.next();
       expect(aFirst.value?.type).toBe('approval_mode_changed');
       expect(aFirst.value?.data).toMatchObject({
@@ -33347,25 +33369,34 @@ describe('createAcpSessionBridge', () => {
         next: 'yolo',
         persisted: true,
       });
-      // Race A's next event against a 50ms timer to confirm no second
-      // delivery (which would be the duplicate the broadcast used to
-      // produce).
-      const aTimedSecond = await Promise.race([
+      const aSecond = await itA.next();
+      expect(aSecond.value?.type).toBe('settings_changed');
+      expect(aSecond.value?.data).toEqual({
+        key: 'tools.approvalMode',
+        value: 'yolo',
+      });
+      const aTimedThird = await Promise.race([
         itA.next().then((v) => ({ kind: 'event' as const, v })),
         new Promise((r) => setTimeout(r, 50)).then(() => ({
           kind: 'timeout' as const,
         })),
       ]);
-      expect(aTimedSecond.kind).toBe('timeout');
-      // Peer session B still receives the workspace-scoped mirror.
+      expect(aTimedThird.kind).toBe('timeout');
+      // Peer session B receives `settings_changed` only — never A's
+      // session-scoped `approval_mode_changed`.
       const bFirst = await itB.next();
-      expect(bFirst.value?.type).toBe('approval_mode_changed');
-      expect(bFirst.value?.data).toMatchObject({
-        sessionId: a.sessionId,
-        previous: 'default',
-        next: 'yolo',
-        persisted: true,
+      expect(bFirst.value?.type).toBe('settings_changed');
+      expect(bFirst.value?.data).toEqual({
+        key: 'tools.approvalMode',
+        value: 'yolo',
       });
+      const bTimedSecond = await Promise.race([
+        itB.next().then((v) => ({ kind: 'event' as const, v })),
+        new Promise((r) => setTimeout(r, 50)).then(() => ({
+          kind: 'timeout' as const,
+        })),
+      ]);
+      expect(bTimedSecond.kind).toBe('timeout');
       aborts.forEach((a) => a.abort());
       await bridge.shutdown();
     });
@@ -33411,6 +33442,129 @@ describe('createAcpSessionBridge', () => {
       expect(timed.kind).toBe('timeout');
       aborts.forEach((a) => a.abort());
       await bridge.shutdown();
+    });
+
+    it('does not announce a workspace default when the persist write fails', async () => {
+      // `persisted` and `persist` diverge here: the catch leaves
+      // `persisted=false` while the caller asked to persist. Announcing the
+      // default anyway would tell every client about a write that never
+      // landed, and the next spawned session would read the old value.
+      const { factory } = approvalModeFactoryWithCallTracker();
+      const bridge = makeBridge({
+        channelFactory: factory,
+        persistApprovalMode: async () => {
+          throw new Error('persist failed');
+        },
+      });
+      const a = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const b = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const aborts = [new AbortController(), new AbortController()];
+      const itA = bridge
+        .subscribeEvents(a.sessionId, { signal: aborts[0]!.signal })
+        [Symbol.asyncIterator]();
+      const itB = bridge
+        .subscribeEvents(b.sessionId, { signal: aborts[1]!.signal })
+        [Symbol.asyncIterator]();
+      await bridge.setSessionApprovalMode(
+        a.sessionId,
+        ApprovalMode.YOLO,
+        { persist: true },
+        undefined,
+      );
+      const aFirst = await itA.next();
+      expect(aFirst.value?.type).toBe('approval_mode_changed');
+      expect(aFirst.value?.data).toMatchObject({ persisted: false });
+      for (const it of [itA, itB]) {
+        const timed = await Promise.race([
+          it.next().then((v) => ({ kind: 'event' as const, v })),
+          new Promise((r) => setTimeout(r, 50)).then(() => ({
+            kind: 'timeout' as const,
+          })),
+        ]);
+        expect(timed.kind).toBe('timeout');
+      }
+      aborts.forEach((a) => a.abort());
+      await bridge.shutdown();
+    });
+
+    it('does not report an all-buses drop when the fan-out succeeded', async () => {
+      const { factory } = approvalModeFactoryWithCallTracker();
+      const bridge = makeBridge({
+        channelFactory: factory,
+        persistApprovalMode: async () => {},
+      });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const a = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        stderr.mockClear();
+        await bridge.setSessionApprovalMode(
+          a.sessionId,
+          ApprovalMode.YOLO,
+          { persist: true },
+          undefined,
+        );
+        expect(
+          stderr.mock.calls.some((call) =>
+            String(call[0]).includes('dropped on ALL'),
+          ),
+        ).toBe(false);
+      } finally {
+        stderr.mockRestore();
+        await bridge.shutdown();
+      }
+    });
+
+    it('reports an all-buses drop when every bus rejects the fan-out', async () => {
+      // Positive control for the alarm: without it the negative case above
+      // would also pass on a build that never emits the line at all.
+      const { factory } = approvalModeFactoryWithCallTracker();
+      const bridge = makeBridge({
+        channelFactory: factory,
+        persistApprovalMode: async () => {},
+      });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const publish = vi
+        .spyOn(EventBus.prototype, 'publish')
+        .mockReturnValue(undefined);
+      try {
+        const a = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+        });
+        stderr.mockClear();
+        await bridge.setSessionApprovalMode(
+          a.sessionId,
+          ApprovalMode.YOLO,
+          { persist: true },
+          undefined,
+        );
+        expect(
+          stderr.mock.calls.some((call) =>
+            String(call[0]).includes('dropped on ALL'),
+          ),
+        ).toBe(true);
+      } finally {
+        publish.mockRestore();
+        stderr.mockRestore();
+        await bridge.shutdown();
+      }
     });
   });
 
@@ -41171,26 +41325,51 @@ describe('createHttpAcpBridge — side-channel state layer (#4511)', () => {
       await bridge.shutdown();
     });
 
-    it('syncs peer session cache on persisted approval-mode change (snapshot reflects new mode)', async () => {
-      // F7qEK: when session A persists a mode change, peer session B's
-      // cache should be updated so a subsequent snapshot on B reports
-      // the new workspace default — not the stale pre-change value.
+    it('preserves peer session approval-mode cache on persisted approval-mode change', async () => {
+      // Persisting a mode change on session A updates the workspace
+      // default for future sessions, but does not change peer session B's
+      // live agent Config — so B's cached snapshot must retain B's own
+      // approval mode and plan execution mode.
+      const modesById = new Map<
+        string,
+        {
+          currentModeId: string;
+          availableModes: [];
+          _meta?: { planExecutionMode?: string };
+        }
+      >();
       const factory: ChannelFactory = async () => {
         const { clientStream, agentStream } = createInMemoryChannel();
         const fakeAgent = new FakeAgent({
+          newSessionImpl: () => {
+            const index = modesById.size;
+            const sessionId = `peer-cache-${index}`;
+            const modes =
+              index === 1
+                ? {
+                    currentModeId: 'plan',
+                    availableModes: [] as [],
+                    _meta: { planExecutionMode: 'default' },
+                  }
+                : { currentModeId: 'default', availableModes: [] as [] };
+            modesById.set(sessionId, modes);
+            return Promise.resolve({ sessionId, modes });
+          },
           extMethodImpl: (method, params) => {
-            if (method === 'qwen/control/session/approval_mode') {
+            const payload = params as { sessionId?: string; mode?: string };
+            const modes = modesById.get(String(payload.sessionId));
+            if (method === 'qwen/control/session/approval_mode' && modes) {
+              const previous = modes.currentModeId;
+              modes.currentModeId = String(payload.mode);
+              modes._meta = undefined;
               return Promise.resolve({
-                previous: 'default',
-                current: (params as { mode: string }).mode,
+                previous,
+                current: modes.currentModeId,
               });
             }
             if (method === 'qwen/status/session/context') {
-              // Status RPC returns agent's authoritative mode. After the
-              // persist, the agent is on 'yolo' — return it so reconcile
-              // sees no drift and does not emit a corrective.
               return Promise.resolve({
-                state: { modes: { currentModeId: 'yolo' } },
+                state: { modes: modes ?? { currentModeId: 'default' } },
               });
             }
             return Promise.resolve({});
@@ -41212,13 +41391,11 @@ describe('createHttpAcpBridge — side-channel state layer (#4511)', () => {
         sessionScope: 'thread',
         persistApprovalMode: async () => {},
       });
-      // Two sessions in the same workspace (thread scope → each attach
-      // creates a new session).
       const sessionA = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const sessionB = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       expect(sessionA.sessionId).not.toBe(sessionB.sessionId);
 
-      // Persist a mode change on A.
+      // Persist a mode change on A with planMode omitted.
       await bridge.setSessionApprovalMode(
         sessionA.sessionId,
         ApprovalMode.YOLO,
@@ -41226,7 +41403,7 @@ describe('createHttpAcpBridge — side-channel state layer (#4511)', () => {
         undefined,
       );
 
-      // Subscribe on B with snapshot — should reflect the persisted mode.
+      // Subscribe on B with snapshot — must retain B's own mode and plan state.
       const abort = new AbortController();
       const iter = bridge.subscribeEvents(sessionB.sessionId, {
         signal: abort.signal,
@@ -41235,10 +41412,10 @@ describe('createHttpAcpBridge — side-channel state layer (#4511)', () => {
       const it2 = iter[Symbol.asyncIterator]();
       const first = await it2.next();
       expect(first.value?.type).toBe('session_snapshot');
-      expect(
-        (first.value?.data as { currentApprovalMode: string | null })
-          .currentApprovalMode,
-      ).toBe('yolo');
+      expect(first.value?.data).toMatchObject({
+        currentApprovalMode: 'plan',
+        planExecutionMode: 'default',
+      });
       abort.abort();
       await bridge.shutdown();
     });

@@ -71,8 +71,8 @@ import type { ShellCommandResult } from './bridgeTypes.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';
 import { channelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import type { EventBus } from './eventBus.js';
 import {
-  EventBus,
   DEFAULT_RING_SIZE,
   normalizeMaxRingBytes,
   EVENT_SCHEMA_VERSION,
@@ -85,9 +85,9 @@ import {
   normalizeJournalGrowthPoolBytes,
   normalizeMaxJournalBytes,
   normalizeMaxJournalEvents,
-  TurnBoundaryCompactionEngine,
   type JournalGrowthSessionLimit,
 } from './compactionEngine.js';
+import { buildSessionEventBus } from './session-event-bus.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -3371,6 +3371,7 @@ export function createSessionControlPlane(
    * grace window has already elapsed the session is closed immediately.
    */
   function rearmPromptSettledClose(entry: SessionEntry): void {
+    if (shuttingDown || isClosingOrAuthorizingClose(entry)) return;
     if (entry.promptSettledAt === null) return;
     if (entry.promptSettledCloseTimer !== undefined) return;
     const elapsed = Date.now() - entry.promptSettledAt;
@@ -6539,29 +6540,20 @@ export function createSessionControlPlane(
           },
           originatorClientId,
         );
-        // DAC controls remain session-scoped; persistence only changes the
-        // workspace default used by future sessions.
-        if (persisted && planMode === undefined) {
-          broadcastWorkspaceEvent(
-            {
-              type: 'approval_mode_changed',
-              data: {
-                sessionId: entry.sessionId,
-                previous: response.previous,
-                next: response.current,
-                persisted,
-              },
-              ...(originatorClientId ? { originatorClientId } : {}),
+        // Approval mode stays session-scoped; persistence only updates the
+        // workspace default used by future sessions. Notify the workspace via
+        // `settings_changed` (mirroring `model.name` above) without mutating
+        // sibling sessions' cached modes or emitting `approval_mode_changed`
+        // onto peer buses.
+        if (persisted) {
+          broadcastWorkspaceEvent({
+            type: 'settings_changed',
+            data: {
+              key: 'tools.approvalMode',
+              value: mode,
             },
-            entry.sessionId,
-          );
-          for (const peer of byId.values()) {
-            if (peer.sessionId === entry.sessionId) {
-              continue;
-            }
-            peer.currentApprovalMode = response.current;
-            peer.planExecutionMode = undefined;
-          }
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
         }
         succeeded = true;
         return {
@@ -7416,33 +7408,21 @@ export function createSessionControlPlane(
   };
 
   /**
-   * Fan-out an event to every live session bus. Mutation events
-   * (`tool_toggled`, `workspace_initialized`, `mcp_server_restart*`,
-   * persisted `approval_mode_changed` mirror) call this.
+   * Fan-out an event to every live session bus. Workspace-scoped mutation
+   * events (`tool_toggled`, `workspace_initialized`, `mcp_server_restart*`,
+   * `settings_changed`) call this.
    *
    * Kept as a local closure rather than a member method because call
    * sites within the bridge implementation run inside the factory
    * scope where `this` is not yet the proxy.
-   *
-   * Optional `skipSessionId` — when set, that session is excluded
-   * from the broadcast. Used by `setSessionApprovalMode` to avoid
-   * delivering `approval_mode_changed` twice to the requesting
-   * session (which already received the session-scoped publish on
-   * its own bus).
    */
   const broadcastWorkspaceEvent = (
     envelope: Omit<BridgeEvent, 'id' | 'v'>,
-    skipSessionId?: string,
   ): void => {
     const sessions = Array.from(byId.values());
     let successCount = 0;
     let failureCount = 0;
-    let skippedCount = 0;
     for (const entry of sessions) {
-      if (skipSessionId !== undefined && entry.sessionId === skipSessionId) {
-        skippedCount += 1;
-        continue;
-      }
       try {
         const published = entry.events.publish(envelope);
         if (published === undefined) {
@@ -7466,18 +7446,7 @@ export function createSessionControlPlane(
         }
       }
     }
-    // Only elevate when the broadcast had at least one eligible
-    // recipient (excluding the skipped requester) and ALL of them
-    // dropped the event. Single-session workspaces with the requester
-    // skipped naturally produce zero recipients — that's not an
-    // "all dropped" condition, just nobody to deliver to.
-    //
-    // Count the sessions we actually skipped instead of unconditionally
-    // subtracting 1 when `skipSessionId` is set. Counting actual skips
-    // makes the alarm condition self-consistent regardless of whether
-    // the `skipSessionId` matches any live session.
-    const eligible = sessions.length - skippedCount;
-    if (eligible > 0 && successCount === 0 && !shuttingDown) {
+    if (sessions.length > 0 && successCount === 0 && !shuttingDown) {
       writeStderrLine(
         `qwen serve: broadcastWorkspaceEvent type=${envelope.type} dropped on ALL ${failureCount} session bus(es); SSE subscribers will miss this event (GET fallback still authoritative)`,
       );
@@ -7485,78 +7454,30 @@ export function createSessionControlPlane(
   };
 
   const createSessionEventBus = (sessionId: string): EventBus =>
-    new EventBus(
+    buildSessionEventBus({
+      sessionId,
       eventRingSize,
-      undefined,
-      new TurnBoundaryCompactionEngine({
-        maxReplayBytes: compactedReplayMaxBytes,
-        maxJournalEvents,
-        maxJournalBytes,
-        onReplayWindowEviction: (eviction) => {
-          teeServeDebugLine(
-            `replay window evicted ${JSON.stringify(eviction)}`,
-          );
-        },
-        // Adaptive growth: the engine asks before evicting past its caps.
-        // The policy accounts growth across this bridge's live sessions
-        // from every session's CURRENT journal cap (stateless — no ledger
-        // to reconcile when a session is reaped), so granted headroom dies
-        // with its session.
-        ...(journalGrowthPolicy
-          ? {
-              onJournalGrowth: (current: {
-                maxEvents: number;
-                maxBytes: number;
-              }) => {
-                // The daemon-wired aggregator already covers every
-                // sharing bridge's live sessions (this bridge's included);
-                // standalone bridges fall back to their own enumeration.
-                const allSessionLimits = journalGrowthSessionLimits
-                  ? [...journalGrowthSessionLimits()]
-                  : journalSessionLimits();
-                // A requester whose bus lives outside both maps (defensive
-                // — today it is either registered or mid-restore) must
-                // still be charged at its current cap.
-                if (
-                  !byId.has(sessionId) &&
-                  !pendingRestoreEvents.has(sessionId)
-                ) {
-                  allSessionLimits.push({
-                    limitBytes: current.maxBytes,
-                    baselineBytes: maxJournalBytes,
-                  });
-                }
-                const grant = journalGrowthPolicy.grant({
-                  currentMaxEvents: current.maxEvents,
-                  currentMaxBytes: current.maxBytes,
-                  allSessionLimits,
-                });
-                if (grant) {
-                  teeServeDebugLine(
-                    `live journal growth session=${JSON.stringify(sessionId)}: ` +
-                      `${current.maxBytes} -> ${grant.maxBytes} bytes, ` +
-                      `${current.maxEvents} -> ${grant.maxEvents} entries`,
-                  );
-                }
-                return grant;
-              },
-            }
-          : {}),
-      }),
-      {
-        maxRingBytes: eventRingMaxBytes,
-        // Fired once, on the FIRST ingest/seed failure (the bus keeps the
-        // degraded flag set silently afterwards). The bus doesn't know its
-        // session, so the sessionId context is injected here.
-        onCompactionError: (err) => {
-          writeStderrLine(
-            `qwen serve: compaction degraded for session=${JSON.stringify(sessionId)}; replay snapshot may lag behind live events: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        },
+      eventRingMaxBytes,
+      compactedReplayMaxBytes,
+      maxJournalEvents,
+      maxJournalBytes,
+      journalGrowthPolicy,
+      collectSessionLimits: () =>
+        journalGrowthSessionLimits
+          ? [...journalGrowthSessionLimits()]
+          : journalSessionLimits(),
+      isSessionAccounted: () =>
+        byId.has(sessionId) || pendingRestoreEvents.has(sessionId),
+      teeServeDebugLine,
+      onLastSubscriberRemoved: (bus) => {
+        if (shuttingDown) return;
+        const entry = byId.get(sessionId);
+        if (!entry || entry.events !== bus) return;
+        if (isClosingOrAuthorizingClose(entry)) return;
+        void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
+        rearmPromptSettledClose(entry);
       },
-    );
+    });
 
   // §2.3 publish helpers — centralise cache + generation + bus publish so
   // every `model_switched` / `approval_mode_changed` site stays atomic.
@@ -14626,15 +14547,11 @@ export function createSessionControlPlane(
       //     reference (memory / agents).
       //   - the local `broadcastWorkspaceEvent` closure declared above
       //     in this factory body (PR 17 mutation surface) — used by
-      //     `setSessionApprovalMode`
-      //     because its call site runs inside the factory closure
-      //     where `this` isn't yet the proxy. The closure also takes
-      //     an optional `skipSessionId` for the persisted approval-mode
-      //     mirror; this member doesn't.
+      //     call sites inside the factory closure where `this` isn't yet
+      //     the proxy.
       // The duplication is acknowledged debt — addressed in #4297
       // fold-in 11 (#3263954688). A future refactor can extract a
-      // shared `fanOutToSessions(envelope, sessions, opts?)` helper
-      // once the `skipSessionId` semantics stabilize.
+      // shared `fanOutToSessions(envelope, sessions)` helper.
       const sessions = Array.from(byId.values());
       let successCount = 0;
       let failureCount = 0;
@@ -18182,6 +18099,9 @@ export function createSessionControlPlane(
         if (entry.attachCount > 0) entry.attachCount--;
       }
       unregisterClient(entry, clientId);
+      if (clientId !== undefined && !entry.clientIds.has(clientId)) {
+        entry.events.closeClientSubscribers(clientId);
+      }
       // Last registered client left. Whether that means close, kill, or
       // nothing at all lives in one place now: a pending prompt (active OR
       // queued — `pendingPromptCount` covers the FIFO hand-off gap), an
