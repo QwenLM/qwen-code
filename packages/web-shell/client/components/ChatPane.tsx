@@ -840,8 +840,6 @@ export function ChatPane({
       hidden: readOnly,
       disabled:
         approvalActive ||
-        isResponding ||
-        sessionHasActivePrompt ||
         connection.runtimeStopped ||
         shouldBlockComposerSubmit({
           connectionStatus: connection.status,

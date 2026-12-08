@@ -152,7 +152,7 @@ export interface UseFollowupTranscriptTailOptions {
  */
 export function useFollowupTranscriptTail({
   leadingTail,
-  leadingTailKey = 'leading',
+  leadingTailKey = 'followup-suggestions',
   suggestions,
   hidden = false,
   disabled = false,
@@ -189,11 +189,5 @@ export function useFollowupTranscriptTail({
       </>
     );
   }, [leadingTail, hasFollowups, suggestions, disabled, onSelect]);
-  let tailKey = leadingTailKey;
-  if (hasFollowups) {
-    tailKey = leadingTail
-      ? `${leadingTailKey}:followup-suggestions`
-      : 'followup-suggestions';
-  }
-  return { tailContent, tailKey };
+  return { tailContent, tailKey: leadingTailKey };
 }

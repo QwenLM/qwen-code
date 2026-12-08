@@ -187,11 +187,13 @@ describe('useFollowupTranscriptTail', () => {
     focus: vi.fn(),
   };
   const editorRef = { current: editor as never };
+  const commit = vi.fn();
 
   function Harness(props: {
     leadingTail?: ReactNode;
     suggestions?: readonly string[];
     hidden?: boolean;
+    disabled?: boolean;
     unrelated?: number;
   }) {
     result = useFollowupTranscriptTail({
@@ -199,14 +201,17 @@ describe('useFollowupTranscriptTail', () => {
       leadingTailKey: 'lead',
       suggestions: props.suggestions,
       hidden: props.hidden,
+      disabled: props.disabled,
       editorRef,
       onCommitFollowup: commit,
     });
     return <I18nProvider language="en">{result.tailContent}</I18nProvider>;
   }
-  const commit = vi.fn();
 
   function mount(props: Parameters<typeof Harness>[0]) {
+    editor.selectFollowupChip.mockClear();
+    editor.focus.mockClear();
+    commit.mockClear();
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -215,14 +220,25 @@ describe('useFollowupTranscriptTail', () => {
       act(() => root!.render(<Harness {...next} />));
   }
 
-  it('derives tailKey from which tail widgets are mounted', () => {
-    const lead = <div data-lead />;
+  const chipText = () =>
+    container!.querySelector('[data-web-shell-followup-chip]')?.textContent;
+
+  it('keeps tailKey stable and renders leadingTail alone and alongside suggestions', () => {
+    const lead = <div data-lead="v1" />;
     const rerender = mount({ leadingTail: lead });
     expect(result.tailKey).toBe('lead');
+    expect(container!.querySelector('[data-lead="v1"]')).not.toBeNull();
+    expect(chipText()).toBeUndefined();
+
     rerender({ leadingTail: lead, suggestions: ['A'] });
-    expect(result.tailKey).toBe('lead:followup-suggestions');
-    rerender({ suggestions: ['A'] });
-    expect(result.tailKey).toBe('followup-suggestions');
+    expect(result.tailKey).toBe('lead');
+    expect(container!.querySelector('[data-lead="v1"]')).not.toBeNull();
+    expect(chipText()).toBe('A');
+
+    rerender({ leadingTail: <div data-lead="v2" />, suggestions: ['B'] });
+    expect(container!.querySelector('[data-lead="v2"]')).not.toBeNull();
+    expect(container!.querySelector('[data-lead="v1"]')).toBeNull();
+    expect(chipText()).toBe('B');
   });
 
   it('renders nothing when hidden or empty', () => {
@@ -238,6 +254,26 @@ describe('useFollowupTranscriptTail', () => {
     const first = result.tailContent;
     rerender({ suggestions, unrelated: 1 });
     expect(result.tailContent).toBe(first);
+  });
+
+  it('forwards disabled to rendered follow-up buttons', () => {
+    mount({ suggestions: ['A'], disabled: true });
+    const chip = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    )!;
+    expect(chip.disabled).toBe(true);
+    act(() => chip.click());
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+  });
+
+  it('does not refocus the composer on an unfocused pointer click', () => {
+    mount({ suggestions: ['A'] });
+    const chip = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    )!;
+    act(() => chip.click());
+    expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
+    expect(editor.focus).not.toHaveBeenCalled();
   });
 
   it('submits through the editor and restores keyboard focus to it', () => {
