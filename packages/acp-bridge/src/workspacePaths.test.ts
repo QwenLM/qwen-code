@@ -80,6 +80,25 @@ describe('canonicalizeWorkspaceAsync', () => {
 
     await expect(canonicalizeWorkspaceAsync(a)).rejects.toThrow();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'translates Windows-shaped paths in a POSIX sandbox only when the mount exists',
+    async () => {
+      vi.stubEnv('SANDBOX', 'qwen-code-sandbox-0');
+      _setSandboxMountExistsForTest((p) => p === '/c/qwen-repro');
+      try {
+        expect(await canonicalizeWorkspaceAsync('C:\\qwen-repro')).toBe(
+          '/c/qwen-repro',
+        );
+        expect(await canonicalizeWorkspaceAsync('D:\\unmounted')).toBe(
+          path.resolve('D:\\unmounted'),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+        _setSandboxMountExistsForTest(undefined);
+      }
+    },
+  );
 });
 
 // The single ingestion-ordering enforcement point: translation before the

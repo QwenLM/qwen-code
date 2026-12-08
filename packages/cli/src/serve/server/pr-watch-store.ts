@@ -787,15 +787,32 @@ export async function deletePrWatchStateFile(
   }
 }
 
-/** Remove temp files left by a crash mid-write; called after a claim. */
-export async function sweepPrWatchTempFiles(watchDir: string): Promise<number> {
+/**
+ * Minimum age before an orphaned temp file is swept on claim. Because async
+ * `writePrWatchState` yields across open/write/sync/rename while another
+ * context may run `claimPrWatchOwnership` in the same watch directory, a fresh
+ * temp file may still belong to an in-flight write.
+ */
+export const PR_WATCH_TEMP_SWEEP_MIN_AGE_MS = 60_000;
+
+/** Remove stale temp files left by a crash mid-write; called after a claim. */
+export async function sweepPrWatchTempFiles(
+  watchDir: string,
+  minAgeMs = PR_WATCH_TEMP_SWEEP_MIN_AGE_MS,
+): Promise<number> {
   let removed = 0;
+  const now = Date.now();
   for (const entry of await fsPromises.readdir(watchDir, {
     withFileTypes: true,
   })) {
     if (!entry.isFile() || !TEMP_FILE_PATTERN.test(entry.name)) continue;
+    const tempPath = path.join(watchDir, entry.name);
     try {
-      await fsPromises.unlink(path.join(watchDir, entry.name));
+      if (minAgeMs > 0) {
+        const stats = await fsPromises.lstat(tempPath);
+        if (now - stats.mtimeMs < minAgeMs) continue;
+      }
+      await fsPromises.unlink(tempPath);
       removed += 1;
     } catch {
       // Best-effort: a temp file may disappear between readdir and unlink.
@@ -974,6 +991,10 @@ async function checkDirectoryOwnership(
     try {
       entryStats = await fsPromises.lstat(entryPath);
     } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Entry vanished concurrently (rename/unlink) between readdir and lstat.
+        continue;
+      }
       return {
         ok: false,
         reason: `cannot stat ${entryPath}: ${String(error)}`,

@@ -15,6 +15,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import * as os from 'node:os';
@@ -246,6 +247,11 @@ describe('pr-watch-store', () => {
       .spyOn(fsPromises, 'open')
       .mockImplementation(async (filePath, flags, mode) => {
         const handle = await realOpen(filePath, flags, mode);
+        const realWrite = handle.write.bind(handle);
+        vi.spyOn(handle, 'write').mockImplementation(((...args: unknown[]) => {
+          events.push('write');
+          return (realWrite as (...a: unknown[]) => unknown)(...args);
+        }) as typeof handle.write);
         const realSync = handle.sync.bind(handle);
         vi.spyOn(handle, 'sync').mockImplementation(async () => {
           events.push('sync');
@@ -266,7 +272,7 @@ describe('pr-watch-store', () => {
         identity,
         minimalState({ headSha: 'durable' }),
       );
-      expect(events).toEqual(['sync', 'rename']);
+      expect(events).toEqual(['write', 'sync', 'rename']);
       const stored = await readPrWatchState(dir, identity);
       expect(stored.kind).toBe('state');
       if (stored.kind === 'state') expect(stored.state.headSha).toBe('durable');
@@ -314,26 +320,60 @@ describe('pr-watch-store', () => {
     expect(await readPrWatchState(dir, identity)).toEqual({ kind: 'absent' });
   });
 
-  it('sweeps only crash temp files after a claim', async () => {
+  it('sweeps only stale crash temp files and preserves fresh in-flight temps', async () => {
     const filePath = prWatchFilePath(dir, identity);
-    const temp = path.join(
+    const staleTemp = path.join(
       dir,
       `.${path.basename(filePath)}.11111111-2222-3333-4444-555555555555.tmp`,
     );
-    writeFileSync(temp, 'partial');
+    const freshTemp = path.join(
+      dir,
+      `.${path.basename(filePath)}.aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.tmp`,
+    );
+    writeFileSync(staleTemp, 'partial');
+    const oldTime = new Date(Date.now() - 120_000);
+    utimesSync(staleTemp, oldTime, oldTime);
+    writeFileSync(freshTemp, 'in-flight');
     writeFileSync(path.join(dir, 'keep.json'), '{}');
     const shortDigest = path.join(
       dir,
       '.abc.json.11111111-2222-3333-4444-555555555555.tmp',
     );
     writeFileSync(shortDigest, 'not a crash temp');
+    utimesSync(shortDigest, oldTime, oldTime);
     const nonHexUuid = path.join(dir, `.${path.basename(filePath)}.zzzz.tmp`);
     writeFileSync(nonHexUuid, 'not a crash temp');
+    utimesSync(nonHexUuid, oldTime, oldTime);
+
     expect(await sweepPrWatchTempFiles(dir)).toBe(1);
-    expect(existsSync(temp)).toBe(false);
+    expect(existsSync(staleTemp)).toBe(false);
+    expect(existsSync(freshTemp)).toBe(true);
     expect(existsSync(path.join(dir, 'keep.json'))).toBe(true);
     expect(existsSync(shortDigest)).toBe(true);
     expect(existsSync(nonHexUuid)).toBe(true);
+
+    // Ownership claim's sweep must also preserve a fresh in-flight temp file.
+    const claim = await claimPrWatchOwnership(dir);
+    expect(claim.kind).toBe('claimed');
+    expect(existsSync(freshTemp)).toBe(true);
+  });
+
+  it('ignores entries that vanish between readdir and lstat during directory ownership check', async () => {
+    const realReaddir = fsPromises.readdir;
+    const readdirSpy = vi
+      .spyOn(fsPromises, 'readdir')
+      .mockImplementationOnce((async () => [
+        { name: 'vanished.tmp', isFile: () => true },
+      ]) as unknown as typeof fsPromises.readdir)
+      .mockImplementation(realReaddir);
+    try {
+      const log = vi.fn();
+      const result = await claimPrWatchOwnership(dir, log);
+      expect(result.kind).toBe('claimed');
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 
   it('claims, retains, releases, and reclaims ownership', async () => {
@@ -402,6 +442,17 @@ describe('pr-watch-store', () => {
       JSON.stringify(buildPrWatchOwnerRecord()),
     );
     expect(await releaseOwnedPrWatch(dir, () => false)).toBe('absent');
+    expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+    // Flip predicate mid-release right before the in-lock re-check: must abort
+    // cleanly as 'absent' and preserve the owner record.
+    let checks = 0;
+    expect(
+      await releaseOwnedPrWatch(dir, () => {
+        checks += 1;
+        return checks <= 2;
+      }),
+    ).toBe('absent');
+    expect(checks).toBeGreaterThanOrEqual(3);
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
     expect(await releaseOwnedPrWatch(dir)).toBe('released');
     expect(existsSync(prWatchOwnerPath(dir))).toBe(false);

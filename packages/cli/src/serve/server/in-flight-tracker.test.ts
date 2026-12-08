@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -151,5 +153,56 @@ describe('DaemonInFlightTracker', () => {
       inFlightRoutes: 'GET /workspaces/:workspace/git/branches',
     });
     expect(tracker.snapshot()).toEqual({ inFlightRequests: 0 });
+  });
+
+  it('releases tracked requests on client abort via the close event without finish', async () => {
+    const tracker = new DaemonInFlightTracker();
+    const app = express();
+    app.use(createInFlightTrackingMiddleware(tracker));
+    let entered: (() => void) | undefined;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    app.get('/workspaces/:workspace/git/branches', (_req, _res) => {
+      entered?.();
+      // Deliberately never respond so only the client socket close fires.
+    });
+
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const clientReq = http.get({
+        hostname: '127.0.0.1',
+        port,
+        path: '/workspaces/%2Ftmp%2Frepo/git/branches',
+      });
+      clientReq.on('error', () => {});
+      await enteredPromise;
+      expect(tracker.snapshot()).toEqual({
+        inFlightRequests: 1,
+        inFlightRoutes: 'GET /workspaces/:workspace/git/branches',
+      });
+      clientReq.destroy();
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 3_000;
+        const poll = () => {
+          if (tracker.snapshot().inFlightRequests === 0) {
+            resolve();
+            return;
+          }
+          if (Date.now() > deadline) {
+            reject(new Error('inFlightRequests did not return to 0 on abort'));
+            return;
+          }
+          setTimeout(poll, 10);
+        };
+        poll();
+      });
+      expect(tracker.snapshot()).toEqual({ inFlightRequests: 0 });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

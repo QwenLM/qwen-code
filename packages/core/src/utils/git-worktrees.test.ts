@@ -399,6 +399,41 @@ describe('worktreeHoldsSubmodules, on an index it cannot hold', () => {
     },
     20_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'stops the git index stream early on the first initialized submodule even if git fails later',
+    async () => {
+      const root = tmpDir('qwen-wt-early-stop-');
+      const subDir = path.join(root, 'sub');
+      fs.mkdirSync(path.join(subDir, '.git'), { recursive: true });
+      fs.writeFileSync(
+        path.join(subDir, '.git', 'HEAD'),
+        'ref: refs/heads/main\n',
+      );
+      const binDir = path.join(root, 'bin');
+      fs.mkdirSync(binDir);
+      const fakeGit = path.join(binDir, 'git');
+      fs.writeFileSync(
+        fakeGit,
+        `#!/bin/sh
+printf '160000 0000000000000000000000000000000000000000 0\\tsub\\0'
+sleep 0.6
+exit 128
+`,
+        { mode: 0o755 },
+      );
+
+      const t0 = Date.now();
+      const result = await worktreeHoldsSubmodules(root, {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+      });
+      expect(result).toBe('present');
+      // Must have aborted git well before the 600ms sleep + exit 128 tail.
+      expect(Date.now() - t0).toBeLessThan(500);
+    },
+    20_000,
+  );
 });
 
 describe('worktreeAdminHoldsModules', () => {
@@ -803,6 +838,12 @@ describe('realpathOrSelf / realpathOnDiskOrSelf', () => {
     // rejects the missing intermediate segment with ENOENT on POSIX.
     const sub = path.join(root, 'sub');
     fs.mkdirSync(sub);
+    // Real symlink lookup: fails if realpathOrSelfAsync degrades to path.resolve.
+    const link = path.join(root, 'link-to-sub');
+    fs.symlinkSync(sub, link, 'dir');
+    expect(await realpathOrSelfAsync(link)).toBe(sub);
+    expect(await realpathOnDiskOrSelfAsync(link)).toBe(sub);
+
     // Keep the literal `..` segment unnormalized (path.join would fold it).
     const viaMissing = `${root}${path.sep}does-not-exist${path.sep}..${path.sep}sub`;
     if (process.platform !== 'win32') {

@@ -1363,7 +1363,9 @@ export function startSessionPrRefreshTimer(deps: {
       // stopWatch takes its "nothing to stop" return, never waits for the
       // restores dispatched below, and leaves a record a successor reads as
       // held by a live pid — its whole watch stays inert until this process
-      // dies. No await separates the latch check from the assignment.
+      // dies. `runPrWatchDrainTick` increments `activeTicks` synchronously
+      // before awaiting the claim, so `stopWatch`'s `isBusy` guard covers the
+      // window until `onClaimed` assigns `activeWatchDir`.
       if (stopped) return;
       // This session was just restored, so a Gone mark an earlier archive or
       // worktree loss left for it is stale. Without clearing it the drain keeps
@@ -1389,9 +1391,9 @@ export function startSessionPrRefreshTimer(deps: {
           prDrainState,
           true,
           () => {
-            // Record ownership only when this process actually claimed the dir
-            // (mirrors observation's onClaimed guard, still before the first await
-            // so stopWatch waits on in-flight restores).
+            // Record ownership once the async claim succeeds (mirrors
+            // observation's onClaimed guard; `stopWatch` relies on `isBusy`
+            // while the claim is in flight and reads `activeWatchDir` after).
             activeWatchDir = drainDeps.watchDir;
           },
         );

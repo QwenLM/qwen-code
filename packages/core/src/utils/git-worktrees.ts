@@ -348,45 +348,95 @@ export async function commitIsReachable(
  * one, which would take every properly mapped submodule beside it down with
  * the error.
  */
+const MAX_INFLIGHT_SUBMODULE_PROBES = 8;
+
 export async function worktreeHoldsSubmodules(
   worktreePath: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<NestedRepositoryAnswer> {
-  let answer: NestedRepositoryAnswer = 'absent';
-  const candidates: string[] = [];
+  const state: { answer: NestedRepositoryAnswer } = { answer: 'absent' };
+  const queued: string[] = [];
+  const active = new Set<Promise<void>>();
+  const stopStream = new AbortController();
+
+  const pump = (): void => {
+    while (
+      state.answer !== 'present' &&
+      active.size < MAX_INFLIGHT_SUBMODULE_PROBES &&
+      queued.length > 0
+    ) {
+      const candidate = queued.shift()!;
+      const task = pathHoldsRepositoryAsync(candidate)
+        .then((res) => {
+          state.answer = weightier(state.answer, res);
+          if (state.answer === 'present') {
+            queued.length = 0;
+            stopStream.abort();
+          }
+        })
+        .catch(() => {
+          state.answer = weightier(state.answer, 'unknown');
+        })
+        .finally(() => {
+          active.delete(task);
+          pump();
+        });
+      active.add(task);
+    }
+  };
+
   // Streamed, not buffered: the index is as large as the repository, and a
   // buffered read of a monorepo's index fails. Records stay bytes until a
   // path is taken out of one, because git writes paths as the bytes they are
   // and a decoded-then-split stream loses the ones that are not UTF-8.
-  await streamGitRecords(
-    worktreePath,
-    [...NO_EXEC_CONFIG, 'ls-files', '--stage', '-z'],
-    (record) => {
-      // `<mode> <sha> <stage>\t<path>`; gitlinks are mode 160000.
-      if (!record.subarray(0, GITLINK_MODE.length).equals(GITLINK_MODE)) {
-        return false;
-      }
-      const tab = record.indexOf(0x09);
-      if (tab === -1) return false;
-      const bytes = record.subarray(tab + 1);
-      const name = bytes.toString('utf8');
-      // A path that does not survive decoding names some other directory,
-      // so what is at its real path cannot be looked at — and a look that
-      // could not happen is not a look that found nothing.
-      if (Buffer.from(name, 'utf8').equals(bytes)) {
-        candidates.push(path.resolve(worktreePath, name));
-      } else {
-        answer = weightier(answer, 'unknown');
-      }
-      return false;
-    },
-    env,
-  );
-  for (const candidate of candidates) {
-    answer = weightier(answer, await pathHoldsRepositoryAsync(candidate));
-    if (answer === 'present') return answer;
+  try {
+    await streamGitRecords(
+      worktreePath,
+      [...NO_EXEC_CONFIG, 'ls-files', '--stage', '-z'],
+      (record) => {
+        if (state.answer === 'present') return true;
+        // `<mode> <sha> <stage>\t<path>`; gitlinks are mode 160000.
+        if (!record.subarray(0, GITLINK_MODE.length).equals(GITLINK_MODE)) {
+          return false;
+        }
+        const tab = record.indexOf(0x09);
+        if (tab === -1) return false;
+        const bytes = record.subarray(tab + 1);
+        const name = bytes.toString('utf8');
+        // A path that does not survive decoding names some other directory,
+        // so what is at its real path cannot be looked at — and a look that
+        // could not happen is not a look that found nothing.
+        if (Buffer.from(name, 'utf8').equals(bytes)) {
+          queued.push(path.resolve(worktreePath, name));
+          pump();
+        } else {
+          state.answer = weightier(state.answer, 'unknown');
+        }
+        return state.answer === 'present';
+      },
+      env,
+      { signal: stopStream.signal },
+    );
+  } catch (err) {
+    // Wait for any already-launched probes to settle before deciding whether
+    // a late git failure should surface: if an earlier gitlink already proved
+    // 'present', keep that definitive answer.
+    while (active.size > 0 && state.answer !== 'present') {
+      await Promise.race(active);
+    }
+    if (state.answer !== 'present') {
+      throw err;
+    }
+    return state.answer;
   }
-  return answer;
+
+  while (active.size > 0 || (queued.length > 0 && state.answer !== 'present')) {
+    pump();
+    if (active.size > 0) {
+      await Promise.race(active);
+    }
+  }
+  return state.answer;
 }
 
 /** `ls-files --stage` begins a gitlink's record with its mode. */

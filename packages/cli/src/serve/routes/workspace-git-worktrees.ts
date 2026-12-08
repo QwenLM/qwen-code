@@ -881,7 +881,8 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           if (
             !isOwnGuardLock(entry) &&
             entry.locked !== undefined &&
-            (readableCheckout || (await pathIsAbsent(entry.path)))
+            ((await isReadableCheckout(entry)) ||
+              (await pathIsAbsent(entry.path)))
           ) {
             await refuse('worktree_locked', 'The worktree is locked', {
               ...(entry.locked

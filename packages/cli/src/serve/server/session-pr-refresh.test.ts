@@ -6912,4 +6912,115 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await removeTempTree(root);
     }
   });
+
+  it('stopWatch waits for an in-flight drainNow claim via isBusy and releases owner.pid (R1-8)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-isbusy-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let releaseClaimGate: (() => void) | undefined;
+    let enteredClaim: (() => void) | undefined;
+    const claimEntered = new Promise<void>((resolve) => {
+      enteredClaim = resolve;
+    });
+    const claimGate = new Promise<void>((resolve) => {
+      releaseClaimGate = resolve;
+    });
+    const realClaim = store.claimPrWatchOwnership;
+    const claimSpy = vi
+      .spyOn(store, 'claimPrWatchOwnership')
+      .mockImplementationOnce(async (dir, log) => {
+        enteredClaim?.();
+        await claimGate;
+        return realClaim(dir, log);
+      });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      // Start drainNow and pause it inside the async claim before onClaimed
+      // has set activeWatchDir. `running` is false, so `isBusy` is the only
+      // signal stopping stopWatch from returning early without releasing.
+      const drainPromise = handle!.drainNow(trustedCwd);
+      await claimEntered;
+      const stopPromise = handle!.stopWatch();
+      releaseClaimGate?.();
+      await Promise.all([drainPromise, stopPromise]);
+      expect(existsSync(path.join(watchDir, 'owner.pid'))).toBe(false);
+    } finally {
+      claimSpy.mockRestore();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('tracks and releases pr-refresh-tick and pr-watch-drain via trackBackgroundTask (R1-9)', async () => {
+    vi.useFakeTimers();
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-track-'),
+    );
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const active = new Map<string, number>();
+    const started: string[] = [];
+    const released: string[] = [];
+    const trackBackgroundTask = vi.fn((name: string) => {
+      started.push(name);
+      active.set(name, (active.get(name) ?? 0) + 1);
+      return () => {
+        released.push(name);
+        const next = (active.get(name) ?? 1) - 1;
+        if (next <= 0) active.delete(name);
+        else active.set(name, next);
+      };
+    });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      trackBackgroundTask,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        actionTemplatesForHost: () => undefined,
+        resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle?.whenIdle();
+      expect(started).toContain('pr-refresh-tick');
+      expect(released).toContain('pr-refresh-tick');
+      expect(active.size).toBe(0);
+
+      await handle?.drainNow(trustedCwd);
+      expect(started).toContain('pr-watch-drain');
+      expect(released).toContain('pr-watch-drain');
+      expect(active.size).toBe(0);
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
 });
