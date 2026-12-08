@@ -6,6 +6,10 @@
 
 import * as path from 'node:path';
 import { parseDocument } from 'yaml';
+import {
+  fetchRemoteWebUrl,
+  ghEnv,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { readRegularFile } from '../../commands/autofix-pr/state.js';
 import { HOSTNAME_RE } from '../../commands/review/lib/gh.js';
 import { normalizeWatchHost } from './pr-watch-observation.js';
@@ -131,4 +135,67 @@ export function readGhConfiguredHosts(
     }
   }
   return hosts;
+}
+
+function normalizeConfiguredHost(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    return normalizeWatchHost(new URL(withScheme).host);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a host a URL names may be addressed by a `gh` repository selector
+ * (`--repo`, `--hostname`). gh sends the credential it holds for whatever host
+ * the selector names — an env-supplied `GH_ENTERPRISE_TOKEN` travels to ANY
+ * host — so a host derived from stored or user-supplied text must be one gh
+ * legitimately serves: `github.com`, the `GH_HOST` override, a host gh's own
+ * configuration lists, or the workspace's own remote. Everything else is
+ * refused, fail-closed.
+ *
+ * `host` is `normalizeWatchHost(new URL(url).host)`: lowercased, `www.`
+ * stripped, a non-default port kept. Shared by the PR resolve route and the
+ * refresh sweep's binding-derived repository so the two cannot drift.
+ *
+ * `allowWorkspaceRemote: false` drops the workspace's own remote as a trust
+ * source. The resolve route serves a live request and keeps it; the refresh
+ * sweep acts on stored text with no request in flight, and a checkout whose
+ * remote names a non-GitHub host would otherwise have gh present its
+ * enterprise credential to that host every tick. Such a workspace resolves no
+ * GitHub repository anyway, so its remote contributes nothing the sweep can
+ * use.
+ */
+export async function isAllowedPrSelectorHost(
+  host: string,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  options?: { allowWorkspaceRemote?: boolean },
+): Promise<boolean> {
+  if (host === 'github.com') return true;
+  const source = ghEnv(env);
+  const ghHost =
+    typeof source['GH_HOST'] === 'string'
+      ? normalizeConfiguredHost(source['GH_HOST'])
+      : undefined;
+  if (ghHost && ghHost === host) return true;
+  if (readGhConfiguredHosts(source, undefined, { keepPort: true }).has(host)) {
+    return true;
+  }
+  if (options?.allowWorkspaceRemote === false) return false;
+  try {
+    const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
+    if (remoteWebUrl) {
+      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).host);
+      if (remoteHost === host) return true;
+    }
+  } catch {
+    // Unparseable or missing remote falls through to fail-closed refusal.
+  }
+  return false;
 }
