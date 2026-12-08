@@ -7,7 +7,6 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import * as path from 'node:path';
 import {
-  fetchGitBranches,
   gitCheckout,
   GitCheckoutFailure,
   gitCreateBranch,
@@ -20,6 +19,10 @@ import {
 import { isValidRefName } from '@qwen-code/qwen-code-core/utils/gitDirect.js';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
+import {
+  getCachedGitBranches,
+  invalidateGitBranchesCache,
+} from './git-branches-cache.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -521,7 +524,7 @@ async function handleBranches(
 ): Promise<void> {
   try {
     assertGenerationOpen?.();
-    const result = await fetchGitBranches(cwd, env);
+    const result = await getCachedGitBranches(cwd, env);
     assertGenerationOpen?.();
     res.status(200).json({
       v: 1,
@@ -598,6 +601,8 @@ async function handleCheckout(
       return;
     }
     await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -644,6 +649,8 @@ async function handleCreateBranch(
     res.status(200).json(result);
   } catch (err) {
     await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -679,6 +686,8 @@ async function handlePush(
     res.status(200).json(result);
   } catch (err) {
     await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -756,6 +765,8 @@ async function handlePull(
       return;
     }
     await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -787,6 +798,8 @@ async function handleCommit(
     res.status(200).json(result);
   } catch (err) {
     await sendGitError(res, err, route, sendBridgeError, cwd);
+  } finally {
+    invalidateGitBranchesCache(cwd);
   }
 }
 

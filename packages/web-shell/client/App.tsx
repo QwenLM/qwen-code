@@ -166,6 +166,7 @@ import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_LIVE_STATE_FEATURE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
@@ -4891,6 +4892,11 @@ export function App({
           SESSION_LIVE_STATE_FEATURE,
         ) &&
         typeof workspace.client.getWorkspaceSessionLiveState === 'function',
+    ),
+    batchEnabled: Boolean(
+      connection.capabilities?.features?.includes(
+        SESSION_LIVE_STATE_BATCH_FEATURE,
+      ) && typeof workspace.client.getSessionsLiveState === 'function',
     ),
     workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
