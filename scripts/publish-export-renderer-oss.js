@@ -112,7 +112,9 @@ function readAndVerifyManifest(manifestPath) {
     !Array.isArray(manifest?.assets) ||
     manifest.assets.length !== assetTypes.length
   ) {
-    fail(`Manifest ${manifestPath} must contain the JS and CSS renderer assets`);
+    fail(
+      `Manifest ${manifestPath} must contain the JS and CSS renderer assets`,
+    );
   }
 
   return assetTypes.map(([file, contentType]) => {
@@ -215,11 +217,7 @@ async function probeRemoteAsset(
 function uploadAssetToOss(
   asset,
   { bucket, config },
-  {
-    ossutilCommand = 'ossutil',
-    ossutilCommandArgs = [],
-    sleep,
-  } = {},
+  { ossutilCommand = 'ossutil', ossutilCommandArgs = [], sleep } = {},
 ) {
   uploadWithRetry(asset.localPath, bucket, asset.objectKey, config, {
     ossutilCommand,

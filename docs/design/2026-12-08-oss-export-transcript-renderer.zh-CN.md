@@ -151,14 +151,14 @@ npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-c
 
 ## 关键设计决策与权衡
 
-| 决策点                               | 选定方案                                                                | 理由                                                                                                                                                                                                |
-| :----------------------------------- | :---------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| URL 寻址键                           | 基于 SRI 推导的 `sha384-<hex32>`                                        | URL 与 SRI 数学绑定，用于本地构建（发布到 OSS）的资产；委托构建仍沿用按版本寻址的 unpkg URL；CSS 未变更时跨版本自动去重；天然适配 1 年 `immutable` 缓存。                                           |
-| 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | 构建、发布、预览和 CSP 使用相同的固定域名。 |
-| 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                         | npm 安装和 GitHub Release 都不会早于渲染器就绪。 |
-| 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                        | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                                                             |
-| npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`                    | 零破坏性变更，兼容既有脚本、镜像与历史用例；待稳定运行后可在后续 PR 中移除瘦身。                                                                                                                    |
-| `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                  | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                                                              |
+| 决策点                               | 选定方案                                                                | 理由                                                                                                                                                      |
+| :----------------------------------- | :---------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| URL 寻址键                           | 基于 SRI 推导的 `sha384-<hex32>`                                        | URL 与 SRI 数学绑定，用于本地构建（发布到 OSS）的资产；委托构建仍沿用按版本寻址的 unpkg URL；CSS 未变更时跨版本自动去重；天然适配 1 年 `immutable` 缓存。 |
+| 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | 构建、发布、预览和 CSP 使用相同的固定域名。                                                                                                               |
+| 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                         | npm 安装和 GitHub Release 都不会早于渲染器就绪。                                                                                                          |
+| 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                        | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                   |
+| npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`                    | 零破坏性变更，兼容既有脚本、镜像与历史用例；待稳定运行后可在后续 PR 中移除瘦身。                                                                          |
+| `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                  | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                    |
 
 ## 约束与风险
 
