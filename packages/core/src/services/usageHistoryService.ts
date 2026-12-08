@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { Semaphore } from 'async-mutex';
 import { Storage } from '../config/storage.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -27,6 +28,10 @@ import {
   unescapeJsonString,
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
+import {
+  buildTranscriptSummaryFromRustData,
+  summarizeUsageTranscriptsWithRust,
+} from './usage-scanner.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -54,6 +59,17 @@ const LIVE_REBUILD_WINDOW_DAYS = 35;
  * sequential scan.
  */
 const REBUILD_CONCURRENCY = 8;
+/**
+ * Bounded concurrency for Phase-1 discovery (readdir + stat). Shared across
+ * concurrent `rebuildFromSessionJsonl` calls (e.g. multi-root dashboard loads)
+ * so total in-flight discovery I/O stays capped at 16 instead of scaling by
+ * root count. Selection afterwards stays sequential in directory order, so
+ * candidates and scope keep the exact order of a synchronous scan.
+ */
+const DISCOVERY_CONCURRENCY = 16;
+const discoverySlots = new Semaphore(DISCOVERY_CONCURRENCY);
+const withDiscoverySlot = <T>(fn: () => Promise<T>): Promise<T> =>
+  discoverySlots.runExclusive(fn);
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -540,7 +556,7 @@ async function summarizeTranscriptFile(
   // Phase 1 must not park the load. O_NONBLOCK keeps the open from blocking; the
   // fd-level isFile() check below is what refuses a non-regular file. Symlink
   // policy: the helper refuses a symlinked final component (ELOOP), unlike the
-  // symlink-following Phase-1 statSync prefilter, so a symlinked transcript is
+  // symlink-following Phase-1 stat prefilter, so a symlinked transcript is
   // skipped. That refusal applies to every caller of this shared reader — the
   // dashboard replay, the persisting migration, and the pre-deletion salvage —
   // so a symlinked transcript's usage is neither replayed, migrated, nor
@@ -1384,7 +1400,7 @@ async function rebuildFromSessionJsonl(
     projectKeysBySession: scopeProjectKeys,
   } satisfies TranscriptScope;
   try {
-    if (!fs.existsSync(projectsDir)) return withTranscriptScope([], scope);
+    await fs.promises.access(projectsDir);
   } catch (e) {
     debugLogger.debug(
       `rebuildFromSessionJsonl: cannot access projectsDir: ${e}`,
@@ -1431,9 +1447,9 @@ async function rebuildFromSessionJsonl(
     chatsDirs = projectChatsDirs;
   } else {
     try {
-      chatsDirs = fs
-        .readdirSync(projectsDir)
-        .map((projDir) => path.join(projectsDir, projDir, 'chats'));
+      chatsDirs = (await fs.promises.readdir(projectsDir)).map((projDir) =>
+        path.join(projectsDir, projDir, 'chats'),
+      );
     } catch (e) {
       debugLogger.debug(
         `rebuildFromSessionJsonl: cannot read projectsDir: ${e}`,
@@ -1499,38 +1515,117 @@ async function rebuildFromSessionJsonl(
   );
   const replayBoundariesByCaller = beforeMsByCallerSession;
   const candidates: Array<{ filePath: string; stats?: fs.Stats }> = [];
-  for (const chatsDir of chatsDirs) {
-    let files: Array<string | fs.Dirent<string>>;
-    if (projectChatsDirs && selectedSessionIds.size > 0) {
-      files = [...selectedSessionIds].map((id) => `${id}.jsonl`);
-    } else {
-      try {
-        // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
-        // transcript — only real session JSONL files carry usage evidence.
-        files = fs
-          .readdirSync(chatsDir, { withFileTypes: true })
-          .filter(
+  // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
+  // flattened stat across all candidate entries) so neither thousands of
+  // project dirs nor a single project dir with thousands of transcripts blocks
+  // the event loop or serializes stats. Each candidate is materialized once
+  // into a pre-allocated slot and populated in place by `statWorker`, then
+  // selection walks them sequentially, keeping exact synchronous directory +
+  // readdir order without copying fields or recomputing paths.
+  type DiscoveredFile = {
+    fileSessionId: string;
+    filePath: string;
+    isRegularEntry: boolean;
+    stats: fs.Stats | undefined;
+    statError: unknown;
+  };
+  type DiscoveredDir = { files: DiscoveredFile[] } | { readError: unknown };
+
+  const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
+  let readdirCursor = 0;
+  const readdirWorker = async (): Promise<void> => {
+    while (readdirCursor < chatsDirs.length) {
+      const dirIdx = readdirCursor++;
+      const chatsDir = chatsDirs[dirIdx]!;
+      let names: Array<string | fs.Dirent<string>>;
+      if (projectChatsDirs && selectedSessionIds.size > 0) {
+        names = [...selectedSessionIds].map((id) => `${id}.jsonl`);
+      } else {
+        try {
+          // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
+          // transcript — only real session JSONL files carry usage evidence.
+          names = (
+            await withDiscoverySlot(() =>
+              fs.promises.readdir(chatsDir, { withFileTypes: true }),
+            )
+          ).filter(
             (entry) =>
               entry.name.endsWith('.jsonl') &&
               !entry.name.endsWith('.ledger.jsonl'),
           );
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${e}`,
+        } catch (e) {
+          discovered[dirIdx] = { readError: e };
+          continue;
+        }
+      }
+      const files: DiscoveredFile[] = [];
+      for (const name of names) {
+        const fileName = typeof name === 'string' ? name : name.name;
+        const fileSessionId = path.basename(fileName, '.jsonl');
+        if (
+          selectedSessionIds.size > 0 &&
+          !selectedSessionIds.has(fileSessionId)
+        )
+          continue;
+        files.push({
+          fileSessionId,
+          filePath: path.join(chatsDir, fileName),
+          isRegularEntry: typeof name !== 'string' && name.isFile(),
+          stats: undefined,
+          statError: undefined,
+        });
+      }
+      discovered[dirIdx] = { files };
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(DISCOVERY_CONCURRENCY, chatsDirs.length) },
+      () => readdirWorker(),
+    ),
+  );
+
+  const statTasks: DiscoveredFile[] = [];
+  for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+    const disc = discovered[dirIdx]!;
+    if ('readError' in disc) continue;
+    for (const file of disc.files) {
+      statTasks.push(file);
+    }
+  }
+  let statCursor = 0;
+  const statWorker = async (): Promise<void> => {
+    while (statCursor < statTasks.length) {
+      const file = statTasks[statCursor++]!;
+      try {
+        file.stats = await withDiscoverySlot(() =>
+          fs.promises.stat(file.filePath),
         );
-        continue;
+      } catch (e) {
+        file.statError = e;
       }
     }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(DISCOVERY_CONCURRENCY, statTasks.length) },
+      () => statWorker(),
+    ),
+  );
 
-    for (const file of files) {
-      const fileName = typeof file === 'string' ? file : file.name;
-      const fileSessionId = path.basename(fileName, '.jsonl');
-      if (selectedSessionIds.size > 0 && !selectedSessionIds.has(fileSessionId))
-        continue;
-
-      const filePath = path.join(chatsDir, fileName);
+  for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+    const chatsDir = chatsDirs[dirIdx]!;
+    const disc = discovered[dirIdx]!;
+    if ('readError' in disc) {
+      debugLogger.debug(
+        `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${disc.readError}`,
+      );
+      continue;
+    }
+    for (const file of disc.files) {
+      const { fileSessionId, filePath, isRegularEntry, stats, statError } =
+        file;
       const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
-      const isRegularEntry = typeof file !== 'string' && file.isFile();
       const mightBeCovered =
         (projectKeysBySession.get(fileSessionId)?.size ?? 0) <= 1 &&
         skippedSessionIds.has(fileSessionId);
@@ -1549,12 +1644,9 @@ async function rebuildFromSessionJsonl(
           authorizedKeys?.size === 1 &&
           cached?.projectKey === [...authorizedKeys][0]
         ) {
-          let stats: fs.Stats;
-          try {
-            stats = fs.statSync(filePath);
-          } catch (e) {
+          if (!stats) {
             debugLogger.debug(
-              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
+              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
             );
             continue;
           }
@@ -1562,12 +1654,9 @@ async function rebuildFromSessionJsonl(
           continue;
         }
       }
-      let stats: fs.Stats;
-      try {
-        stats = fs.statSync(filePath);
-      } catch (e) {
+      if (!stats) {
         debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
+          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
         );
         continue;
       }
@@ -1635,7 +1724,7 @@ async function rebuildFromSessionJsonl(
     let stats = priorStats;
     if (!stats) {
       try {
-        stats = fs.statSync(filePath);
+        stats = await fs.promises.stat(filePath);
       } catch (e) {
         debugLogger.debug(
           `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
@@ -1662,17 +1751,192 @@ async function rebuildFromSessionJsonl(
     replayCandidates.push({ filePath, stats, usedSupplementalExemption });
   }
 
-  // Phase 2 — summarize each candidate (replay-cache hit or selective scan)
-  // with bounded concurrency. Summaries are keyed by path so the dedup below
-  // can still walk them in directory order.
+  // Phase 2 — summarize each candidate (replay-cache hit, Rust batch fast-track,
+  // or selective JS scan) with bounded concurrency. Summaries are keyed by path
+  // so the dedup below can still walk them in directory order.
   const summarizedByPath = new Map<string, TranscriptSummary>();
+  const hardBoundedSessionIds = new Set<string>();
+  const collectHardBoundedIds = (
+    map: ReadonlyMap<string, unknown> | undefined,
+  ) => {
+    if (!map) return;
+    for (const key of map.keys()) {
+      const sep = key.indexOf('\0');
+      hardBoundedSessionIds.add(sep >= 0 ? key.slice(0, sep) : key);
+    }
+  };
+  collectHardBoundedIds(beforeMsBySession);
+  collectHardBoundedIds(futureOwnedRequestIdsBySession);
+  collectHardBoundedIds(futureWindowsBySession);
+  collectHardBoundedIds(replayBoundariesByCaller);
+
+  // Map each expected transcript path (`Storage(project)/chats/<sid>.jsonl`)
+  // to its unambiguous afterMs. Sessions that /cd into a worktree after starting
+  // in the main repo have an afterMs keyed by the worktree project, not the
+  // main-repo transcript's header cwd — keying by expected path ensures main-
+  // repo transcripts receive `undefined` (matching their header) on the first
+  // pass instead of mismatching and re-scanning in JS.
+  const afterMsByExpectedPath = new Map<string, number | null>();
+  if (afterMsBySession) {
+    for (const [key, val] of afterMsBySession) {
+      const sep = key.indexOf('\0');
+      if (sep < 1) continue;
+      const sid = key.slice(0, sep);
+      const project = key.slice(sep + 1);
+      if (!project) continue;
+      let expectedPath: string;
+      try {
+        expectedPath = path.join(
+          new Storage(project, replayCacheRoot).getProjectDir(),
+          'chats',
+          `${sid}.jsonl`,
+        );
+      } catch {
+        continue;
+      }
+      const existing = afterMsByExpectedPath.get(expectedPath);
+      if (existing === undefined) {
+        afterMsByExpectedPath.set(
+          expectedPath,
+          Number.isSafeInteger(val) ? val : null,
+        );
+      } else if (existing !== val) {
+        afterMsByExpectedPath.set(expectedPath, null);
+      }
+    }
+  }
+
+  const isReplayCacheHit = (
+    filePath: string,
+    stats: fs.Stats,
+    usedSupplementalExemption: boolean,
+    cached: ReplayCacheEntry | undefined,
+    projectKey: string | undefined,
+    beforeMs: number | undefined,
+    afterMs: number | undefined,
+    excludedRequestIdsKey: string | undefined,
+  ): boolean =>
+    Boolean(
+      cached &&
+        cached.projectKey === projectKey &&
+        cached.mtimeMs === stats.mtimeMs &&
+        cached.size === stats.size &&
+        cached.afterMs === afterMs &&
+        cached.excludedRequestIdsKey === excludedRequestIdsKey &&
+        cached.futureOwnedRequestIdsKey ===
+          cached.summarized?.futureOwnedRequestIdsKey &&
+        (!usedSupplementalExemption ||
+          supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
+        (cached.beforeMs === beforeMs ||
+          (cached.beforeMs === undefined &&
+            beforeMs !== undefined &&
+            cached.summarized?.record?.transcriptRebuild === true &&
+            cached.summarized.hasUnreadableTime !== true &&
+            cached.summarized.maxObservedTime !== undefined &&
+            cached.summarized.maxObservedTime < beforeMs)),
+    );
+
+  const rustBatchCandidates: Array<{
+    filePath: string;
+    size: number;
+    afterMs?: number;
+  }> = [];
+  const rustSentAfterMsByPath = new Map<string, number | undefined>();
+  for (const {
+    filePath,
+    stats,
+    usedSupplementalExemption,
+  } of replayCandidates) {
+    const sessionId = path.basename(filePath, '.jsonl');
+    if (hardBoundedSessionIds.has(sessionId)) continue;
+    const expectedSupplementalKey = usedSupplementalExemption
+      ? supplementalTranscriptPaths?.get(filePath)
+      : undefined;
+    if (
+      expectedSupplementalKey !== undefined &&
+      (beforeMsBySession?.has(expectedSupplementalKey) ||
+        futureOwnedRequestIdsBySession?.has(expectedSupplementalKey) ||
+        futureWindowsBySession?.has(expectedSupplementalKey) ||
+        futureOwnerKeysBySession.has(expectedSupplementalKey))
+    ) {
+      continue;
+    }
+    const authorizedKeys = coveredTranscriptPathsBySession
+      .get(sessionId)
+      ?.has(filePath)
+      ? coveredProjectKeysBySession.get(sessionId)
+      : undefined;
+    const cached = cachedReplayFile(filePath, authorizedKeys);
+    const projectKey = cached?.projectKey;
+    const scopedBeforeMs = projectKey
+      ? beforeMsBySession?.get(projectKey)
+      : undefined;
+    const cachedProjectRoot = cached?.projectKey?.split('\0')[1];
+    const callerBeforeMs =
+      currentProjectRoot === undefined ||
+      cachedProjectRoot === currentProjectRoot
+        ? replayBoundariesByCaller?.get(sessionId)
+        : undefined;
+    const beforeMs =
+      callerBeforeMs === undefined
+        ? scopedBeforeMs
+        : scopedBeforeMs === undefined
+          ? callerBeforeMs
+          : Math.min(callerBeforeMs, scopedBeforeMs);
+    const afterMs = projectKey ? afterMsBySession?.get(projectKey) : undefined;
+    const excludedRequestIds = projectKey
+      ? knownRequestIdsBySession?.get(projectKey)
+      : undefined;
+    const excludedRequestIdsKey = excludedRequestIds
+      ? JSON.stringify([...excludedRequestIds].sort())
+      : undefined;
+    if (beforeMs !== undefined) continue;
+    if (
+      isReplayCacheHit(
+        filePath,
+        stats,
+        usedSupplementalExemption,
+        cached,
+        projectKey,
+        beforeMs,
+        afterMs,
+        excludedRequestIdsKey,
+      )
+    ) {
+      continue;
+    }
+    let candidateAfterMs: number | undefined;
+    if (afterMs !== undefined) {
+      if (!Number.isSafeInteger(afterMs)) continue;
+      candidateAfterMs = afterMs;
+    } else if (expectedSupplementalKey !== undefined) {
+      const suppAfterMs = afterMsBySession?.get(expectedSupplementalKey);
+      if (suppAfterMs !== undefined && !Number.isSafeInteger(suppAfterMs)) {
+        continue;
+      }
+      candidateAfterMs = suppAfterMs;
+    } else if (afterMsByExpectedPath.has(filePath)) {
+      const expected = afterMsByExpectedPath.get(filePath);
+      if (expected === null) continue;
+      candidateAfterMs = expected;
+    }
+    rustBatchCandidates.push({
+      filePath,
+      size: stats.size,
+      ...(candidateAfterMs !== undefined ? { afterMs: candidateAfterMs } : {}),
+    });
+    rustSentAfterMsByPath.set(filePath, candidateAfterMs);
+  }
+  const rustOutcomes =
+    await summarizeUsageTranscriptsWithRust(rustBatchCandidates);
+
   let cursor = 0;
   const worker = async (): Promise<void> => {
     while (cursor < replayCandidates.length) {
       const { filePath, stats, usedSupplementalExemption } =
         replayCandidates[cursor++]!;
       try {
-        let summarized: TranscriptSummary;
+        let summarized: TranscriptSummary = null;
         let rejectedSupplemental = false;
         const sessionId = path.basename(filePath, '.jsonl');
         const authorizedKeys = coveredTranscriptPathsBySession
@@ -1707,48 +1971,93 @@ async function rebuildFromSessionJsonl(
           ? JSON.stringify([...excludedRequestIds].sort())
           : undefined;
         if (
-          cached &&
-          cached.projectKey === projectKey &&
-          cached.mtimeMs === stats.mtimeMs &&
-          cached.size === stats.size &&
-          cached.afterMs === afterMs &&
-          cached.excludedRequestIdsKey === excludedRequestIdsKey &&
-          cached.futureOwnedRequestIdsKey ===
-            cached.summarized?.futureOwnedRequestIdsKey &&
-          (!usedSupplementalExemption ||
-            supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
-          (cached.beforeMs === beforeMs ||
-            (cached.beforeMs === undefined &&
-              beforeMs !== undefined &&
-              cached.summarized?.record?.transcriptRebuild === true &&
-              cached.summarized.hasUnreadableTime !== true &&
-              cached.summarized.maxObservedTime !== undefined &&
-              cached.summarized.maxObservedTime < beforeMs))
-        ) {
-          summarized = cached.summarized;
-        } else {
-          const scopeArgs = {
-            beforeMsBySession,
-            afterMsBySession,
-            knownRequestIdsBySession,
-            callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
-            callerProjectRoot: currentProjectRoot,
-            futureOwnedRequestIdsBySession,
-            futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
-            futureWindowsBySession,
-            expectedSupplementalKey: usedSupplementalExemption
-              ? supplementalTranscriptPaths?.get(filePath)
-              : undefined,
-            rejectedSupplemental: false,
-          };
-          summarized = await summarizeTranscriptFile(
+          isReplayCacheHit(
             filePath,
+            stats,
+            usedSupplementalExemption,
+            cached,
+            projectKey,
             beforeMs,
             afterMs,
-            excludedRequestIds,
-            scopeArgs,
-          );
-          rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+            excludedRequestIdsKey,
+          )
+        ) {
+          summarized = cached!.summarized;
+        } else {
+          const rustOutcome = rustOutcomes?.get(filePath);
+          if (rustOutcome?.status === 'skip') {
+            continue;
+          }
+          let handledByRust = false;
+          if (rustOutcome?.status === 'empty') {
+            summarized = null;
+            handledByRust = true;
+          } else if (rustOutcome?.status === 'ok') {
+            const { data } = rustOutcome;
+            const resolvedProjectKey = `${data.sessionId}\0${data.cwd}`;
+            const expectedSupplementalKey = usedSupplementalExemption
+              ? supplementalTranscriptPaths?.get(filePath)
+              : undefined;
+            if (
+              expectedSupplementalKey !== undefined &&
+              expectedSupplementalKey !== resolvedProjectKey
+            ) {
+              rejectedSupplemental = true;
+              summarized = null;
+              handledByRust = true;
+            } else {
+              const headerCallerBounded =
+                (currentProjectRoot === undefined ||
+                  data.cwd === currentProjectRoot) &&
+                (replayBoundariesByCaller?.has(sessionId) ||
+                  replayBoundariesByCaller?.has(data.sessionId));
+              const headerHardBounded =
+                beforeMsBySession?.has(resolvedProjectKey) ||
+                futureOwnedRequestIdsBySession?.has(resolvedProjectKey) ||
+                futureWindowsBySession?.has(resolvedProjectKey) ||
+                futureOwnerKeysBySession.has(resolvedProjectKey) ||
+                headerCallerBounded;
+              const expectedAfterMs =
+                afterMsBySession?.get(resolvedProjectKey) ?? afterMs;
+              const sentAfterMs = rustSentAfterMsByPath.get(filePath);
+              if (!headerHardBounded && expectedAfterMs === sentAfterMs) {
+                const resolvedExcludedIds =
+                  knownRequestIdsBySession?.get(resolvedProjectKey) ??
+                  excludedRequestIds;
+                summarized = buildTranscriptSummaryFromRustData(
+                  data,
+                  resolvedProjectKey,
+                  expectedAfterMs,
+                  resolvedExcludedIds,
+                );
+                handledByRust = true;
+              }
+            }
+          }
+          if (!handledByRust) {
+            const scopeArgs = {
+              beforeMsBySession,
+              afterMsBySession,
+              knownRequestIdsBySession,
+              callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
+              callerProjectRoot: currentProjectRoot,
+              futureOwnedRequestIdsBySession,
+              futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
+              futureWindowsBySession,
+              expectedSupplementalKey: usedSupplementalExemption
+                ? supplementalTranscriptPaths?.get(filePath)
+                : undefined,
+              rejectedSupplemental: false,
+            };
+            summarized = await summarizeTranscriptFile(
+              filePath,
+              beforeMs,
+              afterMs,
+              excludedRequestIds,
+              scopeArgs,
+            );
+            rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+          }
         }
         if (nextCache && !rejectedSupplemental) {
           nextCache.set(filePath, {

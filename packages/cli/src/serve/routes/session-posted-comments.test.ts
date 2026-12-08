@@ -23,9 +23,19 @@ vi.mock('../workspace-runtime-storage.js', () => ({
     (_runtime: unknown, fn: () => unknown) => fn(),
   ),
 }));
-vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
-  Storage: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/config/storage.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/config/storage.js')
+      >();
+    return {
+      ...actual,
+      Storage: vi.fn(),
+    };
+  },
+);
 vi.mock('@qwen-code/qwen-code-core/agents/agent-transcript.js', () => ({
   getSubagentSessionDir: vi.fn(),
 }));

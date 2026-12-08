@@ -36,9 +36,9 @@
 
 ## 总体设计
 
-### 1. JS 快路径修复（`readCatalogTranscript`）
+### 1. JS 快路径修复（`readCatalogTranscript` / `readCatalogHeadWindow`）
 
-在 `packages/core/src/services/sessionService.ts` 中，当 `!headComplete && records.length < MAX_PROMPT_SCAN_LINES` 时，只要目录列表所需的全部头部元数据已齐备，即保留单次打开快路径：
+在 `packages/core/src/services/sessionService.ts`（`readCatalogTranscript` / `hasSufficientCatalogHead`）与 `packages/core/src/services/session-scanner.ts`（`readCatalogHeadWindow`）中，当 `!headComplete && records.length < MAX_PROMPT_SCAN_LINES` 时，只要目录列表所需的全部头部元数据已齐备，即保留单次打开快路径：
 
 - `records.length > 0`，且
 - `this.extractFirstPromptFromRecords(records) !== ''`（已拿到首条非空用户提问），且
@@ -46,7 +46,7 @@
 
 理由：`records[0]` 已提供 `sessionId`/`cwd`/`timestamp`/`gitBranch`；仓库内置子会话创建流程会在首条用户提问之前写入 `parent_session`（注：当首条用户提问与非空 `session_source` 均已出现在首 `64 KiB` 窗口内时，快路径会在 `64 KiB` 处提前结束，因此仅在窗口内已有 `session_source` 后又于 `> 64 KiB` 快照之后延迟写入 `parent_session` 的非标准记录仍超出 `64 KiB` 提前完成前提；而当首 `64 KiB` 尚未同时解析出 `prompt` 与非空 `session_source` 时，有界续读会一直扫描到满 `MAX_PROMPT_SCAN_LINES` 行或 EOF，直至 `MAX_CATALOG_HEAD_BYTES` 上限，从而保留快照之后出现的 `parent_session` 与 `session_source`）；`extractCreationMetadataFromRecords` 只取第一条 `parent_session` 与第一条 `session_source`；`extractFirstPromptFromRecords` 只取首条非空用户提问；`custom_title` 本就会从尾部（再首 `64 KiB` 头部窗口）扫描；且 `forCatalog: true` 不计算 `goalObjective`。
 
-当首 `64 KiB` 窗口已解析出至少 1 条合法记录（`records.length > 0`）、完整行不足 `MAX_PROMPT_SCAN_LINES`（`10`）行且尚未同时拿到非空提问与非空 `sourceType` 时（例如缺少 `session_source`、前 10 行含大型 `attribution_snapshot` 或 `memory_catalog_snapshot` 的普通会话），`readCatalogHeadWindow` 会在已打开的文件句柄上继续前向扫描，直至凑满 `MAX_PROMPT_SCAN_LINES` 行、到达 EOF 或触及 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）上限（文件 `<= 128 KiB` 时直接复用已在内存中的合并缓冲区，零额外磁盘读；更大文件按 `64 KiB` 分块并以原始换行字节切分）。若第 0 行超过 `64 KiB`、到达 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）仍未满 `MAX_PROMPT_SCAN_LINES` 行且未到 EOF，或任意扫描行存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
+当首 `64 KiB` 窗口已解析出至少 1 条合法记录（`records.length > 0`）、完整行不足 `MAX_PROMPT_SCAN_LINES`（`10`）行且尚未同时拿到非空提问与非空 `sourceType` 时（例如缺少 `session_source`、前 10 行含大型 `attribution_snapshot` 或 `memory_catalog_snapshot` 的普通会话），`packages/core/src/services/session-scanner.ts` 中的 `readCatalogHeadWindow` 会在已打开的文件句柄上继续前向扫描，直至凑满 `MAX_PROMPT_SCAN_LINES` 行、到达 EOF 或触及 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）上限（文件 `<= 128 KiB` 时直接复用已在内存中的合并缓冲区，零额外磁盘读；更大文件按 `64 KiB` 分块并以原始换行字节切分）。若第 0 行超过 `64 KiB`、到达 `MAX_CATALOG_HEAD_BYTES`（`1 MiB`）仍未满 `MAX_PROMPT_SCAN_LINES` 行且未到 EOF，或任意扫描行存在损坏/粘连/managed 记录，仍按原逻辑回退到 `readCatalogTranscriptFallback`。
 
 ### 2. 纯标准库 Rust 助手（`packages/core/vendor/session-scan/`）
 
@@ -91,6 +91,7 @@
   - 对每条 `"fallback"` 记录执行原 `readCatalogTranscriptFallback` / `jsonl.readLines`
 - **小目录直通阈值：** 当目录内会话文件数低于 `RUST_SCAN_MIN_FILES`（`32`）时留在进程内 JS 快路径，避免小工作区承担子进程 spawn 延迟（测试可通过 `QWEN_SESSION_SCAN_MIN_FILES` 覆盖）。
 - **紧急开关与路径覆盖：** `QWEN_DISABLE_RUST_SESSION_SCAN=1` 关闭 Rust 轨；`QWEN_SESSION_SCAN_BIN` 覆盖二进制路径。任何 spawn/退出码/JSON 校验失败均返回 `undefined` 并无缝回退 JS（对缺失或不可执行二进制缓存永久不可用状态）。
+- **瞬态失败冷却：** 按 `(resolvedBinary, subcommand, targetDir)` 维度隔离（有界 Map，上限 `256` 条），避免兄弟工作区或 `scan-project-ids` 抹掉慢目录的 `scan-catalog` 冷却。连续 `2` 次瞬态失败（`killed`/`signal`、`ENOBUFS`、`ERR_CHILD_PROCESS_STDIO_MAXBUFFER` 或 `ETIMEDOUT`）后短路回退 JS `60 s`。冷却到期后通过占用者 token 仅放行单个并发探针（防惊群，并隔离冷却前在途旧请求的完成回调）：探针成功清除状态；探针以瞬态或未分类非零错误结束则立即重入 `60 s` 冷却；同步抛错或调用方 `AbortSignal` 中止则干净释放探针位且不武装冷却。永久性启动错误清除该二进制对应的全部瞬态条目；调用方主动中止绝不计入冷却。
 - **取消传播：** 将 `AbortSignal` 传入 `execFile`，中止时立即终止子进程并原样抛出 `signal.reason`。
 
 ### 3. 事件驱动的 `PersistedSessionListCache`

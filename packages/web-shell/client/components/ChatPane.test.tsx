@@ -386,6 +386,7 @@ vi.mock('./TranscriptViewport', () => ({
             })
           }
         />
+        {props.tailContent}
       </div>
     );
   }),
@@ -436,7 +437,15 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           selectFollowupChip: (text: string, commitAccepted: () => void) =>
             args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
             false,
-          handle: new Proxy({ hasAttachments: () => false }, fallback),
+          handle: new Proxy(
+            {
+              hasAttachments: () => false,
+              selectFollowupChip: (text: string, commitAccepted: () => void) =>
+                args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
+                false,
+            },
+            fallback,
+          ),
           searchState: new Proxy(
             {
               searchMode: false,
@@ -475,6 +484,8 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      selectFollowupChip: (text: string, commitAccepted: () => void) =>
+        props.onSubmit(text, undefined, undefined, commitAccepted) !== false,
       focus: () => {
         editorFocus();
         // Mirror EditorHandle.focus on the mock editor's focusable surface.

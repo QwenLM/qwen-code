@@ -2,9 +2,9 @@
 
 [English](2026-12-04-rust-transcript-index.md) | [简体中文](2026-12-04-rust-transcript-index.zh-CN.md)
 
-- **状态：** 实施中
+- **状态：** 已实现（PR #19163 合入于 `319ffbc7b81`，PR #19325 合入于 `e7cb384c8603`，含 #19341 的 JS 回退守卫与 no-follow 加固）
 - **日期：** 2026-12-04（2026-12-07 随 #19311 更新为单遍前缀哈希与并行增量前缀校验）
-- **相关先例：** PR #19011（[`docs/design/2026-12-03-rust-session-scanner.zh-CN.md`](2026-12-03-rust-session-scanner.zh-CN.md)）、PR #19163
+- **相关先例：** PR #19011（[`docs/design/2026-12-03-rust-session-scanner.zh-CN.md`](2026-12-03-rust-session-scanner.zh-CN.md)）、PR #19163、PR #19325
 
 ---
 
@@ -124,7 +124,7 @@ Midstate `<spec>` 语法与长度不变式（与 `#hash` 尾帧输出格式完�
    - 全量构建（`usedBase === undefined`）走 Rust 快轨时，`tryRunRustTranscriptIndexPass` 直接调用 `prune-transcript --emit-hash` 并在同一遍读盘中同步拿到精确的线性 `prefixSha256`、`linearMidstate` 与 `1 MiB` `chunkState`——彻底移除后台 Node `Worker` 线程与重复全文件读盘。
    - 增量扩展（`usedBase !== undefined`）时，`verifyIncrementalBasePrefix` 优先调用 Rust `verify-prefix --expected-chunk-root` 并行校验 `[0, baseSize)`（对仅有线性 `prefixSha256` 的基线经 `--expected-sha256` 自动升级；在关闭 Rust 或 helper 不可用时无缝回退至 JS `verifyPrefixSha256`）。
    - 前缀校验通过后：
-     - 小增量（`< 2 MiB`，由 JS 轨道解析）通过 `TranscriptDeltaHasher`（`Sha256Incremental` + `PrefixChunkAccumulator`）在内存中以 `O(|delta|)`（< 0.1 ms）同步推进 `linearMidstate` 与 `chunkState`，持续保持精确线性 `prefixSha256` 与 `chunkRoot` 供后续追加及 `.prompt-time.json` 侧车写入。
+     - 小增量（`< 2 MiB`，由 JS 轨道解析）通过 `TranscriptDeltaHasher`（`Sha256Incremental` + `PrefixChunkAccumulator`）在内存中以 `O(|delta|)`（典型亚 KiB 追加 `< 0.1 ms`）同步推进 `linearMidstate` 与 `chunkState`，持续保持精确线性 `prefixSha256` 与 `chunkRoot` 供后续追加及 `.prompt-time.json` 侧车写入。若 `>= 2 MiB` 的大增量从 Rust 路径回退至 JS 且相对基线占比足够大（`delta * 16 >= base`），`buildIndex` 会触发大小守卫改走原生 OpenSSL `verifyPrefixSha256` 复验基线并在原生 `crypto.Hash` 上续算（该降级代次放弃 `linearMidstate`/`chunkState` 以便下次读取经 Rust 自动重新升级；若期间基线发生变化则干净重置为全量原生扫描），避免在主线程纯 JS 中双算超大增量；当基线远大于增量（`base > 16 * delta`）时保留 `O(|delta|)` 中间态续算以避免 `O(base)` 重读。全部 JS 回退哈希与内容读取器（`forEachLineInSnapshot`、`withAggregatedRecordReadContext`、`verifyByteIsNewline`、`verifyPrefixSha256`、`updateHashFromRange`）统一经 `openNoFollow({ nonBlocking: true })` + `fstat().isFile()` 打开，与原生 helper 的符号链接/FIFO 拒绝姿态对齐。
      - 大增量（`>= 2 MiB`，由 Rust 轨道解析）将 `--initial-linear-midstate` 与 `--initial-tail-midstate` 传入 `prune-transcript --emit-hash`，在同一次读盘中续算两套哈希。
    - **并发改写/追加安全保证（双层 fail-closed 契约）：**
      1. _同字节单遍读取 + 读前/读后严格快照校验（摘要准入 `allowAppend = false`）：_ 由于裁剪与哈希消费完全同一份 `Arc<Vec<u8>>` 读缓冲，索引构建与摘要计算之间不存在二次读盘窗口。为防止读取中途发生撕裂读（例如等长原地改写并同时追加）污染 `IncrementalIndexState` 或 `.prompt-time.json`，helper 在读前与读后各执行一次 `fstat(fd)` 比对长度与 `mtime` 输出 `snapshotStable`，`tryRunRustTranscriptIndexPass` 在流结束后还额外执行严格的 `hasSnapshotSignature(filePath, fileIdentity, snapshotSize, lastUpdated)`（`allowAppend = false`）。任一校验发现并发增长、改写、截断或 inode 替换，均不回退重读整文件，而是 fail-closed 返回 `prefixSha256 = ''`（且不附带 `linearMidstate` / `chunkState`），阻止撕裂摘要落盘 `.prompt-time.json` 并促使下次读取干净重建。

@@ -4,16 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, writeFile, appendFile, rm } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdtemp, readFile, writeFile, appendFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Readable } from 'node:stream';
+import { setSessionTranscriptMaxLineBytesForTest } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPostedCommentScanCache,
   extractPostedCommentIds,
+  indexShellCalls,
   issueCommentKey,
   postedCommentIdsForTranscript,
   reviewCommentKey,
+  SCAN_CHUNK_BYTES,
 } from './posted-comment-attribution.js';
 
 function shellResult(
@@ -31,6 +36,56 @@ function shellResult(
             name: 'run_shell_command',
             response: {
               output: text,
+            },
+          },
+        },
+      ],
+    },
+  };
+}
+
+function shellCall(id: string, command: string, name = 'run_shell_command') {
+  return {
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id,
+            name,
+            args:
+              name === 'tool_call'
+                ? { name: 'run_shell_command', arguments: { command } }
+                : { command },
+          },
+        },
+      ],
+    },
+  };
+}
+
+function compactShellResult(
+  id: string,
+  commentId: number,
+  options?: { executedCommand?: string; name?: string },
+) {
+  const command = options?.executedCommand;
+  const prefix =
+    command === undefined
+      ? ''
+      : `Executed Command: ${JSON.stringify(command)}\n`;
+  return {
+    type: 'tool_result',
+    message: {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id,
+            name: options?.name ?? 'run_shell_command',
+            response: {
+              output: `${prefix}Directory: (root)\nOutput (stdout and stderr combined): https://github.com/o/r/pull/1#issuecomment-${commentId}\nExecution Error: (none)\nExit Code: 0\nSignal: (none)\nProcess Group PGID: 42`,
             },
           },
         },
@@ -1488,6 +1543,63 @@ describe('postedCommentIdsForTranscript (incremental scan)', () => {
     dir = undefined;
   });
 
+  it('pairs compact results with their own shell calls across scan boundaries', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const entries = [
+      shellCall('post', 'gh pr comment 1 --body a'),
+      shellCall(
+        'read',
+        'gh api repos/o/r/issues/1/comments --jq .[0].html_url',
+      ),
+      shellCall('deferred', 'gh pr comment 1 --body b', 'tool_call'),
+    ];
+    await writeFile(
+      path,
+      entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+
+    const results = [
+      compactShellResult('read', 10),
+      compactShellResult('missing', 20),
+      compactShellResult('post', 30),
+      compactShellResult('deferred', 40, { name: 'tool_call' }),
+    ];
+    await appendFile(
+      path,
+      results.map((result) => JSON.stringify(result)).join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      'ic:30',
+      'ic:40',
+    ]);
+  });
+
+  it('uses the rewritten command for attribution and keeps legacy results readable', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const post = 'gh pr comment 1 --body a';
+    const read = 'gh api repos/o/r/issues/1/comments --jq .[0].html_url';
+    const records = [
+      shellCall('changed-to-read', post),
+      compactShellResult('changed-to-read', 10, { executedCommand: read }),
+      shellCall('changed-to-post', read),
+      compactShellResult('changed-to-post', 20, {
+        executedCommand: 'gh pr comment 1 --body "line one\nline two"',
+      }),
+      shellResult(post, 'https://github.com/o/r/pull/1#issuecomment-30'),
+    ];
+    await writeFile(
+      path,
+      records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+    );
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      'ic:20',
+      'ic:30',
+    ]);
+  });
+
   it('accumulates ids across appends and answers unchanged files from cache', async () => {
     dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
     const path = join(dir, 'session.jsonl');
@@ -1558,5 +1670,648 @@ describe('postedCommentIdsForTranscript (incremental scan)', () => {
     const rescan = await postedCommentIdsForTranscript(paths[0]!);
     expect([...rescan]).toEqual([issueCommentKey('0')]);
     expect(rescan).not.toBe(first);
+  });
+});
+
+describe('postedCommentIdsForTranscript (streaming scan)', () => {
+  let dir: string | undefined;
+
+  afterEach(async () => {
+    setSessionTranscriptMaxLineBytesForTest(undefined);
+    clearPostedCommentScanCache();
+    vi.restoreAllMocks();
+    if (dir) await rm(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it('attributes a creation whose single line spans multiple chunks', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const entry = shellResult(
+      'gh pr comment 1 --body a',
+      `${'x'.repeat(SCAN_CHUNK_BYTES + 1024)}\nhttps://github.com/o/r/pull/1#issuecomment-30`,
+    );
+    const line = JSON.stringify(entry);
+    expect(Buffer.byteLength(line)).toBeGreaterThan(SCAN_CHUNK_BYTES);
+    // A short noise line first, so the huge line starts mid-chunk.
+    await writeFile(path, `{"type":"ui_telemetry"}\n${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
+  it('decodes a multi-byte character split across a chunk boundary intact', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const marker = '中文';
+    const buildLine = (pad: number): string =>
+      JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body a',
+          `${'a'.repeat(pad)}${marker}\nhttps://github.com/o/r/pull/1#issuecomment-30`,
+        ),
+      );
+    // The line is ASCII up to the marker, so its string index is its byte
+    // offset. Pad so the marker's first byte is the last byte of a chunk and
+    // its remaining bytes fall into the next chunk.
+    const base = buildLine(0).indexOf(marker);
+    const pad =
+      (SCAN_CHUNK_BYTES - 1 - base + SCAN_CHUNK_BYTES) % SCAN_CHUNK_BYTES;
+    const line = buildLine(pad);
+    expect(line.indexOf(marker) % SCAN_CHUNK_BYTES).toBe(SCAN_CHUNK_BYTES - 1);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    await writeFile(path, `${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+    const scanned = parseSpy.mock.calls
+      .map((call) => String(call[0]))
+      .find((text) => text.includes('issuecomment-30'));
+    expect(scanned).toContain(marker);
+    expect(scanned).not.toContain('\uFFFD');
+  });
+
+  it('searches markers on the joined line when the marker itself spans chunks', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const line = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    // Place the `functionResponse` key so its bytes straddle a chunk boundary
+    // (5 bytes in one chunk, the rest in the next). A per-chunk marker search
+    // would miss it in both chunks and skip the line; only a search on the
+    // joined line finds it. The line carries no other marker.
+    const markerIndex = line.indexOf('functionResponse');
+    expect(markerIndex).toBeGreaterThan(0);
+    expect(line).not.toContain('functionCall');
+    expect(line).not.toContain('\\u');
+    const noiseBase =
+      Buffer.byteLength(JSON.stringify({ type: 'ui_telemetry', pad: '' })) + 1;
+    const padLen =
+      (SCAN_CHUNK_BYTES - 5 - markerIndex - noiseBase + SCAN_CHUNK_BYTES) %
+      SCAN_CHUNK_BYTES;
+    const noise = `${JSON.stringify({
+      type: 'ui_telemetry',
+      pad: 'a'.repeat(padLen),
+    })}\n`;
+    expect((Buffer.byteLength(noise) + markerIndex) % SCAN_CHUNK_BYTES).toBe(
+      SCAN_CHUNK_BYTES - 5,
+    );
+    await writeFile(path, noise + line + '\n');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
+  it('skips telemetry and prose lines without JSON.parse', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const noise = Array.from({ length: 50 }, (_, i) =>
+      JSON.stringify({
+        type: 'ui_telemetry',
+        seq: i,
+        note: 'ordinary prose about the session',
+      }),
+    );
+    const lines = [
+      ...noise,
+      JSON.stringify(shellCall('post', 'gh pr comment 1 --body a')),
+      JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body a',
+          'https://github.com/o/r/pull/1#issuecomment-30',
+        ),
+      ),
+    ];
+    await writeFile(path, `${lines.join('\n')}\n`);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+    // Count only parses of this file's lines: unrelated runtime parses must
+    // not flake the assertion.
+    const fileLines = new Set(lines);
+    const scanned = parseSpy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((text) => fileLines.has(text));
+    expect(scanned).toHaveLength(2);
+  });
+
+  it('still parses lines whose keys use unicode escapes', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const line = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    ).replace('"functionResponse"', '"\\u0066unctionResponse"');
+    expect(line).not.toContain('functionResponse');
+    await writeFile(path, `${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
+  it('consumes exactly the complete-line bytes, so appends never re-read old lines', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // An orphan result (no pending call yet) followed by the call that would
+    // answer it. A scan that under-counts consumed bytes drifts its offset
+    // backwards by one byte per line; with enough trailing noise the drift
+    // window re-reads BOTH lines on the next scan, and the orphan result then
+    // finds the surviving pending command and wrongly attributes ic:10.
+    const orphan = JSON.stringify(compactShellResult('x', 10));
+    const call = JSON.stringify(shellCall('x', 'gh pr comment 1 --body a'));
+    const noise = Array.from({ length: 600 }, (_, i) =>
+      JSON.stringify({ type: 'ui_telemetry', seq: i }),
+    );
+    // Fixture self-check: a one-byte-per-line drift must reach back far
+    // enough to cover the orphan result and the call in full.
+    expect(noise.length).toBeGreaterThan(
+      Buffer.byteLength(orphan) + Buffer.byteLength(call),
+    );
+    await writeFile(path, [...noise, orphan, call].join('\n') + '\n');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+    await appendFile(path, `${JSON.stringify({ type: 'ui_telemetry' })}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+  });
+
+  it('counts raw bytes rather than decoded UTF-8 length, so invalid UTF-8 bytes never drift the cached offset', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // Each invalid byte (0xFF) decodes to U+FFFD (3 UTF-8 bytes), so measuring
+    // consumed bytes from `line.toString('utf8')` instead of raw bytes
+    // overshoots the cached offset by +2 bytes per invalid byte and slices off
+    // the leading `{"` of the next appended record. Include one invalid byte in
+    // a marker-less telemetry line and one in a marker-carrying non-creation
+    // line so both whole-line and marker-only decode accounting are pinned.
+    const invalidTelemetry = Buffer.concat([
+      Buffer.from('{"type":"ui_telemetry","raw":"'),
+      Buffer.from([0xff]),
+      Buffer.from('"}\n'),
+    ]);
+    const markerRead = JSON.stringify(shellResult('gh pr view 1', 'MARKER'));
+    const markerSplit = markerRead.indexOf('MARKER');
+    expect(markerSplit).toBeGreaterThan(0);
+    const invalidMarkerRead = Buffer.concat([
+      Buffer.from(markerRead.slice(0, markerSplit)),
+      Buffer.from([0xff]),
+      Buffer.from(`${markerRead.slice(markerSplit + 'MARKER'.length)}\n`),
+    ]);
+
+    await writeFile(path, Buffer.concat([invalidTelemetry, invalidMarkerRead]));
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+
+    const appended = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    await appendFile(path, `${appended}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
+  it('consumes the full length of multi-chunk lines, not just the tail fragment', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    // A marker-carrying line longer than SCAN_CHUNK_BYTES enters the fragments
+    // join path. If consumed bytes counted `tail.length + 1` instead of
+    // `line.length + 1`, the cached offset would regress by ~256 KiB into the
+    // huge line, so the next append scan would re-read the orphan result
+    // against the surviving pending call and wrongly attribute ic:10.
+    const hugeLine = JSON.stringify(
+      shellResult('gh pr view 1', 'x'.repeat(SCAN_CHUNK_BYTES + 2048)),
+    );
+    expect(Buffer.byteLength(hugeLine)).toBeGreaterThan(SCAN_CHUNK_BYTES);
+    const orphan = JSON.stringify(compactShellResult('x', 10));
+    const call = JSON.stringify(shellCall('x', 'gh pr comment 1 --body a'));
+    await writeFile(path, `${hugeLine}\n${orphan}\n${call}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+    await appendFile(path, `${JSON.stringify({ type: 'ui_telemetry' })}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+  });
+
+  it('resets the fragment accumulator after a multi-chunk line so following lines parse cleanly', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        `${'x'.repeat(SCAN_CHUNK_BYTES + 1024)}\nhttps://github.com/o/r/pull/1#issuecomment-30`,
+      ),
+    );
+    expect(Buffer.byteLength(first)).toBeGreaterThan(SCAN_CHUNK_BYTES);
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body b',
+        'https://github.com/o/r/pull/1#issuecomment-31',
+      ),
+    );
+    const third = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body c',
+        'https://github.com/o/r/pull/1#issuecomment-32',
+      ),
+    );
+    await writeFile(path, `${first}\n${second}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+      issueCommentKey('31'),
+    ]);
+    await appendFile(path, `${third}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+      issueCommentKey('31'),
+      issueCommentKey('32'),
+    ]);
+  });
+
+  it('preserves cached ids on read failure (sync throw and mid-stream error) and recovers on the next scan', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const line10 = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-10',
+      ),
+    );
+    const line20 = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body b',
+        'https://github.com/o/r/pull/1#issuecomment-20',
+      ),
+    );
+    const line21 = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body c',
+        'https://github.com/o/r/pull/1#issuecomment-21',
+      ),
+    );
+    await writeFile(path, `${line10}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+    ]);
+
+    await appendFile(path, `${line20}\n`);
+    vi.spyOn(fs, 'createReadStream').mockImplementationOnce(() => {
+      throw new Error('EIO');
+    });
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+    ]);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('20'),
+    ]);
+
+    // A mid-stream error after one complete line has already been parsed must
+    // neither mutate the cached id set nor advance the cached offset.
+    await appendFile(path, `${line21}\n`);
+    vi.spyOn(fs, 'createReadStream').mockImplementationOnce(() => {
+      let emitted = false;
+      const stream = new Readable({
+        read() {
+          if (!emitted) {
+            emitted = true;
+            this.push(Buffer.from(`${line21}\n`));
+          } else {
+            this.destroy(new Error('EIO mid-stream'));
+          }
+        },
+      });
+      return stream as unknown as fs.ReadStream;
+    });
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('20'),
+    ]);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('20'),
+      issueCommentKey('21'),
+    ]);
+  });
+
+  it('rescans only appended bytes from the cached offset instead of re-parsing earlier lines', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body b',
+        'https://github.com/o/r/pull/1#issuecomment-31',
+      ),
+    );
+    await writeFile(path, `${first}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+
+    await appendFile(path, `${second}\n`);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+      issueCommentKey('31'),
+    ]);
+    const parsedLines = parseSpy.mock.calls.map((call) => String(call[0]));
+    expect(parsedLines).not.toContain(first);
+    expect(parsedLines).toContain(second);
+  });
+
+  it('does not open a read stream for an empty file or unchanged cached file', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    await writeFile(path, '');
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([]);
+    expect(streamSpy).not.toHaveBeenCalled();
+
+    const line = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    await appendFile(path, `${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect(streamSpy.mock.calls[0]?.[1]).toMatchObject({
+      start: 0,
+      end: Buffer.byteLength(`${line}\n`) - 1,
+      highWaterMark: SCAN_CHUNK_BYTES,
+    });
+
+    // Unchanged file hits cache without re-opening the stream.
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches an unfiltered full-line walk on a mixed transcript (parity)', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const escapedCall = JSON.stringify(
+      shellCall('esc', 'gh pr comment 1 --body esc'),
+    ).replace('"functionCall"', '"\\u0066unctionCall"');
+    const escapedResp = JSON.stringify(compactShellResult('esc', 41)).replace(
+      '"functionResponse"',
+      '"\\u0066unctionResponse"',
+    );
+    const nonShellEvict = {
+      type: 'assistant',
+      message: {
+        role: 'model',
+        parts: [
+          { functionCall: { id: 'evicted', name: 'read_file', args: {} } },
+        ],
+      },
+    };
+    const rawLines = [
+      JSON.stringify({ type: 'ui_telemetry', seq: 1, text: 'hello' }),
+      JSON.stringify(shellCall('c1', 'gh pr comment 1 --body a')),
+      JSON.stringify(compactShellResult('c1', 40)),
+      JSON.stringify(
+        shellCall('tc1', 'gh pr comment 1 --body tc', 'tool_call'),
+      ),
+      JSON.stringify(compactShellResult('tc1', 42, { name: 'tool_call' })),
+      JSON.stringify(shellCall('evicted', 'gh pr comment 1 --body ev')),
+      JSON.stringify(nonShellEvict),
+      JSON.stringify(compactShellResult('evicted', 99)),
+      escapedCall,
+      escapedResp,
+      JSON.stringify(
+        shellResult(
+          'gh api repos/o/r/pulls/1/comments -X POST -f body=hi',
+          '{"id":55}',
+        ),
+      ),
+      JSON.stringify(shellResult('gh pr view 1', 'issuecomment-77')),
+      JSON.stringify(
+        shellResult(
+          'gh pr comment 1 --body big',
+          `${'z'.repeat(SCAN_CHUNK_BYTES + 128)}\nhttps://github.com/o/r/pull/1#issuecomment-43`,
+        ),
+      ),
+    ];
+    await writeFile(path, `${rawLines.join('\n')}\n`);
+
+    const filtered = [...(await postedCommentIdsForTranscript(path))].sort();
+    // Unfiltered oracle: parse every line and feed both walkers.
+    const text = await readFile(path, 'utf8');
+    const oracleIds = new Set<string>();
+    const oraclePending = new Map<string, string>();
+    for (const line of text.split('\n')) {
+      if (!line) continue;
+      const entry: unknown = JSON.parse(line);
+      indexShellCalls(entry, oraclePending);
+      for (const id of extractPostedCommentIds(entry, oraclePending)) {
+        oracleIds.add(id);
+      }
+    }
+    const unfiltered = [...oracleIds].sort();
+    expect(filtered).toEqual(unfiltered);
+    expect(filtered).toEqual(
+      [
+        issueCommentKey('40'),
+        issueCommentKey('41'),
+        issueCommentKey('42'),
+        issueCommentKey('43'),
+        reviewCommentKey('55'),
+      ].sort(),
+    );
+  });
+
+  it('does not split lines on raw U+2028 or U+2029 separators', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const line = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body a',
+        'before\u2028mid\u2029https://github.com/o/r/pull/1#issuecomment-30',
+      ),
+    );
+    expect(line).toContain('\u2028');
+    expect(line).toContain('\u2029');
+    await writeFile(path, `${line}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
+  });
+
+  it('skips records above getSessionTranscriptMaxLineBytes() without stalling later lines or offset accounting', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const cap = SCAN_CHUNK_BYTES + 1024;
+    setSessionTranscriptMaxLineBytesForTest(cap);
+
+    const before = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body before',
+        'https://github.com/o/r/pull/1#issuecomment-10',
+      ),
+    );
+    // Exactly at cap: must still be decoded and attributed.
+    const atCapBase = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body exact',
+        'https://github.com/o/r/pull/1#issuecomment-11',
+      ),
+    );
+    const atCapPad = cap - Buffer.byteLength(atCapBase);
+    expect(atCapPad).toBeGreaterThan(0);
+    const atCap = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body exact',
+        `${'e'.repeat(atCapPad)}https://github.com/o/r/pull/1#issuecomment-11`,
+      ),
+    );
+    expect(Buffer.byteLength(atCap)).toBe(cap);
+
+    // Cross-chunk oversized line that exceeds cap only on its second chunk
+    // (so fragments is non-empty when totalLength > cap triggers).
+    const overOnSecondChunk = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body over1',
+        `${'o'.repeat(cap + 2048)}\nhttps://github.com/o/r/pull/1#issuecomment-12`,
+      ),
+    );
+    expect(Buffer.byteLength(overOnSecondChunk)).toBeGreaterThan(cap);
+
+    // Multi-chunk oversized line spanning >2 chunks so the newline === -1
+    // overflow branch drops buffered fragments mid-line.
+    const overMultiChunk = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body over2',
+        `${'m'.repeat(3 * SCAN_CHUNK_BYTES)}\nhttps://github.com/o/r/pull/1#issuecomment-15`,
+      ),
+    );
+    expect(Buffer.byteLength(overMultiChunk)).toBeGreaterThan(
+      3 * SCAN_CHUNK_BYTES,
+    );
+
+    const after = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body after',
+        'https://github.com/o/r/pull/1#issuecomment-13',
+      ),
+    );
+    const appended = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body appended',
+        'https://github.com/o/r/pull/1#issuecomment-14',
+      ),
+    );
+
+    await writeFile(
+      path,
+      [before, atCap, overMultiChunk, overOnSecondChunk, after].join('\n') +
+        '\n',
+    );
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('11'),
+      issueCommentKey('13'),
+    ]);
+    const parsedTexts = parseSpy.mock.calls.map((call) => String(call[0]));
+    expect(parsedTexts.some((t) => t.includes('issuecomment-12'))).toBe(false);
+    expect(parsedTexts.some((t) => t.includes('issuecomment-15'))).toBe(false);
+
+    // Offset must have advanced past both skipped oversized records.
+    await appendFile(path, `${appended}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('10'),
+      issueCommentKey('11'),
+      issueCommentKey('13'),
+      issueCommentKey('14'),
+    ]);
+  });
+
+  it('skips a single-chunk record above getSessionTranscriptMaxLineBytes() while attributing neighbors', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const cap = 4 * 1024;
+    setSessionTranscriptMaxLineBytesForTest(cap);
+
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body first',
+        'https://github.com/o/r/pull/1#issuecomment-20',
+      ),
+    );
+    const singleChunkOver = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body over',
+        `${'s'.repeat(cap + 512)}\nhttps://github.com/o/r/pull/1#issuecomment-21`,
+      ),
+    );
+    expect(Buffer.byteLength(singleChunkOver)).toBeGreaterThan(cap);
+    expect(Buffer.byteLength(singleChunkOver)).toBeLessThan(SCAN_CHUNK_BYTES);
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body second',
+        'https://github.com/o/r/pull/1#issuecomment-22',
+      ),
+    );
+
+    await writeFile(path, `${first}\n${singleChunkOver}\n${second}\n`);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('20'),
+      issueCommentKey('22'),
+    ]);
+    const parsedTexts = parseSpy.mock.calls.map((call) => String(call[0]));
+    expect(parsedTexts.some((t) => t.includes('issuecomment-21'))).toBe(false);
+  });
+
+  it('skips malformed JSON lines that carry attribution markers without aborting the scan', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const first = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body first',
+        'https://github.com/o/r/pull/1#issuecomment-60',
+      ),
+    );
+    const broken = '{"type":"tool_result","functionResponse": broken-json';
+    const second = JSON.stringify(
+      shellResult(
+        'gh pr comment 1 --body second',
+        'https://github.com/o/r/pull/1#issuecomment-61',
+      ),
+    );
+    await writeFile(path, `${first}\n${broken}\n${second}\n`);
+    expect([...(await postedCommentIdsForTranscript(path))].sort()).toEqual([
+      issueCommentKey('60'),
+      issueCommentKey('61'),
+    ]);
+  });
+
+  it('attributes entries from CRLF-terminated lines', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'posted-comments-'));
+    const path = join(dir, 'session.jsonl');
+    const entry = shellResult(
+      'gh pr comment 1 --body a',
+      'https://github.com/o/r/pull/1#issuecomment-30',
+    );
+    await writeFile(path, `${JSON.stringify(entry)}\r\n`);
+    expect([...(await postedCommentIdsForTranscript(path))]).toEqual([
+      issueCommentKey('30'),
+    ]);
   });
 });
