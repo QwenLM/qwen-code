@@ -151,12 +151,16 @@ describe('readGhConfiguredHosts', () => {
     expect(read(env)).toEqual(['ghe.example.com']);
   });
 
-  it('keeps non-default ports when keepPort is requested while normalizing default :443', () => {
+  it('keeps non-default ports and enterprise www. when keepPort is requested while normalizing default :443 and www.github.com', () => {
     const env = configWith(
       [
         'ghe.example.com:8443:',
         '  user: someone',
         'ghe.default.example:443:',
+        '  user: someone',
+        'www.ghe.example.com:',
+        '  user: someone',
+        'www.github.com:443:',
         '  user: someone',
         '',
       ].join('\n'),
@@ -165,7 +169,12 @@ describe('readGhConfiguredHosts', () => {
       [
         ...readGhConfiguredHosts(env, (m) => logs.push(m), { keepPort: true }),
       ].sort(),
-    ).toEqual(['ghe.default.example', 'ghe.example.com:8443']);
+    ).toEqual([
+      'ghe.default.example',
+      'ghe.example.com:8443',
+      'github.com',
+      'www.ghe.example.com',
+    ]);
   });
 
   it('skips keys that are not hostnames', () => {
@@ -310,10 +319,86 @@ describe('isAllowedPrSelectorHost', () => {
     return dir;
   }
 
-  it('allows github.com with no configuration at all', async () => {
+  it('allows github.com and www.github.com with no configuration, but refuses custom ports', async () => {
     expect(await isAllowedPrSelectorHost('github.com', notARepo(), {})).toBe(
       true,
     );
+    expect(
+      await isAllowedPrSelectorHost('WWW.GitHub.com:443', notARepo(), {}),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost('www.github.com:8443', notARepo(), {}),
+    ).toBe(false);
+    expect(
+      await isAllowedPrSelectorHost('evil@github.com', notARepo(), {}),
+    ).toBe(false);
+  });
+
+  it('keeps www. distinct from apex on enterprise hosts across every trust source', async () => {
+    // An apex trust entry must never authorise a www. enterprise endpoint:
+    // gh api --hostname does not fold www., so GH_ENTERPRISE_TOKEN would travel
+    // to an endpoint no trust source named. Symmetric in the reverse direction.
+    const apexGhHost = {
+      GH_HOST: 'ghe.corp.example',
+      GH_ENTERPRISE_TOKEN: 'sekret',
+    };
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        apexGhHost,
+      ),
+    ).toBe(false);
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example', notARepo(), apexGhHost),
+    ).toBe(true);
+
+    const wwwGhHost = {
+      GH_HOST: 'www.ghe.corp.example',
+      GH_ENTERPRISE_TOKEN: 'sekret',
+    };
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        wwwGhHost,
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost('ghe.corp.example', notARepo(), wwwGhHost),
+    ).toBe(false);
+
+    const apexHostsYml = configWith('ghe.corp.example:\n    oauth_token: x\n');
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        apexHostsYml,
+      ),
+    ).toBe(false);
+
+    const wwwHostsYml = configWith(
+      'www.ghe.corp.example:\n    oauth_token: x\n',
+    );
+    expect(
+      await isAllowedPrSelectorHost(
+        'www.ghe.corp.example',
+        notARepo(),
+        wwwHostsYml,
+      ),
+    ).toBe(true);
+    expect(
+      await isAllowedPrSelectorHost(
+        'ghe.corp.example',
+        notARepo(),
+        wwwHostsYml,
+      ),
+    ).toBe(false);
+
+    const apexRemoteCwd = repoWithRemote('git@ghe.corp.example:o/r.git');
+    expect(
+      await isAllowedPrSelectorHost('www.ghe.corp.example', apexRemoteCwd, {}),
+    ).toBe(false);
   });
 
   it('refuses a host no source names, fail-closed', async () => {
