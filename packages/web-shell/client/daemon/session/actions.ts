@@ -330,9 +330,9 @@ export interface CreateDaemonSessionActionsArgs {
   hasSessionActivePrompt: () => boolean;
   resetCurrentSessionActivePrompt: () => void;
   restartEventStream: (sessionId: string) => void;
-  isEventStreamLive?: (sessionId: string) => boolean;
-  getCapabilities?: () => DaemonCapabilities | undefined;
-  acceptedPermissions?: AcceptedPermissionTracker;
+  isEventStreamLive: (sessionId: string) => boolean;
+  getCapabilities: () => DaemonCapabilities | undefined;
+  acceptedPermissions: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>;
   setPromptStatus: Dispatch<SetStateAction<DaemonPromptStatus>>;
@@ -1384,14 +1384,10 @@ export function createDaemonSessionActions({
       );
     }
     if (sessionRef.current === session) {
-      const streamLive = isEventStreamLive
-        ? isEventStreamLive(session.sessionId)
-        : getConnection().status === 'connected';
+      const streamLive = isEventStreamLive(session.sessionId);
+      const isCancelled = response.outcome.outcome === 'cancelled';
       const consensusSelection =
-        response.outcome.outcome === 'selected' &&
-        isConsensusPermissionPolicy(
-          getCapabilities?.() ?? getConnection().capabilities,
-        );
+        !isCancelled && isConsensusPermissionPolicy(getCapabilities());
       if (applied && !consensusSelection) {
         flushTranscript();
         const entry: AcceptedPermissionEntry = {
@@ -1402,12 +1398,16 @@ export function createDaemonSessionActions({
         };
         if (!streamLive) {
           if (
-            !acceptedPermissions?.isPartialVote(session.sessionId, requestId)
+            isCancelled ||
+            !acceptedPermissions.isPartialVote(session.sessionId, requestId)
           ) {
+            if (isCancelled) {
+              acceptedPermissions.clearRequest(session.sessionId, requestId);
+            }
             resolvePendingPermissionInStore(store, entry);
           }
         } else if (hasPendingPermissionInStore(store, requestId)) {
-          acceptedPermissions?.record(entry);
+          acceptedPermissions.record(entry);
         }
       }
       if (!streamLive && !getSessionAdapter?.()) {

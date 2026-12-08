@@ -7,7 +7,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createDaemonTranscriptStore,
-  type DaemonCapabilities,
   type DaemonEvent,
   type DaemonTranscriptBlock,
 } from '@qwen-code/sdk/daemon';
@@ -52,7 +51,7 @@ describe('accepted-permissions', () => {
         features: [],
         modelServices: [],
         policy: { permission: 'first-responder' },
-      } as DaemonCapabilities),
+      }),
     ).toBe(false);
     expect(
       isConsensusPermissionPolicy({
@@ -61,7 +60,7 @@ describe('accepted-permissions', () => {
         features: [],
         modelServices: [],
         policy: { permission: 'consensus' },
-      } as DaemonCapabilities),
+      }),
     ).toBe(true);
   });
 
@@ -252,7 +251,58 @@ describe('accepted-permissions', () => {
     expect(tracker.isPartialVote('session-1', 'perm-1')).toBe(false);
   });
 
-  it('clears state per session without disturbing sibling sessions', () => {
+  it('tracks authoritative cancellations even after or ahead of permission_partial_vote frames', () => {
+    const tracker = createAcceptedPermissionTracker();
+    const store = createStoreWithPendingPermission(
+      'session-1',
+      'perm-cancel-1',
+    );
+    store.dispatch({
+      type: 'permission.request',
+      sessionId: 'session-1',
+      requestId: 'perm-cancel-2',
+      title: 'Delayed partial-vote race',
+      options: [{ optionId: 'allow-once', name: 'Allow', kind: 'allow_once' }],
+    });
+
+    // Order A: partial_vote observed first, then authoritative cancel accepted.
+    tracker.observeEvent('session-1', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-cancel-1', votesReceived: 1, votesNeeded: 1 },
+    } as DaemonEvent);
+    expect(tracker.isPartialVote('session-1', 'perm-cancel-1')).toBe(true);
+    expect(
+      tracker.record({
+        sessionId: 'session-1',
+        requestId: 'perm-cancel-1',
+        outcome: 'cancelled',
+      }),
+    ).toBe(true);
+    expect(tracker.isPartialVote('session-1', 'perm-cancel-1')).toBe(false);
+
+    // Order B: authoritative cancel recorded first, then an earlier in-flight
+    // partial_vote arrives on the SSE socket before stream teardown.
+    expect(
+      tracker.record({
+        sessionId: 'session-1',
+        requestId: 'perm-cancel-2',
+        outcome: 'cancelled',
+      }),
+    ).toBe(true);
+    tracker.observeEvent('session-1', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-cancel-2', votesReceived: 1, votesNeeded: 1 },
+    } as DaemonEvent);
+    expect(tracker.isPartialVote('session-1', 'perm-cancel-2')).toBe(false);
+
+    expect(tracker.reconcile('session-1', store)).toBe(2);
+    expect(hasPendingPermissionInStore(store, 'perm-cancel-1')).toBe(false);
+    expect(hasPendingPermissionInStore(store, 'perm-cancel-2')).toBe(false);
+  });
+
+  it('clears pending and partial-vote state per request and per session without disturbing siblings', () => {
     const tracker = createAcceptedPermissionTracker();
     const storeA = createStoreWithPendingPermission('session-a', 'perm-a');
     const storeB = createStoreWithPendingPermission('session-b', 'perm-b');
@@ -267,10 +317,37 @@ describe('accepted-permissions', () => {
       requestId: 'perm-b',
       outcome: 'selected:allow-once',
     });
+    tracker.observeEvent('session-a', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-a-partial', votesReceived: 1, votesNeeded: 1 },
+    } as DaemonEvent);
+    tracker.observeEvent('session-a', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-a-req', votesReceived: 1, votesNeeded: 1 },
+    } as DaemonEvent);
+    tracker.observeEvent('session-b', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-b-partial', votesReceived: 1, votesNeeded: 1 },
+    } as DaemonEvent);
 
+    // Per-request clear removes only the targeted request.
+    tracker.clearRequest('session-a', 'perm-a-req');
+    expect(tracker.isPartialVote('session-a', 'perm-a-req')).toBe(false);
+    expect(tracker.isPartialVote('session-a', 'perm-a-partial')).toBe(true);
+
+    // Per-session clear removes both pending and partialVotes for session-a only.
     tracker.clearSession('session-a');
     expect(tracker.reconcile('session-a', storeA)).toBe(0);
+    expect(tracker.isPartialVote('session-a', 'perm-a-partial')).toBe(false);
+    expect(tracker.isPartialVote('session-b', 'perm-b-partial')).toBe(true);
     expect(tracker.reconcile('session-b', storeB)).toBe(1);
+
+    // Global clear removes remaining partialVotes across all sessions.
+    tracker.clearSession();
+    expect(tracker.isPartialVote('session-b', 'perm-b-partial')).toBe(false);
   });
 
   it('clears only the departing session on effect cleanup without clobbering same-session reloads', () => {

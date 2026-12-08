@@ -52,6 +52,7 @@ interface WireServerHandle {
   lastEventIdsSeen: Array<string | undefined>;
   waitForEventAttempt: (n: number) => Promise<void>;
   dropOpenStream: () => void;
+  pushPartialVoteOnOpenStream: () => void;
   pushResolutionOnOpenStream: (outcome: Record<string, unknown>) => void;
   pushAlreadyResolvedOnOpenStream: (outcome: Record<string, unknown>) => void;
   releaseAttempt2Replay: () => void;
@@ -362,6 +363,26 @@ async function startWireServer(
       for (const stream of [...openEventStreams]) {
         openEventStreams.delete(stream);
         stream.end();
+      }
+    },
+    pushPartialVoteOnOpenStream() {
+      const frame = {
+        id: 11,
+        v: 1,
+        type: 'permission_partial_vote',
+        data: {
+          requestId: opts.requestId,
+          sessionId: opts.sessionId,
+          votesReceived: 1,
+          votesNeeded: 1,
+          quorum: 2,
+          optionTallies: { 'allow-once': 1 },
+        },
+      };
+      for (const stream of openEventStreams) {
+        stream.write(
+          `id: 11\nevent: permission_partial_vote\ndata: ${JSON.stringify(frame)}\n\n`,
+        );
       }
     },
     pushResolutionOnOpenStream(outcome: Record<string, unknown>) {
@@ -835,6 +856,126 @@ describe('permission submit reconciliation over real loopback HTTP + SSE wire', 
       { timeout: 5_000 },
     );
     await wireServer.waitForEventAttempt(2);
+  });
+
+  it('clears a consensus permission on disconnected cancel even after observing a peer permission_partial_vote', async () => {
+    wireServer = await startWireServer({
+      permissionPolicy: 'consensus',
+      sessionId: 'sess-wire-cancel-after-pv-disc',
+      requestId: 'req-wire-cancel-after-pv-disc',
+      eventsMode: 'open-then-drop',
+    });
+
+    const harness = await mountWireHarness(
+      wireServer,
+      'sess-wire-cancel-after-pv-disc',
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(wireServer!.eventAttempts).toBe(1);
+        expect(harness.getConnection()?.status).toBe('connected');
+        expect(
+          container!.querySelector('[data-testid="wire-question-card"]'),
+        ).not.toBeNull();
+      },
+      { timeout: 5_000 },
+    );
+
+    // Peer voter triggers permission_partial_vote while SSE is live, then SSE drops into backoff.
+    await act(async () => {
+      wireServer!.pushPartialVoteOnOpenStream();
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    await act(async () => {
+      wireServer!.dropOpenStream();
+    });
+    await vi.waitFor(
+      () => expect(harness.getConnection()?.status).toBe('disconnected'),
+      { timeout: 5_000 },
+    );
+    expect(
+      container!.querySelector('[data-testid="wire-question-card"]'),
+    ).not.toBeNull();
+
+    // User cancels while disconnected: authoritative cancel must clear locally
+    // despite the earlier permission_partial_vote, without waiting for server replay.
+    await act(async () => {
+      await expect(
+        harness
+          .getActions()!
+          .respondToPermission('req-wire-cancel-after-pv-disc', {
+            outcome: { outcome: 'cancelled' },
+          }),
+      ).resolves.toBe(true);
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          container!.querySelector('[data-testid="wire-question-card"]'),
+        ).toBeNull();
+      },
+      { timeout: 5_000 },
+    );
+    await wireServer.waitForEventAttempt(2);
+  });
+
+  it('reconciles a live cancel after permission_partial_vote if SSE drops before permission_resolved', async () => {
+    wireServer = await startWireServer({
+      permissionPolicy: 'consensus',
+      sessionId: 'sess-wire-cancel-after-pv-live',
+      requestId: 'req-wire-cancel-after-pv-live',
+      eventsMode: 'open-then-drop',
+    });
+
+    const harness = await mountWireHarness(
+      wireServer,
+      'sess-wire-cancel-after-pv-live',
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(wireServer!.eventAttempts).toBe(1);
+        expect(harness.getConnection()?.status).toBe('connected');
+        expect(
+          container!.querySelector('[data-testid="wire-question-card"]'),
+        ).not.toBeNull();
+      },
+      { timeout: 5_000 },
+    );
+
+    await act(async () => {
+      wireServer!.pushPartialVoteOnOpenStream();
+    });
+    await new Promise((r) => setTimeout(r, 50));
+
+    // User cancels while SSE is still open; server accepts HTTP 200, then stream drops
+    // before delivering permission_resolved.
+    await act(async () => {
+      await expect(
+        harness
+          .getActions()!
+          .respondToPermission('req-wire-cancel-after-pv-live', {
+            outcome: { outcome: 'cancelled' },
+          }),
+      ).resolves.toBe(true);
+    });
+    expect(
+      container!.querySelector('[data-testid="wire-question-card"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      wireServer!.dropOpenStream();
+    });
+    await vi.waitFor(
+      () => {
+        expect(
+          container!.querySelector('[data-testid="wire-question-card"]'),
+        ).toBeNull();
+      },
+      { timeout: 5_000 },
+    );
   });
 
   it('wakes reconnect on a 404 stale permission without forging local acceptance, then clears when permission_already_resolved replays', async () => {

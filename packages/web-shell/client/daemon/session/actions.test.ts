@@ -8505,6 +8505,7 @@ function createActionsHarness(
       activeAssistantBlockId: string | undefined;
     };
     isEventStreamLive?: (sessionId: string) => boolean;
+    getCapabilities?: () => DaemonCapabilities | undefined;
     acceptedPermissions?: AcceptedPermissionTracker;
     hasSessionActivePrompt?: () => boolean;
     manualSessionClearRef?: { current: boolean };
@@ -8613,8 +8614,11 @@ function createActionsHarness(
     hasSessionActivePrompt: opts.hasSessionActivePrompt ?? (() => false),
     resetCurrentSessionActivePrompt: vi.fn(),
     restartEventStream: opts.restartEventStream ?? vi.fn(),
-    isEventStreamLive: opts.isEventStreamLive,
-    acceptedPermissions: opts.acceptedPermissions,
+    isEventStreamLive:
+      opts.isEventStreamLive ?? (() => connection.status === 'connected'),
+    getCapabilities: opts.getCapabilities ?? (() => connection.capabilities),
+    acceptedPermissions:
+      opts.acceptedPermissions ?? createAcceptedPermissionTracker(),
     addNotice: opts.addNotice ?? vi.fn(),
     clearLiveJournalRepair: opts.clearLiveJournalRepair,
     onPromptAdmitted: opts.onPromptAdmitted,
@@ -10836,7 +10840,7 @@ describe('sendPrompt idempotent admission auto-retry', () => {
           features: ['session_events', 'permission_vote'],
           modelServices: [],
           policy: { permission: 'consensus' },
-        } as never,
+        },
       },
       acceptedPermissions,
       restartEventStream,
@@ -10880,5 +10884,103 @@ describe('sendPrompt idempotent admission auto-retry', () => {
       voterClientId: 'client-consensus-pol',
     });
     expect(restartEventStream).toHaveBeenCalledWith('session-consensus-pol');
+  });
+
+  it('resolves voter cancellations after a previously observed permission_partial_vote in both disconnected and live-drop flows', async () => {
+    const session = Object.assign(createMockSession('session-cancel-pv'), {
+      clientId: 'client-cancel-pv',
+      respondToSessionPermission: vi.fn(async () => true),
+    });
+    const acceptedPermissions = createAcceptedPermissionTracker();
+    acceptedPermissions.observeEvent('session-cancel-pv', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-pv-1', votesReceived: 1, votesNeeded: 1 },
+    } as never);
+    acceptedPermissions.observeEvent('session-cancel-pv', {
+      v: 1,
+      type: 'permission_partial_vote',
+      data: { requestId: 'perm-pv-2', votesReceived: 1, votesNeeded: 1 },
+    } as never);
+
+    let live = false;
+    const restartEventStream = vi.fn();
+    const { actions, store } = createActionsHarness({
+      session,
+      connection: {
+        status: 'disconnected',
+        sessionId: 'session-cancel-pv',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_events', 'permission_vote'],
+          modelServices: [],
+          policy: { permission: 'consensus' },
+        },
+      },
+      isEventStreamLive: () => live,
+      acceptedPermissions,
+      restartEventStream,
+      getSnapshot: () => ({
+        blocks: [
+          {
+            id: 'perm-block-pv-1',
+            kind: 'permission',
+            requestId: 'perm-pv-1',
+            title: 'Consensus prompt 1',
+            options: [],
+          },
+          {
+            id: 'perm-block-pv-2',
+            kind: 'permission',
+            requestId: 'perm-pv-2',
+            title: 'Consensus prompt 2',
+            options: [],
+          },
+        ],
+        activeAssistantBlockId: undefined,
+      }),
+    });
+
+    // Disconnected cancel after observing another voter's partial_vote must resolve immediately.
+    await expect(
+      actions.respondToPermission('perm-pv-1', {
+        outcome: { outcome: 'cancelled' },
+      }),
+    ).resolves.toBe(true);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'perm-pv-1',
+      outcome: 'cancelled',
+      voterClientId: 'client-cancel-pv',
+    });
+    expect(
+      acceptedPermissions.isPartialVote('session-cancel-pv', 'perm-pv-1'),
+    ).toBe(false);
+    expect(restartEventStream).toHaveBeenCalledWith('session-cancel-pv');
+
+    // Live cancel after partial_vote must be recorded and reconcile if the stream drops.
+    store.dispatch.mockClear();
+    restartEventStream.mockClear();
+    live = true;
+    await expect(
+      actions.respondToPermission('perm-pv-2', {
+        outcome: { outcome: 'cancelled' },
+      }),
+    ).resolves.toBe(true);
+    expect(store.dispatch).not.toHaveBeenCalled();
+    expect(
+      acceptedPermissions.isPartialVote('session-cancel-pv', 'perm-pv-2'),
+    ).toBe(false);
+    expect(
+      acceptedPermissions.reconcile('session-cancel-pv', store as never),
+    ).toBe(1);
+    expect(store.dispatch).toHaveBeenCalledWith({
+      type: 'permission.resolved',
+      requestId: 'perm-pv-2',
+      outcome: 'cancelled',
+      voterClientId: 'client-cancel-pv',
+    });
   });
 });

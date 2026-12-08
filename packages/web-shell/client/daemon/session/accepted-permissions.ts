@@ -29,6 +29,7 @@ export interface AcceptedPermissionCleanupContext {
 export interface AcceptedPermissionTracker {
   record: (entry: AcceptedPermissionEntry) => boolean;
   isPartialVote: (sessionId: string, requestId: string) => boolean;
+  clearRequest: (sessionId: string, requestId: string) => void;
   observeEvent: (sessionId: string, event: DaemonEvent) => void;
   reconcile: (
     sessionId: string,
@@ -41,10 +42,7 @@ export interface AcceptedPermissionTracker {
 export function isConsensusPermissionPolicy(
   capabilities: DaemonCapabilities | undefined,
 ): boolean {
-  if (!capabilities || typeof capabilities !== 'object') return false;
-  const policy = (capabilities as { policy?: unknown }).policy;
-  if (!policy || typeof policy !== 'object') return false;
-  return (policy as { permission?: unknown }).permission === 'consensus';
+  return capabilities?.policy?.permission === 'consensus';
 }
 
 export function formatPermissionResponseOutcome(
@@ -111,6 +109,11 @@ export function createAcceptedPermissionTracker(): AcceptedPermissionTracker {
   return {
     record(entry) {
       const key = permissionKey(entry.sessionId, entry.requestId);
+      if (entry.outcome === 'cancelled') {
+        partialVotes.delete(key);
+        pending.set(key, entry);
+        return true;
+      }
       if (partialVotes.has(key)) return false;
       pending.set(key, entry);
       return true;
@@ -120,11 +123,20 @@ export function createAcceptedPermissionTracker(): AcceptedPermissionTracker {
       return partialVotes.has(permissionKey(sessionId, requestId));
     },
 
+    clearRequest(sessionId, requestId) {
+      const key = permissionKey(sessionId, requestId);
+      pending.delete(key);
+      partialVotes.delete(key);
+    },
+
     observeEvent(sessionId, event) {
       if (event.type === 'permission_partial_vote') {
         const requestId = extractPermissionEventRequestId(event);
         if (!requestId) return;
         const key = permissionKey(sessionId, requestId);
+        // An HTTP-accepted cancel is authoritative on the server; an earlier
+        // in-flight partial-vote frame arriving on the SSE socket must not erase it.
+        if (pending.get(key)?.outcome === 'cancelled') return;
         pending.delete(key);
         partialVotes.add(key);
         return;
