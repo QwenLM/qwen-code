@@ -742,6 +742,11 @@ export class WebTerminalRegistry {
     return this.failedCreations.has(terminalId);
   }
 
+  /**
+   * Drops the release/failed-creation receipts after a one-shot user-shell
+   * command releases its terminal, so a later terminal-status read on the
+   * reused id does not mistake the command's completion for a terminal exit.
+   */
   forgetExitReceipt(terminalId: string): void {
     this.released.delete(terminalId);
     this.failedCreations.delete(terminalId);
