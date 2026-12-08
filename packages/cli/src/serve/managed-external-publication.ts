@@ -17,7 +17,6 @@ import {
   type ToolResultEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { LocalShellCaptureRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result-store.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
@@ -34,14 +33,14 @@ import { publisherFields } from './managed-shell-publisher.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import type {
   ManagedShellCapturePublisher,
+  ManagedShellCaptureSink,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
 
 const PREFIX = '/internal/managed-runtime/v2/publication:';
 const READ_BYTES = 32 * 1024;
-const MAX_CHANNELS = 64;
+const MAX_ACTIVE_CHANNELS = 64;
 const CLOSED = 'Managed Runtime publication is closed.';
-const debugLogger = createDebugLogger('MANAGED_EXTERNAL_PUBLICATION');
 export const EXTERNAL_PUBLICATION_ROUTES = Object.freeze(
   ['begin', 'read', 'renew', 'stop-drained'].map((key) =>
     Object.freeze({
@@ -67,27 +66,24 @@ interface Channel {
    */
   readonly horizon: { expiresAt: number };
   readonly identity: ToolResultExpectedIdentity;
-  readonly capture: LocalShellResultCapture;
+  readonly capture: ManagedShellCaptureSink;
   readonly resources: LocalManagedSessionResourceStore;
   readonly store: LocalToolResultSegmentStore;
   readonly lease: SessionWriterLease;
   readonly delivered: Record<Stream, number>;
   readonly acknowledged: Record<Stream, number>;
+  started?: boolean;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
-  /**
-   * Every stream's EOF is acknowledged. The Broker sends those only after the
-   * control plane has durably finished the publication, so the local bytes are
-   * no longer the only copy.
-   */
   drained?: boolean;
 }
 
-/** What a retried `begin` and the stop proof still need after reclamation. */
-type ReclaimedChannel = Pick<
-  Channel,
-  'requestDigest' | 'horizon' | 'acknowledged' | 'finalReceipt'
->;
+interface RetiredChannel {
+  readonly channelId: string;
+  readonly requestDigest: string;
+  readonly finalReceipt?: ManagedSessionDurableRef;
+  readonly acknowledged: Record<Stream, number>;
+}
 
 function requestDigest(
   request: LocalShellCaptureRequest,
@@ -127,8 +123,8 @@ export class ManagedExternalPublication
    */
   readonly retiresOnDrainProof = true;
   private readonly channels = new Map<string, Channel>();
-  private readonly reclaimed = new Map<string, ReclaimedChannel>();
   private readonly executions = new Map<string, string>();
+  private readonly retired = new Map<string, RetiredChannel>();
   private readonly retirementId = randomUUID();
   private sealed = false;
   private stopped = false;
@@ -160,35 +156,42 @@ export class ManagedExternalPublication
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }
 
-  /** Runs inside `serialize`. `executions` keeps its entry for retries. */
-  private async reclaim(id: string, channel: Channel): Promise<void> {
-    this.reclaimed.set(id, {
+  private async retireChannel(
+    channelId: string,
+    channel: Channel,
+  ): Promise<void> {
+    this.channels.delete(channelId);
+    this.executions.delete(channel.identity.executionCallId);
+    this.retired.set(channel.identity.executionCallId, {
+      channelId,
       requestDigest: channel.requestDigest,
-      horizon: channel.horizon,
-      acknowledged: channel.acknowledged,
       finalReceipt: channel.finalReceipt,
+      acknowledged: { ...channel.acknowledged },
     });
-    this.channels.delete(id);
-    try {
-      await channel.store.close();
-      await channel.lease.release();
-      await rm(channel.directory, { recursive: true, force: true });
-    } catch (error) {
-      // Leftover files must not refuse the call that needs the slot.
-      debugLogger.warn(
-        `External publication channel cleanup failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+    await channel.store.close().catch(() => undefined);
+    await channel.lease.release().catch(() => undefined);
+    await rm(channel.directory, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+  }
+
+  private async reclaimDrained(): Promise<void> {
+    for (const [channelId, channel] of this.channels) {
+      if (!channel.drained) continue;
+      await this.retireChannel(channelId, channel);
+      return;
     }
+    throw new Error(CLOSED);
   }
 
   /** A Shell that never started has no bytes to drain and no EOF to await. */
-  discardWorkerRun(executionCallId: string): void {
-    void this.serialize(async () => {
+  discardWorkerRun(executionCallId: string): Promise<void> {
+    return this.serialize(async () => {
       const id = this.executions.get(executionCallId);
       const channel = id && this.channels.get(id);
-      if (channel && !channel.final) await this.reclaim(id, channel);
+      if (channel && !channel.final && !channel.started) {
+        await this.retireChannel(id, channel);
+      }
     });
   }
 
@@ -209,10 +212,14 @@ export class ManagedExternalPublication
       )
         throw new Error(CLOSED);
       const digest = requestDigest(request, captureId);
+      const retired = this.retired.get(request.capture.executionCallId);
+      if (retired) {
+        if (retired.requestDigest !== digest) throw new Error(CLOSED);
+        return retired.channelId;
+      }
       const priorId = this.executions.get(request.capture.executionCallId);
       if (priorId) {
-        const prior = (this.channels.get(priorId) ??
-          this.reclaimed.get(priorId))!;
+        const prior = this.channels.get(priorId)!;
         // A lapsed horizon is not terminal on this path: the recovered
         // dispatch is the channel's owner, and its fresh `expiresAt` plus the
         // identical request digest are the authorization. The write gate and
@@ -224,10 +231,8 @@ export class ManagedExternalPublication
         prior.horizon.expiresAt = Math.max(prior.horizon.expiresAt, expiresAt);
         return priorId;
       }
-      if (this.channels.size >= MAX_CHANNELS) {
-        const oldest = [...this.channels].find(([, { drained }]) => drained);
-        if (!oldest) throw new Error(CLOSED);
-        await this.reclaim(...oldest);
+      if (this.channels.size >= MAX_ACTIVE_CHANNELS) {
+        await this.reclaimDrained();
       }
       const channelId = randomUUID();
       const directory = await mkdtemp(path.join(this.directory, 'channel-'));
@@ -245,6 +250,11 @@ export class ManagedExternalPublication
         transcriptPath: path.join(directory, 'capture.jsonl'),
         reclaimPolicy: 'never',
         takeoverPolicy: 'never',
+      }).catch(async (error) => {
+        await rm(directory, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+        throw error;
       });
       let store: LocalToolResultSegmentStore | undefined;
       try {
@@ -276,7 +286,7 @@ export class ManagedExternalPublication
           captureId,
           revision: 1,
         };
-        const capture = new LocalShellResultCapture(
+        const rawCapture = new LocalShellResultCapture(
           store,
           resources,
           identity,
@@ -297,23 +307,41 @@ export class ManagedExternalPublication
           ),
         );
         if (this.sealed || expiresAt <= Date.now()) throw new Error(CLOSED);
-        this.channels.set(channelId, {
+        const channel: Channel = {
           directory,
           requestDigest: digest,
           horizon,
           identity,
-          capture,
+          capture: {
+            identity,
+            setStarted: (pid) => {
+              channel.started = true;
+              rawCapture.setStarted(pid);
+            },
+            setProcessResult: (result) => rawCapture.setProcessResult(result),
+            setStopRequested: () => rawCapture.setStopRequested(),
+            failCapture: () => rawCapture.failCapture(),
+            write: (streamId, chunk) => rawCapture.write(streamId, chunk),
+            finish: (streamId, complete) =>
+              rawCapture.finish(streamId, complete),
+            finalize: (status, parts, error) =>
+              rawCapture.finalize(status, parts, error),
+          },
           resources,
           store,
           lease,
           delivered: { stdout: -1, stderr: -1 },
           acknowledged: { stdout: -1, stderr: -1 },
-        });
+        };
+        this.channels.set(channelId, channel);
         this.executions.set(request.capture.executionCallId, channelId);
         return channelId;
       } catch (error) {
         await store?.close();
         await lease.release();
+        await rm(directory, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
         throw error;
       }
     });
@@ -325,6 +353,10 @@ export class ManagedExternalPublication
     if (
       !channel ||
       this.sealed ||
+      // A settled capture is sealed: handing out its sink again would let a
+      // recovered dispatch re-open an execution that already finished. A
+      // reclaimed channel is already absent from `executions`.
+      channel.final ||
       channel.requestDigest !==
         requestDigest(request, channel.identity.captureId)
     )
@@ -362,28 +394,32 @@ export class ManagedExternalPublication
    * close mid-command and the drain could never complete.
    */
   async renew(channelId: string, expiresAt: number): Promise<void> {
-    const channel = this.channels.get(channelId);
-    if (
-      !channel ||
-      this.sealed ||
-      !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= Date.now()
-    )
-      throw new Error(CLOSED);
-    // A lapsed horizon is recoverable here for the same reason as on the
-    // re-begin path: the renewing Broker is the channel's owner, and this
-    // fresh `expiresAt` is its authorization.
-    channel.horizon.expiresAt = Math.max(channel.horizon.expiresAt, expiresAt);
-    await channel.resources.publish(
-      'external-publication',
-      Buffer.from(
-        JSON.stringify({
-          type: 'renew',
-          channelId,
-          expiresAt: channel.horizon.expiresAt,
-        }),
-      ),
-    );
+    // Wait for any eviction, and finish writing before another can begin.
+    return this.serialize(async () => {
+      const channel = this.channels.get(channelId);
+      if (
+        !channel ||
+        this.sealed ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= Date.now()
+      )
+        throw new Error(CLOSED);
+      // As in begin(), a fresh Broker horizon can revive a lapsed channel.
+      channel.horizon.expiresAt = Math.max(
+        channel.horizon.expiresAt,
+        expiresAt,
+      );
+      await channel.resources.publish(
+        'external-publication',
+        Buffer.from(
+          JSON.stringify({
+            type: 'renew',
+            channelId,
+            expiresAt: channel.horizon.expiresAt,
+          }),
+        ),
+      );
+    });
   }
 
   private async manifest(channel: Channel) {
@@ -454,11 +490,6 @@ export class ManagedExternalPublication
           ),
         );
         channel.acknowledged[streamId] = acknowledgedSequence;
-        channel.drained = manifest.value.contents.every(
-          (content) =>
-            channel.acknowledged[content.streamId as Stream] ===
-            Math.ceil(content.byteLength / READ_BYTES),
-        );
       }
       const receipt = {
         channelId,
@@ -480,6 +511,15 @@ export class ManagedExternalPublication
         channel.delivered[streamId] = sequence;
       }
       this.live(channel);
+      if (
+        manifest.value.contents.every(
+          (content) =>
+            channel.acknowledged[content.streamId as Stream] ===
+            Math.ceil(content.byteLength / READ_BYTES),
+        )
+      ) {
+        channel.drained = true;
+      }
       return {
         state: 'ready' as const,
         receipt,
@@ -499,16 +539,32 @@ export class ManagedExternalPublication
     return this.serialize(async () => {
       const pending: string[] = [];
       for (const [id, channel] of this.channels) {
-        // A drained channel owes nothing more, so its lapsed horizon must not
-        // refuse the stop of a worker that outlived it.
+        if (!channel.drained) this.live(channel);
+        if (!channel.final) {
+          pending.push(id);
+          continue;
+        }
         if (channel.drained) continue;
-        this.live(channel);
-        // An incomplete capture can never drain: refuse, do not report pending.
-        if (channel.final) await this.manifest(channel);
-        pending.push(id);
+        const manifest = await this.manifest(channel);
+        if (
+          manifest.value.contents.some(
+            (stream) =>
+              channel.acknowledged[stream.streamId as Stream] !==
+              Math.ceil(stream.byteLength / READ_BYTES),
+          )
+        ) {
+          pending.push(id);
+        } else {
+          channel.drained = true;
+        }
       }
       if (pending.length)
         return { state: 'undrained' as const, channels: pending };
+      const residentChannels = [...this.channels].map(([id, channel]) => ({
+        id,
+        final: channel.finalReceipt,
+        acknowledged: channel.acknowledged,
+      }));
       try {
         if (!this.stopped) {
           await executor.retireSsh(this.retirementId);
@@ -524,13 +580,14 @@ export class ManagedExternalPublication
               runtimeIncarnation: this.boot.runtimeIncarnation,
               registrationRevision: this.boot.storage.registrationRevision,
               retirementId: this.retirementId,
-              channels: [...this.reclaimed, ...this.channels].map(
-                ([id, channel]) => ({
-                  id,
+              channels: [
+                ...[...this.retired.values()].map((channel) => ({
+                  id: channel.channelId,
                   final: channel.finalReceipt,
                   acknowledged: channel.acknowledged,
-                }),
-              ),
+                })),
+                ...residentChannels,
+              ],
             }),
           ),
         );
@@ -540,11 +597,10 @@ export class ManagedExternalPublication
       return {
         state: 'drained' as const,
         proof: this.drainProof,
-        // Reclaimed receipts stay in the proof: listing every call a worker
-        // ever ran would outgrow the 64 KiB response bound.
-        receipts: [...this.channels].map(([channelId, channel]) => ({
-          channelId,
-          receipt: channel.finalReceipt,
+        // Keep history in the proof, not in the 64 KiB Broker response.
+        receipts: residentChannels.map((channel) => ({
+          channelId: channel.id,
+          receipt: channel.final,
         })),
       };
     });
@@ -660,6 +716,9 @@ export class ManagedExternalPublication
     for (const channel of this.channels.values()) {
       await channel.store.close();
       await channel.lease.release();
+      await rm(channel.directory, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
     }
   }
 }
