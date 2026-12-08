@@ -1,4 +1,10 @@
 /**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
  * Transcript query-string parsers for the serve session routes. Each takes the
  * raw query value and the response, replies 400 itself on a malformed value,
  * and returns `undefined` when absent or `null` when it already responded.
