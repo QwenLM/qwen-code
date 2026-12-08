@@ -6,8 +6,9 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { FileHandle } from 'node:fs/promises';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
-import { openSyncNoFollow } from '../utils/no-follow-open.js';
+import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
 
 /**
  * Where a persisted display name came from. `prompt` is derived from the
@@ -62,28 +63,9 @@ export function sessionTitleSidecarPath(
   return path.join(chatsDir, `${sessionId}${SESSION_TITLE_SIDECAR_SUFFIX}`);
 }
 
-export function readSessionTitleSidecar(
-  filePath: string,
+function parseSessionTitleSidecar(
+  raw: string,
 ): SessionTitleSidecar | undefined {
-  let raw: string;
-  let fd: number | undefined;
-  try {
-    fd = openSyncNoFollow(filePath, { nonBlocking: true });
-    if (!fs.fstatSync(fd).isFile()) {
-      return undefined;
-    }
-    raw = fs.readFileSync(fd, 'utf8');
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Best-effort descriptor cleanup.
-      }
-    }
-  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -113,6 +95,69 @@ export function readSessionTitleSidecar(
     source,
     updatedAt,
   };
+}
+
+export function readSessionTitleSidecar(
+  filePath: string,
+): SessionTitleSidecar | undefined {
+  let raw: string;
+  let fd: number | undefined;
+  try {
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
+    if (!fs.fstatSync(fd).isFile()) {
+      return undefined;
+    }
+    raw = fs.readFileSync(fd, 'utf8');
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort descriptor cleanup.
+      }
+    }
+  }
+  return parseSessionTitleSidecar(raw);
+}
+
+const NON_TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
+  'ENOENT',
+  'ENOTDIR',
+  'ELOOP',
+  'EISDIR',
+]);
+
+export async function readSessionTitleSidecarAsync(
+  filePath: string,
+  options: { signal?: AbortSignal; rethrowTransientError?: boolean } = {},
+): Promise<SessionTitleSidecar | undefined> {
+  options.signal?.throwIfAborted();
+  let handle: FileHandle | undefined;
+  let raw: string;
+  try {
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+    options.signal?.throwIfAborted();
+    if (!(await handle.stat()).isFile()) {
+      return undefined;
+    }
+    raw = await handle.readFile({ encoding: 'utf8' });
+    options.signal?.throwIfAborted();
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (
+      options.rethrowTransientError &&
+      (code === undefined || !NON_TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
+    ) {
+      throw error;
+    }
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+  return parseSessionTitleSidecar(raw);
 }
 
 /**

@@ -122,14 +122,6 @@ describe('SessionService - rename and custom title', () => {
           isFile: () => true,
         }) as unknown as fs.Stats,
     );
-    // The async directory walk delegates to the sync spies above so these
-    // cases keep configuring a single stat/readdir surface.
-    vi.spyOn(fs.promises, 'stat').mockImplementation(async (p, o) =>
-      fs.statSync(p, o as never),
-    );
-    vi.spyOn(fs.promises, 'readdir').mockImplementation(
-      async (p) => fs.readdirSync(p) as never,
-    );
     vi.spyOn(fs, 'openSync').mockReturnValue(42);
     readSyncSpy = vi.spyOn(fs, 'readSync').mockReturnValue(0);
     vi.spyOn(fs, 'closeSync').mockImplementation(() => undefined);
@@ -473,9 +465,14 @@ describe('SessionService - rename and custom title', () => {
   describe('listSessions with customTitle', () => {
     /** Lists session A, its tail holding `content` (stat'ed at `size`). */
     async function listWithTail(content: string, size = content.length) {
-      readdirSyncSpy.mockReturnValue([
+      vi.spyOn(fs.promises, 'readdir').mockResolvedValue([
         `${sessionIdA}.jsonl`,
       ] as unknown as Array<fs.Dirent<Buffer>>);
+      vi.spyOn(fs.promises, 'stat').mockResolvedValue({
+        size,
+        mtimeMs: Date.now(),
+        isFile: () => true,
+      } as unknown as fs.Stats);
       serveTail(content, { size, isFile: () => true });
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
       return (await sessionService.listSessions()).items;

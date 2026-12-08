@@ -14,7 +14,6 @@ import {
   readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
-  type RustCatalogEntry,
 } from './session-scanner.js';
 import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
@@ -143,8 +142,25 @@ import {
   moveSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import {
+  SESSION_FILE_PATTERN,
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor,
+  prepareRustCatalogEntries,
+} from './session-cursor-utils.js';
+export {
+  compareSessionStorageOrder,
+  extractSessionCatalogIdFromFilename,
+  formatSessionCursor,
+  isAfterSessionCursor,
+  parseSessionCursor,
+};
+import {
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
+  readSessionTitleSidecarAsync,
   removeSessionTitleSidecar,
   sessionTitleSidecarPath,
   truncateTitleForList,
@@ -422,33 +438,6 @@ export class SessionIdCaseConflictError extends Error {
   }
 }
 
-const SESSION_CURSOR_SEPARATOR = '|';
-
-/** Encodes the total-order position of the last item on a page. */
-function formatSessionCursor(mtime: number, name: string): string {
-  return `${mtime}${SESSION_CURSOR_SEPARATOR}${name}`;
-}
-
-/**
- * Decodes a pagination cursor into a position in the listSessions order.
- *
- * A bare number is the legacy mtime-only cursor; `"<mtime>|<name>"` also pins
- * the position inside a group of files that share an mtime, which a timestamp
- * alone cannot do.
- */
-function parseSessionCursor(cursor: number | string): {
-  mtime: number;
-  name?: string;
-} {
-  if (typeof cursor === 'number') return { mtime: cursor };
-  const separator = cursor.indexOf(SESSION_CURSOR_SEPARATOR);
-  if (separator === -1) return { mtime: Number(cursor) };
-  return {
-    mtime: Number(cursor.slice(0, separator)),
-    name: cursor.slice(separator + 1),
-  };
-}
-
 /**
  * Pagination options for listing sessions.
  */
@@ -627,7 +616,7 @@ export interface ResumedSessionData
  * This is a safety limit to prevent performance issues with very large chat directories.
  */
 const MAX_FILES_TO_PROCESS = 10000;
-const SESSION_LIST_CANCEL_YIELD_INTERVAL = 128;
+const SESSION_LIST_STAT_CONCURRENCY = 16;
 
 /**
  * Maximum character length for a session custom title.
@@ -640,7 +629,6 @@ export const SESSION_TITLE_MAX_LENGTH = 200;
  * Session files are named as `${sessionId}.jsonl` where sessionId is a UUID-like identifier
  * (32-36 hex characters, optionally with hyphens).
  */
-const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 const PR_SIDECAR_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.pr\.json$/;
 const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
@@ -3245,80 +3233,52 @@ export class SessionService {
     }
     signal?.throwIfAborted();
 
-    if (forCatalog) {
-      let sessionFileCount = 0;
-      for (const name of fileNames) {
-        if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
-      }
-      if (sessionFileCount >= getRustSessionScanMinFiles()) {
-        const rustResult = await this.listSessionsWithRustCatalog({
-          chatsDir,
-          isArchived,
-          cursor,
-          size,
-          excludeSourceTypes,
-          signal,
-        });
-        if (rustResult !== undefined) {
-          return rustResult;
-        }
+    const matchingNames = fileNames.filter((name) =>
+      SESSION_FILE_PATTERN.test(name),
+    );
+    if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
+      const rustResult = await this.listSessionsWithRustCatalog({
+        chatsDir,
+        isArchived,
+        cursor,
+        size,
+        excludeSourceTypes,
+        signal,
+      });
+      if (rustResult !== undefined) {
+        return rustResult;
       }
     }
 
     let files: Array<{ name: string; mtime: number }> = [];
-    // Stat each batch concurrently: awaiting one file at a time serializes a
-    // thread-pool round trip per entry. The batch boundary is also the
-    // cancellation/yield point, so a cancelled walk stops after one batch.
-    for (
-      let start = 0;
-      start < fileNames.length;
-      start += SESSION_LIST_CANCEL_YIELD_INTERVAL
-    ) {
-      const batch = fileNames.slice(
-        start,
-        start + SESSION_LIST_CANCEL_YIELD_INTERVAL,
-      );
-      const stated = await Promise.all(
-        batch.map(async (name) => {
-          if (!SESSION_FILE_PATTERN.test(name)) return undefined;
+    let cursorIdx = 0;
+    const workers = Math.min(
+      SESSION_LIST_STAT_CONCURRENCY,
+      matchingNames.length,
+    );
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursorIdx < matchingNames.length) {
+          signal?.throwIfAborted();
+          const name = matchingNames[cursorIdx++]!;
           try {
             const stats = await fs.promises.stat(path.join(chatsDir, name));
-            return { name, mtime: stats.mtimeMs };
+            signal?.throwIfAborted();
+            files.push({ name, mtime: stats.mtimeMs });
           } catch {
-            // Skip files we can't stat
-            return undefined;
+            signal?.throwIfAborted();
           }
-        }),
-      );
-      for (const entry of stated) {
-        if (entry) files.push(entry);
-      }
-      if (signal && start + batch.length < fileNames.length) {
-        signal.throwIfAborted();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        signal.throwIfAborted();
-      }
-    }
+        }
+      }),
+    );
     signal?.throwIfAborted();
 
-    // Sort by mtime descending (most recent first), with the filename as a
-    // deterministic tie-breaker. An mtime alone is not unique (bulk copies,
-    // restores, coarse-timestamp filesystems), and this total order is what
-    // lets the cursor below resume inside a group of equal mtimes.
-    files.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+    files.sort(compareSessionStorageOrder);
     signal?.throwIfAborted();
 
-    // Apply cursor filter. A legacy numeric cursor keeps the strict `<`
-    // boundary; the composite cursor also skips the names already returned at
-    // exactly that mtime, so a tie group spanning a page boundary is not lost.
     if (cursor !== undefined) {
       const bound = parseSessionCursor(cursor);
-      files = files.filter((f) => {
-        if (bound.name === undefined) return f.mtime < bound.mtime;
-        return f.mtime !== bound.mtime
-          ? f.mtime < bound.mtime
-          : f.name.localeCompare(bound.name) > 0;
-      });
+      files = files.filter((f) => isAfterSessionCursor(f, bound));
     }
 
     // Iterate through files until we have enough matching ones.
@@ -3395,101 +3355,23 @@ export class SessionService {
       }
       const records = readResult.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-
-      if (records.length === 0) continue;
-      const firstRecord = records[0];
-
-      if (
-        !catalog &&
-        !(await this.sessionBelongsToCurrentProject(
-          firstRecord.sessionId,
-          firstRecord.cwd,
-          signal,
-        ))
-      ) {
-        continue;
-      }
-
-      const knownManaged = isManagedFirstRecord(firstRecord);
-      const source =
-        catalog?.source ??
-        this.extractCreationMetadataFromFile(
-          filePath,
-          records,
-          tailBuffer,
-          knownManaged,
-          tailSource,
-        );
-      if (
-        excludeSourceTypes !== undefined &&
-        source.sourceType !== undefined &&
-        excludeSourceTypes.includes(source.sourceType)
-      ) {
-        continue;
-      }
-      const prompt = this.extractFirstPromptFromRecords(records);
-      signal?.throwIfAborted();
-      const titleInfo =
-        catalog?.title ??
-        this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
-      signal?.throwIfAborted();
-      // A transcript can lose its head (rebuilt after a crash, restored into
-      // a fresh file, or truncated externally). The sidecar keeps the label
-      // the session had before that, so the sidebar never falls back to a
-      // bare session id.
-      const sidecar =
-        prompt && titleInfo.title
-          ? undefined
-          : this.readSessionTitleSidecarForSession(
-              firstRecord.sessionId,
-              isArchived ? 'archived' : 'active',
-            );
-      const fallbackPrompt =
-        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-      const fallbackTitle =
-        titleInfo.title ||
-        (sidecar && sidecar.source !== 'prompt'
-          ? sidecar.displayName
-          : undefined);
-      const fallbackTitleSource =
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
-      // The catalog response uses the Goal sidecar, not the TUI label fallback.
-      const goalObjective = forCatalog
-        ? undefined
-        : this.resolveGoalObjective(
-            fallbackPrompt,
-            fallbackTitle,
-            filePath,
-            records,
-            readResult.complete,
-            tailBuffer,
-          );
-      items.push({
-        sessionId: firstRecord.sessionId,
-        cwd: firstRecord.cwd,
-        startTime: firstRecord.timestamp,
-        mtime: file.mtime,
-        prompt: fallbackPrompt,
-        gitBranch: firstRecord.gitBranch,
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
-        // messageCount intentionally omitted — see SessionListItem
-        // and `countSessionMessages` for the rationale.
-        customTitle: fallbackTitle,
-        goalObjective,
-        titleSource: fallbackTitleSource,
-        ...(source.parentSessionId
-          ? { parentSessionId: source.parentSessionId }
-          : {}),
-        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        isArchived,
-      });
+        file.mtime,
+        records,
+        readResult.complete,
+        archiveState,
+        forCatalog === true,
+        tailBuffer,
+        excludeSourceTypes,
+        signal,
+        catalog ?? undefined,
+        tailSource,
+      );
+      if (item) items.push(item);
     }
     signal?.throwIfAborted();
 
-    // Determine next cursor (position of the last processed file)
-    // Only set if there are more files to process
     const nextCursor =
       hasMoreFiles &&
       lastProcessedMtime !== undefined &&
@@ -3503,6 +3385,184 @@ export class SessionService {
       hasMore: hasMoreFiles,
       ...(forCatalog ? { catalogReadFallbacks } : {}),
     };
+  }
+
+  private async buildSessionListItemFromRecords(
+    filePath: string,
+    mtime: number,
+    records: ChatRecord[],
+    complete: boolean,
+    archiveState: SessionArchiveState,
+    forCatalog: boolean,
+    tailBuffer: Buffer,
+    excludeSourceTypes: readonly string[] | undefined,
+    signal: AbortSignal | undefined,
+    catalog?: CatalogTranscriptMetadata,
+    tailSource?: CatalogTranscriptMetadata['source'],
+    strictTitleSidecar = false,
+  ): Promise<SessionListItem | null> {
+    if (records.length === 0) return null;
+    const firstRecord = records[0];
+    if (
+      !catalog &&
+      !(await this.sessionBelongsToCurrentProject(
+        firstRecord.sessionId,
+        firstRecord.cwd,
+        signal,
+      ))
+    ) {
+      return null;
+    }
+    const knownManaged = isManagedFirstRecord(firstRecord);
+    const source =
+      catalog?.source ??
+      this.extractCreationMetadataFromFile(
+        filePath,
+        records,
+        tailBuffer,
+        knownManaged,
+        tailSource,
+      );
+    if (
+      source.sourceType !== undefined &&
+      excludeSourceTypes?.includes(source.sourceType)
+    ) {
+      return null;
+    }
+    const prompt = this.extractFirstPromptFromRecords(records);
+    signal?.throwIfAborted();
+    const titleInfo =
+      catalog?.title ??
+      this.readSessionTitleInfoFromFile(filePath, tailBuffer, knownManaged);
+    signal?.throwIfAborted();
+    const sidecarPath = this.getSessionTitleSidecarPathForState(
+      firstRecord.sessionId,
+      archiveState,
+    );
+    const sidecar =
+      prompt && titleInfo.title
+        ? undefined
+        : forCatalog
+          ? await readSessionTitleSidecarAsync(sidecarPath, {
+              ...(signal ? { signal } : {}),
+              ...(strictTitleSidecar ? { rethrowTransientError: true } : {}),
+            })
+          : readSessionTitleSidecar(sidecarPath);
+    const fallbackPrompt =
+      prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
+    const titleFromSidecar =
+      sidecar && sidecar.source !== 'prompt'
+        ? { displayName: sidecar.displayName, source: sidecar.source }
+        : undefined;
+    const fallbackTitle = titleInfo.title || titleFromSidecar?.displayName;
+    const fallbackTitleSource = titleInfo.source ?? titleFromSidecar?.source;
+    const goalObjective = forCatalog
+      ? undefined
+      : this.resolveGoalObjective(
+          fallbackPrompt,
+          fallbackTitle,
+          filePath,
+          records,
+          complete,
+          tailBuffer,
+        );
+    return {
+      sessionId: firstRecord.sessionId,
+      cwd: firstRecord.cwd,
+      startTime: firstRecord.timestamp,
+      mtime,
+      prompt: fallbackPrompt,
+      gitBranch: firstRecord.gitBranch,
+      filePath,
+      customTitle: fallbackTitle,
+      goalObjective,
+      titleSource: fallbackTitleSource,
+      ...(source.parentSessionId && {
+        parentSessionId: source.parentSessionId,
+      }),
+      ...(source.sourceType && { sourceType: source.sourceType }),
+      ...(source.sourceId !== undefined && { sourceId: source.sourceId }),
+      isArchived: archiveState === 'archived',
+    };
+  }
+
+  /** Reads one persisted catalog item; null = absent/excluded, undefined = transiently unreadable. */
+  async readCatalogSessionItem(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: {
+      excludeSourceTypes?: readonly string[];
+      signal?: AbortSignal;
+      scratchBuffer?: Buffer;
+    } = {},
+  ): Promise<SessionListItem | null | undefined> {
+    const { excludeSourceTypes, signal, scratchBuffer } = options;
+    signal?.throwIfAborted();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return null;
+    const filePath = this.getSessionFilePath(sessionId, archiveState);
+    const isMissingErr = (err: unknown) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    };
+    let mtime: number;
+    try {
+      const stats = await fs.promises.lstat(filePath);
+      signal?.throwIfAborted();
+      if (!stats.isFile() || stats.isSymbolicLink()) return null;
+      mtime = stats.mtimeMs;
+    } catch (error) {
+      signal?.throwIfAborted();
+      return isMissingErr(error) ? null : undefined;
+    }
+    const catalogBuffer =
+      scratchBuffer && scratchBuffer.length >= CATALOG_HEAD_WINDOW_BUF_SIZE
+        ? scratchBuffer
+        : Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+    const tailBuffer = catalogBuffer.subarray(0, LITE_READ_BUF_SIZE);
+    const catalog = await this.readCatalogTranscript(
+      filePath,
+      catalogBuffer,
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (catalog === null) return null;
+    const fallback = catalog
+      ? undefined
+      : await this.readCatalogTranscriptFallback(filePath, tailBuffer, signal);
+    signal?.throwIfAborted();
+    if (!catalog && fallback === undefined) {
+      try {
+        await fs.promises.lstat(filePath);
+        signal?.throwIfAborted();
+        return undefined;
+      } catch (error) {
+        signal?.throwIfAborted();
+        return isMissingErr(error) ? null : undefined;
+      }
+    }
+    const records = (catalog?.records ?? fallback!.records).slice(
+      0,
+      MAX_PROMPT_SCAN_LINES,
+    );
+    try {
+      return await this.buildSessionListItemFromRecords(
+        filePath,
+        mtime,
+        records,
+        true,
+        archiveState,
+        true,
+        tailBuffer,
+        excludeSourceTypes,
+        signal,
+        catalog ?? undefined,
+        fallback?.tailSource,
+        true,
+      );
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
   }
 
   private async listSessionsWithRustCatalog(options: {
@@ -3531,54 +3591,13 @@ export class SessionService {
     if (rustResult === undefined) return undefined;
     signal?.throwIfAborted();
 
-    let entries: RustCatalogEntry[] = rustResult.entries;
-    let truncatedBeyondCap = rustResult.truncated;
-    if (entries.length > MAX_FILES_TO_PROCESS) {
-      if (bound?.name !== undefined) {
-        // Composite-cursor boundary groups span pre-cursor entries that consume
-        // Rust's cap budget. Once the scan reached an mtime strictly below the
-        // cursor, that group is whole, so the JS re-sort and filter below serve
-        // this page identically and no second directory walk is needed. If the
-        // cut landed inside the group, only JS can order it authoritatively.
-        if (!entries.some((entry) => entry.mtimeMs < bound.mtime)) {
-          return undefined;
-        }
-        truncatedBeyondCap = true;
-      } else {
-        entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-        if (
-          entries[MAX_FILES_TO_PROCESS - 1]!.mtimeMs ===
-          entries[MAX_FILES_TO_PROCESS]!.mtimeMs
-        ) {
-          // The cap cut falls inside an equal-mtime tie group where Rust's byte
-          // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
-          // and cause cursor pagination to skip entries. Delegate this page to
-          // the authoritative JS path.
-          return undefined;
-        }
-        entries = entries.slice(0, MAX_FILES_TO_PROCESS);
-        truncatedBeyondCap = true;
-      }
-    } else if (rustResult.truncated) {
-      // Defensive fail-closed if the helper truncated without returning the
-      // boundary peek entry.
-      return undefined;
-    }
-
-    entries.sort(
-      (a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name),
-    );
-    if (bound !== undefined) {
-      entries = entries.filter((entry) => {
-        if (bound.name === undefined) return entry.mtimeMs < bound.mtime;
-        return entry.mtimeMs !== bound.mtime
-          ? entry.mtimeMs < bound.mtime
-          : entry.name.localeCompare(bound.name) > 0;
-      });
-      if (truncatedBeyondCap && entries.length === 0) {
-        return undefined;
-      }
-    }
+    const prepared = prepareRustCatalogEntries(rustResult.entries, {
+      maxFiles: MAX_FILES_TO_PROCESS,
+      bound,
+      truncated: rustResult.truncated,
+    });
+    if (prepared === undefined) return undefined;
+    const { entries, truncatedBeyondCap } = prepared;
 
     const items: SessionListItem[] = [];
     let filesProcessed = 0;
@@ -3669,77 +3688,33 @@ export class SessionService {
       if (fallback === undefined) continue;
       const records = fallback.records.slice(0, MAX_PROMPT_SCAN_LINES);
       signal?.throwIfAborted();
-      if (records.length === 0) continue;
-      const firstRecord = records[0];
-      if (
-        !(await this.sessionBelongsToCurrentProject(
-          firstRecord.sessionId,
-          firstRecord.cwd,
-          signal,
-        ))
-      ) {
-        continue;
-      }
-      const knownManaged = isManagedFirstRecord(firstRecord);
-      const source = this.extractCreationMetadataFromFile(
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
+        entry.mtimeMs,
         records,
+        true,
+        isArchived ? 'archived' : 'active',
+        true,
         tailBuffer,
-        knownManaged,
+        excludeSourceTypes,
+        signal,
+        undefined,
         fallback.tailSource,
       );
-      if (
-        excludeSourceTypes !== undefined &&
-        source.sourceType !== undefined &&
-        excludeSourceTypes.includes(source.sourceType)
-      ) {
-        continue;
-      }
-      const prompt = this.extractFirstPromptFromRecords(records);
-      signal?.throwIfAborted();
-      const titleInfo = this.readSessionTitleInfoFromFile(
-        filePath,
-        tailBuffer,
-        knownManaged,
-      );
-      signal?.throwIfAborted();
-      const sidecar =
-        prompt && titleInfo.title
-          ? undefined
-          : this.readSessionTitleSidecarForSession(
-              firstRecord.sessionId,
-              isArchived ? 'archived' : 'active',
-            );
-      const fallbackPrompt =
-        prompt || (sidecar?.source === 'prompt' ? sidecar.displayName : '');
-      const fallbackTitle =
-        titleInfo.title ||
-        (sidecar && sidecar.source !== 'prompt'
-          ? sidecar.displayName
-          : undefined);
-      const fallbackTitleSource =
-        titleInfo.source ??
-        (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
-      items.push({
-        sessionId: firstRecord.sessionId,
-        cwd: firstRecord.cwd,
-        startTime: firstRecord.timestamp,
-        mtime: entry.mtimeMs,
-        prompt: fallbackPrompt,
-        gitBranch: firstRecord.gitBranch,
-        filePath,
-        customTitle: fallbackTitle,
-        goalObjective: undefined,
-        titleSource: fallbackTitleSource,
-        ...(source.parentSessionId
-          ? { parentSessionId: source.parentSessionId }
-          : {}),
-        ...(source.sourceType ? { sourceType: source.sourceType } : {}),
-        ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
-        isArchived,
-      });
+      if (item) items.push(item);
     }
     signal?.throwIfAborted();
+    if (
+      truncatedBeyondCap &&
+      items.length < size &&
+      filesProcessed < MAX_FILES_TO_PROCESS
+    ) {
+      // Pre-cursor entries or a trimmed split tail tie group consumed part of
+      // Rust's cap budget, leaving fewer post-cursor entries than needed to
+      // fill the page. Delegate to the authoritative JS path so callers never
+      // receive a short page or skip entries in a split tail group.
+      return undefined;
+    }
     if (truncatedBeyondCap) {
       hasMoreFiles = true;
     }
@@ -3795,6 +3770,11 @@ export class SessionService {
   ): Promise<void> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
     await this.transcriptReader.setLastUserPromptAt(sessionId, timestamp);
+  }
+
+  invalidateLastUserPromptAt(sessionId: string): void {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
+    this.transcriptReader.invalidateLastUserPromptAt(sessionId);
   }
 
   async getSessionListItem(
