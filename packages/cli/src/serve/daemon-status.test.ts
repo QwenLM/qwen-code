@@ -4,8 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { RequestHandler } from 'express';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { Application, Request, RequestHandler, Response } from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import { warnIfNativeSessionScannerUnavailable } from './core-runtime.js';
+import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 import type {
   AcpHttpConnectionDiagnostic,
   AcpHttpHandle,
@@ -56,8 +63,36 @@ const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
   sessions: [],
 };
 
+// Passthrough by default so the route tests keep exercising real resolution;
+// only the cross-platform gating cases pin a synthetic health object.
+const scannerHealthOverride = vi.hoisted(() => ({
+  value: undefined as
+    | import('@qwen-code/qwen-code-core/services/session-scanner.js').SessionScannerHealth
+    | undefined,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/session-scanner.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/session-scanner.js')
+      >();
+    return {
+      ...actual,
+      inspectSessionScannerHealth: (
+        ...args: Parameters<typeof actual.inspectSessionScannerHealth>
+      ): SessionScannerHealth =>
+        scannerHealthOverride.value ??
+        actual.inspectSessionScannerHealth(...args),
+    };
+  },
+);
+
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  scannerHealthOverride.value = undefined;
 });
 
 describe('buildDaemonStatusResponse', () => {
@@ -2813,5 +2848,144 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       makeOptions({ writerIdleTimeoutMs: 0 }),
     );
     expect(disabled.limits.writerIdleTimeoutMs).toBeNull();
+  });
+
+  it('includes runtime.nativeScanner when supplied and omits it otherwise', async () => {
+    const omitted = await buildDaemonStatusResponse('summary', makeOptions());
+    expect(omitted.runtime.nativeScanner).toBeUndefined();
+
+    const degraded = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getNativeScannerHealth: () => ({
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+      }),
+    });
+    expect(degraded.runtime.nativeScanner).toEqual({
+      available: false,
+      disabled: false,
+      sessionScanShipped: true,
+      expectedPackage: '@qwen-code/native-linux-x64',
+    });
+  });
+
+  it('wires runtime.nativeScanner through /daemon/status without leaking host paths', async () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/home/qwen-session-scan');
+
+    let routeHandler:
+      | ((req: Request, res: Response) => Promise<void>)
+      | undefined;
+    const app = {
+      get: (_path: string, handler: typeof routeHandler) => {
+        routeHandler = handler;
+      },
+    } as unknown as Application;
+    const base = makeOptions();
+    registerDaemonStatusRoutes(app, {
+      opts: base.opts,
+      boundWorkspace: base.boundWorkspace,
+      bridge: base.bridge,
+      workspaceRegistry: {
+        list: () => [],
+        listAll: () => [],
+      } as unknown as WorkspaceRegistry,
+      workspace: base.workspace,
+      getAcpHandle: () => undefined,
+      getRateLimiter: () => undefined,
+      getRestSseActive: base.getRestSseActive,
+      getStreamOccupancy: base.getStreamOccupancy,
+      currentServeFeatures: () => [],
+      getSupportedDeviceFlowProviders: () => [],
+      deviceFlowRegistry: base.deviceFlowRegistry,
+      sessionShellCommandEnabled: false,
+    });
+
+    let statusCode = 0;
+    let payload: Record<string, unknown> | undefined;
+    const res = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(body: Record<string, unknown>) {
+        payload = body;
+        return this;
+      },
+    } as unknown as Response;
+
+    await routeHandler!({ query: {} } as unknown as Request, res);
+    expect(statusCode).toBe(200);
+    const nativeScanner = (payload?.['runtime'] as Record<string, unknown>)?.[
+      'nativeScanner'
+    ] as Record<string, unknown>;
+    expect(nativeScanner).toMatchObject({
+      available: false,
+      disabled: false,
+    });
+    expect(nativeScanner).not.toHaveProperty('expectedPath');
+    expect(nativeScanner).not.toHaveProperty('resolvedPath');
+  });
+
+  it('warns at daemon startup only when native session-scan is unexpectedly unavailable', () => {
+    const warn = vi.fn();
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
+
+    warnIfNativeSessionScannerUnavailable({ warn });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      'native session-scan helper unavailable; falling back to JS scanners',
+      expect.objectContaining({
+        expectedPath: '/nonexistent/qwen-session-scan',
+      }),
+    );
+
+    warn.mockClear();
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    warnIfNativeSessionScannerUnavailable({ warn });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('stays silent on a healthy install', () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'scan-warn-healthy-'));
+    try {
+      const helper = path.join(dir, 'qwen-session-scan');
+      fs.writeFileSync(helper, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(helper, 0o755);
+      const warn = vi.fn();
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', helper);
+
+      warnIfNativeSessionScannerUnavailable({ warn });
+
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stays silent on ripgrep-only targets but warns on a failed override there', () => {
+    const warn = vi.fn();
+    // darwin-x64 / win32-x64 ship ripgrep only: absence is by design.
+    scannerHealthOverride.value = {
+      available: false,
+      disabled: false,
+      sessionScanShipped: false,
+    };
+    warnIfNativeSessionScannerUnavailable({ warn });
+    expect(warn).not.toHaveBeenCalled();
+
+    // An operator override that cannot resolve is still a real degradation.
+    scannerHealthOverride.value = {
+      available: false,
+      disabled: false,
+      sessionScanShipped: false,
+      expectedPath: '/nonexistent/qwen-session-scan',
+    };
+    warnIfNativeSessionScannerUnavailable({ warn });
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

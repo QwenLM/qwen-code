@@ -91,6 +91,7 @@
   - 对每条 `"fallback"` 记录执行原 `readCatalogTranscriptFallback` / `jsonl.readLines`
 - **小目录直通阈值：** 当目录内会话文件数低于 `RUST_SCAN_MIN_FILES`（`32`）时留在进程内 JS 快路径，避免小工作区承担子进程 spawn 延迟（测试可通过 `QWEN_SESSION_SCAN_MIN_FILES` 覆盖）。
 - **紧急开关与路径覆盖：** `QWEN_DISABLE_RUST_SESSION_SCAN=1` 关闭 Rust 轨；`QWEN_SESSION_SCAN_BIN` 覆盖二进制路径。任何 spawn/退出码/JSON 校验失败均返回 `undefined` 并无缝回退 JS（对缺失或不可执行二进制缓存永久不可用状态）。
+- **瞬态失败冷却：** 按 `(resolvedBinary, subcommand, targetDir)` 维度隔离（有界 Map，上限 `256` 条），避免兄弟工作区或 `scan-project-ids` 抹掉慢目录的 `scan-catalog` 冷却。连续 `2` 次瞬态失败（`killed`/`signal`、`ENOBUFS`、`ERR_CHILD_PROCESS_STDIO_MAXBUFFER` 或 `ETIMEDOUT`）后短路回退 JS `60 s`。冷却到期后通过占用者 token 仅放行单个并发探针（防惊群，并隔离冷却前在途旧请求的完成回调）：探针成功清除状态；探针以瞬态或未分类非零错误结束则立即重入 `60 s` 冷却；同步抛错或调用方 `AbortSignal` 中止则干净释放探针位且不武装冷却。永久性启动错误清除该二进制对应的全部瞬态条目；调用方主动中止绝不计入冷却。
 - **取消传播：** 将 `AbortSignal` 传入 `execFile`，中止时立即终止子进程并原样抛出 `signal.reason`。
 
 ### 3. 事件驱动的 `PersistedSessionListCache`

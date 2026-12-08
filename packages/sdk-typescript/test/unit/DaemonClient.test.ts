@@ -1141,6 +1141,9 @@ describe('DaemonClient', () => {
         v: 1,
         mode: 'http-bridge',
         features: ['health', 'capabilities', 'multi_workspace_sessions'],
+        policy: {
+          permission: 'consensus',
+        },
         limits: {
           maxPendingPromptsPerSession: 5,
           maxSessionsPerWorkspace: 20,
@@ -6278,6 +6281,30 @@ describe('DaemonClient', () => {
       expect(calls[0]?.url).toBe('http://daemon/session/s-1/resume');
       expect(JSON.parse(calls[0]!.body!)).toEqual({ cwd: '/w' });
     });
+
+    it.each(['load', 'resume'] as const)(
+      'sends the expected workspace generation over %s',
+      async (action) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, {
+            sessionId: 's-1',
+            workspaceCwd: '/w',
+            attached: false,
+            state: {},
+          }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const req = { workspaceCwd: '/w', workspaceGeneration: 'gen-b' };
+        await (action === 'load'
+          ? client.loadSession('s-1', req)
+          : client.resumeSession('s-1', req));
+
+        expect(JSON.parse(calls[0]!.body!)).toEqual({
+          cwd: '/w',
+          workspaceGeneration: 'gen-b',
+        });
+      },
+    );
 
     it.each(['load', 'resume'] as const)(
       'omits restore source metadata over %s when the daemon lacks the capability',

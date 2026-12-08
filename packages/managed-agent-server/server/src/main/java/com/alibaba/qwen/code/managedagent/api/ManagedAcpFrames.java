@@ -74,6 +74,9 @@ final class ManagedAcpFrames {
     static ObjectNode permission(String sessionId, String rpcId, String toolId, JsonNode action) {
         ObjectNode params = object().put("sessionId", sessionId);
         String actionId = action.path("actionId").asText();
+        if (actionId.isEmpty() && rpcId != null && rpcId.startsWith("permission-")) {
+            actionId = rpcId.substring("permission-".length());
+        }
         if (!actionId.isEmpty()) {
             params.putObject("_meta").putObject("qwen").put("requestId", actionId);
         }
@@ -99,10 +102,13 @@ final class ManagedAcpFrames {
                 }
                 ArrayNode choices = entry.putArray("options");
                 for (JsonNode choice : question.path("options")) {
-                    choices.addObject()
+                    ObjectNode option = choices.addObject()
                             .put("id", choice.path("id").asText())
                             .put("label", choice.path("label").asText())
                             .put("description", choice.path("description").asText());
+                    if (choice.path("recommended").asBoolean()) {
+                        option.put("recommended", true);
+                    }
                 }
             }
             ArrayNode options = params.putArray("options");
@@ -310,6 +316,12 @@ final class ManagedAcpFrames {
             body.put("updatedAt", Instant.ofEpochSecond(updatedAtSeconds).toString());
         }
         return update(sessionId, body);
+    }
+
+    static ObjectNode usageUpdate(String sessionId, long used, long size) {
+        return update(sessionId, object().put("sessionUpdate", "usage_update")
+                .put("used", used)
+                .put("size", size));
     }
 
     static String virtualCwd(PublicWorkspace workspace) {
