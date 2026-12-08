@@ -7439,7 +7439,7 @@ export function App({
     (
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
-        'sessionId' | 'workspaceCwd' | 'label' | 'daemonLink'
+        'sessionId' | 'workspaceCwd' | 'label'
       > & { remote?: RemoteSessionTarget },
     ) => {
       // A remote session's workspace is on its own daemon, not this view's.
@@ -21955,6 +21955,25 @@ export function App({
         messageListRef.current?.scrollToBottom('auto');
         return;
       }
+      if (task.kind === 'session' && task.daemonLink) {
+        closeTasksPanel();
+        const toggleTabId =
+          toggle && artifactPanelOpenRef.current
+            ? activeArtifactPanelTabIdRef.current
+            : null;
+        openRemoteSession(task, (resolved) => {
+          if (
+            toggleTabId === sessionTabId(resolved) &&
+            artifactPanelOpenRef.current &&
+            activeArtifactPanelTabIdRef.current === toggleTabId
+          ) {
+            closeArtifactPanel();
+            return;
+          }
+          openSessionPanel(resolved);
+        });
+        return;
+      }
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -21980,8 +21999,7 @@ export function App({
       }
       switch (task.kind) {
         case 'session':
-          if (task.daemonLink) openRemoteSession(task);
-          else openSessionPanel(task);
+          openSessionPanel(task);
           return;
         case 'shell':
           handleOpenShellDetails(task);

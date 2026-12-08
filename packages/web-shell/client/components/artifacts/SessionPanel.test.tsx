@@ -51,6 +51,7 @@ import {
   TurnNotificationContext,
   type TurnNotificationObserver,
 } from '../../daemon/session/turn-notification-context';
+import { sessionTabId } from '../../utils/composerTasks';
 
 const pageNotifications: TurnNotificationObserver = {
   retain: vi.fn(() => () => {}),
@@ -59,16 +60,16 @@ const pageNotifications: TurnNotificationObserver = {
   observe: vi.fn(),
 };
 
-function render(remote?: RemoteSessionTarget) {
+function render(remote?: RemoteSessionTarget, workspaceCwd = '/srv/ws-b') {
   const container = document.createElement('div');
   const root = createRoot(container);
   act(() => {
     root.render(
       <TurnNotificationContext.Provider value={pageNotifications}>
         <SessionPanel
-          tabId="tab"
+          tabId={sessionTabId({ sessionId: 'child', workspaceCwd, remote })}
           sessionId="child"
-          workspaceCwd="/srv/ws-b"
+          workspaceCwd={workspaceCwd}
           title="child"
           remote={remote}
           onRightPanelOpen={() => {}}
@@ -105,6 +106,23 @@ describe('SessionPanel', () => {
     // Previews would read the page's daemon, not this one.
     expect(seen.pane.at(-1)?.['onRightPanelOpen']).toBeUndefined();
     expect(seen.pane.at(-1)?.['onPaneArtifactsChange']).toBeUndefined();
+  });
+
+  it('uses a daemon-compatible client ID for each remote workspace generation', () => {
+    const remote = {
+      daemonLink: 'devbox',
+      origin: 'https://devbox.example',
+      workspaceGeneration: 'gen-b',
+    };
+    const workspaceCwd = '/srv/项目 files';
+    render(remote, workspaceCwd);
+    const clientId = seen.session.at(-1)?.['clientId'];
+    expect(clientId).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+
+    render({ ...remote, workspaceGeneration: 'gen-c' }, workspaceCwd);
+    const nextClientId = seen.session.at(-1)?.['clientId'];
+    expect(nextClientId).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    expect(nextClientId).not.toBe(clientId);
   });
 
   it('keeps links in a remote panel on its daemon', () => {
