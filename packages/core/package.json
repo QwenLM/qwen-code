@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code-core",
   "private": true,
-  "version": "0.29.6",
+  "version": "0.29.6-nightly.20261208.833e2a4b",
   "description": "Qwen Code Core",
   "repository": {
     "type": "git",
