@@ -147,7 +147,7 @@ export class ManagedRuntimeTerminals {
   private readonly owners = new Map<string, string>();
   private readonly commands = new Map<
     string,
-    { owner: string; exitCode?: number }
+    { owner: string; exitCode?: number; output?: string }
   >();
   private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
@@ -195,7 +195,9 @@ export class ManagedRuntimeTerminals {
     ) {
       throw new Error('User Shell admission refused');
     }
-    const state: { owner: string; exitCode?: number } = { owner };
+    const state: { owner: string; exitCode?: number; output?: string } = {
+      owner,
+    };
     this.commands.set(id, state);
     let lastOutput: string | undefined;
     const abort = () => {
@@ -252,7 +254,7 @@ export class ManagedRuntimeTerminals {
       }
       if (snapshot?.failed) throw new Error('User Shell terminal failed');
       const output = stripVTControlCharacters(
-        snapshot?.output ?? lastOutput ?? '',
+        snapshot?.output ?? lastOutput ?? state.output ?? '',
       );
       state.exitCode ??= snapshot?.exitCode ?? TERMINAL_RELEASE_EXIT_CODE;
       return {
@@ -458,6 +460,10 @@ export class ManagedRuntimeTerminals {
             deadline - Date.now(),
           ).unref();
         } else if (command?.exitCode === undefined && command) {
+          // release() deletes the session before the waiting runCommand
+          // continuation reads it, so capture the buffered output first
+          // (mirrors runCommand's own abort handler).
+          command.output ??= this.registry.readSnapshot(terminalId)?.output;
           command.exitCode = TERMINAL_RELEASE_EXIT_CODE;
           this.registry.release(terminalId);
         }

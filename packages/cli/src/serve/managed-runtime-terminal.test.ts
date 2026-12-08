@@ -741,5 +741,40 @@ describe(
       // regression released the session first and returned an empty body.
       expect(result.output).toContain('user-shell-marker');
     });
+
+    it('preserves produced output when a live command is terminated', async () => {
+      await start();
+      const id = commandId();
+      const registry = (
+        terminals as unknown as { registry: WebTerminalRegistry }
+      ).registry;
+      const run = terminals!.runCommand(
+        'session-a',
+        id,
+        '.',
+        'echo terminate-marker; sleep 30',
+        new AbortController().signal,
+      );
+      await vi.waitFor(
+        () => {
+          expect(registry.readSnapshot(id)?.output).toContain(
+            'terminate-marker',
+          );
+        },
+        { timeout: WAIT_TIMEOUT_MS },
+      );
+      // A Broker-driven terminate releases the registry entry while the
+      // command is still running; it must replay the buffered output instead
+      // of an empty body.
+      terminals!.control({
+        kind: 'terminal-terminate',
+        operationId: `terminal-attach:${id}:process`,
+        sessionKey: { tenantId: 'tenant-a', sessionId: 'session-a' },
+        targetOperationId: id,
+      });
+      const result = await run;
+      expect(result.exitCode).toBe(TERMINAL_RELEASE_EXIT_CODE);
+      expect(result.output).toContain('terminate-marker');
+    });
   },
 );
