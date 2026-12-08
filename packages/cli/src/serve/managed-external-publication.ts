@@ -33,6 +33,7 @@ import { publisherFields } from './managed-shell-publisher.js';
 import type { ManagedExternalContextBoot } from './managed-external-storage.js';
 import type {
   ManagedShellCapturePublisher,
+  ManagedShellCaptureSink,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
 
@@ -65,12 +66,13 @@ interface Channel {
    */
   readonly horizon: { expiresAt: number };
   readonly identity: ToolResultExpectedIdentity;
-  readonly capture: LocalShellResultCapture;
+  readonly capture: ManagedShellCaptureSink;
   readonly resources: LocalManagedSessionResourceStore;
   readonly store: LocalToolResultSegmentStore;
   readonly lease: SessionWriterLease;
   readonly delivered: Record<Stream, number>;
   readonly acknowledged: Record<Stream, number>;
+  started?: boolean;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
   drained?: boolean;
@@ -158,25 +160,43 @@ export class ManagedExternalPublication
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }
 
+  private async retireChannel(
+    channelId: string,
+    channel: Channel,
+  ): Promise<void> {
+    this.channels.delete(channelId);
+    this.executions.delete(channel.identity.executionCallId);
+    this.retired.set(channel.identity.executionCallId, {
+      channelId,
+      requestDigest: channel.requestDigest,
+      finalReceipt: channel.finalReceipt,
+      acknowledged: { ...channel.acknowledged },
+    });
+    await channel.store.close().catch(() => undefined);
+    await channel.lease.release().catch(() => undefined);
+    await rm(channel.directory, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+  }
+
   private async reclaimDrained(): Promise<void> {
     for (const [channelId, channel] of this.channels) {
       if (!channel.drained) continue;
-      this.channels.delete(channelId);
-      this.executions.delete(channel.identity.executionCallId);
-      this.retired.set(channel.identity.executionCallId, {
-        channelId,
-        requestDigest: channel.requestDigest,
-        finalReceipt: channel.finalReceipt,
-        acknowledged: { ...channel.acknowledged },
-      });
-      await channel.store.close().catch(() => undefined);
-      await channel.lease.release().catch(() => undefined);
-      await rm(channel.directory, { recursive: true, force: true }).catch(
-        () => undefined,
-      );
+      await this.retireChannel(channelId, channel);
       return;
     }
     throw new Error(CLOSED);
+  }
+
+  /** A Shell that never started has no bytes to drain and no EOF to await. */
+  discardWorkerRun(executionCallId: string): Promise<void> {
+    return this.serialize(async () => {
+      const id = this.executions.get(executionCallId);
+      const channel = id && this.channels.get(id);
+      if (channel && !channel.final && !channel.started) {
+        await this.retireChannel(id, channel);
+      }
+    });
   }
 
   async begin(
@@ -270,7 +290,7 @@ export class ManagedExternalPublication
           captureId,
           revision: 1,
         };
-        const capture = new LocalShellResultCapture(
+        const rawCapture = new LocalShellResultCapture(
           store,
           resources,
           identity,
@@ -291,18 +311,33 @@ export class ManagedExternalPublication
           ),
         );
         if (this.sealed || expiresAt <= Date.now()) throw new Error(CLOSED);
-        this.channels.set(channelId, {
+        const channel: Channel = {
           directory,
           requestDigest: digest,
           horizon,
           identity,
-          capture,
+          capture: {
+            identity,
+            setStarted: (pid) => {
+              channel.started = true;
+              rawCapture.setStarted(pid);
+            },
+            setProcessResult: (result) => rawCapture.setProcessResult(result),
+            setStopRequested: () => rawCapture.setStopRequested(),
+            failCapture: () => rawCapture.failCapture(),
+            write: (streamId, chunk) => rawCapture.write(streamId, chunk),
+            finish: (streamId, complete) =>
+              rawCapture.finish(streamId, complete),
+            finalize: (status, parts, error) =>
+              rawCapture.finalize(status, parts, error),
+          },
           resources,
           store,
           lease,
           delivered: { stdout: -1, stderr: -1 },
           acknowledged: { stdout: -1, stderr: -1 },
-        });
+        };
+        this.channels.set(channelId, channel);
         this.executions.set(request.capture.executionCallId, channelId);
         return channelId;
       } catch (error) {
