@@ -76,6 +76,12 @@ class RuntimeBrokerConfigurationIntegrationTest {
         assertThat(context.containsBean("runtimeRecoveryScheduler")).isTrue();
         assertThat(context.getBean("runtimeRecoveryScheduler"))
                 .isNotSameAs(context.getBean("managedAgentScheduler"));
+        assertThat(context.containsBean("runtimeRetentionScheduler")).isTrue();
+        assertThat(context.getBean("runtimeRetentionScheduler"))
+                .isNotSameAs(context.getBean("managedAgentScheduler"));
+        assertThat(context.getBean(
+                com.alibaba.qwen.code.managedagent.workspace.runtime.RuntimeRetentionJob.class))
+                .isNotNull();
         var scheduled = EmbeddedRuntimeBroker.class.getMethod("recoverSavedRuntimes")
                 .getAnnotation(org.springframework.scheduling.annotation.Scheduled.class);
         assertThat(scheduled.scheduler()).isEqualTo("runtimeRecoveryScheduler");

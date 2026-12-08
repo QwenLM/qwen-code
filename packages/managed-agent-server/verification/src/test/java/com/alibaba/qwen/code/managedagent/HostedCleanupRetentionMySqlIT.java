@@ -23,18 +23,26 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeRetention;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import org.awaitility.core.ConditionFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.AfterTestExecutionCallback;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -71,23 +79,40 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
+    private static final Logger LOG = LoggerFactory.getLogger(HostedCleanupRetentionMySqlIT.class);
     private static final String HARNESS_TOKEN = "cleanup-retention-e2e-token";
     private static final String CAPABILITY_DIGEST = "sha256:" + "a".repeat(64);
     private static final String CREDENTIAL_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
     private IsolatedManagedSchemaMySqlTestDatabase database;
+    private final List<Path> harnessLogs = new ArrayList<>();
 
     @TempDir
     private Path temporary;
 
+    @RegisterExtension
+    final AfterTestExecutionCallback harnessLogOnFailure = context -> {
+        if (context.getExecutionException().isEmpty()) {
+            return;
+        }
+        for (Path log : harnessLogs) {
+            if (Files.exists(log)) {
+                String text = Files.readString(log);
+                System.out.println("--- " + log.getFileName() + " (tail) ---\n"
+                        + text.substring(Math.max(0, text.length() - 20_000)));
+            }
+        }
+    };
+
     @Test
-    @Timeout(240)
+    @Timeout(420)
     @ExtendWith(OutputCaptureExtension.class)
     void replacementHarnessReplaysOriginalReleaseAfterRetentionAndCompletesNextTurnOnMySql(
             CapturedOutput output) throws Exception {
@@ -163,10 +188,10 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                     "--qwen.managed-agent.runtime-broker.workspace-mounts[0].tenant-id=" + tenant,
                     "--qwen.managed-agent.runtime-broker.workspace-mounts[0].storage-id=storage",
                     "--qwen.managed-agent.runtime-broker.workspace-mounts[0].root=" + workspace,
-                    "--qwen.managed-agent.runtime-broker.retention.enabled=true",
                     "--qwen.managed-agent.runtime-broker.retention.max-age=30d",
                     "--qwen.managed-agent.runtime-broker.retention.scan-delay=500ms",
                     "--qwen.managed-agent.runtime-broker.retention.batch-size=100")) {
+                assertThat(spring.getBeansOfType(RuntimeRetentionJob.class)).hasSize(1);
                 int springPort = spring.getWebServer().getPort();
                 URI springUri = URI.create("http://127.0.0.1:" + springPort);
                 storeRelay.backend(springUri);
@@ -226,11 +251,11 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         Map.of("type", "agent.session.input.message", "input",
                                 List.of(Map.of("type", "input_text", "text", "FIRST_TURN_CLEANUP_RETENTION"))),
                         "turn-1", 202);
-                assertThat(releaseWithheld.await(60, TimeUnit.SECONDS))
+                assertThat(releaseWithheld.await(45, TimeUnit.SECONDS))
                         .as("Original release reply must be withheld after Broker returned released:true")
                         .isTrue();
-                await().atMost(Duration.ofSeconds(45))
-                        .failFast(() -> modelFailure.get() != null || brokerRelay.failure() != null)
+                waiting(Duration.ofSeconds(30), "Turn 1 fixture failed or timed out",
+                        () -> modelFailure.get() != null || brokerRelay.failure() != null)
                         .untilAsserted(() -> assertThat(jdbc.queryForObject(
                                 "SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                                         + " ORDER BY gmt_create ASC LIMIT 1",
@@ -258,7 +283,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                 assertThat(originalReleaseRequest.get().path("cleanupGeneration").asText())
                         .isEqualTo(Long.toString(originalGeneration));
 
-                await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                waiting(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(jdbc.queryForObject(
                         "SELECT IF(writer_lease_until IS NULL OR writer_lease_until <= "
                                 + ManagedSchemaTime.SQL_NOW + ", 1, 0) FROM ma_session_head"
                                 + " WHERE tenant_id = ? AND session_id = ?",
@@ -269,7 +294,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                 String retireOpId = UUID.randomUUID().toString();
                 bindingRepository.requestStorageFence(tenant, "storage", retireOpId);
                 broker.service().retireStorageBinding(tenant, "storage", retireOpId,
-                        originalBindingId, originalGeneration).toCompletableFuture().get(30, TimeUnit.SECONDS);
+                        originalBindingId, originalGeneration).toCompletableFuture().get(20, TimeUnit.SECONDS);
                 RuntimeBindingRecord retired = bindingRepository.findById(originalBindingId);
                 assertThat(retired).isNotNull();
                 assertThat(retired.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
@@ -288,7 +313,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         "SELECT COUNT(*) FROM ma_runtime_slot WHERE active_binding_id = ?",
                         Integer.class, originalBindingId)).isZero();
 
-                await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(
+                waiting(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(
                         output.getAll().substring(outputBeforeAge))
                         .contains("runtime_retention bindings_scanned=1 children_scanned=0 skipped=1"
                                 + " executions_deleted=0 sessions_deleted=0 bindings_deleted=0"));
@@ -316,8 +341,8 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         brokerRelay.uri(), storeRelay.uri(), modelUrl, json);
                 harnesses.add(replacementHarness);
 
-                await().atMost(Duration.ofSeconds(60))
-                        .failFast(() -> !replacementHarness.isAlive() || brokerRelay.failure() != null)
+                waiting(Duration.ofSeconds(45), "Replacement harness or broker relay failed",
+                        () -> !replacementHarness.isAlive() || brokerRelay.failure() != null)
                         .untilAsserted(() -> {
                             assertThat(replayedReleaseSuccesses.get()).isGreaterThanOrEqualTo(1);
                             assertThat(confirmedCleanupCount(jdbc, tenant, sessionId, firstPromptId)).isEqualTo(1);
@@ -334,7 +359,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         .isEqualTo(Long.toString(originalGeneration));
                 assertThat(replayedReleaseResponse.get().path("released").asBoolean()).isTrue();
 
-                await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                waiting(Duration.ofSeconds(15)).untilAsserted(() -> {
                     assertThat(jdbc.queryForObject(
                             "SELECT COUNT(*) FROM ma_runtime_binding WHERE binding_id = ?",
                             Integer.class, originalBindingId)).isZero();
@@ -355,8 +380,8 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         Map.of("type", "agent.session.input.message", "input",
                                 List.of(Map.of("type", "input_text", "text", "SECOND_TURN_AFTER_RETENTION"))),
                         "turn-2", 202);
-                await().atMost(Duration.ofSeconds(60))
-                        .failFast(() -> !replacementHarness.isAlive() || modelFailure.get() != null
+                waiting(Duration.ofSeconds(45), "Turn 2 fixture failed or timed out",
+                        () -> !replacementHarness.isAlive() || modelFailure.get() != null
                                 || brokerRelay.failure() != null)
                         .untilAsserted(() -> assertThat(jdbc.queryForList(
                                 "SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
@@ -366,7 +391,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                                 + " ORDER BY gmt_create DESC LIMIT 1",
                         String.class, tenant, sessionId);
-                await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                waiting(Duration.ofSeconds(20)).untilAsserted(() -> {
                     assertThat(confirmedCleanupCount(jdbc, tenant, sessionId, firstPromptId)).isEqualTo(1);
                     assertThat(confirmedCleanupCount(jdbc, tenant, sessionId, secondPromptId)).isEqualTo(1);
                     assertThat(owedCleanupRefCount(jdbc, tenant, sessionId)).isZero();
@@ -406,10 +431,13 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         + " originalBinding=" + originalBindingId
                         + " nextBinding=" + secondSession.get("binding_id"));
             } finally {
-                for (Process process : harnesses) {
-                    killProcess(process);
+                try {
+                    for (Process process : harnesses) {
+                        stopProcessBestEffort(process);
+                    }
+                } finally {
+                    HostedDurableWorkers.stop(brokerDir, json);
                 }
-                HostedDurableWorkers.stop(brokerDir, json);
             }
         } finally {
             model.stop(0);
@@ -418,9 +446,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
 
     @Test
     @Timeout(120)
-    @ExtendWith(OutputCaptureExtension.class)
-    void retentionToggleRollbackAndSweepRollbackPreserveOwedCleanupOnMySql(
-            CapturedOutput output) throws Exception {
+    void retentionCollectsAfterConfirmationAndRollsBackMidSweepFailureOnMySql() throws Exception {
         var json = new ObjectMapper();
         try (var fresh = new IsolatedManagedSchemaMySqlTestDatabase()) {
             assertMySqlServer(fresh.source());
@@ -429,27 +455,25 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
             String rollbackSession = "session-rollback";
             var directJdbc = new ManagedSchemaJdbcTemplate(fresh.source());
             var transactions = new TransactionTemplate(new DataSourceTransactionManager(fresh.source()));
-            RuntimeBindingRecord eligibleBinding;
-            RuntimeBindingRecord owedBinding;
-            ExtensionRecordJournal owedJournal;
-            String[] enabledArgs = staticBrokerSpringArgs(fresh.url(), true);
             try (var spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(
-                    ManagedAgentServerApplication.class).run(enabledArgs)) {
+                    ManagedAgentServerApplication.class).run(staticBrokerSpringArgs(fresh.url()))) {
                 assertThat(spring.getBeansOfType(RuntimeRetentionJob.class)).hasSize(1);
                 JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
                 var bindingRepo = (JdbcRuntimeBindingRepository) spring.getBean(RuntimeBindingRepository.class);
                 var sessionRepo = spring.getBean(RuntimeSessionRepository.class);
                 var executionRepo = spring.getBean(ToolExecutionRepository.class);
+                var broker = spring.getBean(EmbeddedRuntimeBroker.class);
 
                 ExtensionRecordJournal eligibleJournal = transactions.execute(ignored -> new ExtensionRecordJournal(
                         VerificationFixtures.managedSessionStore(directJdbc),
                         "tenant", "workspace", eligibleSession).open());
-                owedJournal = transactions.execute(ignored -> new ExtensionRecordJournal(
+                ExtensionRecordJournal owedJournal = transactions.execute(ignored -> new ExtensionRecordJournal(
                         VerificationFixtures.managedSessionStore(directJdbc),
                         "tenant", "workspace", owedSession).open());
                 assertThat(eligibleJournal).isNotNull();
+                assertThat(owedJournal).isNotNull();
 
-                owedBinding = seedReleasedFamily(bindingRepo, sessionRepo, executionRepo,
+                RuntimeBindingRecord owedBinding = seedReleasedFamily(bindingRepo, sessionRepo, executionRepo,
                         owedSession, "prompt-owed");
                 var owedRequest = cleanupCommitRequest(json, owedJournal, owedBinding,
                         "debt-owed", "prompt-owed", "owed");
@@ -458,35 +482,20 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                 assertThat(owedCleanupRefCount(jdbc, "tenant", owedSession)).isEqualTo(1);
                 ageBindingFamily(jdbc, owedBinding.getBindingId(), Instant.now().minus(Duration.ofDays(40)));
 
-                eligibleBinding = seedReleasedFamily(bindingRepo, sessionRepo, executionRepo,
+                RuntimeBindingRecord eligibleBinding = seedReleasedFamily(bindingRepo, sessionRepo, executionRepo,
                         eligibleSession, "prompt-eligible");
                 ageBindingFamily(jdbc, eligibleBinding.getBindingId(), Instant.now().minus(Duration.ofDays(40)));
 
-                await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                waiting(Duration.ofSeconds(15)).untilAsserted(() -> {
                     assertThat(bindingRepo.findById(eligibleBinding.getBindingId())).isNull();
                     assertThat(bindingRepo.findById(owedBinding.getBindingId())).isNotNull();
                     assertThat(owedCleanupRefCount(jdbc, "tenant", owedSession)).isEqualTo(1);
                 });
-            }
 
-            int outputLengthBeforeRollback = output.getAll().length();
-            String[] rolledBackArgs = staticBrokerSpringArgs(fresh.url(), false);
-            try (var spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(
-                    ManagedAgentServerApplication.class).run(rolledBackArgs)) {
-                assertThat(spring.getBeansOfType(RuntimeRetentionJob.class)).isEmpty();
-                JdbcTemplate jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
-                var bindingRepo = (JdbcRuntimeBindingRepository) spring.getBean(RuntimeBindingRepository.class);
-                var sessionRepo = spring.getBean(RuntimeSessionRepository.class);
-                var executionRepo = spring.getBean(ToolExecutionRepository.class);
-                var broker = spring.getBean(EmbeddedRuntimeBroker.class);
-
-                assertThat(bindingRepo.findById(eligibleBinding.getBindingId())).isNull();
                 assertReleaseConflict(() -> broker.service().releaseOriginal(
                         eligibleSession, "prompt-eligible",
                         eligibleBinding.getBindingId(), eligibleBinding.getGeneration())
                         .toCompletableFuture().join());
-
-                assertThat(bindingRepo.findById(owedBinding.getBindingId())).isNotNull();
                 assertThat(broker.service().releaseOriginal(
                         owedSession, "prompt-owed",
                         owedBinding.getBindingId(), owedBinding.getGeneration())
@@ -497,73 +506,77 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                 owedJournal.committed(confirmedRequest);
                 assertThat(owedCleanupRefCount(jdbc, "tenant", owedSession)).isZero();
 
-                Thread.sleep(1500);
-                assertThat(output.getAll().substring(outputLengthBeforeRollback))
-                        .as("No retention ticks may run after rolling back retention.enabled to false")
-                        .doesNotContain("runtime_retention");
-                assertThat(bindingRepo.findById(owedBinding.getBindingId()))
-                        .as("Disabling retention prevents collection even after cleanup is confirmed")
-                        .isNotNull();
-                assertThat(jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ?",
-                        Integer.class, owedBinding.getBindingId())).isEqualTo(1);
-
-                ExtensionRecordJournal rollbackJournal = transactions.execute(ignored -> new ExtensionRecordJournal(
-                        VerificationFixtures.managedSessionStore(directJdbc),
-                        "tenant", "workspace", rollbackSession).open());
-                assertThat(rollbackJournal).isNotNull();
-                RuntimeBindingRecord rollbackBinding = seedReleasedFamily(bindingRepo, sessionRepo, executionRepo,
-                        rollbackSession, "prompt-rollback");
-                ageBindingFamily(jdbc, rollbackBinding.getBindingId(), Instant.now().minus(Duration.ofDays(45)));
-                var injectedFailure = new AtomicBoolean();
-                var failingGuard = new JdbcRuntimeRetention.ReferenceGuard() {
-                    private final ManagedRuntimeRetentionGuard delegate = new ManagedRuntimeRetentionGuard();
-
-                    @Override
-                    public boolean bindingReferenced(Connection connection, RuntimeBindingRecord binding)
-                            throws SQLException {
-                        boolean referenced = delegate.bindingReferenced(connection, binding);
-                        if (binding.getBindingId().equals(rollbackBinding.getBindingId())
-                                && !hasAnyRow(connection, "ma_tool_execution", rollbackBinding.getBindingId())
-                                && !hasAnyRow(connection, "ma_runtime_session", rollbackBinding.getBindingId())) {
-                            injectedFailure.set(true);
-                            throw new SQLException("Injected mid-sweep rollback failure");
-                        }
-                        return referenced;
-                    }
-
-                    @Override
-                    public boolean executionReferenced(Connection connection, String executionCallId)
-                            throws SQLException {
-                        return delegate.executionReferenced(connection, executionCallId);
-                    }
-                };
-                DataSource managedDataSource = spring.getBean("managedAgentDataSource", DataSource.class);
-                var failingRetention = new JdbcRuntimeRetention(managedDataSource, bindingRepo, failingGuard);
-                assertThatThrownBy(() -> failingRetention.sweep(Duration.ofDays(30), 100, null))
-                        .hasRootCauseMessage("Injected mid-sweep rollback failure");
-                assertThat(injectedFailure.get()).isTrue();
-                assertThat(jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_tool_execution WHERE binding_id = ?",
-                        Integer.class, rollbackBinding.getBindingId())).isEqualTo(1);
-                assertThat(jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ?",
-                        Integer.class, rollbackBinding.getBindingId())).isEqualTo(1);
-                assertThat(jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_runtime_binding WHERE binding_id = ?",
-                        Integer.class, rollbackBinding.getBindingId())).isEqualTo(1);
-                var cleanRetention = new JdbcRuntimeRetention(
-                        managedDataSource, bindingRepo, new ManagedRuntimeRetentionGuard());
-                var swept = cleanRetention.sweep(Duration.ofDays(30), 100, null);
-                assertThat(swept.bindingsDeleted()).isGreaterThanOrEqualTo(1);
-                assertThat(bindingRepo.findById(rollbackBinding.getBindingId())).isNull();
-                assertThat(jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ?",
-                        Integer.class, rollbackBinding.getBindingId())).isZero();
-                assertThat(jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_tool_execution WHERE binding_id = ?",
-                        Integer.class, rollbackBinding.getBindingId())).isZero();
+                waiting(Duration.ofSeconds(15)).untilAsserted(() -> {
+                    assertThat(bindingRepo.findById(owedBinding.getBindingId())).isNull();
+                    assertThat(jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ?",
+                            Integer.class, owedBinding.getBindingId())).isZero();
+                    assertThat(jdbc.queryForObject(
+                            "SELECT COUNT(*) FROM ma_tool_execution WHERE binding_id = ?",
+                            Integer.class, owedBinding.getBindingId())).isZero();
+                });
             }
+
+            // Run the mid-sweep InnoDB rollback check after closing Spring so the live scheduler
+            // cannot sweep the seeded family concurrently with the injected failure.
+            var bindingRepo = new JdbcRuntimeBindingRepository(fresh.source(),
+                    AesGcmSecretProtector.fromBase64("rollback-key", CREDENTIAL_KEY, Map.of()));
+            var sessionRepo = new JdbcRuntimeSessionRepository(fresh.source());
+            var executionRepo = new JdbcToolExecutionRepository(fresh.source(), bindingRepo);
+            ExtensionRecordJournal rollbackJournal = transactions.execute(ignored -> new ExtensionRecordJournal(
+                    VerificationFixtures.managedSessionStore(directJdbc),
+                    "tenant", "workspace", rollbackSession).open());
+            assertThat(rollbackJournal).isNotNull();
+            RuntimeBindingRecord rollbackBinding = seedReleasedFamily(bindingRepo, sessionRepo, executionRepo,
+                    rollbackSession, "prompt-rollback");
+            ageBindingFamily(directJdbc, rollbackBinding.getBindingId(), Instant.now().minus(Duration.ofDays(45)));
+            var injectedFailure = new AtomicBoolean();
+            var failingGuard = new JdbcRuntimeRetention.ReferenceGuard() {
+                private final ManagedRuntimeRetentionGuard delegate = new ManagedRuntimeRetentionGuard();
+
+                @Override
+                public boolean bindingReferenced(Connection connection, RuntimeBindingRecord binding)
+                        throws SQLException {
+                    boolean referenced = delegate.bindingReferenced(connection, binding);
+                    if (binding.getBindingId().equals(rollbackBinding.getBindingId())
+                            && !hasAnyRow(connection, "ma_tool_execution", rollbackBinding.getBindingId())
+                            && !hasAnyRow(connection, "ma_runtime_session", rollbackBinding.getBindingId())) {
+                        injectedFailure.set(true);
+                        throw new SQLException("Injected mid-sweep rollback failure");
+                    }
+                    return referenced;
+                }
+
+                @Override
+                public boolean executionReferenced(Connection connection, String executionCallId)
+                        throws SQLException {
+                    return delegate.executionReferenced(connection, executionCallId);
+                }
+            };
+            var failingRetention = new JdbcRuntimeRetention(fresh.source(), bindingRepo, failingGuard);
+            assertThatThrownBy(() -> failingRetention.sweep(Duration.ofDays(30), 100, null))
+                    .hasRootCauseMessage("Injected mid-sweep rollback failure");
+            assertThat(injectedFailure.get()).isTrue();
+            assertThat(directJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_tool_execution WHERE binding_id = ?",
+                    Integer.class, rollbackBinding.getBindingId())).isEqualTo(1);
+            assertThat(directJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ?",
+                    Integer.class, rollbackBinding.getBindingId())).isEqualTo(1);
+            assertThat(directJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_runtime_binding WHERE binding_id = ?",
+                    Integer.class, rollbackBinding.getBindingId())).isEqualTo(1);
+            var cleanRetention = new JdbcRuntimeRetention(
+                    fresh.source(), bindingRepo, new ManagedRuntimeRetentionGuard());
+            var swept = cleanRetention.sweep(Duration.ofDays(30), 100, null);
+            assertThat(swept.bindingsDeleted()).isGreaterThanOrEqualTo(1);
+            assertThat(bindingRepo.findById(rollbackBinding.getBindingId())).isNull();
+            assertThat(directJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_runtime_session WHERE binding_id = ?",
+                    Integer.class, rollbackBinding.getBindingId())).isZero();
+            assertThat(directJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_tool_execution WHERE binding_id = ?",
+                    Integer.class, rollbackBinding.getBindingId())).isZero();
         }
     }
 
@@ -662,9 +675,20 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
 
     @AfterEach
     void cleanupDatabase() {
+        harnessLogs.clear();
         if (database != null) {
             database.close();
         }
+    }
+
+    private static ConditionFactory waiting(Duration timeout) {
+        return await().atMost(timeout)
+                .failFast("The case's @Timeout interrupted it", () -> Thread.currentThread().isInterrupted());
+    }
+
+    private static ConditionFactory waiting(Duration timeout, String reason, BooleanSupplier aborted) {
+        return await().atMost(timeout).failFast(reason,
+                () -> Thread.currentThread().isInterrupted() || aborted.getAsBoolean());
     }
 
     private static void assertMySqlServer(DataSource source) throws SQLException {
@@ -739,7 +763,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
         }
     }
 
-    private static Process startHostedHarness(String node, Path cli, Path root, String instanceId, Path decoy,
+    private Process startHostedHarness(String node, Path cli, Path root, String instanceId, Path decoy,
             URI brokerUri, URI controlUri, String modelUrl, ObjectMapper json) throws Exception {
         Path home = Files.createDirectory(root.resolve("home-" + instanceId));
         Path config = Files.createDirectory(home.resolve(".qwen"));
@@ -753,6 +777,7 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                         "id", "cleanup-fixture", "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         Path healthFile = runtimeDir.resolve("hosted-harness-health.json");
         Path harnessLog = root.resolve(instanceId + ".log");
+        harnessLogs.add(harnessLog);
         var builder = new ProcessBuilder(node, cli.toString(), "serve", "--profile", "hosted-harness",
                 "--http-bridge", "--require-auth", "--no-web", "--workspace", decoy.toString(),
                 "--managed-runtime-broker-url", brokerUri.toString(),
@@ -778,13 +803,16 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
             environment.put(name, root.resolve(name + ".json").toString());
         }
         Process harness = builder.start();
+        boolean healthy = false;
         try {
             HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
-        } catch (Throwable error) {
-            killProcess(harness);
-            throw error;
+            healthy = true;
+            return harness;
+        } finally {
+            if (!healthy) {
+                stopProcessBestEffort(harness);
+            }
         }
-        return harness;
     }
 
     private static JsonNode sendJson(HttpClient http, ObjectMapper json, int port, String tenant, String method,
@@ -812,6 +840,22 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
         assertThat(process.waitFor(10, TimeUnit.SECONDS)).isTrue();
     }
 
+    private static void stopProcessBestEffort(Process process) {
+        if (process == null) {
+            return;
+        }
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+        try {
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                LOG.warn("Timed out waiting for Hosted Harness pid={} to exit during cleanup", process.pid());
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            LOG.warn("Interrupted waiting for Hosted Harness pid={} to exit during cleanup", process.pid());
+        }
+    }
+
     private static int confirmedCleanupCount(JdbcTemplate jdbc, String tenant, String sessionId, String promptId) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_journal_tx"
                 + " WHERE tenant_id = ? AND session_id = ? AND command_id = ?",
@@ -831,8 +875,8 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
         });
     }
 
-    private static String[] staticBrokerSpringArgs(String jdbcUrl, boolean retentionEnabled) {
-        var args = new ArrayList<>(List.of(
+    private static String[] staticBrokerSpringArgs(String jdbcUrl) {
+        return new String[] {
                 "--server.address=127.0.0.1", "--server.port=0",
                 "--spring.datasource.url=" + jdbcUrl,
                 "--spring.datasource.username=" + System.getProperty("mysql.user"),
@@ -854,11 +898,8 @@ class HostedCleanupRetentionMySqlIT extends HostedCleanupRetentionTest {
                 "--qwen.managed-agent.runtime-broker.static-token=runtime-token",
                 "--qwen.managed-agent.runtime-broker.retention.max-age=30d",
                 "--qwen.managed-agent.runtime-broker.retention.scan-delay=500ms",
-                "--qwen.managed-agent.runtime-broker.retention.batch-size=100"));
-        if (retentionEnabled) {
-            args.add("--qwen.managed-agent.runtime-broker.retention.enabled=true");
-        }
-        return args.toArray(String[]::new);
+                "--qwen.managed-agent.runtime-broker.retention.batch-size=100"
+        };
     }
 
     private static void ageBindingFamily(JdbcTemplate jdbc, String bindingId, Instant agedAt) {

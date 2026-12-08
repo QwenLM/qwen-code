@@ -6426,15 +6426,222 @@ fn is_js_object_prototype_prop(name: &str) -> bool {
     )
 }
 
-/// Verifies a non-telemetry JSON object line in a single SWAR-accelerated pass
-/// without building a DOM, rejecting glued objects (`}{`), `"forkedFrom"`,
-/// escaped top-level keys, escaped `subtype` values, duplicate top-level
-/// `"timestamp"`, or nested `"timestamp"` occurring before the top-level one.
-fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
-    if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
-        return Err(());
+/// Outcome of the depth-1 `forkedFrom` pre-check for one transcript line.
+enum ForkCheck {
+    /// No raw `"forkedFrom"` substring at all — the common case.
+    Clean,
+    /// A single well-formed object carries a raw top-level `forkedFrom` key.
+    /// JS `retainTranscriptRows` drops exactly this row; skip it, keep the file.
+    Forked,
+    /// The substring sits inside a string/nested payload (JS re-stringifies the
+    /// retained row, which this scan cannot reproduce), or the line is malformed
+    /// or `}{`-glued (JS recovers multiple records). Defer to the JS authority.
+    Fallback,
+}
+
+/// Detects a raw top-level `forkedFrom` key without JSON-parsing the payload.
+/// Mirrors the depth-1 rule of JS `hasTopLevelForkedFrom` / `Object.hasOwn`:
+/// only an unescaped key directly under the root object counts, never the
+/// string `"forkedFrom"` quoted inside a tool output. Glued or malformed lines
+/// fall back so JS recovery stays authoritative.
+fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
+    if !contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
+        return ForkCheck::Clean;
     }
-    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
+    if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
+        return ForkCheck::Fallback;
+    }
+    let len = trimmed.len();
+    let mut i = 1usize;
+    let mut brace_depth: usize = 1;
+    let mut bracket_depth: usize = 0;
+    let mut expect_key = true;
+    let mut forked = false;
+    while i < len {
+        let c = trimmed[i];
+        if c == b'"' {
+            let token_start = i;
+            let str_start = i + 1;
+            i += 1;
+            let mut has_escape = false;
+            let mut closed = false;
+            while i < len {
+                i = find_quote_or_backslash(trimmed, i);
+                if i >= len {
+                    break;
+                }
+                if trimmed[i] == b'"' {
+                    closed = true;
+                    break;
+                }
+                has_escape = true;
+                i += 2;
+            }
+            if !closed {
+                return ForkCheck::Fallback;
+            }
+            let str_end = i;
+            i += 1;
+            if brace_depth == 1 && bracket_depth == 0 && expect_key {
+                expect_key = false;
+                if !has_escape && &trimmed[str_start..str_end] == b"forkedFrom" {
+                    // Match JS hasTopLevelForkedFrom strictly: preceded by `{`
+                    // or `,` (with optional spaces/tabs) and followed by `:`.
+                    // A malformed >64 KiB line failing this check is kept by
+                    // JS, so fall back rather than dropping it.
+                    let mut before = token_start;
+                    while before > 0 && matches!(trimmed[before - 1], b' ' | b'\t') {
+                        before -= 1;
+                    }
+                    let mut after = i;
+                    while after < len && matches!(trimmed[after], b' ' | b'\t') {
+                        after += 1;
+                    }
+                    if before > 0
+                        && matches!(trimmed[before - 1], b'{' | b',')
+                        && after < len
+                        && trimmed[after] == b':'
+                    {
+                        forked = true;
+                    } else {
+                        return ForkCheck::Fallback;
+                    }
+                }
+            }
+            continue;
+        }
+        match c {
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                brace_depth -= 1;
+                i += 1;
+                if brace_depth == 0 {
+                    if bracket_depth != 0 || i != len {
+                        return ForkCheck::Fallback;
+                    }
+                    return if forked {
+                        ForkCheck::Forked
+                    } else {
+                        ForkCheck::Fallback
+                    };
+                }
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                if bracket_depth == 0 {
+                    return ForkCheck::Fallback;
+                }
+                bracket_depth -= 1;
+                i += 1;
+            }
+            b',' if brace_depth == 1 && bracket_depth == 0 => {
+                expect_key = true;
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    ForkCheck::Fallback
+}
+
+/// Mirrors JS `extractJsonStringField(line, 'timestamp')`: the FIRST raw
+/// `"timestamp"` substring followed by `:` (spaces/tabs allowed) and a closed
+/// JSON string value, anywhere in the line (depth-blind, exactly like the JS
+/// raw scan). A nested payload timestamp preceding the top-level one therefore
+/// wins, matching JS. `Err` on a matched value that cannot be strictly
+/// unescaped: JS keeps the raw text, which then fails strict-ISO and falls back
+/// here too, so deferring to JS preserves parity.
+fn first_timestamp_field(trimmed: &[u8]) -> Result<Option<String>, ()> {
+    const NEEDLE: &[u8] = b"\"timestamp\"";
+    let len = trimmed.len();
+    let mut search_from = 0usize;
+    while search_from + NEEDLE.len() <= len {
+        let Some(rel) = trimmed[search_from..]
+            .windows(NEEDLE.len())
+            .position(|w| w == NEEDLE)
+        else {
+            break;
+        };
+        let key_offset = search_from + rel;
+        let mut i = key_offset + NEEDLE.len();
+        while i < len && (trimmed[i] == b' ' || trimmed[i] == b'\t') {
+            i += 1;
+        }
+        if i >= len || trimmed[i] != b':' {
+            search_from = key_offset + 1;
+            continue;
+        }
+        i += 1;
+        while i < len && (trimmed[i] == b' ' || trimmed[i] == b'\t') {
+            i += 1;
+        }
+        if i >= len || trimmed[i] != b'"' {
+            search_from = key_offset + 1;
+            continue;
+        }
+        let mut j = i + 1;
+        let mut closed = false;
+        while j < len {
+            match trimmed[j] {
+                b'\\' => {
+                    if j + 1 >= len {
+                        break;
+                    }
+                    j += 2;
+                }
+                b'"' => {
+                    closed = true;
+                    break;
+                }
+                _ => j += 1,
+            }
+        }
+        if !closed {
+            return Ok(None);
+        }
+        let mut p = JsonParser {
+            b: trimmed,
+            i,
+            hit_depth_limit: false,
+        };
+        return Ok(Some(p.parse_string()?));
+    }
+    Ok(None)
+}
+
+/// Result of parsing a single transcript line for usage replay.
+struct ParsedUsageLine {
+    /// Structural top-level `"timestamp"` (`JSON.parse` / `extractLastTopLevelTimestamp`
+    /// semantics), used for the session end timestamp.
+    top_timestamp: Option<String>,
+    /// True when a `"timestamp"` substring precedes the top-level key (or
+    /// appears with no top-level key), meaning JS `extractJsonStringField`'s
+    /// first raw match can differ and must be read via `first_timestamp_field`.
+    row_ts_differs: bool,
+    /// Parsed `ui_telemetry` event, if this line is a `system/ui_telemetry` row.
+    ui_event: Option<ParsedUiTelemetryEvent>,
+}
+
+/// Verifies a non-telemetry JSON object line in a single SWAR-accelerated pass
+/// without building a DOM, rejecting glued objects (`}{`), escaped top-level
+/// keys, escaped `subtype` values, or duplicate top-level `"timestamp"`.
+/// Returns the top-level `timestamp` (JSON.parse semantics, for the end
+/// timestamp) plus `row_ts_differs`: whether a `"timestamp"` substring precedes
+/// the top-level key (or exists with no top-level key), i.e. whether the JS
+/// first-raw-match row time can differ and must be read via
+/// `first_timestamp_field`. When false, the top-level value IS the first match,
+/// so the common line skips the extra raw scan. Fork rows are already filtered
+/// by `line_fork_check` in `scan_one_usage_file`.
+fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool), ()> {
+    if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
         return Err(());
     }
     let len = trimmed.len();
@@ -6443,6 +6650,7 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
     let mut bracket_depth: usize = 0;
     let mut expect_key = true;
     let mut top_timestamp: Option<String> = None;
+    let mut row_ts_differs = false;
 
     while i < len {
         let c = trimmed[i];
@@ -6480,9 +6688,8 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
                     if top_timestamp.is_some() {
                         return Err(());
                     }
-                    if contains_bytes_anchored(&trimmed[..token_start], b"\"timestamp\"", 3) {
-                        return Err(());
-                    }
+                    row_ts_differs =
+                        contains_bytes_anchored(&trimmed[..token_start], b"\"timestamp\"", 3);
                     let mut p = JsonParser {
                         b: trimmed,
                         i,
@@ -6494,6 +6701,10 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
                         return Err(());
                     }
                     let val = p.parse_string()?;
+                    p.skip_ws();
+                    if !matches!(p.peek(), Some(b',') | Some(b'}')) {
+                        return Err(());
+                    }
                     top_timestamp = Some(val);
                     i = p.i;
                     continue;
@@ -6511,9 +6722,29 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
                         if trimmed[val_start..p.i].contains(&b'\\') {
                             return Err(());
                         }
+                        p.skip_ws();
+                        if !matches!(p.peek(), Some(b',') | Some(b'}')) {
+                            return Err(());
+                        }
                         i = p.i;
                         continue;
                     }
+                }
+            } else if brace_depth == 1
+                && bracket_depth == 0
+                && !has_escape
+                && &trimmed[str_start..str_end] == b"timestamp"
+            {
+                // Corrupt depth-1 `"timestamp":` appearing where no key is
+                // expected (e.g. missing comma after a previous value): JS
+                // `extractLastTopLevelTimestamp` still matches depth-1
+                // `"timestamp":`, so fall back to preserve parity.
+                let mut k = i;
+                while k < len && matches!(trimmed[k], b' ' | b'\t') {
+                    k += 1;
+                }
+                if k < len && trimmed[k] == b':' {
+                    return Err(());
                 }
             }
             continue;
@@ -6530,12 +6761,21 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<Option<String>, ()> {
                     if bracket_depth != 0 || i != len {
                         return Err(());
                     }
-                    if top_timestamp.is_none()
-                        && contains_bytes_anchored(trimmed, b"\"timestamp\"", 3)
-                    {
-                        return Err(());
+                    if top_timestamp.is_none() {
+                        row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
+                    } else if row_ts_differs && trimmed.len() <= 64 * 1024 * 3 {
+                        // When a nested `"timestamp"` precedes the top-level
+                        // one and the line can fall within JS's 64 KiB UTF-16
+                        // parse threshold (at most 3 UTF-8 bytes per UTF-16
+                        // code unit), JS `parseLineTolerant` rejects syntax
+                        // errors elsewhere on the line and falls back to
+                        // `lastTsFallback`. Verify full JSON syntax so corrupt
+                        // lines defer to JS instead of diverging on endTs.
+                        let mut vp = JsonParser::new(trimmed);
+                        vp.skip_value(0)?;
+                        vp.ensure_eof()?;
                     }
-                    return Ok(top_timestamp);
+                    return Ok((top_timestamp, row_ts_differs));
                 }
             }
             b'[' => {
@@ -6568,9 +6808,6 @@ struct UsageHeader {
 }
 
 fn parse_usage_header_line(trimmed: &[u8]) -> Result<Option<UsageHeader>, ()> {
-    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
-        return Err(());
-    }
     let mut p = JsonParser::new(trimmed);
     p.expect_byte(b'{')?;
     p.skip_ws();
@@ -7033,19 +7270,22 @@ fn parse_ui_event_object(p: &mut JsonParser<'_>) -> Result<Option<ParsedUiTeleme
     Ok(Some(ev))
 }
 
-fn parse_usage_telemetry_line(
-    trimmed: &[u8],
-) -> Result<(Option<String>, Option<ParsedUiTelemetryEvent>), ()> {
-    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
-        return Err(());
-    }
+/// Returns the top-level `timestamp`, the parsed `uiEvent` (when this is a
+/// `system/ui_telemetry` row), and `row_ts_differs` (see
+/// `scan_non_telemetry_usage_line`). Fork rows are pre-filtered by
+/// `line_fork_check`; an escaped top-level `forkedFrom` key still errs here.
+fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
     let mut p = JsonParser::new(trimmed);
     p.expect_byte(b'{')?;
     p.skip_ws();
     if p.peek() == Some(b'}') {
         p.i += 1;
         p.ensure_eof()?;
-        return Ok((None, None));
+        return Ok(ParsedUsageLine {
+            top_timestamp: None,
+            row_ts_differs: false,
+            ui_event: None,
+        });
     }
 
     let mut rec_type: Option<String> = None;
@@ -7155,19 +7395,18 @@ fn parse_usage_telemetry_line(
     }
     p.ensure_eof()?;
 
-    if timestamp.is_some() {
-        if contains_bytes_anchored(&trimmed[..ts_key_offset], b"\"timestamp\"", 3) {
-            return Err(());
-        }
-    } else if contains_bytes_anchored(trimmed, b"\"timestamp\"", 3) {
-        return Err(());
-    }
-
-    if rec_type.as_deref() == Some("system") && subtype.as_deref() == Some("ui_telemetry") {
-        Ok((timestamp, ui_event))
+    let row_ts_differs = if timestamp.is_some() {
+        contains_bytes_anchored(&trimmed[..ts_key_offset], b"\"timestamp\"", 3)
     } else {
-        Ok((timestamp, None))
-    }
+        contains_bytes_anchored(trimmed, b"\"timestamp\"", 3)
+    };
+    let is_ui_telemetry =
+        rec_type.as_deref() == Some("system") && subtype.as_deref() == Some("ui_telemetry");
+    Ok(ParsedUsageLine {
+        top_timestamp: timestamp,
+        row_ts_differs,
+        ui_event: if is_ui_telemetry { ui_event } else { None },
+    })
 }
 
 enum UsageFileResult {
@@ -7404,6 +7643,14 @@ fn scan_one_usage_file(
             return Ok(true);
         };
 
+        // JS retainTranscriptRows drops a row only when `forkedFrom` is a raw
+        // top-level key; skip exactly that row and keep scanning the file.
+        match line_fork_check(trimmed) {
+            ForkCheck::Forked => return Ok(true),
+            ForkCheck::Fallback => return Err(()),
+            ForkCheck::Clean => {}
+        }
+
         let is_first = header.is_none();
         if is_first {
             match parse_usage_header_line(trimmed)? {
@@ -7413,28 +7660,57 @@ fn scan_one_usage_file(
         }
 
         let has_telemetry = contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3);
-        let (ts_opt, ui_ev_opt) = if has_telemetry {
+        // `parsed.top_timestamp` is the top-level timestamp (JSON.parse semantics)
+        // used for the end timestamp. The row time is JS extractJsonStringField's
+        // first raw match, which equals `top_timestamp` unless a nested
+        // `"timestamp"` precedes the top-level key; only then is the extra raw
+        // scan needed.
+        let parsed = if has_telemetry {
             parse_usage_telemetry_line(trimmed)?
         } else {
-            (scan_non_telemetry_usage_line(trimmed)?, None)
+            let (top_timestamp, row_ts_differs) = scan_non_telemetry_usage_line(trimmed)?;
+            ParsedUsageLine {
+                top_timestamp,
+                row_ts_differs,
+                ui_event: None,
+            }
+        };
+        // Borrow `parsed.top_timestamp` on the common path so we only clone it
+        // once (into `*last_ts_fallback`) and move the original into
+        // `*last_line_ts`, avoiding an extra per-line allocation. When
+        // `row_ts_differs` is true, move `row_ts_owned` directly into
+        // `*last_ts_fallback` while keeping `*last_line_ts` distinct.
+        let mut row_ts_owned = if parsed.row_ts_differs {
+            first_timestamp_field(trimmed)?
+        } else {
+            None
+        };
+        let row_ts_ref = if parsed.row_ts_differs {
+            row_ts_owned.as_deref()
+        } else {
+            parsed.top_timestamp.as_deref()
         };
 
-        let row_time = match ts_opt.as_deref() {
+        let row_time = match row_ts_ref {
             Some(ts) => Some(parse_strict_iso8601_ms(ts).ok_or(())?),
             None => None,
         };
         match row_time {
             Some(t) => {
                 accum.observe_time(t);
-                *last_ts_fallback = ts_opt.clone();
+                *last_ts_fallback = if parsed.row_ts_differs {
+                    row_ts_owned.take()
+                } else {
+                    parsed.top_timestamp.clone()
+                };
             }
             None => {
                 accum.has_unreadable_time = true;
             }
         }
-        *last_line_ts = ts_opt;
+        *last_line_ts = parsed.top_timestamp;
 
-        if let Some(ev) = ui_ev_opt {
+        if let Some(ev) = parsed.ui_event {
             apply_ui_telemetry_event(accum, ev, row_time, after_ms)?;
         }
         Ok(true)
@@ -11605,6 +11881,166 @@ mod tests {
             assert_eq!(a.days["2026-12-01"].model_order, vec!["k"]);
             assert_eq!(a.days["2026-12-01"].models["k"].input_tokens, 9.0);
         }
+    }
+
+    #[test]
+    fn fork_check_matches_js_depth_one_rule() {
+        // No raw substring -> Clean (the common fast path).
+        assert!(matches!(
+            line_fork_check(br#"{"type":"user","timestamp":"t"}"#),
+            ForkCheck::Clean
+        ));
+        // Raw top-level key, string or object value -> Forked (JS drops the row).
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"parent","type":"user"}"#),
+            ForkCheck::Forked
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"type":"user","forkedFrom":{"sessionId":"p"}}"#),
+            ForkCheck::Forked
+        ));
+        // Nested payload key -> Fallback (JS keeps + re-stringifies the row).
+        assert!(matches!(
+            line_fork_check(br#"{"payload":{"forkedFrom":"p"}}"#),
+            ForkCheck::Fallback
+        ));
+        // Escaped \"forkedFrom\" inside a string value is NOT a contiguous raw
+        // substring (a backslash sits between the word and the closing quote),
+        // so JS line.includes('"forkedFrom"') is false and the row is kept raw:
+        // Clean, exactly like JS.
+        assert!(matches!(
+            line_fork_check(r#"{"text":"quote \"forkedFrom\" here"}"#.as_bytes()),
+            ForkCheck::Clean
+        ));
+        // Glued objects in either order -> Fallback (JS recovers the non-forked record).
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p"}{"type":"user"}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"type":"user"}{"forkedFrom":"p"}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p"} {"type":"user"}"#),
+            ForkCheck::Fallback
+        ));
+        // Malformed / unterminated / missing delimiters -> Fallback.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p""#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(matches!(
+            line_fork_check(br#"{"a":1, x "forkedFrom":"p"}"#),
+            ForkCheck::Fallback
+        ));
+    }
+
+    #[test]
+    fn first_timestamp_field_mirrors_js_raw_first_match() {
+        let ts = |b: &[u8]| first_timestamp_field(b).unwrap();
+        assert_eq!(
+            ts(br#"{"timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Some("2026-01-01T00:00:00.000Z".to_string())
+        );
+        // A nested payload timestamp BEFORE the top-level one wins (depth-blind).
+        assert_eq!(
+            ts(br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Some("2020-01-01T00:00:00.000Z".to_string())
+        );
+        // Escaped \"timestamp\" inside a string is not a match (backslash before colon).
+        assert_eq!(
+            ts(r#"{"text":"\"timestamp\":\"2020\"","timestamp":"2026-01-01T00:00:00.000Z"}"#.as_bytes()),
+            Some("2026-01-01T00:00:00.000Z".to_string())
+        );
+        // Non-string top-level value is skipped; the next string match wins.
+        assert_eq!(
+            ts(br#"{"timestamp":123,"payload":{"timestamp":"2020-01-01T00:00:00.000Z"}}"#),
+            Some("2020-01-01T00:00:00.000Z".to_string())
+        );
+        // Spaces/tabs around the colon are tolerated.
+        assert_eq!(
+            ts(br#"{"timestamp" : "2026-01-01T00:00:00.000Z"}"#),
+            Some("2026-01-01T00:00:00.000Z".to_string())
+        );
+        assert_eq!(ts(br#"{"type":"user"}"#), None);
+        // Invalid escape in the first raw match must return Err (so the file
+        // falls back to JS rather than advancing to a later top-level timestamp).
+        assert!(first_timestamp_field(
+            br#"{"payload":{"timestamp":"\qbad"},"timestamp":"2026-01-01T00:00:00.000Z"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn non_telemetry_accepts_nested_timestamp_but_keeps_structural_end() {
+        // Common line: top-level ts is the first match -> row_ts_differs = false,
+        // so the caller skips the extra raw scan.
+        assert_eq!(
+            scan_non_telemetry_usage_line(
+                br#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}"#
+            ),
+            Ok((Some("2026-01-01T00:00:00.000Z".to_string()), false))
+        );
+        assert_eq!(
+            scan_non_telemetry_usage_line(br#"{"type":"user"}"#),
+            Ok((None, false))
+        );
+        // Nested-before-top: accepted; returns the TOP-LEVEL ts for the end
+        // timestamp and flags that the raw row time differs.
+        assert_eq!(
+            scan_non_telemetry_usage_line(
+                br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z"}"#
+            ),
+            Ok((Some("2026-01-01T00:00:00.000Z".to_string()), true))
+        );
+        // Nested-only (no top-level ts): accepted with None, raw row time differs.
+        assert_eq!(
+            scan_non_telemetry_usage_line(
+                br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"}}"#
+            ),
+            Ok((None, true))
+        );
+        // Preserved fail-closed rejections.
+        assert!(scan_non_telemetry_usage_line(
+            br#"{"timestamp":"2026-01-01T00:00:00.000Z","timestamp":"2027-01-01T00:00:00.000Z"}"#
+        )
+        .is_err()); // duplicate top-level timestamp (JSON.parse last-wins divergence)
+        assert!(scan_non_telemetry_usage_line(
+            r#"{"timest\u0061mp":"2026-01-01T00:00:00.000Z"}"#.as_bytes()
+        )
+        .is_err()); // escaped top-level key
+        assert!(scan_non_telemetry_usage_line(
+            br#"{"timestamp":"2026-01-01T00:00:00.000Z"}{"type":"user"}"#
+        )
+        .is_err()); // glued objects
+        // Corrupt <=64 KiB line with nested-before-top timestamp must fail closed
+        // so JS parseLineTolerant decides endTs vs lastTsFallback.
+        assert!(scan_non_telemetry_usage_line(
+            br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z",}"#
+        )
+        .is_err()); // trailing comma
+        // Missing comma before depth-1 `"timestamp":` must fail closed to match
+        // JS extractLastTopLevelTimestamp (including after `"subtype"` value).
+        assert!(scan_non_telemetry_usage_line(
+            br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"} "timestamp":"2026-01-01T00:00:00.000Z"}"#
+        )
+        .is_err());
+        assert!(scan_non_telemetry_usage_line(
+            br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"subtype":"timestamp":"2026-01-01T00:00:00.000Z"}"#
+        )
+        .is_err());
+        // Valid `"subtype":"timestamp",` (followed by `,`, not `:`) stays accepted.
+        assert_eq!(
+            scan_non_telemetry_usage_line(
+                br#"{"subtype":"timestamp","timestamp":"2026-01-01T00:00:00.000Z"}"#
+            ),
+            Ok((Some("2026-01-01T00:00:00.000Z".to_string()), true))
+        );
     }
 
     #[test]
