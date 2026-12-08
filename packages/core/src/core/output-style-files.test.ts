@@ -764,11 +764,17 @@ describe('loadOutputStyleCatalog', () => {
     await writeFiles(userDir, { 'mine.md': 'Mine' });
     await writeFiles(projectDir, { 'team.md': 'Team' });
 
+    styleDebugLogger.warn.mockClear();
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(labels(catalog)).toEqual([
       ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
       'team:project',
     ]);
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Skipping user output styles: cannot resolve the home directory',
+      ),
+    );
   });
 
   // The relocated layout can still read its own styles: only the additional
@@ -785,8 +791,12 @@ describe('loadOutputStyleCatalog', () => {
       'qwenhome.md': 'Relocated',
     });
 
+    styleDebugLogger.warn.mockClear();
     const catalog = await loadOutputStyleCatalog({ projectRoot });
     expect(labels(catalog)).toContain('qwenhome:user');
+    expect(styleDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Treating the home directory as absent'),
+    );
   });
 
   it('returns only built-ins when there are no style files', async () => {

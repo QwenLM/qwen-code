@@ -447,10 +447,17 @@ describe('debugLogger', () => {
 
       try {
         const logger = createDebugLogger();
-        expect(() => logger.warn('test')).not.toThrow();
+        const deliveries: boolean[] = [];
+        expect(() =>
+          logger.warnWithDelivery?.(
+            (delivered) => deliveries.push(delivered),
+            'test',
+          ),
+        ).not.toThrow();
 
         await vi.runAllTimersAsync();
 
+        expect(deliveries).toEqual([false]);
         expect(isDebugLoggingDegraded()).toBe(true);
         expect(fs.appendFile).not.toHaveBeenCalled();
       } finally {
