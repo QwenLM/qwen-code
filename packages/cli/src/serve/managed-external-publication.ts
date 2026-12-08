@@ -225,6 +225,11 @@ export class ManagedExternalPublication
         transcriptPath: path.join(directory, 'capture.jsonl'),
         reclaimPolicy: 'never',
         takeoverPolicy: 'never',
+      }).catch(async (error) => {
+        await rm(directory, { recursive: true, force: true }).catch(
+          () => undefined,
+        );
+        throw error;
       });
       let store: LocalToolResultSegmentStore | undefined;
       try {
@@ -308,6 +313,11 @@ export class ManagedExternalPublication
     if (
       !channel ||
       this.sealed ||
+      // A settled capture is sealed: handing out its sink again would let a
+      // recovered dispatch re-open an execution that already finished. A
+      // reclaimed channel is already absent from `executions`, so it fails
+      // here too even though only `begin()` checks `retired` explicitly.
+      channel.final ||
       channel.requestDigest !==
         requestDigest(request, channel.identity.captureId)
     )
@@ -665,6 +675,9 @@ export class ManagedExternalPublication
     for (const channel of this.channels.values()) {
       await channel.store.close();
       await channel.lease.release();
+      await rm(channel.directory, { recursive: true, force: true }).catch(
+        () => undefined,
+      );
     }
   }
 }

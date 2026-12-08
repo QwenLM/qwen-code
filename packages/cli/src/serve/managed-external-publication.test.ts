@@ -596,6 +596,31 @@ describe.skipIf(process.platform === 'win32')(
       ).rejects.toThrow('publication is closed');
     });
 
+    it('refuses prepare for a settled channel that has not yet been reclaimed', async () => {
+      await publication!.begin(request, Date.now() + 60_000, captureId);
+      const { sink, identity } = await publication!.prepare(request);
+      sink.setStarted(1000);
+      sink.setProcessResult({
+        rawOutput: Buffer.from('ok'),
+        output: 'ok',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        aborted: false,
+        pid: 1000,
+        executionMethod: 'child_process',
+      });
+      await sink.finish('stdout', true);
+      await sink.finish('stderr', true);
+      const envelope = await sink.finalize('success', []);
+      await publication!.finish(identity, envelope);
+      // Settled but still resident (not yet reclaimed): a recovered dispatch
+      // must not be able to re-open the sealed sink.
+      await expect(publication!.prepare(request)).rejects.toThrow(
+        'publication is closed',
+      );
+    });
+
     it('reclaims drained channels past 64 sequential calls while keeping active capacity capped at 64', async () => {
       const drainCall = async (index: number, expiresAt: number) => {
         const executionCallId = `execution-${index}`;
