@@ -682,15 +682,14 @@ describe.skipIf(process.platform === 'win32')(
       for (let i = 1; i < 65; i++) {
         await drainCall(i, baseNow + 60_000);
       }
-      // Call 0 was reclaimed to admit call 64, so retrying its executionCallId
-      // fails closed instead of re-opening or executing it a second time.
+      // Replaying begin still returns the original ID, but cannot reopen the sink.
       await expect(
         publication!.begin(
           first.callRequest,
           baseNow + 120_000,
           first.callCaptureId,
         ),
-      ).rejects.toThrow('publication is closed');
+      ).resolves.toBe(first.channelId);
       await expect(publication!.prepare(first.callRequest)).rejects.toThrow(
         'publication is closed',
       );
@@ -699,8 +698,7 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(entries.length).toBeLessThanOrEqual(64);
 
-      // Even after the earlier drained channels' horizons elapse, stopDrained
-      // succeeds and includes all 65 drained channel receipts.
+      // The stop response must stay bounded as worker history grows.
       vi.spyOn(Date, 'now').mockReturnValue(baseNow + 120_000);
       const ledger = ManagedRuntimeLedger.create({
         workFile: path.join(root, 'reclaim-ledger.json'),
@@ -727,7 +725,13 @@ describe.skipIf(process.platform === 'win32')(
       const stopped = await publication!.stopDrained(executor);
       expect(stopped.state).toBe('drained');
       if (stopped.state !== 'drained') throw new Error('expected drained');
-      expect(stopped.receipts).toHaveLength(65);
+      expect(stopped.receipts).toHaveLength(64);
+      expect(stopped.receipts.map(({ channelId }) => channelId)).not.toContain(
+        first.channelId,
+      );
+      expect(Buffer.byteLength(JSON.stringify(stopped))).toBeLessThan(
+        64 * 1024,
+      );
     }, 60_000);
 
     it('still refuses a 65th channel when 64 active channels remain undrained', async () => {

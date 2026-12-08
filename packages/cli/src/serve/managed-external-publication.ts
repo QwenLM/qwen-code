@@ -78,6 +78,7 @@ interface Channel {
 
 interface RetiredChannel {
   readonly channelId: string;
+  readonly requestDigest: string;
   readonly finalReceipt?: ManagedSessionDurableRef;
   readonly acknowledged: Record<Stream, number>;
 }
@@ -155,12 +156,12 @@ export class ManagedExternalPublication
 
   private async reclaimDrained(): Promise<void> {
     for (const [channelId, channel] of this.channels) {
-      if (this.channels.size < MAX_ACTIVE_CHANNELS) break;
       if (!channel.drained) continue;
       this.channels.delete(channelId);
       this.executions.delete(channel.identity.executionCallId);
       this.retired.set(channel.identity.executionCallId, {
         channelId,
+        requestDigest: channel.requestDigest,
         finalReceipt: channel.finalReceipt,
         acknowledged: { ...channel.acknowledged },
       });
@@ -169,7 +170,9 @@ export class ManagedExternalPublication
       await rm(channel.directory, { recursive: true, force: true }).catch(
         () => undefined,
       );
+      return;
     }
+    throw new Error(CLOSED);
   }
 
   async begin(
@@ -189,8 +192,11 @@ export class ManagedExternalPublication
       )
         throw new Error(CLOSED);
       const digest = requestDigest(request, captureId);
-      if (this.retired.has(request.capture.executionCallId))
-        throw new Error(CLOSED);
+      const retired = this.retired.get(request.capture.executionCallId);
+      if (retired) {
+        if (retired.requestDigest !== digest) throw new Error(CLOSED);
+        return retired.channelId;
+      }
       const priorId = this.executions.get(request.capture.executionCallId);
       if (priorId) {
         const prior = this.channels.get(priorId)!;
@@ -208,7 +214,6 @@ export class ManagedExternalPublication
       if (this.channels.size >= MAX_ACTIVE_CHANNELS) {
         await this.reclaimDrained();
       }
-      if (this.channels.size >= MAX_ACTIVE_CHANNELS) throw new Error(CLOSED);
       const channelId = randomUUID();
       const directory = await mkdtemp(path.join(this.directory, 'channel-'));
       // Shared with the channel so `publication:renew` moves the capture's own
@@ -315,8 +320,7 @@ export class ManagedExternalPublication
       this.sealed ||
       // A settled capture is sealed: handing out its sink again would let a
       // recovered dispatch re-open an execution that already finished. A
-      // reclaimed channel is already absent from `executions`, so it fails
-      // here too even though only `begin()` checks `retired` explicitly.
+      // reclaimed channel is already absent from `executions`.
       channel.final ||
       channel.requestDigest !==
         requestDigest(request, channel.identity.captureId)
@@ -355,28 +359,32 @@ export class ManagedExternalPublication
    * close mid-command and the drain could never complete.
    */
   async renew(channelId: string, expiresAt: number): Promise<void> {
-    const channel = this.channels.get(channelId);
-    if (
-      !channel ||
-      this.sealed ||
-      !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= Date.now()
-    )
-      throw new Error(CLOSED);
-    // A lapsed horizon is recoverable here for the same reason as on the
-    // re-begin path: the renewing Broker is the channel's owner, and this
-    // fresh `expiresAt` is its authorization.
-    channel.horizon.expiresAt = Math.max(channel.horizon.expiresAt, expiresAt);
-    await channel.resources.publish(
-      'external-publication',
-      Buffer.from(
-        JSON.stringify({
-          type: 'renew',
-          channelId,
-          expiresAt: channel.horizon.expiresAt,
-        }),
-      ),
-    );
+    // Wait for any eviction, and finish writing before another can begin.
+    return this.serialize(async () => {
+      const channel = this.channels.get(channelId);
+      if (
+        !channel ||
+        this.sealed ||
+        !Number.isSafeInteger(expiresAt) ||
+        expiresAt <= Date.now()
+      )
+        throw new Error(CLOSED);
+      // As in begin(), a fresh Broker horizon can revive a lapsed channel.
+      channel.horizon.expiresAt = Math.max(
+        channel.horizon.expiresAt,
+        expiresAt,
+      );
+      await channel.resources.publish(
+        'external-publication',
+        Buffer.from(
+          JSON.stringify({
+            type: 'renew',
+            channelId,
+            expiresAt: channel.horizon.expiresAt,
+          }),
+        ),
+      );
+    });
   }
 
   private async manifest(channel: Channel) {
@@ -517,18 +525,11 @@ export class ManagedExternalPublication
       }
       if (pending.length)
         return { state: 'undrained' as const, channels: pending };
-      const drainedChannels = [
-        ...[...this.retired.values()].map((channel) => ({
-          id: channel.channelId,
-          final: channel.finalReceipt,
-          acknowledged: channel.acknowledged,
-        })),
-        ...[...this.channels].map(([id, channel]) => ({
-          id,
-          final: channel.finalReceipt,
-          acknowledged: channel.acknowledged,
-        })),
-      ];
+      const residentChannels = [...this.channels].map(([id, channel]) => ({
+        id,
+        final: channel.finalReceipt,
+        acknowledged: channel.acknowledged,
+      }));
       try {
         if (!this.stopped) {
           await executor.retireSsh(this.retirementId);
@@ -544,20 +545,25 @@ export class ManagedExternalPublication
               runtimeIncarnation: this.boot.runtimeIncarnation,
               registrationRevision: this.boot.storage.registrationRevision,
               retirementId: this.retirementId,
-              channels: drainedChannels,
+              channels: [
+                ...[...this.retired.values()].map((channel) => ({
+                  id: channel.channelId,
+                  final: channel.finalReceipt,
+                  acknowledged: channel.acknowledged,
+                })),
+                ...residentChannels,
+              ],
             }),
           ),
         );
       } catch {
         return { state: 'unknown' as const };
       }
-      for (const channel of this.channels.values()) {
-        if (!channel.drained) this.live(channel);
-      }
       return {
         state: 'drained' as const,
         proof: this.drainProof,
-        receipts: drainedChannels.map((channel) => ({
+        // Keep history in the proof, not in the 64 KiB Broker response.
+        receipts: residentChannels.map((channel) => ({
           channelId: channel.id,
           receipt: channel.final,
         })),
