@@ -118,18 +118,20 @@ this slice and are tracked in Open questions.
 
 ### Scan source
 
-For each selected workspace runtime, enumerate the active chats directory and
-read the bounded 64 KiB tail of every `<sessionId>.ledger.jsonl`. Session
-enumeration uses the existing project-scoped listing, whose bounded
-transcript reads establish project membership, followed by bounded creation
-metadata reads for source attribution. The scan never replays transcripts or
-loads sessions. Machine-owned `agent` and `agent-host` source types are omitted,
-matching the ordinary session catalog's hidden-session rule. The ledger is
-small (roughly two records per prompt) and is already written at admission and
-at shutdown, so each enumerated session costs a bounded ledger read in
-addition to the metadata scan. The scan can only classify prompts whose latest
-record is inside that bounded tail; an `in_flight` record older than the tail
-is not recovered by this scan (fail closed).
+For each selected workspace runtime, list `<sessionId>.ledger.jsonl` sidecars
+directly from the active chats directory (one directory read, no file-count cap,
+no transcript reads), drop ledgers whose file modification time is older than
+the requested window, and read the bounded 64 KiB tail of each in-window ledger.
+Only for the surviving interrupted candidates does the route read bounded
+transcript and creation metadata to verify active regular-file presence,
+opening-record session identity, project membership, and source attribution.
+The scan never replays transcripts or loads sessions. Machine-owned `agent` and
+`agent-host` source types are omitted, matching the ordinary session catalog's
+hidden-session rule. The ledger is small (roughly two records per prompt) and
+is already written at admission and at shutdown, so historical sessions without
+a recent ledger incur no transcript reads. The scan can only classify prompts
+whose latest record is inside that bounded tail; an `in_flight` record older
+than the tail is not recovered by this scan (fail closed).
 
 When creation metadata has no source, the fallback also requires every
 non-empty physical line in the bounded transcript tail to be fully recoverable
@@ -176,10 +178,10 @@ partial line: earlier valid records still decide the result, so a crash that
 left an `in_flight` record before the torn write is still listed. Skipped
 sessions are never replaced with a guess. Skip the archive directory and drop
 entries older than the requested window. Keep at most 200 entries per
-workspace, newest first, and report `truncated: true` when more were present.
-Enumeration also inherits the project listing's 10,000-session-file cap: when
-that cap stops the walk, `truncated` does not prove every interrupted session
-was enumerated.
+workspace, newest first, and report `truncated: true` when more than 200
+interrupted entries were present. Ledger enumeration scans the active chats
+directory without a file-count cap, so `truncated` reflects only the 200-item
+response cap.
 
 The scan reports what the ledger proves: a prompt either never reached a
 terminal, reached an `interrupted` one, or ended with a daemon-lifecycle error

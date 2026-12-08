@@ -949,6 +949,7 @@ describe('POST /sessions/recovery', () => {
     const now = Date.now();
     const sevenDaysAgo = new Date(now - 7 * 24 * 60 * 60 * 1000);
     const recentInterrupted = randomUUID();
+    const recentPlainInterrupted = randomUUID();
     const recentSettled = randomUUID();
     const oldLedgerIds = Array.from({ length: 3 }, () => randomUUID());
     const ledgerlessIds = Array.from({ length: 5 }, () => randomUUID());
@@ -960,6 +961,7 @@ describe('POST /sessions/recovery', () => {
       undefined,
       'channel',
     );
+    fixture.seed(recentPlainInterrupted, [inFlight('p1', now - 100)]);
     fixture.seed(
       recentSettled,
       [inFlight('p1', now - 1000), terminal('p1', now - 500, 'completed')],
@@ -1005,6 +1007,7 @@ describe('POST /sessions/recovery', () => {
       SessionService.prototype,
       'readCreationMetadataIfReadable',
     );
+    const openSpy = vi.spyOn(fs.promises, 'open');
     const createReadStreamSpy = vi.spyOn(fs, 'createReadStream');
 
     const response = await request(fixture.app)
@@ -1016,17 +1019,43 @@ describe('POST /sessions/recovery', () => {
       response.body.workspaces[0].items.map(
         (item: { sessionId: string }) => item.sessionId,
       ),
-    ).toEqual([recentInterrupted]);
+    ).toEqual([recentInterrupted, recentPlainInterrupted]);
     expect(listAllSpy).not.toHaveBeenCalled();
-    expect(metadataReadSpy.mock.calls.map(([sessionId]) => sessionId)).toEqual([
-      recentInterrupted,
+    expect(
+      metadataReadSpy.mock.calls.map(([sessionId]) => sessionId).sort(),
+    ).toEqual([recentInterrupted, recentPlainInterrupted].sort());
+    const createReadStreamPaths = createReadStreamSpy.mock.calls.map(
+      ([filePath]) => String(filePath),
+    );
+    expect(createReadStreamPaths).toEqual([
+      path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
     ]);
-    const openedTranscripts = createReadStreamSpy.mock.calls
-      .map(([filePath]) => String(filePath))
-      .filter((filePath) => filePath.endsWith('.jsonl'));
-    expect(openedTranscripts).toEqual([
-      path.join(chatsDir, `${recentInterrupted}.jsonl`),
-    ]);
+    const openedPaths = openSpy.mock.calls.map(([filePath]) =>
+      String(filePath),
+    );
+    const openedLedgers = openedPaths
+      .filter((filePath) => filePath.endsWith('.ledger.jsonl'))
+      .sort();
+    expect(openedLedgers).toEqual(
+      [
+        fixture.sessionService.getPromptLedgerPath(recentInterrupted),
+        fixture.sessionService.getPromptLedgerPath(recentPlainInterrupted),
+        fixture.sessionService.getPromptLedgerPath(recentSettled),
+      ].sort(),
+    );
+    const openedTranscripts = openedPaths
+      .filter(
+        (filePath) =>
+          filePath.endsWith('.jsonl') && !filePath.endsWith('.ledger.jsonl'),
+      )
+      .sort();
+    expect(openedTranscripts).toEqual(
+      [
+        path.join(chatsDir, `${recentInterrupted}.jsonl`),
+        path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
+        path.join(chatsDir, `${recentPlainInterrupted}.jsonl`),
+      ].sort(),
+    );
   });
 
   it('accepts an absolute workspace path', async () => {

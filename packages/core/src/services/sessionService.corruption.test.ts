@@ -198,6 +198,115 @@ describe('SessionService.readCreationMetadataIfReadable', () => {
       service.readCreationMetadataIfReadable(sessionId, 'active'),
     ).resolves.toBeUndefined();
   });
+
+  it('rejects a directory at the transcript path without reading it', async () => {
+    const { service, sessionId, filePath } = createCreationMetadataHarness();
+    fs.mkdirSync(filePath, { recursive: true });
+
+    await expect(
+      service.readCreationMetadataIfReadable(sessionId, 'active'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects a FIFO at the transcript path without blocking or reading piped records', async () => {
+    if (process.platform === 'win32') return;
+    const { service, sessionId, filePath, user } =
+      createCreationMetadataHarness();
+    execFileSync('mkfifo', [filePath]);
+    // Hold the FIFO open via O_RDWR and prefill enough lines to satisfy
+    // MAX_PROMPT_SCAN_LINES (10) without hitting EAGAIN, so a mutant that
+    // replaces `!stat.isFile()` with `stat.isSymbolicLink()` actually reads
+    // the piped records and returns metadata instead of `undefined`.
+    const pipeFd = fs.openSync(filePath, fs.constants.O_RDWR);
+    try {
+      const payload = `${Array.from({ length: 10 }, () => JSON.stringify(user)).join('\n')}\n`;
+      fs.writeSync(pipeFd, payload);
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toBeUndefined();
+    } finally {
+      fs.closeSync(pipeFd);
+    }
+  });
+
+  it('rejects a symlink swapped in after lstat via no-follow open', async () => {
+    if (
+      process.platform === 'win32' ||
+      typeof fs.constants.O_NOFOLLOW !== 'number'
+    ) {
+      return;
+    }
+    const { service, sessionId, filePath, user } =
+      createCreationMetadataHarness();
+    const externalTarget = path.join(
+      path.dirname(filePath),
+      'race-target.jsonl',
+    );
+    fs.writeFileSync(externalTarget, `${JSON.stringify(user)}\n`, 'utf8');
+    fs.symlinkSync(externalTarget, filePath);
+
+    const fakeRegularStat = {
+      isFile: () => true,
+      isSymbolicLink: () => false,
+    } as unknown as fs.Stats;
+    const lstatSpy = vi
+      .spyOn(fs.promises, 'lstat')
+      .mockResolvedValue(fakeRegularStat);
+    const createReadStreamSpy = vi.spyOn(fs, 'createReadStream');
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toBeUndefined();
+      expect(createReadStreamSpy).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+      createReadStreamSpy.mockRestore();
+    }
+  });
+
+  it('reads tail session_source from the verified handle without reopening by path', async () => {
+    const { service, sessionId, filePath, baseRecord, user } =
+      createCreationMetadataHarness();
+    const source = {
+      ...baseRecord,
+      uuid: 'u-source',
+      parentUuid: 'u-12',
+      type: 'system',
+      subtype: 'session_source',
+      systemPayload: {
+        sourceType: 'default',
+        sourceId: 'realtime_voice:call-1',
+      },
+    };
+    const padding = Array.from({ length: 12 }, (_, index) =>
+      JSON.stringify({
+        ...user,
+        uuid: `u-${index + 1}`,
+        parentUuid: index === 0 ? null : `u-${index}`,
+      }),
+    );
+    fs.writeFileSync(
+      filePath,
+      `${[...padding, JSON.stringify(source)].join('\n')}\n`,
+      'utf8',
+    );
+
+    const openSyncSpy = vi.spyOn(fs, 'openSync');
+    const createReadStreamSpy = vi.spyOn(fs, 'createReadStream');
+    try {
+      await expect(
+        service.readCreationMetadataIfReadable(sessionId, 'active'),
+      ).resolves.toEqual({
+        sourceType: 'default',
+        sourceId: 'realtime_voice:call-1',
+      });
+      expect(openSyncSpy).not.toHaveBeenCalled();
+      expect(createReadStreamSpy).not.toHaveBeenCalled();
+    } finally {
+      openSyncSpy.mockRestore();
+      createReadStreamSpy.mockRestore();
+    }
+  });
 });
 
 describe('SessionService.listPromptLedgerSessionIds', () => {
@@ -233,6 +342,27 @@ describe('SessionService.listPromptLedgerSessionIds', () => {
     await expect(
       service.listPromptLedgerSessionIds('archived'),
     ).resolves.toEqual([archivedId]);
+  });
+
+  it('sorts ledger session ids deterministically even when readdir returns them out of order', async () => {
+    const { service } = createCreationMetadataHarness();
+    const idC = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const idA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const idB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const readdirSpy = vi
+      .spyOn(fs.promises, 'readdir')
+      .mockResolvedValueOnce([
+        `${idC}.ledger.jsonl`,
+        `${idA}.ledger.jsonl`,
+        `${idB}.ledger.jsonl`,
+      ] as unknown as Awaited<ReturnType<typeof fs.promises.readdir>>);
+    try {
+      await expect(
+        service.listPromptLedgerSessionIds('active'),
+      ).resolves.toEqual([idA, idB, idC]);
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 
   it('returns an empty list when the chats directory does not exist', async () => {

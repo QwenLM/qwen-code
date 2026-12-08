@@ -1615,14 +1615,25 @@ export class SessionService {
   > {
     for (const state of states) {
       const filePath = this.getSessionFilePath(sessionId, state);
+      let handle: FileHandle | undefined;
       try {
         let records: ChatRecord[];
+        let tailSource: { sourceType?: string; sourceId?: string } | undefined;
         if (requireCompleteLines) {
-          const stat = await fs.promises.lstat(filePath);
+          handle = await openNoFollow(filePath, { nonBlocking: true });
+          const stat = await handle.stat();
           if (!stat.isFile()) continue;
+          tailSource = this.readSessionSourceFromTail(filePath, undefined, {
+            fd: handle.fd,
+            size: stat.size,
+          });
+          const stream = handle.createReadStream();
+          // The line reader closes the stream and its handle.
+          handle = undefined;
           const result = await jsonl.readLinesWithIntegrity<ChatRecord>(
             filePath,
             MAX_PROMPT_SCAN_LINES,
+            { stream },
           );
           if (!result.complete) continue;
           records = result.records;
@@ -1646,12 +1657,27 @@ export class SessionService {
         ) {
           continue;
         }
-        return this.extractCreationMetadataFromFile(filePath, records);
+        return this.extractCreationMetadataFromFile(
+          filePath,
+          records,
+          undefined,
+          requireCompleteLines ? isManagedFirstRecord(firstRecord) : undefined,
+          tailSource,
+        );
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code === 'ENOENT' ||
+          (requireCompleteLines &&
+            (code === 'ELOOP' || isUnverifiableIdentityError(error)))
+        ) {
+          continue;
+        }
         this.warn(
           `readCreationMetadata: failed to read ${sessionId}: ${error}`,
         );
+      } finally {
+        await handle?.close().catch(() => undefined);
       }
     }
     return undefined;
