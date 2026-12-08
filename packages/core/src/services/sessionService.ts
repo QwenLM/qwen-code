@@ -14,7 +14,6 @@ import {
   readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
-  type RustCatalogEntry,
 } from './session-scanner.js';
 import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
@@ -84,10 +83,6 @@ import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
 import {
-  isUnverifiableIdentityError,
-  openNoFollow,
-} from '../utils/no-follow-open.js';
-import {
   clearRuntimeStatus,
   readRuntimeStatus,
 } from '../utils/runtimeStatus.js';
@@ -149,6 +144,7 @@ import {
   formatSessionCursor,
   isAfterSessionCursor,
   parseSessionCursor,
+  prepareRustCatalogEntries,
 } from './session-cursor-utils.js';
 export {
   compareSessionStorageOrder,
@@ -3032,11 +3028,14 @@ export class SessionService {
   ): Promise<CatalogTranscriptMetadata | null | undefined> {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      signal?.throwIfAborted();
-      const initial = await handle.stat();
-      if (!initial.isFile() || initial.size === 0) return null;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return null;
+      handle = opened.handle;
+      const initial = opened.stats;
+      if (initial.size === 0) return null;
 
       const head = await readCatalogHeadWindow(
         handle,
@@ -3134,12 +3133,7 @@ export class SessionService {
       };
     } catch (error) {
       signal?.throwIfAborted();
-      const code = (error as NodeJS.ErrnoException).code;
-      if (
-        code === 'ENOENT' ||
-        code === 'ELOOP' ||
-        isUnverifiableIdentityError(error)
-      ) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return null;
       }
       return undefined;
@@ -3162,14 +3156,15 @@ export class SessionService {
   > {
     let handle: FileHandle | undefined;
     try {
-      signal?.throwIfAborted();
-      handle = await openNoFollow(filePath, { nonBlocking: true });
-      const stat = await handle.stat();
-      signal?.throwIfAborted();
-      if (!stat.isFile()) return undefined;
+      const opened = await openRegularTranscriptFileWithStat(filePath, {
+        signal,
+        allowUnverifiableIdentityFallback: true,
+      });
+      if (!opened) return undefined;
+      handle = opened.handle;
       const tailSource = this.readSessionSourceFromTail(filePath, tailBuffer, {
         fd: handle.fd,
-        size: stat.size,
+        size: opened.stats.size,
       });
       const stream = handle.createReadStream();
       // The line reader closes the stream and its handle.
@@ -3591,48 +3586,13 @@ export class SessionService {
     if (rustResult === undefined) return undefined;
     signal?.throwIfAborted();
 
-    let entries: RustCatalogEntry[] = rustResult.entries;
-    let truncatedBeyondCap = rustResult.truncated;
-    if (entries.length > MAX_FILES_TO_PROCESS) {
-      if (bound?.name !== undefined) {
-        // Composite-cursor boundary groups span pre-cursor entries that consume
-        // Rust's cap budget; delegate >10,000-file composite pages to JS so
-        // page size and localeCompare ordering match identically.
-        return undefined;
-      }
-      entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      if (
-        entries[MAX_FILES_TO_PROCESS - 1]!.mtimeMs ===
-        entries[MAX_FILES_TO_PROCESS]!.mtimeMs
-      ) {
-        // The cap cut falls inside an equal-mtime tie group where Rust's byte
-        // order ('B' < 'a') can diverge from JS `localeCompare` ('a' < 'B')
-        // and cause cursor pagination to skip entries. Delegate this page to
-        // the authoritative JS path.
-        return undefined;
-      }
-      entries = entries.slice(0, MAX_FILES_TO_PROCESS);
-      truncatedBeyondCap = true;
-    } else if (rustResult.truncated) {
-      // Defensive fail-closed if the helper truncated without returning the
-      // boundary peek entry.
-      return undefined;
-    }
-
-    entries.sort(
-      (a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name),
-    );
-    if (bound !== undefined) {
-      entries = entries.filter((entry) => {
-        if (bound.name === undefined) return entry.mtimeMs < bound.mtime;
-        return entry.mtimeMs !== bound.mtime
-          ? entry.mtimeMs < bound.mtime
-          : entry.name.localeCompare(bound.name) > 0;
-      });
-      if (truncatedBeyondCap && entries.length === 0) {
-        return undefined;
-      }
-    }
+    const prepared = prepareRustCatalogEntries(rustResult.entries, {
+      maxFiles: MAX_FILES_TO_PROCESS,
+      bound,
+      truncated: rustResult.truncated,
+    });
+    if (prepared === undefined) return undefined;
+    const { entries, truncatedBeyondCap } = prepared;
 
     const items: SessionListItem[] = [];
     let filesProcessed = 0;
@@ -3739,6 +3699,17 @@ export class SessionService {
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
+    if (
+      truncatedBeyondCap &&
+      items.length < size &&
+      filesProcessed < MAX_FILES_TO_PROCESS
+    ) {
+      // Pre-cursor entries or a trimmed split tail tie group consumed part of
+      // Rust's cap budget, leaving fewer post-cursor entries than needed to
+      // fill the page. Delegate to the authoritative JS path so callers never
+      // receive a short page or skip entries in a split tail group.
+      return undefined;
+    }
     if (truncatedBeyondCap) {
       hasMoreFiles = true;
     }
