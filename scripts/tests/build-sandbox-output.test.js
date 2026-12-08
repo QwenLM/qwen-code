@@ -224,10 +224,24 @@ describe.skipIf(os.platform() === 'win32')(
         path.join(repoRoot, 'Dockerfile'),
         'utf8',
       );
-      expect(dockerfile).toContain('# Runtime stage');
+      expect(dockerfile.split('# Runtime stage')).toHaveLength(2);
+      const runtimeStage = dockerfile.slice(
+        dockerfile.indexOf('# Runtime stage'),
+      );
       expect(dockerfile).toContain(
         'COPY --from=builder /home/node/app/dist/*.tgz /tmp/',
       );
+      // The --prebuilt build context holds only the staged Dockerfile and the
+      // two tarballs, so the runtime stage must not COPY/ADD anything else.
+      expect(
+        runtimeStage
+          .split('\n')
+          .filter(
+            (line) =>
+              /^\s*(COPY|ADD)\s/i.test(line) &&
+              !line.includes('COPY --from=builder'),
+          ),
+      ).toEqual([]);
     });
   },
 );

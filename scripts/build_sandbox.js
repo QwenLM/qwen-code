@@ -197,11 +197,11 @@ function preparePrebuiltContext(dockerfile) {
     console.log('packing prebuilt tarballs...');
     execFileSync('npm', ['pack', '--pack-destination', stagingDir], {
       cwd: distDir,
-      stdio: 'ignore',
+      stdio: 'inherit',
     });
     execFileSync('npm', ['pack', '--pack-destination', stagingDir], {
       cwd: nativeDir,
-      stdio: 'ignore',
+      stdio: 'inherit',
     });
     const stagedDockerfile = join(stagingDir, 'Dockerfile');
     writeFileSync(

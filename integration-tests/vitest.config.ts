@@ -22,10 +22,11 @@ const isContainerSandbox = sandboxMode === 'docker' || sandboxMode === 'podman';
 // serial Vitest module collection on Docker/Podman CI lanes.
 //
 // Keep honest: this list is hand-maintained and its failure mode is silent — a
-// renamed or new host-only suite that misses this list quietly stops running
-// under Docker/Podman. Re-derive it by listing the suites that force
-// QWEN_SANDBOX='false' / InteractiveSession({ inheritEnv: false }) and diffing
-// them against `git ls-files 'integration-tests/**/*.test.ts'`.
+// suite that needs the container but matches an entry is removed from the
+// Docker/Podman lane and the job still passes. Re-derive it by listing the
+// suites that force QWEN_SANDBOX='false' /
+// InteractiveSession({ inheritEnv: false }) and diffing them against
+// `git ls-files 'integration-tests/**/*.test.ts'`.
 const containerSandboxExcludes = isContainerSandbox
   ? [
       '**/interactive/mods-*.test.ts',
