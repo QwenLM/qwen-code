@@ -52,8 +52,8 @@ const platformArtifacts = [
   // `linux-<arch>-deb` first and only then falls back to the AppImage entry
   // above — whose payload `install_deb` rejects as `invalid updater binary
   // format` (#19551). The .deb arch token is Debian's `_arm64`, not `_aarch64`.
-  // No `-rpm` entry: each arch ships two rpm roots and neither is signed, so
-  // there is no single artifact such a key could point at.
+  // No `-rpm` entry: the only rpm legs are two x86_64 roots and neither is
+  // signed, so there is no single artifact such a key could point at.
   [
     'linux-x86_64-deb',
     selectArtifact(assets, /_amd64\.deb$/i, 'linux-x86_64-deb'),
