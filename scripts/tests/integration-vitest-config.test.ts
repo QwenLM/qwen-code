@@ -72,6 +72,17 @@ describe('integration Vitest config', () => {
     });
   });
 
+  it('keeps minForks below a one-fork hosted override', async () => {
+    // Replacing the Math.min(2, maxForks) clamp with a constant 2 must turn
+    // this red: the ubuntu-latest fallback re-runs the excluded serve suites
+    // with VITEST_MAX_FORKS=1, where minForks would otherwise exceed maxForks.
+    const config = await configFor('github-hosted', '1');
+    expect(config.test?.poolOptions?.forks).toEqual({
+      minForks: 1,
+      maxForks: 1,
+    });
+  });
+
   describe('unhandled-error exemption', () => {
     it('exempts self-hosted pool runners on every platform', async () => {
       // Dropping the self-hosted clause makes the shared pool's pressure
