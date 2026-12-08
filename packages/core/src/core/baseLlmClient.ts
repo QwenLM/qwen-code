@@ -465,6 +465,8 @@ function matchesSchemaFallbackArgs(
       Object.prototype.hasOwnProperty.call(properties, key),
     );
   }
+  // A schema that declares no properties has no key to match on, so strict
+  // validation above is the whole guard: any valid object is accepted.
   return true;
 }
 

@@ -1299,6 +1299,47 @@ describe('tryGenerateSessionTitle', () => {
     expect(transcript.length).toBeLessThanOrEqual(1000);
   });
 
+  it('reserves the sample when the budget cut lands inside the latest user message', async () => {
+    // Straddle case: the latest user turn starts before the 1000-unit cut and
+    // ends after it. Dropping the `+ latestUser.text.length` term from
+    // latestSurvivesHead would treat it as fully retained and omit the sample,
+    // which is the wrong-language defect class this path exists to prevent.
+    const history: Content[] = [
+      userText(`Fix this trace: ${'Error: boom. '.repeat(45)}`),
+      modelText('Checking the stack.'),
+      userText(`请修复这个错误并补充回归测试。${'中文工作语言。'.repeat(60)}`),
+      modelText('好的，我来修复。'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: '修复报错并补充回归测试' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    const transcript =
+      captured.match(
+        /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
+      )?.[1] ?? '';
+    // The opening plus the assistant reply stay under the budget, so the cut
+    // genuinely lands inside the latest user turn rather than before it.
+    expect(transcript).toContain('User (language sample): 请修复这个错误');
+    expect(transcript.length).toBeLessThanOrEqual(1000);
+  });
+
   it('omits the language sample when the opening already carries the latest user message', async () => {
     let captured = '';
     const { config } = makeConfig({

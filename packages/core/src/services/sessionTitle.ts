@@ -354,11 +354,6 @@ export function normalizeForEchoCompare(s: string): string {
 }
 
 /**
- * Strip tool calls, tool responses, and hidden reasoning from history; keep
- * only user prompts and the model's user-visible text. A single tool response
- * can be a 10K-token file dump that swamps the title-LLM with irrelevant detail.
- */
-/**
  * What a Mod's message is found by in the conversation: the text the model
  * read for it, its first text part as recorded.
  */
@@ -380,6 +375,11 @@ function isModPrompt(msg: Content, keys: ReadonlySet<string>): boolean {
   });
 }
 
+/**
+ * Strip tool calls, tool responses, and hidden reasoning from history; keep
+ * only user prompts and the model's user-visible text. A single tool response
+ * can be a 10K-token file dump that swamps the title-LLM with irrelevant detail.
+ */
 function filterToDialog(
   history: Content[],
   modPromptKeys: ReadonlySet<string>,
@@ -387,11 +387,13 @@ function filterToDialog(
   // the summary can be the sole remaining topic — a rename right after
   // compaction, before any new user turn — so dropping it there would fail
   // with empty_history.
-  includeCompressed = false,
+  skipCompressedPrefix = false,
 ): Content[] {
   const out: Content[] = [];
   for (const msg of history.slice(
-    getStartupContextLength(history, { includeCompressed }),
+    getStartupContextLength(history, {
+      includeCompressed: skipCompressedPrefix,
+    }),
   )) {
     if (msg.role !== 'user' && msg.role !== 'model') continue;
     if (isApiHistoryDirectoryContext(msg)) continue;
