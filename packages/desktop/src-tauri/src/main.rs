@@ -131,6 +131,15 @@ struct BootstrapState {
     error_kind: Option<ErrorKind>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationsDirState {
+    /// The persisted Desktop choice; `None` means the daemon default root.
+    configured_dir: Option<String>,
+    /// The root the current runtime actually uses, for display only.
+    effective_dir: Option<String>,
+}
+
 // The wire names are the strings ZOOM_HOTKEY_SCRIPT sends.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,6 +181,7 @@ struct ApplicationState {
     origin: Arc<Mutex<Option<Url>>>,
     last_error: Mutex<Option<RuntimeFailure>>,
     last_workspace: Mutex<Option<(PathBuf, bool)>>,
+    last_conversations_dir: Mutex<Option<PathBuf>>,
     window_dirty: AtomicBool,
     start_generation: AtomicU64,
     starting: AtomicU64,
@@ -189,9 +199,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bootstrap_state,
             change_zoom,
+            choose_conversations_dir,
             choose_workspace,
+            conversations_dir_state,
             open_download_page,
             open_logs,
+            reset_conversations_dir,
             restart_runtime,
             install_update,
         ])
@@ -369,6 +382,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         origin,
         last_error: Mutex::new(None),
         last_workspace: Mutex::new(None),
+        last_conversations_dir: Mutex::new(None),
         window_dirty: AtomicBool::new(false),
         start_generation: AtomicU64::new(0),
         starting: AtomicU64::new(0),
@@ -481,6 +495,78 @@ async fn choose_workspace(
     Ok(Some(workspace.to_string_lossy().into_owned()))
 }
 
+// Reachable from the daemon-served Web Shell (Settings panel) as well as the
+// bootstrap page; capabilities/ lists both origins. Picking a folder persists
+// the choice and restarts the runtime, because the daemon pins the
+// Conversations root for its whole lifetime (#15298). Nothing is moved or
+// deleted: existing conversations stay under the previous root.
+#[tauri::command]
+async fn choose_conversations_dir(
+    webview: WebviewWindow,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    require_desktop_origin(&webview)?;
+    let folder = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || {
+            app.dialog()
+                .file()
+                .set_title("Choose a Conversations folder")
+                .blocking_pick_folder()
+        }
+    })
+    .await
+    .map_err(|error| format!("Failed to show Conversations folder picker: {error}"))?;
+    let Some(folder) = folder else {
+        return Ok(None);
+    };
+    let dir = folder
+        .into_path()
+        .map_err(|error| format!("Failed to read selected Conversations folder: {error}"))?;
+    apply_conversations_dir(&app, Some(dir.clone()))?;
+    Ok(Some(dir.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn reset_conversations_dir(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_desktop_origin(&webview)?;
+    apply_conversations_dir(&app, None)
+}
+
+#[tauri::command]
+fn conversations_dir_state(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+) -> Result<ConversationsDirState, String> {
+    require_desktop_origin(&webview)?;
+    let configured_dir = state.settings.conversations_dir();
+    let effective_dir = lock(&state.last_conversations_dir)
+        .clone()
+        .or_else(|| configured_dir.clone());
+    Ok(ConversationsDirState {
+        configured_dir: configured_dir.map(|path| path.to_string_lossy().into_owned()),
+        effective_dir: effective_dir.map(|path| path.to_string_lossy().into_owned()),
+    })
+}
+
+// Persists the selection before restarting so a failed start cannot lose the
+// choice, then restarts the current runtime against the new root. The daemon
+// creates the root lazily on first use; the shell must not pre-create it.
+fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<(), String> {
+    let state = app.state::<ApplicationState>();
+    match &dir {
+        Some(dir) => state.settings.set_conversations_dir(dir.clone())?,
+        None => state.settings.clear_conversations_dir()?,
+    }
+    let last_workspace = lock(&state.last_workspace).clone();
+    let (workspace, create_if_missing) = match last_workspace {
+        Some(workspace) => workspace,
+        None => initial_workspace(app)?,
+    };
+    start_runtime_async(app.clone(), workspace, create_if_missing);
+    Ok(())
+}
+
 #[tauri::command]
 fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
@@ -570,6 +656,10 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
     let _ = app.emit("runtime-starting", workspace.to_string_lossy().into_owned());
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<ApplicationState>();
+        // Read the persisted root inside the start task so a restart always
+        // uses the latest choice, even when several restarts race.
+        let conversations_dir = state.settings.conversations_dir();
+        *lock(&state.last_conversations_dir) = conversations_dir.clone();
         // Creating the default workspace touches ~/Documents, which can raise
         // the macOS TCC prompt, so it runs here (off the main thread) instead
         // of during setup.
@@ -591,21 +681,27 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
             return;
         }
         let registered = app.clone();
-        match DesktopRuntime::start(&app, &canonical, &state.log_path, move |child, stopping| {
-            let state = registered.state::<ApplicationState>();
-            let pending = PendingRuntime {
-                generation,
-                child,
-                stopping,
-            };
-            let mut slot = lock(&state.pending_runtime);
-            if state.start_generation.load(Ordering::SeqCst) == generation {
-                *slot = Some(pending);
-            } else {
-                drop(slot);
-                pending.stop();
-            }
-        }) {
+        match DesktopRuntime::start(
+            &app,
+            &canonical,
+            conversations_dir.as_deref(),
+            &state.log_path,
+            move |child, stopping| {
+                let state = registered.state::<ApplicationState>();
+                let pending = PendingRuntime {
+                    generation,
+                    child,
+                    stopping,
+                };
+                let mut slot = lock(&state.pending_runtime);
+                if state.start_generation.load(Ordering::SeqCst) == generation {
+                    *slot = Some(pending);
+                } else {
+                    drop(slot);
+                    pending.stop();
+                }
+            },
+        ) {
             Ok(runtime) => {
                 if state.start_generation.load(Ordering::SeqCst) != generation {
                     runtime.stop();
@@ -843,6 +939,28 @@ fn require_bootstrap_origin(webview: &WebviewWindow) -> Result<(), String> {
         .url()
         .map_err(|error| format!("Failed to read calling webview URL: {error}"))?;
     if is_bootstrap_url(&url) {
+        Ok(())
+    } else {
+        Err("This command is only available from the desktop shell.".to_string())
+    }
+}
+
+// Desktop-owned settings commands accept the bootstrap page and the
+// daemon-served Web Shell (the Settings panel lives there). The capability
+// files already restrict which origins may invoke them; this guards against
+// any other document loaded into the window.
+fn require_desktop_origin(webview: &WebviewWindow) -> Result<(), String> {
+    let url = webview
+        .url()
+        .map_err(|error| format!("Failed to read calling webview URL: {error}"))?;
+    if is_bootstrap_url(&url) {
+        return Ok(());
+    }
+    let state = webview.app_handle().state::<ApplicationState>();
+    if lock(&state.origin)
+        .as_ref()
+        .is_some_and(|allowed| is_same_origin(&url, allowed))
+    {
         Ok(())
     } else {
         Err("This command is only available from the desktop shell.".to_string())
