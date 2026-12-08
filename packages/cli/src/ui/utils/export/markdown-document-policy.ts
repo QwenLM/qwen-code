@@ -1345,7 +1345,14 @@ function countRichTasksOnAst(root: MarkdownNode): number {
 
 export interface MarkdownSanitizeTransformResult {
   readonly text: string;
-  readonly sanitizedChanged: boolean;
+  /**
+   * True when the URL/image sanitize stage (or complexity fallback) modified
+   * the input. Fence-language demotion (`demoteFence`) alone leaves this false:
+   * it edits only code-fence opening info lines (skipped by `sanitizeMarkdownAst`),
+   * and callers that cache `text` enforce `utf8Bytes(text) <= 400 KiB`, which
+   * guarantees `text.length <= MAX_MARKDOWN_SOURCE_CHARACTERS`.
+   */
+  readonly sanitizeStageChanged: boolean;
   readonly richTasks: number;
   readonly hadImage: boolean;
   readonly hadComplexityLimit: boolean;
@@ -1361,7 +1368,7 @@ export function sanitizeAndTransformMarkdownDocument(
   if (!needsSanitize && !needsRichTasks) {
     return {
       text: value,
-      sanitizedChanged: false,
+      sanitizeStageChanged: false,
       richTasks: 0,
       hadImage: false,
       hadComplexityLimit: false,
@@ -1372,7 +1379,7 @@ export function sanitizeAndTransformMarkdownDocument(
     policy.onComplexityLimit?.();
     return {
       text: MARKDOWN_COMPLEXITY_FALLBACK,
-      sanitizedChanged: true,
+      sanitizeStageChanged: true,
       richTasks: 0,
       hadImage: false,
       hadComplexityLimit: true,
@@ -1385,7 +1392,7 @@ export function sanitizeAndTransformMarkdownDocument(
   if (!mustParseForSanitize && !needsRichTasks) {
     return {
       text: value,
-      sanitizedChanged: false,
+      sanitizeStageChanged: false,
       richTasks: 0,
       hadImage: false,
       hadComplexityLimit: false,
@@ -1396,7 +1403,7 @@ export function sanitizeAndTransformMarkdownDocument(
     policy.onComplexityLimit?.();
     return {
       text: MARKDOWN_COMPLEXITY_FALLBACK,
-      sanitizedChanged: true,
+      sanitizeStageChanged: true,
       richTasks: 0,
       hadImage: false,
       hadComplexityLimit: true,
@@ -1409,21 +1416,21 @@ export function sanitizeAndTransformMarkdownDocument(
     current = sanitized.text;
     hadImage = sanitized.hadImage;
   }
-  const sanitizedChanged = current !== value;
+  const sanitizeStageChanged = current !== value;
   if (!needsRichTasks) {
     return {
       text: current,
-      sanitizedChanged,
+      sanitizeStageChanged,
       richTasks: 0,
       hadImage,
       hadComplexityLimit: false,
     };
   }
-  if (!sanitizedChanged) {
+  if (!sanitizeStageChanged) {
     const transformed = transformRichTasksOnAst(value, root, keepTask);
     return {
       text: transformed.text,
-      sanitizedChanged: false,
+      sanitizeStageChanged: false,
       richTasks: transformed.keptRichTasks,
       hadImage,
       hadComplexityLimit: false,
@@ -1432,7 +1439,7 @@ export function sanitizeAndTransformMarkdownDocument(
   if (!mayContainFencedCode(current)) {
     return {
       text: current,
-      sanitizedChanged: true,
+      sanitizeStageChanged: true,
       richTasks: 0,
       hadImage,
       hadComplexityLimit: false,
@@ -1443,7 +1450,7 @@ export function sanitizeAndTransformMarkdownDocument(
     policy.onComplexityLimit?.();
     return {
       text: MARKDOWN_COMPLEXITY_FALLBACK,
-      sanitizedChanged: true,
+      sanitizeStageChanged: true,
       richTasks: 0,
       hadImage,
       hadComplexityLimit: true,
@@ -1456,7 +1463,7 @@ export function sanitizeAndTransformMarkdownDocument(
   );
   return {
     text: transformed.text,
-    sanitizedChanged: true,
+    sanitizeStageChanged: true,
     richTasks: transformed.keptRichTasks,
     hadImage,
     hadComplexityLimit: false,

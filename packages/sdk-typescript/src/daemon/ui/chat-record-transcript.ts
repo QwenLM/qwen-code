@@ -212,13 +212,13 @@ export async function projectChatRecordsToDaemonTranscriptAsync(
   let sliceStart = Date.now();
   for (let index = 0; index < projection.records.length; index += 1) {
     projection.projectRecord(projection.records[index]!);
-    if (
-      (index & 15) === 15 &&
-      Date.now() - sliceStart >= ASYNC_PROJECTION_YIELD_BUDGET_MS
-    ) {
+    if (Date.now() - sliceStart >= ASYNC_PROJECTION_YIELD_BUDGET_MS) {
       await yieldEventLoopTurn();
       sliceStart = Date.now();
     }
+  }
+  if (projection.records.length > 0) {
+    await yieldEventLoopTurn();
   }
   return projection.finalize();
 }

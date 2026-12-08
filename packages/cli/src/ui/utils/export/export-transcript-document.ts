@@ -1479,8 +1479,12 @@ class ExportBudget {
       },
     );
     const applied = this.applyTextBudget(processed.text);
+    // Admit strings whose sanitize stage was a no-op (fence-language demotion
+    // edits only `code` opening lines, which `sanitizeMarkdownAst` skips) and
+    // that survived `applyTextBudget` untouched (`utf8Bytes <= 400 KiB` implies
+    // `length <= MAX_MARKDOWN_SOURCE_CHARACTERS`).
     if (
-      !processed.sanitizedChanged &&
+      !processed.sanitizeStageChanged &&
       !processed.hadImage &&
       !processed.hadComplexityLimit &&
       applied === processed.text

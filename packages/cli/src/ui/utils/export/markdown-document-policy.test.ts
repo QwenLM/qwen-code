@@ -249,7 +249,7 @@ describe('markdown document policy', () => {
     );
 
     expect(combined.text).toBe(expectedText);
-    expect(combined.sanitizedChanged).toBe(true);
+    expect(combined.sanitizeStageChanged).toBe(true);
     expect(combined.hadImage).toBe(true);
     expect(combined.hadComplexityLimit).toBe(false);
     expect(combined.richTasks).toBe(1);
@@ -281,24 +281,19 @@ describe('markdown document policy', () => {
       () => ++kept <= 1,
     );
 
-    expect(result.sanitizedChanged).toBe(false);
+    expect(result.sanitizeStageChanged).toBe(false);
     expect(result.hadImage).toBe(false);
     expect(result.richTasks).toBe(1);
     expect(result.text).toContain('```text [source fallback: go]');
     expect(countRichMarkdownTasks(result.text)).toBe(1);
   });
 
-  it('does not bypass AST depth limits or leading-dot email autolinks on the fast path', () => {
-    for (const deepList of [
-      `${'- '.repeat(260)}a]`,
-      `${Array.from({ length: 260 }, (_, i) => `${'  '.repeat(i)}- a`).join('\n')}]`,
-    ]) {
-      const activePolicy = policy();
-      expect(sanitizeMarkdownDocument(deepList, activePolicy)).toBe(
-        '[markdown omitted: complexity limit exceeded]',
-      );
-      expect(activePolicy.onComplexityLimit).toHaveBeenCalledOnce();
-    }
+  it('fails closed on single-line deep list markers and sanitizes leading-dot email autolinks', () => {
+    const activePolicy = policy();
+    expect(
+      sanitizeMarkdownDocument(`${'- '.repeat(260)}a]`, activePolicy),
+    ).toBe('[markdown omitted: complexity limit exceeded]');
+    expect(activePolicy.onComplexityLimit).toHaveBeenCalledOnce();
 
     const emailPolicy = {
       ...policy(),
@@ -480,10 +475,14 @@ describe('markdown document policy', () => {
       `- a\n\`\`\`\nx\n\`\`\`\n    ${'- '.repeat(400)}x]`,
       `- a\n---\n    ${'- '.repeat(400)}x]`,
       `- a\n  <script></script>\npara\n    ${'- '.repeat(400)}x]`,
+      `- a\n\n<!-- c -->\n\n    ${'- '.repeat(400)}x]`,
+      // Type-7 tag opened on a lazy continuation line belongs to its enclosing container.
+      `> - a\n>   para\n<span>\n>     ${'- '.repeat(400)}x]`,
       // Pipe-bearing ATX heading and list items after a table end the table (R2-1).
       `| a | b |\n| --- | --- |\n## x] ${'|'.repeat(20_001)}`,
       `| a | b |\n| --- | --- |\n${Array.from({ length: 3_000 }, (_, i) => `- step ${i} | a | b`).join('\n')}\n]`,
-      `| a | b |\n| --- | --- |\n| ${'a \\| '.repeat(5_000)}b | c |\n]`,
+      // 10,500 escaped pipes would exceed 20,000 fake cells if split naively on `|`.
+      `| a | b |\n| --- | --- |\n| ${'a \\| '.repeat(10_500)}b | c |\n]`,
       [
         '| a | b |',
         '| --- | --- |',

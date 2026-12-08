@@ -819,7 +819,7 @@ describe('projectChatRecordsToDaemonTranscript', () => {
     ).rejects.toMatchObject({ code: 'invalid_max_blocks' });
   });
 
-  it('yields to the event loop during async projection of a large history', async () => {
+  it('yields to the event loop on the 12 ms slice budget per record and before finalize', async () => {
     const records: Array<Record<string, unknown>> = [];
     let parentUuid: string | null = null;
     for (let i = 0; i < 600; i += 1) {
@@ -832,9 +832,10 @@ describe('projectChatRecordsToDaemonTranscript', () => {
       parentUuid = id;
     }
     // Drive the clock instead of relying on it: each Date.now call advances 6 ms,
-    // so a 16-record boundary crosses the 12 ms budget only every other check.
-    // That pins *budgeted* yielding — removing the budget condition yields at
-    // every boundary, and removing the yield itself yields zero.
+    // so every second record crosses the 12 ms budget (~300 yields + 1 before
+    // finalize). That pins per-record budgeted yielding — masking by 16 drops
+    // yields to ~18, removing the budget check yields on every record (>600),
+    // and removing the yield yields zero.
     let now = 0;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => (now += 6));
     const immediateSpy = vi.spyOn(globalThis, 'setImmediate');
@@ -850,8 +851,22 @@ describe('projectChatRecordsToDaemonTranscript', () => {
       immediateSpy.mockRestore();
       nowSpy.mockRestore();
     }
-    const boundaries = Math.floor(records.length / 16);
-    expect(yields).toBeGreaterThan(0);
-    expect(yields).toBeLessThan(boundaries);
+    expect(yields).toBeGreaterThan(100);
+    expect(yields).toBeLessThan(records.length);
+
+    // A single-record non-empty projection still yields once before finalize().
+    let singleYields = 0;
+    const singleNow = vi.spyOn(Date, 'now').mockReturnValue(0);
+    const singleImmediate = vi.spyOn(globalThis, 'setImmediate');
+    try {
+      await projectChatRecordsToDaemonTranscriptAsync([records[0]!], {
+        maxBlocks: 1_000,
+      });
+      singleYields = singleImmediate.mock.calls.length;
+    } finally {
+      singleImmediate.mockRestore();
+      singleNow.mockRestore();
+    }
+    expect(singleYields).toBe(1);
   });
 });
