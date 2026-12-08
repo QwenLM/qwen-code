@@ -1123,8 +1123,14 @@ export function startSessionPrRefreshTimer(deps: {
             activeWatchDir !== undefined &&
             activeWatchDir !== watchDeps.watchDir
           ) {
-            await releaseOwnedPrWatch(activeWatchDir);
+            const dirToRelease = activeWatchDir;
             activeWatchDir = undefined;
+            await releaseOwnedPrWatch(
+              dirToRelease,
+              () =>
+                activeWatchDir !== dirToRelease &&
+                deps.getPrWatchDeps?.()?.watchDir !== dirToRelease,
+            );
           }
           // The pending set belongs to ONE directory. Recompute whenever the
           // selected directory is not the one it was computed for — including

@@ -454,6 +454,20 @@ describe('pr-watch-store', () => {
     ).toBe('absent');
     expect(checks).toBeGreaterThanOrEqual(3);
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+
+    // Flip predicate only AFTER the in-lock readOwnerFileGuarded completes
+    // (immediately before unlink): the post-read check must still abort and
+    // preserve the owner record (covers retain-claim during the async read).
+    let postReadChecks = 0;
+    expect(
+      await releaseOwnedPrWatch(dir, () => {
+        postReadChecks += 1;
+        return postReadChecks <= 3;
+      }),
+    ).toBe('absent');
+    expect(postReadChecks).toBeGreaterThanOrEqual(4);
+    expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
+
     expect(await releaseOwnedPrWatch(dir)).toBe('released');
     expect(existsSync(prWatchOwnerPath(dir))).toBe(false);
   });

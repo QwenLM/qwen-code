@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createSingleWorkspaceRegistry,
   createWorkspaceRegistry,
+  type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
 import {
@@ -1281,6 +1282,103 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('matches a symlinked selector against normalized canonical entries without scanning candidates, and tolerates a broken candidate in fallback', async () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-async-symlink-')),
+    );
+    try {
+      const ws1 = path.join(root, 'ws-1');
+      const ws2 = path.join(root, 'ws-2');
+      const linkToWs2 = path.join(root, 'link-ws-2');
+      const loopA = path.join(root, 'loop-a');
+      const loopB = path.join(root, 'loop-b');
+      fs.mkdirSync(ws1);
+      fs.mkdirSync(ws2);
+      fs.symlinkSync(ws2, linkToWs2, 'dir');
+      fs.symlinkSync(loopB, loopA);
+      fs.symlinkSync(loopA, loopB);
+
+      const rt1 = {
+        workspaceId: 'ws-1',
+        workspaceCwd: ws1,
+        primary: true,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+      const rt2 = {
+        workspaceId: 'ws-2',
+        workspaceCwd: ws2,
+        primary: false,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+      const rtLoop = {
+        workspaceId: 'ws-loop',
+        workspaceCwd: loopA,
+        primary: false,
+        trusted: true,
+      } as unknown as WorkspaceRuntime;
+
+      // 1. Canonical match via normalizedCanonicalMatch (even when exact cwd
+      //    lookup misses due to trailing separator in stored cwd).
+      const registry = {
+        getEntryByWorkspaceId: () => undefined,
+        getEntryByWorkspaceCwd: () => undefined,
+        listEntries: () => [
+          {
+            workspaceId: 'ws-loop',
+            workspaceCwd: loopA,
+            state: 'active',
+            current: { runtime: rtLoop },
+          },
+          {
+            workspaceId: 'ws-2',
+            workspaceCwd: `${ws2}${path.sep}`,
+            state: 'active',
+            current: { runtime: rt2 },
+          },
+        ],
+      } as unknown as WorkspaceRegistry;
+
+      const resolvedNormalized = await resolveWorkspaceRuntimeFromParamAsync(
+        registry,
+        { params: { workspace: linkToWs2 } } as unknown as Request,
+        makeResponse(),
+      );
+      expect(resolvedNormalized).toBe(rt2);
+
+      // 2. Fallback parallel canonicalization when a registered entry itself
+      //    stores a symlink: an ELOOP sibling entry must not abort the match.
+      const linkToWs1 = path.join(root, 'link-ws-1');
+      fs.symlinkSync(ws1, linkToWs1, 'dir');
+      const fallbackRegistry = {
+        getEntryByWorkspaceId: () => undefined,
+        getEntryByWorkspaceCwd: () => undefined,
+        listEntries: () => [
+          {
+            workspaceId: 'ws-loop',
+            workspaceCwd: loopA,
+            state: 'active',
+            current: { runtime: rtLoop },
+          },
+          {
+            workspaceId: 'ws-1',
+            workspaceCwd: linkToWs1,
+            state: 'active',
+            current: { runtime: rt1 },
+          },
+        ],
+      } as unknown as WorkspaceRegistry;
+
+      const resolvedFallback = await resolveWorkspaceRuntimeFromParamAsync(
+        fallbackRegistry,
+        { params: { workspace: ws1 } } as unknown as Request,
+        makeResponse(),
+      );
+      expect(resolvedFallback).toBe(rt1);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

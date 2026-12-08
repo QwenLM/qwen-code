@@ -735,9 +735,36 @@ export function setDaemonTelemetryWorkspace(
   }
 }
 
+const cachedTelemetryRoutes = new WeakMap<
+  Request,
+  {
+    method: string;
+    path: string;
+    route: ResolvedDaemonTelemetryRoute | undefined;
+  }
+>();
+
 // Route handlers are split across `routes/*.ts`; any added or renamed route
-// that needs daemon telemetry must keep these patterns in sync.
+// that needs daemon telemetry must keep these patterns in sync. Results are
+// memoized per Request (keyed on method + path) so the in-flight tracker and
+// telemetry middleware share one match pass per request.
 export function resolveDaemonTelemetryRoute(
+  req: Request,
+): ResolvedDaemonTelemetryRoute | undefined {
+  const cached = cachedTelemetryRoutes.get(req);
+  if (cached && cached.method === req.method && cached.path === req.path) {
+    return cached.route;
+  }
+  const route = computeDaemonTelemetryRoute(req);
+  cachedTelemetryRoutes.set(req, {
+    method: req.method,
+    path: req.path,
+    route,
+  });
+  return route;
+}
+
+function computeDaemonTelemetryRoute(
   req: Request,
 ): ResolvedDaemonTelemetryRoute | undefined {
   const legacyRoute = matchLegacySessionTelemetryRoute(req.method, req.path);

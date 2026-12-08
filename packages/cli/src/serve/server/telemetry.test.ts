@@ -1523,4 +1523,34 @@ describe('daemonInboundTraceIdCaptureMiddleware', () => {
 
     res.emit('finish');
   });
+
+  it('memoizes resolveDaemonTelemetryRoute per Request across middlewares and invalidates on path change', () => {
+    let pathReads = 0;
+    let currentPath = '/workspaces/%2Ftmp%2Frepo/sessions';
+    const req = {
+      method: 'GET',
+      get path() {
+        pathReads += 1;
+        return currentPath;
+      },
+      headers: {},
+    } as unknown as Request;
+
+    const first = resolveDaemonTelemetryRoute(req);
+    const readsAfterFirst = pathReads;
+    const second = resolveDaemonTelemetryRoute(req);
+    expect(first).toEqual({ route: 'GET /workspace/:id/sessions' });
+    // Exact cached object returned without re-running the matcher body.
+    expect(second).toBe(first);
+    expect(pathReads).toBe(readsAfterFirst + 1);
+
+    // Changing req.path invalidates the per-request memoized entry.
+    currentPath = '/workspaces/%2Ftmp%2Frepo/git/branches';
+    const missFirst = resolveDaemonTelemetryRoute(req);
+    expect(missFirst).toBeUndefined();
+    const readsAfterMiss = pathReads;
+    const missSecond = resolveDaemonTelemetryRoute(req);
+    expect(missSecond).toBeUndefined();
+    expect(pathReads).toBe(readsAfterMiss + 1);
+  });
 });

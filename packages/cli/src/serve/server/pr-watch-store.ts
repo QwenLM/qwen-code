@@ -1225,6 +1225,9 @@ export async function releasePrWatchOwnership(
           return false;
         }
         if (!current || !sameOwnerRecord(current, expected)) return false;
+        // Re-check immediately before unlinking after the async re-read so a
+        // same-process retain-claim during the read cannot be unlinked.
+        if (shouldRelease && !shouldRelease()) return false;
         try {
           await fsPromises.unlink(ownerPath);
           return true;
