@@ -183,13 +183,18 @@ const TITLE_SCHEMA = {
 标题容易被“Called grep on auth module”这类实现细节带偏。
 
 `filterToDialog` 仅保留有非空文本的 `user` 和 `model` 条目，并排除
-`thought` 和 `thoughtSignature` 片段。它还会跳过启动前导语与压缩后的摘要
-前缀（`getStartupContextLength` 传 `includeCompressed`）、由
+`thought` 和 `thoughtSignature` 片段。它还会跳过启动前导语、由
 `isApiHistoryDirectoryContext` 标记的目录上下文条目，以及由
 `isAutoMemoryRecallPart` 标记的自动记忆召回片段。这些排除是结构化的：
 `/cd` 的 worktree 目录清单或数千字符的 `## Relevant memory` 块否则会占满
 整个预算，让标题描述注入的上下文而不是用户的请求。判定只看标记，因此用户
 自己书写的、恰好提到这类标题的文本会被保留。
+
+压缩后的摘要前缀**仅在开头锚定时**跳过（`getStartupContextLength` 传
+`includeCompressed`，而 `filterToDialog` 该参数默认为 false）。在尾部路径上，
+摘要可能是唯一剩下的主题——刚压缩完、还没有新用户轮次就显式重命名——此时
+丢弃它会让对话为空并以 `empty_history` 失败。因此尾部路径保持既有行为，
+摘要照常保留。
 
 随后按 `SessionTitleOptions.preferOpening` 选择窗口：
 

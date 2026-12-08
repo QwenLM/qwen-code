@@ -339,10 +339,10 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       ? withoutNullishThinkingKnobs(configuredExtraBody)
       : configuredExtraBody;
 
-    // qwen3.8-max accepts the unified effort tiers directly. Older qwen hybrid
-    // models still expose only the on/off `enable_thinking` switch. User
-    // extra_body wins (merged last); the disable path (reasoning: false) is
-    // handled upstream in the pipeline.
+    // The tiered-effort families accept the unified effort tiers directly.
+    // Older qwen hybrid models still expose only the on/off `enable_thinking`
+    // switch. User extra_body wins (merged last); the disable path
+    // (reasoning: false) is handled upstream in the pipeline.
     const qwenEffortConfig = this.buildQwenEffortConfig(request.model);
     const rawRequestParams = requestWithTokenLimits as unknown as Record<
       string,

@@ -199,15 +199,22 @@ thought parts. Feeding that raw into the title LLM would bias the label
 toward implementation noise like "Called grep on auth module".
 
 `filterToDialog` keeps only `user` / `model` entries with non-empty text
-and no `thought` / `thoughtSignature` parts. It skips the startup prelude
-and the post-compaction summary prefix (`getStartupContextLength` with
-`includeCompressed`), directory-context entries marked by
-`isApiHistoryDirectoryContext`, and recalled auto-memory parts marked by
-`isAutoMemoryRecallPart`. Those exclusions are structural: a `/cd` worktree
-listing or a multi-thousand-character `## Relevant memory` block would
-otherwise fill the whole budget and title the session after injected
-context instead of the user's request. User-authored text that merely
-mentions such a heading is kept, because only the marker is consulted.
+and no `thought` / `thoughtSignature` parts. It skips the startup prelude,
+directory-context entries marked by `isApiHistoryDirectoryContext`, and
+recalled auto-memory parts marked by `isAutoMemoryRecallPart`. Those
+exclusions are structural: a `/cd` worktree listing or a
+multi-thousand-character `## Relevant memory` block would otherwise fill
+the whole budget and title the session after injected context instead of
+the user's request. User-authored text that merely mentions such a heading
+is kept, because only the marker is consulted.
+
+The post-compaction summary prefix is skipped **only for the opening
+anchor** (`getStartupContextLength` with `includeCompressed`, which
+`filterToDialog` defaults to false). On the tail path the summary can be
+the sole remaining topic — an explicit rename right after compaction,
+before any new user turn — so dropping it there would leave an empty
+dialog and fail with `empty_history`. The tail path therefore keeps its
+pre-existing behavior, summary included.
 
 The window then depends on `SessionTitleOptions.preferOpening`:
 

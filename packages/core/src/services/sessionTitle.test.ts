@@ -1154,6 +1154,78 @@ describe('tryGenerateSessionTitle', () => {
     expect(captured).toContain('PR_TITLE_MARKER: fix lock contention');
   });
 
+  it('still titles on the tail path right after compaction, before any new user turn', async () => {
+    // A no-hook session records no display text, so the shared filter runs.
+    // The summary is the only remaining topic here: dropping the compressed
+    // prefix on the tail path would leave nothing and fail with empty_history.
+    const compacted = await composePostCompactHistory(
+      [],
+      'PRIOR_TOPIC: rebalance the shard lock budget',
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Rebalance the shard lock budget' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [undefined],
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Rebalance the shard lock budget',
+      modelUsed: 'qwen-turbo',
+    });
+    expect(captured).toContain('PRIOR_TOPIC: rebalance the shard lock budget');
+  });
+
+  it('keeps the compaction summary on the tail path when a later turn exists', async () => {
+    const compacted = await composePostCompactHistory(
+      [],
+      'PRIOR_TOPIC_MARKER: rebalance the shard lock budget',
+    );
+    const history: Content[] = [
+      { role: 'user', parts: [{ text: reminder('STARTUP_CONTEXT') }] },
+      ...compacted,
+      userText('LATER_TURN_MARKER: now bump the retry cap'),
+      modelText('Bumping the cap.'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: 'Bump the retry cap' };
+      },
+    });
+
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [undefined, undefined],
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toContain('LATER_TURN_MARKER');
+    expect(captured).toContain('PRIOR_TOPIC_MARKER');
+  });
+
   it('skips the post-compaction summary prefix when anchoring on the opening', async () => {
     const compacted = await composePostCompactHistory(
       [],

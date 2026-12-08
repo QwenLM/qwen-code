@@ -203,13 +203,13 @@ export async function tryGenerateSessionTitle(
     const hasDisplayProjection = userDisplayTexts.some(
       (displayText) => typeof displayText === 'string',
     );
+    const anchorOpening =
+      options?.preferOpening === true && !hasDisplayProjection;
     const dialog = hasDisplayProjection
       ? userDisplayTexts.flatMap((displayText): Content[] =>
           displayText ? [{ role: 'user', parts: [{ text: displayText }] }] : [],
         )
-      : filterToDialog(fullHistory, modPromptKeys);
-    const anchorOpening =
-      options?.preferOpening === true && !hasDisplayProjection;
+      : filterToDialog(fullHistory, modPromptKeys, anchorOpening);
     const selectedHistory = anchorOpening
       ? takeInitialDialog(dialog, RECENT_MESSAGE_WINDOW)
       : takeRecentDialog(dialog, RECENT_MESSAGE_WINDOW);
@@ -383,10 +383,15 @@ function isModPrompt(msg: Content, keys: ReadonlySet<string>): boolean {
 function filterToDialog(
   history: Content[],
   modPromptKeys: ReadonlySet<string>,
+  // Only the opening anchor may drop the compressed prefix. On the tail path
+  // the summary can be the sole remaining topic — a rename right after
+  // compaction, before any new user turn — so dropping it there would fail
+  // with empty_history.
+  includeCompressed = false,
 ): Content[] {
   const out: Content[] = [];
   for (const msg of history.slice(
-    getStartupContextLength(history, { includeCompressed: true }),
+    getStartupContextLength(history, { includeCompressed }),
   )) {
     if (msg.role !== 'user' && msg.role !== 'model') continue;
     if (isApiHistoryDirectoryContext(msg)) continue;
