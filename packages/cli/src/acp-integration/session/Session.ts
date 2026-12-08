@@ -19600,6 +19600,7 @@ export class Session implements SessionContext {
                   },
                 },
               };
+              let permissionTimedOut = false;
               const stopAfterPermissionCancel = (
                 message?: string,
                 opts?: { skipPersistence?: boolean },
@@ -19607,13 +19608,16 @@ export class Session implements SessionContext {
                 // Host refusals are automatic policy decisions, not user cancels.
                 const isHostRefusal =
                   this.config.getSessionSourceType?.() === 'agent-host';
-                if (!isHostRefusal) onStopAfterPermissionCancel?.();
+                const stopTurn = !isHostRefusal && !permissionTimedOut;
+                if (stopTurn) onStopAfterPermissionCancel?.();
                 return earlyErrorResponse(
                   new Error(
                     message ??
-                      (isHostRefusal
-                        ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
-                        : `Tool "${toolName}" was canceled by the user.`),
+                      (permissionTimedOut
+                        ? `Approval for tool "${toolName}" timed out.`
+                        : isHostRefusal
+                          ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
+                          : `Tool "${toolName}" was canceled by the user.`),
                   ),
                   toolName,
                   {
@@ -19622,7 +19626,7 @@ export class Session implements SessionContext {
                       ? ToolErrorType.EXECUTION_DENIED
                       : undefined,
                     executionStatus: 'not_started',
-                    stopAfterPermissionCancel: !isHostRefusal,
+                    stopAfterPermissionCancel: stopTurn,
                     ...(opts?.skipPersistence === true
                       ? { skipPersistence: true }
                       : {}),
@@ -19750,18 +19754,21 @@ export class Session implements SessionContext {
               }
               recordAutoModeFallbackResolution(outcome);
 
+              const cancelReason =
+                output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
               // Retain a decline even if exit interrupts later awaits.
               questionSessionClosed =
                 confirmationDetails.type === 'ask_user_question' &&
                 outcome === ToolConfirmationOutcome.Cancel &&
-                output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY] ===
-                  'session_closed';
+                cancelReason === 'session_closed';
               questionDeclined =
                 confirmationDetails.type === 'ask_user_question' &&
                 outcome === ToolConfirmationOutcome.Cancel &&
-                !isUnattendedRestorePermissionCancel(
-                  output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY],
-                );
+                !isUnattendedRestorePermissionCancel(cancelReason);
+              permissionTimedOut =
+                outcome === ToolConfirmationOutcome.Cancel &&
+                confirmationDetails.type !== 'ask_user_question' &&
+                cancelReason === 'timeout';
 
               try {
                 await confirmationDetails.onConfirm(
@@ -19851,9 +19858,6 @@ export class Session implements SessionContext {
                   // fabricated decline — leave the transcript dangling so a
                   // later load can re-hang the question. A deliberate user
                   // cancel persists, matching live decline handling.
-                  const cancelReason = (
-                    output as { _meta?: Record<string, unknown> | null }
-                  )._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
                   const unattendedRestore =
                     isUnattendedRestorePermissionCancel(cancelReason) &&
                     this.restoringAskUserQuestionCallIds?.has(callId) === true;

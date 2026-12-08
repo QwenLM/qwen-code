@@ -178,13 +178,15 @@ export interface PermissionMediator {
   /**
    * Whether the currently attached interactive `clientIds` can settle a
    * pending permission request under the request's active policy (e.g.
-   * `first-responder` needs any client, `designated` needs the originator,
+   * `first-responder` needs any client, `local-only` needs a loopback client,
+   * `designated` needs the originator,
    * and `consensus` needs enough eligible remaining `votersAtIssue` to reach
    * quorum).
    */
   canSettleWithClients(
     requestId: string,
     clientIds: ReadonlySet<string>,
+    hasLoopbackClient?: boolean,
   ): boolean;
 
   /**

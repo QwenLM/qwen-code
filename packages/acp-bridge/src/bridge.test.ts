@@ -49405,6 +49405,75 @@ describe('unattached sub-session permission bound (#19253)', () => {
     }
   });
 
+  it.each([false, true])(
+    'counts a local-only attacher for the timeout only when fromLoopback=%s',
+    async (fromLoopback) => {
+      const handle = makeChannel();
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        permissionPolicy: 'local-only',
+        unattachedPermissionTimeoutMs: 40,
+      });
+      try {
+        const sub = await bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionScope: 'thread',
+          parentSessionId: 'parent-1',
+        });
+        const attached = await bridge.resumeSession({
+          sessionId: sub.sessionId,
+          workspaceCwd: WS_A,
+          fromLoopback,
+        });
+        vi.useFakeTimers();
+        let resolved: unknown;
+        const permission = handle.agentConnection
+          .requestPermission({
+            sessionId: sub.sessionId,
+            toolCall: { toolCallId: 'call-local-only', title: 'Write file' },
+            options: [
+              { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
+              { optionId: 'cancel', name: 'Reject', kind: 'reject_once' },
+            ],
+          })
+          .then((result) => {
+            resolved = result;
+            return result;
+          });
+        await vi.waitFor(
+          () =>
+            expect(
+              bridge.getSessionPendingPermissionIds(sub.sessionId),
+            ).toHaveLength(1),
+          { interval: 1 },
+        );
+        await vi.advanceTimersByTimeAsync(80);
+        if (fromLoopback) {
+          expect(resolved).toBeUndefined();
+          const [requestId] = bridge.getSessionPendingPermissionIds(
+            sub.sessionId,
+          );
+          bridge.respondToPermission(
+            requestId!,
+            { outcome: { outcome: 'selected', optionId: 'proceed_once' } },
+            { clientId: attached.clientId, fromLoopback },
+          );
+          await expect(permission).resolves.toEqual({
+            outcome: { outcome: 'selected', optionId: 'proceed_once' },
+          });
+        } else {
+          expect(resolved).toEqual({
+            outcome: { outcome: 'cancelled' },
+            _meta: { 'qwen.daemon.permissionCancelReason': 'timeout' },
+          });
+        }
+      } finally {
+        vi.useRealTimers();
+        await bridge.shutdown();
+      }
+    },
+  );
+
   it('(i) arms the unattached timer when a permission is issued while attached and the last interactive client detaches', async () => {
     const handle = makeChannel();
     const bridge = makeBridge({

@@ -2545,23 +2545,23 @@ export class AcpDispatcher {
                     )
                   : undefined;
                 assertGenerationOpen?.();
-                const session =
-                  method === 'session/load'
-                    ? await sessionRuntime.bridge.loadSession({
-                        sessionId,
-                        workspaceCwd: cwd,
-                        clientId: conn.clientId,
-                        historyReplay: 'response',
-                        ...(approvalMode !== undefined ? { approvalMode } : {}),
-                        ...restoreMetadata,
-                      })
-                    : await sessionRuntime.bridge.resumeSession({
-                        sessionId,
-                        workspaceCwd: cwd,
-                        clientId: conn.clientId,
-                        ...(approvalMode !== undefined ? { approvalMode } : {}),
-                        ...restoreMetadata,
-                      });
+                const bridge = sessionRuntime.bridge;
+                const restore = {
+                  sessionId,
+                  workspaceCwd: cwd,
+                  clientId: conn.clientId,
+                  ...(loopback && bridge.permissionPolicy === 'local-only'
+                    ? { fromLoopback: true }
+                    : {}),
+                  ...(approvalMode !== undefined ? { approvalMode } : {}),
+                  ...restoreMetadata,
+                };
+                const session = await (method === 'session/load'
+                  ? bridge.loadSession({
+                      ...restore,
+                      historyReplay: 'response',
+                    })
+                  : bridge.resumeSession(restore));
                 // Live creation and cold restore reserve this relocation before
                 // returning an id that can be prompted. An active entry has
                 // therefore already crossed the same isolation boundary.

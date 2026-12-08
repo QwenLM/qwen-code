@@ -158,6 +158,7 @@ import {
   WorktreeResetUnsupportedError,
 } from '../server/worktree-reset-errors.js';
 import {
+  detectFromLoopback,
   parseClientIdHeader,
   parseOptionalWorkspaceCwd,
   requireSessionId,
@@ -3869,6 +3870,10 @@ export function registerSessionRoutes(
       const session = await runtime.bridge.spawnOrAttach({
         workspaceCwd,
         modelServiceId,
+        ...(runtime.bridge.permissionPolicy === 'local-only' &&
+        detectFromLoopback(req)
+          ? { fromLoopback: true }
+          : {}),
         ...(startupConfig ? { startupConfig } : {}),
         ...(clientId !== undefined ? { clientId } : {}),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
@@ -4574,6 +4579,9 @@ export function registerSessionRoutes(
           liveReplayMode,
           compactedReplayMode,
           clientId,
+          fromLoopback:
+            runtime.bridge.permissionPolicy === 'local-only' &&
+            detectFromLoopback(req),
           approvalMode,
           restoreSource,
           isCancelled: () => !res.writable,

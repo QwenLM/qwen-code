@@ -593,13 +593,15 @@ export class MultiClientPermissionMediator implements PermissionMediator {
   canSettleWithClients(
     requestId: string,
     clientIds: ReadonlySet<string>,
+    hasLoopbackClient = false,
   ): boolean {
     const pending = this.pending.get(requestId);
     if (!pending) return true;
     switch (pending.policy) {
       case 'first-responder':
-      case 'local-only':
         return clientIds.size > 0;
+      case 'local-only':
+        return hasLoopbackClient;
       case 'designated':
         return pending.originatorClientId === undefined
           ? clientIds.size > 0

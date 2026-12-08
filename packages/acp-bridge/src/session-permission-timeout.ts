@@ -114,7 +114,7 @@ export interface UnattachedPermissionSessionState {
   parentSessionId?: string;
   personInitiated?: boolean;
   attachRefs?: Map<string, number>;
-  interactiveClientRefs?: Map<string, number>;
+  interactiveClientRefs?: Map<string, { total: number; loopback: number }>;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
 }
@@ -134,10 +134,14 @@ export function initInteractiveClientRef(
   entry: UnattachedPermissionSessionState,
   clientId: string,
   enabled = true,
+  fromLoopback = false,
 ): void {
   if (!enabled) return;
   const refs = (entry.interactiveClientRefs ??= new Map());
-  refs.set(clientId, (refs.get(clientId) ?? 0) + 1);
+  const ref = refs.get(clientId) ?? { total: 0, loopback: 0 };
+  ref.total++;
+  if (fromLoopback) ref.loopback++;
+  refs.set(clientId, ref);
 }
 
 export function initSpawnPermissionSessionState(
@@ -159,9 +163,10 @@ export function markInteractiveClientAttached(
   timeoutMs: number,
   mediator: UnattachedPermissionMediator,
   interactive = true,
+  fromLoopback = false,
 ): void {
   if (!interactive) return;
-  initInteractiveClientRef(entry, clientId, true);
+  initInteractiveClientRef(entry, clientId, true, fromLoopback);
   syncUnattachedPermissionTimers(entry, timeoutMs, mediator);
 }
 
@@ -173,12 +178,14 @@ export function unmarkInteractiveClientDetached(
 ): void {
   const refs = entry.interactiveClientRefs;
   if (!refs) return;
-  const count = refs.get(clientId);
-  if (count === undefined) return;
-  if (count <= 1) {
+  const ref = refs.get(clientId);
+  if (!ref) return;
+  if (--ref.total === 0) {
     refs.delete(clientId);
-  } else {
-    refs.set(clientId, count - 1);
+  } else if (ref.loopback > 0) {
+    // A detach names the client, not the attachment. Do not assume that a
+    // loopback attachment survived when the same client ID has mixed origins.
+    ref.loopback--;
   }
   syncUnattachedPermissionTimers(entry, timeoutMs, mediator);
 }
@@ -189,6 +196,7 @@ export function recordSessionAttachLedgerRef(
   timeoutMs: number,
   mediator: UnattachedPermissionMediator,
   interactive = true,
+  fromLoopback = false,
 ): void {
   const attachRefs = (entry.attachRefs ??= new Map());
   attachRefs.set(clientId, (attachRefs.get(clientId) ?? 0) + 1);
@@ -198,6 +206,7 @@ export function recordSessionAttachLedgerRef(
     timeoutMs,
     mediator,
     interactive,
+    fromLoopback,
   );
 }
 
@@ -250,9 +259,12 @@ export function syncUnattachedPermissionTimers(
   const refs = entry.interactiveClientRefs;
   const interactive =
     refs && refs.size > 0 ? new Set(refs.keys()) : EMPTY_CLIENT_IDS;
+  const hasLoopbackClient = refs
+    ? [...refs.values()].some(({ loopback }) => loopback > 0)
+    : false;
   for (const requestId of pending.values()) {
     const canSettle = mediator.canSettleWithClients
-      ? mediator.canSettleWithClients(requestId, interactive)
+      ? mediator.canSettleWithClients(requestId, interactive, hasLoopbackClient)
       : interactive.size > 0;
     const existingTimer = entry.unattachedPermissionTimers?.get(requestId);
     if (canSettle) {

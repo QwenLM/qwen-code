@@ -379,6 +379,8 @@ export interface BridgeSpawnRequest {
    * with a freshly stamped id.
    */
   clientId?: string;
+  /** Socket origin supplied by the daemon for interactive permission voting. */
+  fromLoopback?: boolean;
   /**
    * Per-request override for `sessionScope`. When set, takes precedence
    * over the bridge-wide default (`BridgeOptions.sessionScope`). When
@@ -582,6 +584,8 @@ export interface BridgeRestoreSessionRequest {
   workspaceCwd: string;
   /** Optional echo of a daemon-issued client id for this session. */
   clientId?: string;
+  /** Socket origin supplied by the daemon for interactive permission voting. */
+  fromLoopback?: boolean;
   /** Internal replay transport for `session/load`; defaults to stream. */
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */

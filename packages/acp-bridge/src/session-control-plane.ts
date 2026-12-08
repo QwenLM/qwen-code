@@ -12,6 +12,7 @@ import {
   recordSessionAttachLedgerRef,
   releaseSessionAttachLedgerRef,
   resolveBridgePermissionLimits,
+  type UnattachedPermissionSessionState,
 } from './session-permission-timeout.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -1003,7 +1004,7 @@ interface SessionEntry {
   clientIds: Map<string, number>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   personInitiated?: boolean;
-  interactiveClientRefs?: Map<string, number>;
+  interactiveClientRefs?: UnattachedPermissionSessionState['interactiveClientRefs'];
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
@@ -4970,21 +4971,19 @@ export function createSessionControlPlane(
     }
   };
 
-  // Record one attach-ref for `clientId` in the entry's ledger. Call
-  // only at sites where the registered clientId corresponds to an
-  // `attachCount` contribution (a direct `++` or a pre-folded coalesce
-  // reservation) — never for owner-style registrations.
+  // Record direct and reserved attachCount contributions, excluding owner registrations.
   const recordAttachRef = (
     entry: SessionEntry,
     clientId: string,
-    interactive = true,
+    request: { interactiveClient?: boolean; fromLoopback?: boolean },
   ): void =>
     recordSessionAttachLedgerRef(
       entry,
       clientId,
       unattachedPermissionTimeoutMs,
       permissionMediator,
-      interactive,
+      request.interactiveClient !== false,
+      request.fromLoopback,
     );
 
   // Release one attach-ref for `clientId`. Returns true only when a
@@ -9047,7 +9046,7 @@ export function createSessionControlPlane(
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
-      recordAttachRef(existing, clientId, req.interactiveClient !== false);
+      recordAttachRef(existing, clientId, req);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9250,7 +9249,7 @@ export function createSessionControlPlane(
       const clientId = registerClient(entry, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
-      recordAttachRef(entry, clientId, req.interactiveClient !== false);
+      recordAttachRef(entry, clientId, req);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -9791,7 +9790,7 @@ export function createSessionControlPlane(
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
         const clientId = registerClient(racedEntry, req.clientId);
-        recordAttachRef(racedEntry, clientId, req.interactiveClient !== false);
+        recordAttachRef(racedEntry, clientId, req);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
           try {
@@ -10007,6 +10006,7 @@ export function createSessionControlPlane(
         entry,
         clientId,
         req.interactiveClient !== false,
+        req.fromLoopback,
       );
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
@@ -11490,7 +11490,7 @@ export function createSessionControlPlane(
           // microtask," which is what we get here.
           existing.attachCount++;
           const clientId = registerClient(existing, req.clientId);
-          recordAttachRef(existing, clientId);
+          recordAttachRef(existing, clientId, req);
           // If the caller passed a modelServiceId on attach, the session
           // may currently be running a DIFFERENT model. Honor the request
           // by issuing setSessionModel — same call we'd use on
@@ -11597,7 +11597,7 @@ export function createSessionControlPlane(
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
           const clientId = registerClient(attachedEntry, req.clientId);
-          recordAttachRef(attachedEntry, clientId);
+          recordAttachRef(attachedEntry, clientId, req);
           if (req.modelServiceId) {
             // Same swallow as above — we picked up an in-flight
             // spawn, the session is real, model-switch failure
