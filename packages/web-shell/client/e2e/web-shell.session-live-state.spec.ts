@@ -137,12 +137,16 @@ test('scopes live-state sessions to the requested workspace', async ({
     { baseURL, cwd: secondaryCwd },
   );
 
-  expect(primaryState.sessions.map((session) => session.sessionId)).toEqual([
-    'primary-live',
-  ]);
-  expect(secondaryState.sessions.map((session) => session.sessionId)).toEqual([
-    'secondary-live',
-  ]);
+  expect(
+    primaryState.sessions.map(
+      (session: { sessionId: string }) => session.sessionId,
+    ),
+  ).toEqual(['primary-live']);
+  expect(
+    secondaryState.sessions.map(
+      (session: { sessionId: string }) => session.sessionId,
+    ),
+  ).toEqual(['secondary-live']);
 });
 
 test('scopes full and pinned sessions to the requested workspace', async ({

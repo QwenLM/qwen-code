@@ -2492,7 +2492,9 @@ async function handleDaemonRoute(
       // The route matches on the canonical URL; the fixture uses exact equality
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
-      const known = prs.find((p) => p.number === number && p.url === url);
+      const known = prs.find((p) => p.number === number && p.url === url) as
+        | ((typeof prs)[number] & { role?: string })
+        | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state

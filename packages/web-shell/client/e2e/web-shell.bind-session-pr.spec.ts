@@ -269,7 +269,9 @@ test('preserves omitted state/role on re-bind and clears role:null @smoke', asyn
   const after = readPrs();
   expect(after).toHaveLength(1);
   expect(after[0]).toMatchObject({ number: 123, url, state: 'open' });
-  expect(after[0].role).toBeUndefined();
+  expect(
+    (after[0] as (typeof after)[number] & { role?: string }).role,
+  ).toBeUndefined();
 });
 
 test('rejects a bind whose workspace segment cannot be decoded @smoke', async ({

@@ -1194,6 +1194,11 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       await expect(
         sheet.getByRole('button', { name: 'Pin', exact: true }),
       ).toBeVisible();
+      expect(
+        await sheet.evaluate(
+          (element) => getComputedStyle(element).animationName,
+        ),
+      ).toBe('none');
       await closeMenuWithEscape(sheet);
       await expect(sheet).toHaveCount(0);
       await expect(candidateMore).toBeFocused();
