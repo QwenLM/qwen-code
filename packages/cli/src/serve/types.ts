@@ -553,6 +553,8 @@ export interface CapabilitiesEnvelope {
     ssh?: { host: string; port?: number; directory: string };
     primary: boolean;
     trusted: boolean;
+    /** New whenever the workspace is registered again; routing only. */
+    workspaceGeneration?: string;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;

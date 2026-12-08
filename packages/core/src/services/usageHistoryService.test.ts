@@ -1240,6 +1240,150 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     }
   });
 
+  it('skips a stat-failed entry identically whether or not it is cache-covered', async () => {
+    const project = '/repro/project';
+    const runtimeBaseDir = process.env['QWEN_HOME']!;
+    const coveredId = 'stat-fail-covered';
+    const ordinaryId = 'stat-fail-ordinary';
+    const coveredPath = new SessionService(project, {
+      runtimeBaseDir,
+    }).getSessionTranscriptPath(coveredId);
+    const coveredSlug = path.basename(path.dirname(path.dirname(coveredPath)));
+    writeTranscript(coveredSlug, coveredId, {
+      cwd: project,
+      day: '2026-06-11',
+      durationMs: 1200,
+      tokens: 1000,
+      assistant: true,
+    });
+    writeTranscript(coveredSlug, ordinaryId, {
+      cwd: project,
+      day: '2026-06-11',
+      durationMs: 900,
+      tokens: 400,
+      assistant: true,
+    });
+    const ordinaryPath = path.join(
+      path.dirname(coveredPath),
+      `${ordinaryId}.jsonl`,
+    );
+    seedPersisted([
+      {
+        ...persistedRec(coveredId, 1000),
+        project,
+        startTime: Date.parse('2026-06-11T00:00:00.000Z'),
+        timestamp: Date.parse('2026-06-11T00:02:00.000Z'),
+      },
+    ]);
+
+    // Warm the replay cache and prove the fixture reaches BOTH selection
+    // branches while stat succeeds: `coveredId` takes the cached-transcript
+    // push and `ordinaryId` the ordinary push. The failing load below then
+    // pins that the single hoisted guard skips both entries identically,
+    // before either branch predicate is evaluated.
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(warm.map((r) => r.sessionId).sort()).toEqual(
+      [coveredId, ordinaryId].sort(),
+    );
+
+    const origStat = fs.promises.stat.bind(fs.promises);
+    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation(((
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      const p = String(target);
+      if (p === coveredPath || p === ordinaryPath) {
+        return Promise.reject(
+          Object.assign(new Error('EACCES: permission denied'), {
+            code: 'EACCES',
+          }),
+        );
+      }
+      return (
+        origStat as (p: fs.PathLike, ...a: unknown[]) => Promise<fs.Stats>
+      )(target, ...rest);
+    }) as typeof fs.promises.stat);
+    debugMock.mockClear();
+    try {
+      const records = await loadUsageHistoryWithLive({ sinceMs: 0 });
+      // Both entries must log the identical skip message from ONE hoisted
+      // guard, so the cache-covered and ordinary entries can never drift
+      // apart the way two copies of the guard could.
+      for (const p of [coveredPath, ordinaryPath]) {
+        expect(debugMock).toHaveBeenCalledWith(
+          expect.stringContaining(`rebuildFromSessionJsonl: cannot stat ${p}:`),
+        );
+      }
+      // The ordinary transcript could not be stat-ed, so it contributes no
+      // record; the covered session still comes from persisted history.
+      expect(records.map((r) => r.sessionId)).toEqual([coveredId]);
+      // Path registration happens before the guard, so scope keeps both paths.
+      const scope = getTranscriptScope(records);
+      expect(scope?.pathsBySessionId.get(coveredId)?.has(coveredPath)).toBe(
+        true,
+      );
+      expect(scope?.pathsBySessionId.get(ordinaryId)?.has(ordinaryPath)).toBe(
+        true,
+      );
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
+  it('stats each discovered transcript exactly once per load (no uncapped retry)', async () => {
+    const project = '/repro/project';
+    const runtimeBaseDir = process.env['QWEN_HOME']!;
+    const coveredId = 'stat-once-covered';
+    const ordinaryId = 'stat-once-ordinary';
+    const coveredPath = new SessionService(project, {
+      runtimeBaseDir,
+    }).getSessionTranscriptPath(coveredId);
+    const slug = path.basename(path.dirname(path.dirname(coveredPath)));
+    writeTranscript(slug, coveredId, {
+      cwd: project,
+      day: '2026-06-11',
+      durationMs: 1200,
+      tokens: 1000,
+      assistant: true,
+    });
+    writeTranscript(slug, ordinaryId, {
+      cwd: project,
+      day: '2026-06-11',
+      durationMs: 900,
+      tokens: 400,
+      assistant: true,
+    });
+    const ordinaryPath = path.join(
+      path.dirname(coveredPath),
+      `${ordinaryId}.jsonl`,
+    );
+    seedPersisted([
+      {
+        ...persistedRec(coveredId, 1000),
+        project,
+        startTime: Date.parse('2026-06-11T00:00:00.000Z'),
+        timestamp: Date.parse('2026-06-11T00:02:00.000Z'),
+      },
+    ]);
+    const statSpy = vi.spyOn(fs.promises, 'stat');
+    try {
+      await loadUsageHistoryWithLive({ sinceMs: 0 });
+      await loadUsageHistoryWithLive({ sinceMs: 0 });
+      // Exactly one bounded discovery stat per transcript per load. Reviving
+      // an UNCONDITIONAL second-loop stat would push these to 2 per load and
+      // escape the shared 16-op discovery cap. (A conditional `if (!stats)`
+      // retry stays unreachable now that `candidates.stats` is required, so
+      // no behavioural test can kill that shape — the type forbids it.)
+      for (const p of [coveredPath, ordinaryPath]) {
+        expect(
+          statSpy.mock.calls.filter(([t]) => String(t) === p),
+        ).toHaveLength(2);
+      }
+    } finally {
+      statSpy.mockRestore();
+    }
+  });
+
   it('keeps covered transcript cache warm across repeated loads without oscillating', async () => {
     const sessionId = 'covered-no-oscillation';
     const project = '/repro/oscillation';

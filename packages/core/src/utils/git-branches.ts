@@ -195,22 +195,29 @@ export function streamGitRecords(
   args: string[],
   onRecord: (record: Buffer) => boolean,
   env?: Readonly<Record<string, string | undefined>>,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve(true);
+      return;
+    }
     const child = spawn('git', args, {
       cwd,
       env: gitEnv(env),
       windowsHide: true,
     });
     let settled = false;
+    const onAbort = () => settle(() => resolve(true));
     const settle = (outcome: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       child.kill('SIGKILL');
       outcome();
     };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     // The subcommand, for messages: the arguments begin with `-c` pairs.
     const subcommand =
       args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ??
