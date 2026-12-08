@@ -10,6 +10,7 @@ import {
   writeFileSync,
   rmSync,
   symlinkSync,
+  realpathSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +37,7 @@ vi.mock('../config/settings-cache.js', () => ({
 }));
 
 const {
+  canonicalWorkspacePath,
   isDaemonOwnWorkspace,
   isSameWorkspaceRoot,
   loadSessionSettings,
@@ -57,7 +59,10 @@ describe('workspace-settings boundary', () => {
     reloadEnvironment
       .mockReset()
       .mockReturnValue({ updatedKeys: [], removedKeys: [] });
-    root = mkdtempSync(path.join(os.tmpdir(), 'ws-boundary-'));
+    // Canonicalise the temp root: on macOS `os.tmpdir()` is itself a symlink,
+    // and a lexical root would let the pre-fix fallback compare as inside and
+    // mask the outward-symlink witness.
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'ws-boundary-')));
     sub = path.join(root, 'packages', 'api');
     worktree = path.join(root, '.qwen', 'worktrees', 'wt');
     worktreeSub = path.join(worktree, 'packages', 'api');
@@ -178,6 +183,36 @@ describe('workspace-settings boundary', () => {
     });
     // The existing outward symlink is foreign too.
     expect(isDaemonOwnWorkspace(root, path.join(root, 'shared'))).toBe(false);
+  });
+
+  it('keeps a missing leaf inside the workspace own and preserves tail order', () => {
+    // Positive branch of the ancestor peel: the leaf does not exist, but every
+    // existing ancestor is inside the root, so it stays own.
+    const notYet = path.join(root, 'packages', 'not-created-yet');
+    expect(isDaemonOwnWorkspace(root, notYet)).toBe(true);
+    loadSessionSettings(root, notYet);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(notYet);
+
+    // Multi-segment unresolved remainder must keep path order, not reverse it.
+    const real = path.join(outside, 'real');
+    mkdirSync(real, { recursive: true });
+    const link = path.join(root, 'link-out');
+    symlinkSync(real, link, 'dir');
+    expect(canonicalWorkspacePath(path.join(link, 'a', 'b'))).toBe(
+      path.join(real, 'a', 'b'),
+    );
+  });
+
+  it('treats the daemon root as own even when it is itself a checkout', () => {
+    // The root-checkout contract: `target === root` short-circuits before the
+    // per-segment `.git` walk, so the daemon's own `.git` cannot exclude it.
+    writeFileSync(path.join(root, '.git'), 'gitdir: /elsewhere/.git\n');
+    expect(isDaemonOwnWorkspace(root, root)).toBe(true);
+    loadSessionSettings(root, root);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(root);
+    // A child below that root is still own; a nested checkout below it is not.
+    expect(isDaemonOwnWorkspace(root, sub)).toBe(true);
+    expect(isDaemonOwnWorkspace(root, worktree)).toBe(false);
   });
 
   it('canonicalises both coordinates of the cache-adoption gate', () => {
