@@ -295,7 +295,15 @@ async function resolveStyleFileToRead(
     // `os.homedir()` is '' on a machine with no home directory; an absent
     // root grants nothing rather than becoming `realpath('')`.
     if (!root) continue;
-    const realRoot = await fs.realpath(root);
+    let realRoot: string;
+    try {
+      realRoot = await fs.realpath(root);
+    } catch {
+      // A nonempty root naming a missing directory grants nothing either,
+      // and must not abort the walk: the refusal still names the roots that
+      // could canonicalize instead of surfacing as a missing-path error.
+      continue;
+    }
     if (realPath === realRoot || isWithinRoot(realPath, realRoot)) {
       return realPath;
     }

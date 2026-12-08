@@ -617,6 +617,37 @@ describe('loadOutputStyleCatalog', () => {
     expect(refusal).not.toContain('ENOENT');
   });
 
+  // A nonempty HOME naming a missing directory is the same fail-closed case
+  // spelled differently: the root cannot canonicalize, so it grants nothing,
+  // and the refusal must still name the root the target escaped rather than
+  // surface as the per-file ENOENT catch.
+  it('reports a relocated refusal by root when the home directory does not exist', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    fakeHome = path.join(root, 'absent-home');
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside, { recursive: true });
+    await writeFiles(outside, { 'credentials.md': 'AWS_SECRET=hunter2' });
+    await fs.symlink(
+      path.join(outside, 'credentials.md'),
+      path.join(relocatedStyles, 'notes.md'),
+    );
+
+    styleDebugLogger.warn.mockClear();
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toContain('solo:user');
+    expect(catalog.some((s) => s.name === 'notes')).toBe(false);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('notes.md'));
+    expect(refusal).toContain('resolves outside');
+    expect(refusal).toContain(await fs.realpath(relocated));
+    expect(refusal).not.toContain('ENOENT');
+  });
+
   it('names each refused root once when the accepted roots coincide', async () => {
     // Without QWEN_HOME the primary root IS the home directory, so both
     // accepted roots canonicalize to the same path.
