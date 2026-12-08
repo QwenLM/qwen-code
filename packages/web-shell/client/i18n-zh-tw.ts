@@ -679,7 +679,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'githubPrs.reviewRequired': '需要審查',
   'githubPrs.checksPassing': '檢查通過',
   'githubPrs.checksFailing': '檢查失敗',
-  'githubPrs.checksPending': '檢查進行中',
+  'githubPrs.checksPending': '檢查待完成',
   'githubPrs.open': (v) => `在 GitHub 上開啟拉取請求 #${v?.number ?? ''}`,
   'sessionsOverview.bindPr': '繫結 PR',
   'sessionsOverview.bindPrPlaceholder': 'PR 編號或 URL',

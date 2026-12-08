@@ -285,7 +285,7 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   ).toHaveCount(0);
 
   // Approved + pending PR displays both icons and accessible labels, with zero CSS animation
-  // on both the signal wrapper and the leaf SVG.
+  // across the leaf SVG, signal wrapper, attention group, and badge anchor.
   await expect(badge).toHaveAttribute('aria-label', /Checks pending/);
   await expect(badge).toHaveAttribute('aria-label', /Approved/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
@@ -295,10 +295,14 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   for (const target of [pendingOnlyBadge, badge]) {
     expect(
       await target.locator('[data-pr-signal="ci_pending"]').evaluate((el) => ({
-        wrapper: getComputedStyle(el).animationName,
         svg: getComputedStyle(el.querySelector('svg')!).animationName,
+        wrapper: getComputedStyle(el).animationName,
+        group: getComputedStyle(el.closest('[data-web-shell-pr-attention]')!)
+          .animationName,
+        anchor: getComputedStyle(el.closest('a[data-web-shell-pr-badge]')!)
+          .animationName,
       })),
-    ).toEqual({ wrapper: 'none', svg: 'none' });
+    ).toEqual({ svg: 'none', wrapper: 'none', group: 'none', anchor: 'none' });
   }
 
   const badgeTooltip = page
