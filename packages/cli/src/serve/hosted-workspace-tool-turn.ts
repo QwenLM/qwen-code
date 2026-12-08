@@ -10549,7 +10549,7 @@ export class HostedWorkspaceToolTurn {
           settings,
           livePoll: this.approval.readSettings !== undefined,
           globProfile: this.globProfile,
-          freeze: () => waiters.park(requestId),
+          freeze: () => this.toolSpans.parked(waiters.park(requestId)),
         });
         try {
           await this.approval.waiters.wait(
@@ -10725,7 +10725,9 @@ export class HostedWorkspaceToolTurn {
       livePoll: liveApproval && approval.readSettings !== undefined,
       globProfile: this.globProfile,
       ...(refusal ? { refusal } : {}),
-      freeze: refusal ? () => false : () => approval.waiters.park(requestId),
+      freeze: refusal
+        ? () => false
+        : () => this.toolSpans.parked(approval.waiters.park(requestId)),
     };
     registerHostedActionPark(this.session, parkRegistration);
     return await this.toolSpans.runBlockedOnUser(call, async (setDecision) => {
@@ -10744,7 +10746,9 @@ export class HostedWorkspaceToolTurn {
                 this.acquired = false;
               },
               registerFreeze: (freeze) => {
-                if (!parkRegistration.refusal) parkRegistration.freeze = freeze;
+                if (!parkRegistration.refusal)
+                  parkRegistration.freeze = () =>
+                    this.toolSpans.parked(freeze());
               },
             });
           } catch (cause) {

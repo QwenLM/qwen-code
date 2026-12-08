@@ -137,7 +137,6 @@ final class AgentExecutionOperations {
         if (model != null && model.modelId() != null) {
             request.put("modelSelection", Map.of("modelId", model.modelId(), "revision", model.revision()));
         }
-        var trace = storeRows.currentTraceContext();
         jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind,"
                 + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"
                 + " operation_id, operation_kind, actor_digest, idempotency_key, request_digest, state,"
@@ -148,8 +147,7 @@ final class AgentExecutionOperations {
                 ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), storeRows.writeJson(request),
                 ManagedSchemaKeys.key(key), tenantId, sessionId, operationId, actorDigest, key, digest,
                 session.status(), actorId, now, now, now,
-                trace == null ? null : trace.traceparent(),
-                trace == null ? null : trace.tracestate());
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId, operationId).orElseThrow(), false);
     }
 
@@ -622,7 +620,6 @@ final class AgentExecutionOperations {
         sessionPolicies.requireNoOpenOperation(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         String operationId = AgentStoreRows.publicId("op");
-        var trace = storeRows.currentTraceContext();
         jdbc.update(
                 "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
                     + " target_kind, target_id, phase, request_json,"
@@ -658,8 +655,7 @@ final class AgentExecutionOperations {
                 now,
                 now,
                 now,
-                trace == null ? null : trace.traceparent(),
-                trace == null ? null : trace.tracestate());
+                storeRows.traceparent(), storeRows.tracestate());
         return new OperationAdmission(lifecycleOperations.findOperation(tenantId, sessionId,
                 operationId).orElseThrow(), false);
     }

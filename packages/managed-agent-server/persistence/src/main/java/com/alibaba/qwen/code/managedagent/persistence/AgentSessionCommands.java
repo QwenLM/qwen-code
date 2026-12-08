@@ -471,7 +471,6 @@ final class AgentSessionCommands {
         String operationId = AgentStoreRows.publicId("op");
         String operationRef = ManagedIdentityRefs.operationRef(
                 kind.name(), tenantId, "SESSION", sessionId, turnOperationTarget(turnId), operationId);
-        var trace = storeRows.currentTraceContext();
         jdbc.update(
                 "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
                     + " target_kind, target_id, phase, request_json,"
@@ -499,8 +498,7 @@ final class AgentSessionCommands {
                 now,
                 now,
                 now,
-                trace == null ? null : trace.traceparent(),
-                trace == null ? null : trace.tracestate());
+                storeRows.traceparent(), storeRows.tracestate());
         ManagedReceipts.linkCommandOperation(jdbc, tenantId, command,
                 idempotencyKey, operationRef);
         return operationId;
@@ -663,7 +661,6 @@ final class AgentSessionCommands {
     void insertTurn(String tenantId, String sessionId,
             String turnId, String promptId, List<Map<String, Object>> input,
             String payloadDigest, long now) {
-        var trace = storeRows.currentTraceContext();
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id,"
                         + " turn_id, prompt_id, input_json, payload_digest,"
                         + " status, gmt_create, gmt_modified, traceparent, tracestate,"
@@ -681,8 +678,7 @@ final class AgentSessionCommands {
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 tenantId, sessionId, turnId, promptId, storeRows.writeJson(input),
                 payloadDigest, now, now,
-                trace == null ? null : trace.traceparent(),
-                trace == null ? null : trace.tracestate(),
+                storeRows.traceparent(), storeRows.tracestate(),
                 "qwen-code",
                 "qwen-code", "qwen-code",
                 "qwen-code", "qwen-code",

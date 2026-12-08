@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationComma
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
-import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -58,7 +57,6 @@ import java.util.Optional;
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
-    private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
     private final AgentSessionPolicies sessionPolicies;
@@ -125,8 +123,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
         super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
-                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff());
-        this.storeRows = assembly.storeRows();
+                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -138,11 +135,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         this.turnHandOff = assembly.turnHandOff();
         this.actionParking = assembly.actionParking();
         this.executionOperations = assembly.executionOperations();
-    }
-
-    @Autowired(required = false)
-    public void configureTracer(ManagedTracer tracer) {
-        storeRows.configureTracer(tracer);
     }
 
     @Override

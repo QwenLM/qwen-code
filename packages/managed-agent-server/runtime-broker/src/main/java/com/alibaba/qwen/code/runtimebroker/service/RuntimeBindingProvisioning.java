@@ -67,10 +67,10 @@ final class RuntimeBindingProvisioning {
     private final Function<RuntimeBindingRecord, BindingRenewal> renewals;
     private final RuntimeProvisionFailureHandler provisionFailureHandler;
     private final RuntimeProvisionLostRecovery lostRecovery;
-    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private final RuntimeProvisionTracing provisionTracing = new RuntimeProvisionTracing();
 
-    void configureTracer(ManagedTracer value) {
-        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    void configureTracer(ManagedTracer tracer) {
+        provisionTracing.configureTracer(tracer);
     }
 
     RuntimeBindingProvisioning(RuntimeBindingRegistry bindingRegistry,
@@ -194,31 +194,16 @@ final class RuntimeBindingProvisioning {
         if (existing != null) {
             return existing;
         }
-        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.provision")
-                .attribute("managed_agent.runtime.provisioner", request.getProvisionerKind())
-                .attribute("managed_agent.runtime.binding_id", record.getBindingId())
-                .attribute("managed_agent.runtime.isolation_class", request.getScope().getIsolationClass())
-                .attribute("managed_agent.runtime.generation", record.getGeneration())
-                .startDetached();
-        CompletionStage<BindingContext> stage;
-        try (var ignored = span.makeCurrent()) {
-            stage = safeStage(() -> provisionBinding(record, request.getScope().getLifecycleAuthority()));
-        }
-        stage.whenComplete((context, error) -> {
-            try {
-                if (error != null) {
-                    span.recordError(unwrap(error));
-                }
-            } finally {
-                span.end();
-            }
-            bindingRegistry.finishBindingOperation(record.getBindingId(), created);
-            if (error == null) {
-                created.complete(context);
-            } else {
-                created.completeExceptionally(unwrap(error));
-            }
-        });
+        provisionTracing.trace(record, request,
+                () -> provisionBinding(record, request.getScope().getLifecycleAuthority())).whenComplete(
+                (context, error) -> {
+                    bindingRegistry.finishBindingOperation(record.getBindingId(), created);
+                    if (error == null) {
+                        created.complete(context);
+                    } else {
+                        created.completeExceptionally(unwrap(error));
+                    }
+                });
         return created;
     }
 

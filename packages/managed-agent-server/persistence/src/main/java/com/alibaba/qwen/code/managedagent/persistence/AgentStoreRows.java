@@ -43,8 +43,12 @@ final class AgentStoreRows {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
-    TraceContext currentTraceContext() {
-        return tracer.currentContext().orElse(null);
+    String traceparent() {
+        return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
+    }
+
+    String tracestate() {
+        return tracer.currentContext().map(TraceContext::tracestate).orElse(null);
     }
 
     static TraceContext readTraceContext(ResultSet result) throws SQLException {

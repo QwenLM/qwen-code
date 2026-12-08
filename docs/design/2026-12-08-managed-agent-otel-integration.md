@@ -183,7 +183,7 @@ No new tables are created. All changes are in-place edits to `packages/managed-a
 2. **Tool, approval wait, and subagent spans (`qwen-code.tool*`, `qwen-code.subagent`)**:
    - In `packages/cli/src/serve/hosted-workspace-tool-turn.ts`, wrap each tool call lifecycle with the existing `session-tracing.ts` helpers:
      - `startToolSpan(...)` covering full tool lifecycle (`gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.call.id`, `tool.call_id`, `session.id`, `tool.failure_kind`).
-     - `startToolBlockedOnUserSpan(...)` around live approval polling and parked approval / user-question waits (`decision`, `source`).
+     - `startToolBlockedOnUserSpan(...)` around live approval polling and parked approval / user-question waits (`decision`, `source`). A wait that parks ends its spans at the park: `decision=parked`, the tool span without an outcome, and the interaction span as `ok`. The resumed Turn opens new spans.
      - `startToolExecutionSpan(...)` around the actual execution phase (Broker dispatch / workspace tool execution / MCP execution), executing inside `runInToolSpanContext` so outbound Broker calls parent under `qwen-code.tool.execution`.
    - Wrap Hosted child-agent launches (`agent` tool / foreground & background child invocations) with `startSubagentSpan(...)` (recording `qwen-code.subagent.*` attributes and parenting child creation calls to Java under it).
    - Respect `telemetry.includeSensitiveSpanAttributes` (default `false`) consistently through `session-tracing.ts` without duplicating redaction logic.

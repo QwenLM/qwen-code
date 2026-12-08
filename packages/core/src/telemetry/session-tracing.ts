@@ -1421,6 +1421,8 @@ export type ToolBlockedDecision =
   | 'cancel'
   | 'aborted'
   | 'auto_approved'
+  // The wait left this process undecided; a later resume answers it.
+  | 'parked'
   // System-error close — distinct from user 'cancel' so dashboards counting
   // user cancels don't double-count thrown exceptions in the approval path.
   | 'error';

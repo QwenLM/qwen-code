@@ -17,9 +17,6 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -726,21 +723,9 @@ public class JdbcManagedActionStore
                     String.class, ManagedSchemaKeys.identity(reserved.getFirst()[1]));
             return new OperationAdmission(sessions.findOperation(tenantId, sessionId, original).orElseThrow(), true);
         }
-        String op = "op_" + UUID.randomUUID().toString().replace("-", "");
-        String operationRef = ManagedIdentityRefs.operationRef(OperationKind.ACTION_RESPONSE.name(),
-                tenantId, "SESSION", sessionId, sessionId, op);
-        var trace = tracer.currentContext().orElse(null);
-        jdbc.update(
-                "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind, target_id, tenant_id, session_id, operation_id, operation_kind, actor_digest, idempotency_key, idempotency_digest, request_digest, request_json, phase, state, admission_stage, delivery_state, session_status_before, available_at, gmt_create, gmt_modified, action_id, traceparent, tracestate) VALUES (?, ?, ?, 'SESSION', ?, ?, ?, ?, 'ACTION_RESPONSE', ?, ?, ?, ?, ?, 'PENDING', 'PENDING', 'JAVA_DURABLE', 'PENDING', 'ACTIVE', ?, ?, ?, ?, ?, ?)",
-                ManagedSchemaKeys.identity(operationRef), "SESSION", ManagedSchemaKeys.identity(sessionId), ManagedSchemaKeys.identity(sessionId), tenantId, sessionId, op,
-                actorDigest, key, ManagedSchemaKeys.key(key), requestDigest, body.toString(), now, now, now, actionId,
-                trace == null ? null : trace.traceparent(),
-                trace == null ? null : trace.tracestate());
-        jdbc.update(
-                "INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id, idempotency_key, idempotency_digest, request_digest, state, session_id, action_id, action_version, result_operation_ref, gmt_create, gmt_modified) VALUES (?, 'ACTION_DECISION', ?, 'SESSION', ?, ?, ?, ?, ?, 'ADMITTED', ?, ?, ?, ?, ?, ?)",
-                ManagedSchemaKeys.receiptKey(ReceiptNamespace.ACTION_DECISION, tenantId, ReceiptScope.SESSION, actionScope, actionId),
-                tenantId, ManagedSchemaKeys.identity(ManagedIdentityRefs.receiptScopeRef(tenantId, actionScope)), ManagedSchemaKeys.identity(actionScope), actionId, ManagedSchemaKeys.key(actionId), decision,
-                sessionId, actionId, o.path("inputRevision").asLong(), ManagedSchemaKeys.identity(operationRef), now, now);
+        String op = ActionResponseAdmission.insert(jdbc, tracer.currentContext().orElse(null), tenantId, sessionId,
+                actionId, o.path("inputRevision").asLong(), actionScope, actorDigest, key, requestDigest,
+                body.toString(), decision, now);
         AgentActionParking.unparkActionTurns(jdbc, tenantId, sessionId, now);
 
         return new OperationAdmission(

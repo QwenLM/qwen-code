@@ -35,6 +35,7 @@ export interface HostedSubagentTraceOptions {
 
 export class HostedToolSpanTracker {
   private readonly activeToolSpans = new Map<string, Span>();
+  private blockedSpan?: Span;
 
   constructor(private readonly getPromptId: () => string) {}
 
@@ -64,6 +65,23 @@ export class HostedToolSpanTracker {
       this.activeToolSpans.delete(callId);
       endToolSpan(span, { success: false, cancelled });
     }
+  }
+
+  /**
+   * Ends the open spans once a wait froze: its promise never settles, so no
+   * `finally` would. The calls are undecided, so they carry no outcome.
+   */
+  parked(frozen: boolean): boolean {
+    if (!frozen) return false;
+    if (this.blockedSpan)
+      endToolBlockedOnUserSpan(this.blockedSpan, {
+        decision: 'parked',
+        source: 'system',
+      });
+    this.blockedSpan = undefined;
+    for (const callId of [...this.activeToolSpans.keys()])
+      this.finishToolSpan(callId);
+    return true;
   }
 
   async runExecution(
@@ -156,12 +174,14 @@ export class HostedToolSpanTracker {
       tool_name: call.name,
       call_id: call.callId,
     });
+    this.blockedSpan = blockedSpan;
     let decision: ToolBlockedDecision = 'error';
     try {
       return await fn((next) => {
         decision = next;
       });
     } finally {
+      this.blockedSpan = undefined;
       endToolBlockedOnUserSpan(blockedSpan, {
         decision,
         source: 'system',

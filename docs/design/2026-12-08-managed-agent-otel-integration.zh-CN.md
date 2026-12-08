@@ -183,7 +183,7 @@ _（OTLP 指标导出配置 `otlp-metrics-endpoint` 与 `metrics-export-enabled`
 2. **补齐工具、审批等待与子 Agent Span（`qwen-code.tool*`、`qwen-code.subagent`）**：
    - 在 `packages/cli/src/serve/hosted-workspace-tool-turn.ts` 中直接复用 `session-tracing.ts` 提供的标准辅助函数：
      - `startToolSpan(...)` 覆盖单次工具调用全生命周期（`gen_ai.operation.name=execute_tool`、`gen_ai.tool.name`、`gen_ai.tool.call.id`、`tool.call_id`、`session.id`、`tool.failure_kind`）。
-     - `startToolBlockedOnUserSpan(...)` 覆盖在线审批轮询、审批 Parking 及用户提问等待阶段（`decision`、`source`）。
+     - `startToolBlockedOnUserSpan(...)` 覆盖在线审批轮询、审批 Parking 及用户提问等待阶段（`decision`、`source`）。等待进入 Parking 时立即结束相关 Span：`decision=parked`，工具 Span 不带结果，交互 Span 记为 `ok`；恢复后的 Turn 会创建新的 Span。
      - `startToolExecutionSpan(...)` 覆盖实际工具执行阶段（Broker 派发 / Workspace 工具执行 / MCP 执行），并在 `runInToolSpanContext` 内运行，使发往 Broker 的请求自动成为 `qwen-code.tool.execution` 的子 Span。
    - 在 Hosted 子 Agent 启动路径（`agent` 工具的前台/后台子调用）复用 `startSubagentSpan(...)`（记录 `qwen-code.subagent.*` 属性，并将子 Session 创建请求挂在其下）。
    - 敏感属性采集继续由 `session-tracing.ts` 统一受控于 `telemetry.includeSensitiveSpanAttributes`（默认 `false`），不重复造脱敏逻辑。
