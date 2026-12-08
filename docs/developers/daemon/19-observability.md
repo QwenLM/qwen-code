@@ -192,7 +192,7 @@ Start the Hosted Harness with `QWEN_SERVE_DEBUG=1`. It writes one `qwen serve de
 
 - `receivedAt`: when the work poll received the prompt, in epoch milliseconds. Every other time in the line is in milliseconds after it. A push request starts at its route.
 - `marks`: `route`, `ready` (MCP and Hooks), `admitted` (input committed, 202 sent next), `inputCommitted` (user message), `modelSetup`, `configLoaded`, `configInitialized`, `authReady`, `requestPrepared`, `modelStarted` (recovery snapshot committed, provider call next), then `firstEvent` or `ended`. A mark that the Turn did not reach is missing.
-- `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`.
+- `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`. The list ends when the line is written, so the Turn's later calls are not in it.
 - `loopBusyMs` and `loopUtilization`: how busy the event loop was from `route` on, for all Sessions together.
 
 A `qwen serve debug: Hosted event loop delay {...}` line every 10 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20.

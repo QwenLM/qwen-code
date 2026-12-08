@@ -43,6 +43,7 @@ import * as stdio from '../utils/stdioHelpers.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
+import { hostedTurnStoreFetch } from './hosted-turn-timing.js';
 
 // R1-2: the finished-before-commit hold reads its switch once at module scope,
 // so a vi.stubEnv inside a case cannot arm it. Set the env before the static
@@ -117,7 +118,7 @@ describe('Hosted Harness no-tool session', () => {
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 
-  it('writes one timing line for a prompt with QWEN_SERVE_DEBUG', async () => {
+  it('writes each prompt its own timing line with QWEN_SERVE_DEBUG', async () => {
     vi.stubEnv('QWEN_SERVE_DEBUG', '1');
     onTestFinished(() => {
       vi.unstubAllEnvs();
@@ -133,41 +134,49 @@ describe('Hosted Harness no-tool session', () => {
     });
     expect(created.status).toBe(200);
     expect(state.storeOptions.at(-1)).toMatchObject({
-      fetchFn: expect.any(Function),
+      fetchFn: hostedTurnStoreFetch,
     });
     const prompt = [{ type: 'text', text: 'timed' }];
-    const receivedAt = Date.now() - 500;
-    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
-      .set('X-Qwen-Client-Id', created.body.clientId as string)
-      .set('X-Qwen-Turn-Received-At', String(receivedAt))
-      .send({
-        prompt,
-        promptId: PROMPT_ID,
-        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
-      })
-      .expect(202);
     const prefix = 'qwen serve debug: Hosted Turn timing ';
     const lines = () =>
       stderr.mock.calls
         .map(([line]) => line)
         .filter((line) => line.startsWith(prefix));
-    await vi.waitFor(() => expect(lines()).toHaveLength(1), {
-      timeout: settleTimeoutMs(),
-    });
-    const timing = JSON.parse(lines()[0]!.slice(prefix.length));
-    expect(timing).toMatchObject({
-      sessionId: SESSION_ID,
-      promptId: PROMPT_ID,
-      receivedAt,
-    });
-    // The model is mocked here, so the line is written when the Turn ends.
-    expect(Object.keys(timing.marks)).toEqual([
-      'route',
-      'ready',
-      'admitted',
-      'inputCommitted',
-      'ended',
-    ]);
+    const run = async (promptId: string, receivedAt?: number) => {
+      const written = lines().length;
+      const request = headers(
+        supertest(server).post(`/session/${SESSION_ID}/prompt`),
+      ).set('X-Qwen-Client-Id', created.body.clientId as string);
+      if (receivedAt !== undefined)
+        request.set('X-Qwen-Turn-Received-At', String(receivedAt));
+      await request
+        .send({
+          prompt,
+          promptId,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+      await vi.waitFor(() => expect(lines()).toHaveLength(written + 1), {
+        timeout: settleTimeoutMs(),
+      });
+      const timing = JSON.parse(lines()[written]!.slice(prefix.length));
+      expect(timing).toMatchObject({ sessionId: SESSION_ID, promptId });
+      // The model is mocked here, so the line is written when the Turn ends.
+      expect(Object.keys(timing.marks)).toEqual([
+        'route',
+        'ready',
+        'admitted',
+        'inputCommitted',
+        'ended',
+      ]);
+      return timing;
+    };
+    const receivedAt = Date.now() - 500;
+    expect((await run(PROMPT_ID, receivedAt)).receivedAt).toBe(receivedAt);
+    const before = Date.now();
+    const pushed = await run(randomUUID());
+    expect(pushed.receivedAt).toBeGreaterThanOrEqual(before);
+    expect(pushed.marks.route).toBe(0);
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 
