@@ -119,11 +119,11 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     ci: HarnessChannel,
     context?: string,
   ): Promise<boolean> {
-    ci.isDying = true;
-    options.onChannelTerminationStart?.(ci);
-    cancelIdleTimer(ci);
-    ci.channelLiveness?.stop();
     try {
+      ci.isDying = true;
+      options.onChannelTerminationStart?.(ci);
+      cancelIdleTimer(ci);
+      ci.channelLiveness?.stop();
       await terminateChannel(
         ci.channel,
         initTimeoutMs,

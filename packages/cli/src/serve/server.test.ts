@@ -17118,6 +17118,117 @@ describe('createServeApp', () => {
       }
     });
 
+    it('names slug/path/branch when failed-spawn worktree removal throws instead of pre-swallowing it', async () => {
+      const daemonLog = fakeDaemonLog();
+      const bridge = fakeBridge();
+      vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
+        new Error('spawn failed before dispatch'),
+      );
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      const wtPath = `${WS_BOUND}/.qwen/worktrees/orphan-wt`;
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: wtPath, branch: 'worktree-orphan-wt' },
+          }),
+        removeUserWorktree: async () => {
+          throw new Error('index.lock held');
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'orphan-wt' } });
+        expect(res.status).toBe(500);
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree removal failed during failed-spawn rollback',
+          expect.objectContaining({
+            slug: 'orphan-wt',
+            path: wtPath,
+            branch: 'worktree-orphan-wt',
+            error: 'index.lock held',
+          }),
+        );
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('retires the cold preheat when spawnOrAttach rejects at pre-dispatch admission without a teardown settlement', async () => {
+      const removed: string[] = [];
+      const bridge = fakeBridge();
+      let candidate:
+        | { channelId: string; runtimeEpoch: number; lastUsedAt: number }
+        | undefined;
+      bridge.isWorkspaceControlLive = vi.fn(() => false);
+      bridge.getIdleChannelCandidate = vi.fn(() => candidate);
+      const reclaimSpy = vi.fn(async () => true);
+      bridge.reclaimIdleChannel = reclaimSpy;
+      vi.spyOn(bridge, 'preheat').mockImplementation(async () => {
+        candidate = {
+          channelId: 'preheated-admission-1',
+          runtimeEpoch: 1,
+          lastUsedAt: 100,
+        };
+      });
+      // reserveFreshSession rejects before doSpawn/ensureChannel touches a
+      // channel, so no onFailedSpawnTeardown settlement is registered.
+      vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
+        new Error('fresh session admission closed'),
+      );
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      const wtPath = `${WS_BOUND}/.qwen/worktrees/admission-wt`;
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: wtPath, branch: '' },
+          }),
+        removeUserWorktree: (slug: string) => {
+          removed.push(slug);
+          return Promise.resolve();
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'admission-wt' } });
+        expect(res.status).toBe(500);
+        await new Promise((r) => setTimeout(r, 0));
+        expect(reclaimSpy).toHaveBeenCalledWith({
+          channelId: 'preheated-admission-1',
+          runtimeEpoch: 1,
+          lastUsedAt: 100,
+        });
+        expect(removed).toEqual(['admission-wt']);
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
     it('defers failed-spawn worktree removal until onFailedSpawnTeardown settles and warns when inconclusive', async () => {
       const removed: string[] = [];
       const daemonLog = fakeDaemonLog();

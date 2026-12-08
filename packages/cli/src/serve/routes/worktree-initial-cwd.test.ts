@@ -133,22 +133,56 @@ describe('worktree-initial-cwd helpers', () => {
     await Promise.resolve();
     expect(reclaimIdleChannel).not.toHaveBeenCalled();
 
-    // Must reclaim a newly booted workspace-control channel.
+    // Must reclaim a newly booted workspace-control channel (fresh handle:
+    // retirement is idempotent per handle).
     currentCandidate = {
       channelId: 'legacy-2',
       runtimeEpoch: 2,
       lastUsedAt: 20,
     };
+    const freshHandle = startColdWorktreePreheat({
+      isWorkspaceControlLive: () => false,
+      isChannelLive: () => true,
+      preheat,
+      getIdleChannelCandidate: () => undefined,
+    });
     retireUnusedWorktreePreheat(
       {
         getIdleChannelCandidate: () => currentCandidate,
         reclaimIdleChannel,
       },
-      handle,
+      freshHandle,
     );
-    await handle!.promise;
+    await freshHandle!.promise;
     await new Promise((r) => setTimeout(r, 0));
     expect(reclaimIdleChannel).toHaveBeenCalledWith(currentCandidate);
+  });
+
+  it('retires a preheat handle at most once so a repeat caller cannot reclaim a concurrent preheat', async () => {
+    const preheat = vi.fn(async () => {});
+    const reclaimIdleChannel = vi.fn(async () => true);
+    const handle = startColdWorktreePreheat({
+      isWorkspaceControlLive: () => false,
+      isChannelLive: () => false,
+      preheat,
+      getIdleChannelCandidate: () => undefined,
+    });
+    const bridge = {
+      getIdleChannelCandidate: () => ({
+        channelId: 'concurrent-preheat',
+        runtimeEpoch: 9,
+        lastUsedAt: 99,
+      }),
+      reclaimIdleChannel,
+    };
+
+    // Inline worktree-creation failure retires first; the outer catch repeats.
+    retireUnusedWorktreePreheat(bridge, handle);
+    retireUnusedWorktreePreheat(bridge, handle);
+    await handle!.promise;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(handle!.retired).toBe(true);
   });
 
   it('defers failed-spawn worktree removal until teardown settles and preserves with warning on inconclusive teardown', async () => {
@@ -172,6 +206,7 @@ describe('worktree-initial-cwd helpers', () => {
       removeWorktree,
       failedSpawnTeardowns: [deferred],
       startupConfigRemoved: undefined,
+      removalFailureMessage: 'removal failed',
       daemonLog,
     });
     expect(removeWorktree).not.toHaveBeenCalled();
@@ -188,6 +223,7 @@ describe('worktree-initial-cwd helpers', () => {
       removeWorktree,
       failedSpawnTeardowns: [Promise.resolve(false)],
       startupConfigRemoved: undefined,
+      removalFailureMessage: 'removal failed',
       daemonLog,
     });
     await new Promise((r) => setTimeout(r, 0));
@@ -205,9 +241,70 @@ describe('worktree-initial-cwd helpers', () => {
       removeWorktree,
       failedSpawnTeardowns: [Promise.resolve(false)],
       startupConfigRemoved: true,
+      removalFailureMessage: 'removal failed',
       daemonLog,
     });
     expect(removeWorktree).toHaveBeenCalledTimes(1);
+  });
+
+  it('names slug/path/branch when a failed-spawn checkout removal throws', async () => {
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const worktreeMeta = {
+      slug: 'wt-orphan',
+      path: '/repo/.qwen/worktrees/wt-orphan',
+      branch: 'worktree-wt-orphan',
+    };
+
+    await cleanupWorktreeAfterFailedSpawn({
+      err: new Error('spawn failed'),
+      worktreeMeta,
+      removeWorktree: async () => {
+        throw new Error('index.lock held');
+      },
+      failedSpawnTeardowns: [],
+      startupConfigRemoved: undefined,
+      removalFailureMessage: 'worktree removal failed during rollback',
+      daemonLog,
+    });
+
+    expect(warn).toHaveBeenCalledWith(
+      'worktree removal failed during rollback',
+      expect.objectContaining({
+        slug: 'wt-orphan',
+        path: '/repo/.qwen/worktrees/wt-orphan',
+        branch: 'worktree-wt-orphan',
+        error: 'index.lock held',
+      }),
+    );
+  });
+
+  it('treats a rejected teardown settlement as inconclusive and preserves the checkout', async () => {
+    const removeWorktree = vi.fn(async () => {});
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const worktreeMeta = {
+      slug: 'wt-reject',
+      path: '/repo/.qwen/worktrees/wt-reject',
+      branch: '',
+    };
+
+    await cleanupWorktreeAfterFailedSpawn({
+      err: new Error('spawn failed'),
+      worktreeMeta,
+      removeWorktree,
+      failedSpawnTeardowns: [Promise.reject(new Error('kill prefix threw'))],
+      startupConfigRemoved: undefined,
+      removalFailureMessage: 'removal failed',
+      daemonLog,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(removeWorktree).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('preserving worktree after failed spawn'),
+      expect.objectContaining(worktreeMeta),
+    );
   });
 
   it('maps user-actionable initialCwd rejections to 403/400/403 with path matching error-response.ts (R2-5)', () => {

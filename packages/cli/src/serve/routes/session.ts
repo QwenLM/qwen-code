@@ -3780,6 +3780,8 @@ export function registerSessionRoutes(
           removeWorktree: () => removeCreatedWorktree(worktreeMeta!.slug),
           preserveMessage:
             'preserving worktree after session_id_not_honored because session cleanup was inconclusive',
+          removalFailureMessage:
+            'worktree removal failed during session_id_not_honored rollback',
           daemonLog,
         });
         if (branchMeta) {
@@ -4043,7 +4045,14 @@ export function registerSessionRoutes(
 
       res.status(200).json(session);
     } catch (err) {
-      if (!spawnAttempted) {
+      // Retire the speculative preheat whenever the request failed without
+      // consuming a channel: before dispatch, and also when `spawnOrAttach`
+      // rejected at pre-dispatch admission (`reserveFreshSession`) so no
+      // teardown settlement was registered.
+      if (
+        !spawnAttempted ||
+        (!spawnCompleted && failedSpawnTeardowns.length === 0)
+      ) {
         wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
       }
       // Roll back the branch if spawn failed — switch back to the base
@@ -4115,8 +4124,9 @@ export function registerSessionRoutes(
           failedSpawnTeardowns,
           startupConfigRemoved,
           daemonLog,
-          removeWorktree: () =>
-            removeCreatedWorktree(slugToRemove).catch(() => {}),
+          removeWorktree: () => removeCreatedWorktree(slugToRemove),
+          removalFailureMessage:
+            'worktree removal failed during failed-spawn rollback',
         });
       }
       if (

@@ -452,4 +452,45 @@ describe('channel harness ownership', () => {
       await bridge3.shutdown();
     }
   });
+
+  it('resolves killChannelWithLog false when the synchronous termination prefix throws', async () => {
+    const handle = makeChannel({
+      newSessionImpl: async () => {
+        throw new Error('newSession boom');
+      },
+    });
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelFactory: async () => handle.channel,
+      },
+      (options) =>
+        createChannelHarness({
+          ...options,
+          onChannelTerminationStart: () => {
+            throw new Error('termination hook threw');
+          },
+        }),
+    );
+
+    try {
+      const teardowns: Array<Promise<boolean>> = [];
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          onFailedSpawnTeardown: (settlement) => {
+            teardowns.push(settlement);
+          },
+        }),
+      ).rejects.toThrow();
+
+      expect(teardowns).toHaveLength(1);
+      // Always-resolves-boolean invariant holds even when the prefix throws,
+      // so the failed-spawn consumer preserves the checkout instead of
+      // surfacing an unhandled rejection.
+      await expect(teardowns[0]).resolves.toBe(false);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });
