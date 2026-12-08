@@ -12,6 +12,7 @@
 import {
   FIXED_RULING_MARKER,
   carriesCommentMarker,
+  stripReviewFooter,
 } from './lib/review-footer.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
@@ -3728,6 +3729,171 @@ describe('trusted CI COMMENT-only publication', () => {
       inlineComments: 2,
     });
   });
+
+  it('does not recover a malformed single-line side as a moved anchor', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    ghApiMock.mockReturnValue(snapshot);
+    ghRawMock.mockReturnValueOnce(
+      [
+        'diff --git a/a.ts b/a.ts',
+        '--- a/a.ts',
+        '+++ b/a.ts',
+        '@@ -40 +40 @@',
+        '-old',
+        '+replacement',
+      ].join('\n'),
+    );
+    const rejected = Object.assign(new Error('invalid side'), {
+      stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+    });
+    ghMock.mockImplementationOnce(() => {
+      throw rejected;
+    });
+
+    const submit = () =>
+      runSubmit({
+        ...args({ userAuthorized: true, commentOnly: true }),
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(
+            forkDraft({
+              commit_id: reviewedCommit,
+              comments: [
+                {
+                  path: 'a.ts',
+                  line: 12,
+                  side: 'UP',
+                  body: '**[Suggestion]** Explain the change.',
+                },
+              ],
+            }),
+          ),
+        ),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+
+    expect(submit).toThrow(rejected);
+    expect(ghMock).toHaveBeenCalledOnce();
+    expect(ghApiMock).not.toHaveBeenCalled();
+    expect(ghRawMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a missing line before posting a COMMENT-only review', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            commit_id: reviewedCommit,
+            comments: [
+              { path: 'a.ts', body: '**[Suggestion]** Explain the change.' },
+            ],
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBe(3);
+    expect(writeStderrSpy.mock.calls.flat().join('\n')).toContain(
+      'has no usable `line`',
+    );
+    expect(ghMock).not.toHaveBeenCalled();
+    expect(ghApiMock).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'keeps the summary and historical findings intact with attribution %s',
+    (attribution) => {
+      vi.stubEnv('GITHUB_ACTIONS', 'true');
+      const oldFooter = '_— legacy-model via Qwen Code /review (v0.18.0)_';
+      const priorBody =
+        `Round 1.\n\n${oldFooter}\n\n` +
+        '<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"S","file":"a.ts","line":12,"title":"Drops the error."}]} -->';
+      const prevReviews = file(
+        `prev-reviews-${seq++}.json`,
+        JSON.stringify([
+          { id: 101, submitted_at: '2026-12-01T00:00:00Z', body: priorBody },
+        ]),
+      );
+      ghApiMock.mockReturnValue(snapshot);
+      ghRawMock.mockReturnValueOnce(
+        [
+          'diff --git a/a.ts b/a.ts',
+          '--- a/a.ts',
+          '+++ b/a.ts',
+          '@@ -40 +40 @@',
+          '-old',
+          '+replacement',
+        ].join('\n'),
+      );
+      ghMock.mockImplementationOnce(() => {
+        throw Object.assign(new Error('moved anchor'), {
+          stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+        });
+      });
+      runSubmit(
+        {
+          ...args({ userAuthorized: true, commentOnly: true, prevReviews }),
+          review: file(
+            `review-${seq++}.json`,
+            JSON.stringify(
+              forkDraft({
+                commit_id: reviewedCommit,
+                comments: [
+                  {
+                    path: 'a.ts',
+                    line: 12,
+                    body: `**[Suggestion]** R1-1: Drops the error.\n\nKeep the original cause.\n\n${oldFooter}`,
+                  },
+                  {
+                    path: 'a.ts',
+                    line: 40,
+                    body: '**[Suggestion]** Explain the replacement.',
+                  },
+                ],
+              }),
+            ),
+          ),
+          host: 'github.com',
+          skillArgs: undefined,
+        },
+        '0.29.6',
+        { attribution },
+      );
+
+      expect(ghMock).toHaveBeenCalledTimes(2);
+      const first = JSON.parse(ghMock.mock.calls[0][0]);
+      const retried = JSON.parse(ghMock.mock.calls[1][0]);
+      const summary = (body: string) =>
+        body.split('\n\n<!-- qwen-review-ledger ')[0];
+      const firstSummary = summary(first.body);
+      const retrySummary = summary(retried.body);
+      const firstText = stripReviewFooter(firstSummary);
+      const retryText = stripReviewFooter(retrySummary);
+
+      expect(retried.comments).toEqual(first.comments.slice(1));
+      expect(
+        retryText.startsWith(
+          `${firstText}\n\n### Findings whose inline locations are unavailable\n`,
+        ),
+      ).toBe(true);
+      expect(retrySummary.slice(retryText.length)).toBe(
+        firstSummary.slice(firstText.length),
+      );
+      expect(retrySummary.length > retryText.length).toBe(attribution);
+      expect(retried.body).not.toContain(oldFooter);
+      expect(retried.body).toContain('R1-1: Drops the error.');
+      expect(retried.body).toContain('> Keep the original cause.');
+      expect(parseLedger(retried.body)?.findings).toEqual(
+        parseLedger(first.body)?.findings,
+      );
+      expect(parseLedger(retried.body)?.posted).toBe(1);
+    },
+  );
 
   it.each([
     { name: 'missing file', first: { ...snapshot, changed_files: 2 } },

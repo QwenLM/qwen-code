@@ -2434,15 +2434,18 @@ function submit(
   try {
     response = postReview();
   } catch (err) {
-    // Create Review is atomic on 422. Only recover after a definite
-    // rejection, so successful historical reviews keep their original anchors.
+    // Create Review is atomic on 422. Only recover moved anchors, not
+    // malformed sides. A successful first POST needs no comparison.
     if (
       !commentOnly ||
       post.comments.length === 0 ||
       !(err instanceof Error) ||
       !('stderr' in err) ||
       typeof err.stderr !== 'string' ||
-      !/^gh: .*\(HTTP 422\)\s*$/m.test(err.stderr)
+      !/^gh: .*\(HTTP 422\)\s*$/m.test(err.stderr) ||
+      post.comments.some(
+        ({ side }) => side !== undefined && side !== 'LEFT' && side !== 'RIGHT',
+      )
     ) {
       throw err;
     }
