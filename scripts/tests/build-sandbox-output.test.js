@@ -218,5 +218,16 @@ describe.skipIf(os.platform() === 'win32')(
         rmSync(emptyWorkspace, { recursive: true, force: true });
       }
     });
+
+    it('pins the Dockerfile markers the --prebuilt path slices on', () => {
+      const dockerfile = readFileSync(
+        path.join(repoRoot, 'Dockerfile'),
+        'utf8',
+      );
+      expect(dockerfile).toContain('# Runtime stage');
+      expect(dockerfile).toContain(
+        'COPY --from=builder /home/node/app/dist/*.tgz /tmp/',
+      );
+    });
   },
 );
