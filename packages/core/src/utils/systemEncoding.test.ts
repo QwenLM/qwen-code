@@ -9,9 +9,20 @@ import { execSync } from 'node:child_process';
 import * as os from 'node:os';
 import { detect as chardetDetect } from 'chardet';
 
+const mockDebugLoggerWarn = vi.hoisted(() => vi.fn());
+
 vi.mock('child_process');
 vi.mock('os');
 vi.mock('chardet');
+vi.mock('./debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    warn: mockDebugLoggerWarn,
+    debug: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    isEnabled: () => true,
+  }),
+}));
 
 import {
   getCachedEncodingForBuffer,
@@ -55,6 +66,7 @@ describe('Shell Command Processor - Encoding Functions', () => {
     mockedExecSync = vi.mocked(execSync);
     mockedOsPlatform = vi.mocked(os.platform);
     mockedChardetDetect = vi.mocked(chardetDetect);
+    mockDebugLoggerWarn.mockClear();
 
     resetEncodingCache();
 
@@ -416,6 +428,9 @@ describe('Shell Command Processor - Encoding Functions', () => {
 
         expect(encoding).toBe('utf-8');
         expect(() => new TextDecoder(encoding)).not.toThrow();
+        expect(mockDebugLoggerWarn).toHaveBeenCalledWith(
+          expect.stringContaining(unsupportedLabel.toLowerCase()),
+        );
         // detectEncodingFromBuffer remains unfiltered for iconv-lite callers.
         expect(detectEncodingFromBuffer(buffer)).toBe(
           unsupportedLabel.toLowerCase(),

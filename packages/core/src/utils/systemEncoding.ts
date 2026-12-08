@@ -79,6 +79,9 @@ export function getCachedEncodingForBuffer(buffer: Buffer): string {
     if (decodable) {
       return decodable;
     }
+    debugLogger.warn(
+      `Detected encoding "${detected}" is not supported by TextDecoder; falling back to "${cachedSystemEncoding ?? 'utf-8'}".`,
+    );
   }
 
   if (cachedSystemEncoding) {

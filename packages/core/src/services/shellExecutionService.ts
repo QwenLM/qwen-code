@@ -340,6 +340,9 @@ function decodeBufferedOutput(finalBuffer: Buffer): string {
   try {
     return new TextDecoder(fallbackEncoding).decode(finalBuffer);
   } catch {
+    debugLogger.warn(
+      `Encoding "${fallbackEncoding}" is not supported by TextDecoder; falling back to "utf-8".`,
+    );
     return new TextDecoder('utf-8').decode(finalBuffer);
   }
 }
@@ -1334,6 +1337,7 @@ export class ShellExecutionService {
                 );
               }
             }
+            // Wrap each finish() so a synchronous throw cannot escape Promise.allSettled.
             const finished = await Promise.allSettled([
               Promise.resolve().then(() =>
                 rawCapture.finish('stdout', stdoutEnded),
@@ -1351,16 +1355,9 @@ export class ShellExecutionService {
               }
             }
           }
-          let finalBuffer: Buffer;
-          try {
-            ({ finalBuffer } = cleanup());
-          } catch (cleanupErr) {
-            debugLogger.warn('Shell exit cleanup failed', cleanupErr);
-            exited = true;
-            abortSignal.removeEventListener('abort', abortHandler);
-            finalBuffer = Buffer.concat(outputChunks);
-          }
+          const { finalBuffer } = cleanup();
 
+          let finalStrippedOutput = '';
           let captured: Pick<ShellExecutionResult, 'output' | 'capturePreview'>;
           try {
             // Ensure we don't add an extra newline if stdout already ends with one.
@@ -1368,7 +1365,7 @@ export class ShellExecutionService {
             const combinedOutput =
               stdout + (stderr ? (stdout ? separator : '') + stderr : '');
 
-            const finalStrippedOutput = stripAnsi(combinedOutput).trim();
+            finalStrippedOutput = stripAnsi(combinedOutput).trim();
             if (
               rawCapture &&
               isStreamingRawContent &&
@@ -1420,7 +1417,7 @@ export class ShellExecutionService {
               previewErr,
             );
             captured = formatCapturedOutput(
-              '',
+              finalStrippedOutput,
               outputCaptureLimitExceeded,
               totalOutputBytes,
               maxBufferedOutputBytes,
@@ -1955,6 +1952,16 @@ export class ShellExecutionService {
         function cleanup() {
           exited = true;
           abortSignal.removeEventListener('abort', abortHandler);
+          const emitFlushChunk = (
+            chunk: string,
+            stream: 'stdout' | 'stderr',
+          ) => {
+            try {
+              onOutputEvent({ type: 'data', chunk, stream });
+            } catch (cbErr) {
+              debugLogger.warn('Shell exit output callback failed', cbErr);
+            }
+          };
           if (stdoutDecoder) {
             const remaining = stdoutDecoder.decode();
             // In streaming binary mode the consumer was already told via
@@ -1963,12 +1970,7 @@ export class ShellExecutionService {
             // (e.g. U+FFFD) past that signal (PR #12067 review).
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stdout',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stdout');
               } else stdout += remaining;
             }
           }
@@ -1976,12 +1978,7 @@ export class ShellExecutionService {
             const remaining = stderrDecoder.decode();
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stderr',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stderr');
               } else stderr += remaining;
             }
           }

@@ -1191,6 +1191,23 @@ describe('ShellExecutionService', () => {
       terminalDisposeSpy.mockRestore();
     });
 
+    it('background-promote falls back to utf-8 when detected encoding is unsupported', async () => {
+      mockGetCachedEncodingForBuffer.mockReturnValue('utf-32le');
+      try {
+        const { result } = await simulateExecution(
+          'long-running-utf32',
+          (ac) => {
+            ptyData('hello promoted\n');
+            ac.abort(bg('bg_utf32_fallback'));
+          },
+        );
+        expect(result.promoted).toBe(true);
+        expect(result.output.trim()).toBe('hello promoted');
+      } finally {
+        mockGetCachedEncodingForBuffer.mockReturnValue('utf-8');
+      }
+    });
+
     it('post-promotion: PTY data is no longer routed to onOutputEvent (handoff boundary)', async () => {
       // Ownership contract: after promote, still-running PTY data must NOT
       // reach the foreground onOutputEvent (dataDisposable.dispose() stops it).
@@ -2448,6 +2465,93 @@ describe('ShellExecutionService child_process fallback', () => {
       expect(result.output).toBe('hello');
       expect(capture.finish).toHaveBeenCalledTimes(2);
       expect(throwingOnOutput).toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('settles and finishes both rawCapture streams when a post-write handleOutput throws', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      for (const stream of [
+        mockChildProcess.stdout!,
+        mockChildProcess.stderr!,
+      ]) {
+        Object.assign(stream, { pause: vi.fn(), resume: vi.fn() });
+      }
+      const capture = {
+        write: vi.fn(async () => {}),
+        finish: vi.fn(async () => {}),
+        setStarted: vi.fn(),
+        setProcessResult: vi.fn(),
+      };
+      const throwingOnOutput = vi.fn(() => {
+        throw new Error('streamBufferedOutput boom');
+      });
+      const handle = await ShellExecutionService.execute(
+        'echo ok',
+        '/test/dir',
+        throwingOnOutput,
+        new AbortController().signal,
+        false,
+        {
+          ...shellExecutionConfig,
+          maxBufferedOutputBytes: 64,
+          streamBufferedOutput: true,
+        },
+        { rawCapture: capture },
+      );
+      emitOut('hello\n');
+      mockChildProcess.stdout!.emit('end');
+      mockChildProcess.stderr!.emit('end');
+      finish(0);
+      const result = await handle.result;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(result.exitCode).toBe(0);
+      expect(result.error).toBeNull();
+      expect(result.output).toBe('hello');
+      expect(capture.finish).toHaveBeenCalledWith('stdout', true);
+      expect(capture.finish).toHaveBeenCalledWith('stderr', true);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('flushes both streaming decoders and settles even if onOutputEvent throws during cleanup', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const seenStreams: Array<string | undefined> = [];
+      const throwingOnOutput = vi.fn((event: ShellOutputEvent) => {
+        if (event.type === 'data' && event.chunk) {
+          seenStreams.push(event.stream);
+          throw new Error('flush callback boom');
+        }
+      });
+      const handle = await ShellExecutionService.execute(
+        'printf truncated',
+        '/test/dir',
+        throwingOnOutput,
+        new AbortController().signal,
+        false,
+        shellExecutionConfig,
+        { streamStdout: true },
+      );
+      // Emit a leading byte of a 3-byte UTF-8 sequence on each stream so
+      // TextDecoder holds pending bytes until cleanup() flushes on exit.
+      emitOut(Buffer.from([0xe4]), 'stdout');
+      emitOut(Buffer.from([0xe4]), 'stderr');
+      finish(0);
+      const result = await handle.result;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+      expect(result.exitCode).toBe(0);
+      expect(result.error).toBeNull();
+      expect(seenStreams).toEqual(['stdout', 'stderr']);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
