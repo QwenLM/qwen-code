@@ -73,6 +73,18 @@ a module that is not on the list, and when a module on the list is no longer
 named; its output names the importing lines or the entries to delete. A module
 is added to the list only with a line under "Plan changes" in #19476.
 
+A module moved from `packages/cli/src/<p>` lives at
+`packages/serve/src/support/<p>`; serve's own code does not take a path there
+that mirrors a CLI file. While the old path exists, the check fails when that
+file holds anything but `export * from '@qwen-code/serve/support/<p>.js'` and
+comments, and when a `vi.mock` or `vi.doMock` in the CLI, in serve or in the
+integration tests names it by a relative path. A mock of the old path does not
+reach code that imports the new one; a mock of the new path also reaches the
+importers of the old one. A mock written as `vi.mock(import('…'))` is read as a
+dynamic import and is not checked; the repository has one, in core. The pairing
+covers `packages/serve/src/support`; block T adds the settings package when its
+modules leave re-exports behind.
+
 The check runs in the `Lint & Static` job of `ci.yml`, next to the TUI
 dependency-direction check, and reuses that check's scanner. Like it, it does
 not see a specifier that is not a string literal (`import(variable)`); serve has
@@ -104,7 +116,10 @@ cut along that line:
 ### Rules while the work is open
 
 - A moved module keeps a re-export at its old path, so the files that import it
-  do not change. New code imports the new path.
+  do not change. New code imports the new path. The old path holds nothing but
+  the re-export: an open pull request's edit to the module conflicts there
+  instead of following the move, and its author carries the edit to the new
+  path.
 - A `vi.mock` names the module's real location. A mock of a re-export file does
   not reach code that imports the real module: that code runs the real
   implementation, and a test that mocked it only to keep side effects out still
@@ -136,6 +151,17 @@ cut along that line:
   place; 4 of them also change the parser.
 - **The settings package keeps its imports of core.** Removing them is a design
   change of its own and does not block the move.
+- **A moved module leaves a re-export, and nothing else, at its old path.**
+  Without the re-export, a move rewrites every importer outside serve: for
+  `runtime/`, the acp-integration modules, which the #8084 rule keeps from
+  importing any path with a `serve` segment; for the settings layer, hundreds
+  of files (`config/settings.ts` alone is imported by 405). With it, an open
+  pull request's edit to the module does not follow the move: in the trial move
+  of `runtime/`, edits from the first import down conflicted at the old path,
+  and a comment next to the license header merged into the re-export. Keeping
+  the pull request's side of such a conflict leaves two diverging copies, and
+  the boundary check and ESLint accepted that tree, so the check now fails on
+  anything at the old path but the re-export and comments.
 
 ## Risks
 
@@ -154,6 +180,14 @@ cut along that line:
   import of a module and its entry while another adds an import of the same
   module, both pass and `main` fails the check after both merge. The fix is to
   restore the entry with a line under "Plan changes", or to drop the new import.
+- **A mock added on a branch cut before a move.** The check judges a pull
+  request's branch alone, so a branch cut before a module moved can add a
+  `vi.mock` of the old path, pass, merge without a conflict and leave `main`
+  failing the check. In the two weeks to 2026-12-08, 8 of 528 commits added a
+  mock of a module on the allowlist, none of them of the `runtime/` modules
+  that move first; `utils/stdioHelpers.ts` (3) and `config/settings.ts` (2)
+  belong to block T, whose plan has to allow for it. The fix is to mock the new
+  path.
 
 ## Validation and acceptance
 

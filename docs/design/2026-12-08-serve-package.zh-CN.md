@@ -61,6 +61,15 @@ CLI 包模块：源码和测试文件中的静态 import、仅类型 import、�
 失败；输出会列出引用它的行，或者应删除的条目。要往白名单加模块，必须在 #19476 的
 “Plan changes”里记一行。
 
+从 `packages/cli/src/<p>` 搬走的模块放在 `packages/serve/src/support/<p>`；serve 自己的
+代码不占用那里与 CLI 文件同名的路径。旧路径还在时，如果那个文件里除了
+`export * from '@qwen-code/serve/support/<p>.js'` 和注释还有别的内容，或者 CLI、serve
+或集成测试里有 `vi.mock`、`vi.doMock` 用相对路径指向它，检查都会失败。对旧路径的 mock
+打不到引用新路径的代码；对新路径的 mock 则同样作用于引用旧路径的代码。写成
+`vi.mock(import('…'))` 的 mock 会被当成动态 import，不在检查之列；仓库里有一处，在 core。
+这种对应只覆盖 `packages/serve/src/support`；块 T 的模块搬走并留下 re-export 时，再加上
+settings 包。
+
 检查在 `ci.yml` 的 `Lint & Static` 任务里运行，紧挨着 TUI 依赖方向检查，并复用那个检查
 的扫描器。和它一样，不是字符串字面量的 specifier（`import(variable)`）是看不到的；serve
 现在有两处这样的调用，在 managed hook 运行时和它的测试里，按配置的路径加载 hook 模块。
@@ -86,7 +95,9 @@ Serve A/B 对改动了 `packages/cli/src/config` 或 `packages/serve` 的 PR 也
 
 ### 进行期间的规则
 
-- 搬走的模块在旧路径留一个 re-export，引用它的文件不用改。新代码引用新路径。
+- 搬走的模块在旧路径留一个 re-export，引用它的文件不用改。新代码引用新路径。旧路径上只有
+  这一个 re-export：未合 PR 对这个模块的改动会在旧路径上冲突，而不会跟着搬过去，由 PR
+  作者把改动移到新路径。
 - `vi.mock` 写模块的真实位置。对 re-export 文件做的 mock 打不到直接引用真实模块的代码：
   那段代码跑的是真实实现，而只是为了隔离副作用才 mock 的测试照样通过。搬模块的 PR 同步
   改它的 mock。
@@ -106,6 +117,14 @@ Serve A/B 对改动了 `packages/cli/src/config` 或 `packages/serve` 的 PR 也
   `config.ts` 里的其他东西；加载这一侧是 33 个声明、2,539 行。改这个文件的 11 个未合 PR
   全都改了加载这一侧，它留在原处；其中 4 个也改了解析器。
 - **settings 包保留对 core 的 import。** 去掉它们是另一项设计变更，不阻塞搬迁。
+- **搬走的模块在旧路径只留一个 re-export，别的都不留。** 不留 re-export，搬迁就要改写
+  serve 之外的所有引用方：对 `runtime/` 来说是 acp-integration 的模块，而 #8084 的规则
+  不允许它们引用带 `serve` 段的路径；对配置层来说是几百个文件（单是 `config/settings.ts`
+  就有 405 个文件引用）。留了 re-export，未合 PR 对模块的改动就不会跟着搬过去：在
+  `runtime/` 的试搬里，从第一行 import 往下的改动都在旧路径上冲突，而紧挨 license 头的
+  一行注释合进了 re-export 文件。解决冲突时保留 PR 一侧，会留下两份各自演变的代码，而
+  边界检查和 ESLint 都接受了那样的树，所以检查现在会在旧路径上出现 re-export 和注释以外的
+  内容时失败。
 
 ## 风险
 
@@ -119,6 +138,12 @@ Serve A/B 对改动了 `packages/cli/src/config` 或 `packages/serve` 的 PR 也
   某个模块的最后一处引用和它的条目，另一个 PR 又新增了对同一模块的引用，两者各自通过，
   都合入后 `main` 的检查会失败。修复方法是在“Plan changes”里记一行并恢复条目，或者去掉
   新增的引用。
+- **搬迁前切出的分支新加的 mock。** 检查只看 PR 分支本身，所以在模块搬走之前切出的分支
+  可以新加一条指向旧路径的 `vi.mock`，自己的检查照样通过，合并时没有冲突，合入后 `main`
+  的检查失败。到 2026-12-08 为止的两周里，528 个提交中有 8 个新加了对白名单模块的 mock，
+  没有一个指向先搬的 `runtime/` 模块；`utils/stdioHelpers.ts`（3 个）和
+  `config/settings.ts`（2 个）属于块 T，块 T 的计划要考虑这一点。修复方法是改为 mock
+  新路径。
 
 ## 验证与验收
 
