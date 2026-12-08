@@ -44,13 +44,17 @@ works in both.
   explicit `QWEN_HOME` relocates the primary root with it; confining that level
   to the relocated directory alone drops the same documented setup even though
   the target is still the user's own file. The catalog therefore passes
-  `[getUserOutputStylesRoot(), os.homedir()]` and accepts a target inside
+  `[getUserOutputStylesRoot(), homeDirOrEmpty()]` and accepts a target inside
   either. An empty root, or one that cannot canonicalize, grants nothing and
   does not abort the walk, so a refusal still names the roots that could
-  canonicalize, each once. The project level keeps its single root. A relocated
-  `QWEN_HOME` should stay exclusively user-writable: on a shared or system
-  directory, whoever can write there can name a file in the invoking user's
-  home, and its body reaches the model.
+  canonicalize, each once; when none could, it names the configured roots as
+  given, or `any configured root` when none was supplied. `homeDirOrEmpty()`
+  treats a home directory that cannot be read at all (`os.homedir()` throws) as
+  absent, so the catalog degrades to the styles it can still read instead of
+  throwing. The project level keeps its single root. A relocated `QWEN_HOME`
+  should stay exclusively user-writable: on a shared or system directory,
+  whoever can write there can name a file in the invoking user's home, and its
+  body reaches the model.
 - **`--bare` and `--safe-mode` keep the built-ins.** Both modes already ignore
   the setting and refuse `/output-style`; the catalog is never read there, so a
   broken file cannot affect a diagnostic run.

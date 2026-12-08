@@ -17,9 +17,23 @@ import {
 import { BUILT_IN_OUTPUT_STYLES } from './output-styles.js';
 
 let fakeHome: string;
+let homeDirThrows = false;
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
-  return { ...actual, homedir: () => fakeHome };
+  return {
+    ...actual,
+    homedir: () => {
+      if (homeDirThrows) {
+        throw Object.assign(
+          new Error(
+            'A system error occurred: uv_os_homedir returned ENOBUFS (no buffer space available)',
+          ),
+          { code: 'ERR_SYSTEM_ERROR' },
+        );
+      }
+      return fakeHome;
+    },
+  };
 });
 
 // The loader's only report of a skipped file is a debug-log line, which the
@@ -287,6 +301,41 @@ describe('loadOutputStylesFromDir', () => {
     ).toEqual([]);
   });
 
+  // A refusal has to say where the loader looked. When every supplied root
+  // fails to canonicalize there is no real path to name, and the message used
+  // to end after "outside" with nothing listed at all.
+  it('names the configured roots when none of them can be resolved', async () => {
+    await writeFiles(dir, { 'a.md': 'Style A' });
+    const missingA = path.join(dir, 'missing-a');
+    const missingB = path.join(dir, 'missing-b');
+
+    styleDebugLogger.warn.mockClear();
+    expect(
+      await loadOutputStylesFromDir(dir, 'user', [missingA, missingB]),
+    ).toEqual([]);
+    const refusal = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(refusal).toContain('resolves outside');
+    expect(refusal).toContain(missingA);
+    expect(refusal).toContain(missingB);
+
+    // Control: the same file loads as soon as one root resolves, so the
+    // refusal above is the roots failing rather than an unreadable file.
+    expect(
+      names(await loadOutputStylesFromDir(dir, 'user', [dir, missingB])),
+    ).toEqual(['a']);
+
+    // No roots at all is the same symptom, and has no spelling to fall back
+    // to: the refusal still has to say something.
+    styleDebugLogger.warn.mockClear();
+    expect(await loadOutputStylesFromDir(dir, 'user', [])).toEqual([]);
+    const noRoots = styleDebugLogger.warn.mock.calls
+      .map((call) => String(call[0]))
+      .find((m) => m.includes('a.md'));
+    expect(noRoots).toContain('resolves outside any configured root');
+  });
+
   it('loads *.md files in name order and skips everything else', async () => {
     await writeFiles(dir, {
       'b.md': 'Style B',
@@ -453,6 +502,7 @@ describe('loadOutputStyleCatalog', () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-style-catalog-'));
     fakeHome = path.join(root, 'home');
     projectRoot = path.join(root, 'project');
+    homeDirThrows = false;
     vi.stubEnv('QWEN_HOME', path.join(fakeHome, '.qwen')); // undone in afterEach
     userDir = path.join(fakeHome, '.qwen', 'output-styles');
     projectDir = path.join(projectRoot, '.qwen', 'output-styles');
@@ -474,6 +524,24 @@ describe('loadOutputStyleCatalog', () => {
       ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
       'mine:user',
       'team:project',
+    ]);
+  });
+
+  // `os.homedir()` throws when `$HOME` is unusable -- beyond the platform's
+  // path buffer, for one. A relocated catalog has to degrade the way an absent
+  // home does instead of throwing, so the styles it can still read survive.
+  it('keeps a relocated catalog usable when os.homedir() throws', async () => {
+    const relocated = path.join(root, 'elsewhere', '.qwen');
+    vi.stubEnv('QWEN_HOME', relocated);
+    const relocatedStyles = path.join(relocated, 'output-styles');
+    await fs.mkdir(relocatedStyles, { recursive: true });
+    await writeFiles(relocatedStyles, { 'solo.md': 'Relocated only' });
+    homeDirThrows = true;
+
+    const catalog = await loadOutputStyleCatalog({ projectRoot });
+    expect(labels(catalog)).toEqual([
+      ...BUILT_IN_OUTPUT_STYLES.map((s) => `${s.name}:built-in`),
+      'solo:user',
     ]);
   });
 
