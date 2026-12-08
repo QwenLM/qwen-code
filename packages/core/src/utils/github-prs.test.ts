@@ -969,6 +969,40 @@ describe('aggregateChecks', () => {
       expect(aggregateChecks(perm)).toBe('failing');
     }
 
+    // 1d) When the dated attempts share no single repo prefix there is no
+    //     "same-repo" classification to apply, so an undated concluded entry
+    //     falls back to the rollup-index rule and wins only when it appears
+    //     after the dated winner. Putting the dated attempts back into one
+    //     repo restores the outright skip in all 6 permutations.
+    const crossRepoPass = run('SUCCESS', {
+      startedAt: '2026-12-08T12:00:00Z',
+      completedAt: '2026-12-08T12:03:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/20/job/900',
+    });
+    const undatedConcludedCrossPool = run('SUCCESS', {
+      status: 'COMPLETED',
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/o/r/actions/runs/30/job/950',
+    });
+    expect(
+      aggregateChecks([triFail, crossRepoPass, undatedConcludedCrossPool]),
+    ).toBe('passing');
+    expect(
+      aggregateChecks([undatedConcludedCrossPool, triFail, crossRepoPass]),
+    ).toBe('failing');
+    for (const perm of permute3(
+      triFail,
+      run('SUCCESS', {
+        startedAt: '2026-12-08T12:00:00Z',
+        completedAt: '2026-12-08T12:03:00Z',
+        detailsUrl: 'https://github.com/o/r/actions/runs/20/job/900',
+      }),
+      undatedConcludedCrossPool,
+    )) {
+      expect(aggregateChecks(perm)).toBe('failing');
+    }
+
     // 2) Mixed startedAt + zero-time completedAt across 3 entries resolves
     //    transitively by `startedAt ?? completedAt` in all 6 permutations.
     const w2Fail = run('FAILURE', {
