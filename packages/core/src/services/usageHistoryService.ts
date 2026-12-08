@@ -1514,7 +1514,7 @@ async function rebuildFromSessionJsonl(
     [...onlySessionIds].map((key) => key.split('\0')[0]!),
   );
   const replayBoundariesByCaller = beforeMsByCallerSession;
-  const candidates: Array<{ filePath: string; stats?: fs.Stats }> = [];
+  const candidates: Array<{ filePath: string; stats: fs.Stats }> = [];
   // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
   // flattened stat across all candidate entries) so neither thousands of
   // project dirs nor a single project dir with thousands of transcripts blocks
@@ -1633,6 +1633,15 @@ async function rebuildFromSessionJsonl(
         paths.add(filePath);
         pathsBySessionId.set(fileSessionId, paths);
       }
+      // Single stat-failure guard for both the cached and the ordinary path, so
+      // the two can never drift apart. It stays below the `isRegularEntry`
+      // registration above: a failed stat still registers the discovered path.
+      if (!stats) {
+        debugLogger.debug(
+          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
+        );
+        continue;
+      }
       if (
         mightBeCovered &&
         isRegularEntry &&
@@ -1644,21 +1653,9 @@ async function rebuildFromSessionJsonl(
           authorizedKeys?.size === 1 &&
           cached?.projectKey === [...authorizedKeys][0]
         ) {
-          if (!stats) {
-            debugLogger.debug(
-              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
-            );
-            continue;
-          }
           candidates.push({ filePath, stats });
           continue;
         }
-      }
-      if (!stats) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
-        );
-        continue;
       }
       // Cheap prefilter: skip non-regular entries here to avoid a wasted
       // open/fstat/close per special file. It is not what keeps the load from
@@ -1682,7 +1679,7 @@ async function rebuildFromSessionJsonl(
     stats: fs.Stats;
     usedSupplementalExemption: boolean;
   }> = [];
-  for (const { filePath, stats: priorStats } of candidates) {
+  for (const { filePath, stats } of candidates) {
     const sessionId = path.basename(filePath, '.jsonl');
     if (
       (projectKeysBySession.get(sessionId)?.size ?? 0) <= 1 &&
@@ -1709,8 +1706,8 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        cached.mtimeMs === priorStats?.mtimeMs &&
-        cached.size === priorStats?.size &&
+        cached.mtimeMs === stats.mtimeMs &&
+        cached.size === stats.size &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
         cached.excludedRequestIdsKey === undefined &&
@@ -1721,17 +1718,9 @@ async function rebuildFromSessionJsonl(
         continue;
       }
     }
-    let stats = priorStats;
-    if (!stats) {
-      try {
-        stats = await fs.promises.stat(filePath);
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
-        );
-        continue;
-      }
-    }
+    // Discovery already stat-ed every candidate inside the bounded pool, so
+    // there is no second stat here: an uncapped retry would breach the shared
+    // 16-op discovery cap.
     if (!stats.isFile()) {
       debugLogger.debug(
         `rebuildFromSessionJsonl: skipping non-regular entry ${filePath}`,
