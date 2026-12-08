@@ -3465,9 +3465,8 @@ export class Config {
   private readonly approvalModeChangeListeners = new Set<
     (mode: ApprovalMode, prePlanMode: ApprovalMode | undefined) => void
   >();
-  // True on the Config that claimed the process-global QWEN_CODE_SESSION_ID
-  // slot (first in this process); gates the global write in startNewSession so
-  // non-owner daemon Configs never overwrite the process-wide fallback.
+  // True on the Config that first claimed the process-global
+  // QWEN_CODE_SESSION_ID slot; only it may rotate that env in startNewSession.
   private readonly ownsSessionEnvSlot: boolean = false;
   // True on the Config that claimed the process-global QWEN_CODE_MODEL slot
   // (first in this process); gates the global write in publishModelEnv so no
@@ -6877,10 +6876,9 @@ export class Config {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
     }
     // Re-key the per-session project-dir and model registries onto the new
-    // session id. Without this the entries stay keyed on the outgoing id, so
-    // after /clear (or /reset, /new, /resume) a non-owner Config's subprocesses
-    // miss and fall back to another session's process-global values. Drop the
-    // orphaned entries too — shutdown only unregisters the current id.
+    // session id, else after /clear (/reset, /new, /resume) subprocesses of a
+    // non-owner Config miss and fall back to a sibling's values. Drop the
+    // orphaned entries too: shutdown only unregisters the current id.
     if (this.sessionProjectDirRegistered) {
       unregisterSessionProjectDir(previousSessionId);
       registerSessionProjectDir(this.sessionId, this.storage.getProjectDir());

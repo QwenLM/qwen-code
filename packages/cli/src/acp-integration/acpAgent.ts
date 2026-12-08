@@ -290,9 +290,10 @@ import {
   readSettingsSnapshot,
   SettingScope,
 } from '../config/settings.js';
+import { loadSettingsCached } from '../config/settings-cache.js';
 import {
   canonicalWorkspacePath,
-  isDaemonOwnWorkspace,
+  isSameWorkspaceRoot,
   loadFreshSettingsForWorkspace,
   loadRequestSettings,
   loadSessionSettings,
@@ -7933,7 +7934,7 @@ class QwenAgent implements Agent {
     settings: LoadedSettings,
     settingsCwd: string,
   ): LoadedSettings {
-    if (isDaemonOwnWorkspace(this.config.getTargetDir(), settingsCwd)) {
+    if (isSameWorkspaceRoot(this.config.getTargetDir(), settingsCwd)) {
       this.settings = settings;
     }
     return settings;
@@ -9263,10 +9264,9 @@ class QwenAgent implements Agent {
   ): ServeWorkspaceProvidersStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
-      const settings = loadSessionSettings(
-        this.config.getTargetDir(),
-        workspaceCwd,
-      );
+      // Sole caller passes the daemon-level config, so both coordinates would
+      // be the same directory: the guard could never take its foreign branch.
+      const settings = loadSettingsCached(workspaceCwd);
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
       const currentModelId = activeRuntimeSnapshot

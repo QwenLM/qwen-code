@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,6 +144,25 @@ describe('workspace-settings boundary', () => {
       ).toBe(true);
     },
   );
+
+  it('canonicalises a symlinked root and a nested clone', () => {
+    // Symlink spelling: the doc comment's /tmp vs /private/tmp case. Without
+    // realpath canonicalisation these two spellings compare unequal.
+    const link = path.join(root, 'link-to-root');
+    symlinkSync(root, link, 'dir');
+    expect(isDaemonOwnWorkspace(root, link)).toBe(true);
+    expect(isDaemonOwnWorkspace(link, root)).toBe(true);
+
+    // A nested CLONE carries a `.git` DIRECTORY, not the worktree's `.git`
+    // file; both start a separate workspace.
+    const clone = path.join(root, 'vendor', 'clone');
+    mkdirSync(path.join(clone, '.git'), { recursive: true });
+    expect(isDaemonOwnWorkspace(root, clone)).toBe(false);
+    loadSessionSettings(root, clone);
+    expect(loadSettingsCached).toHaveBeenLastCalledWith(clone, {
+      skipLoadEnvironment: true,
+    });
+  });
 
   it('stays silent when the load is allowed', () => {
     loadSessionSettings(root, sub);

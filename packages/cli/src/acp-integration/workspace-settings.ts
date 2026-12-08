@@ -59,6 +59,20 @@ export function canonicalWorkspacePath(workspacePath: string): string {
 }
 
 /**
+ * Strict identity: `dir` IS the daemon's bootstrap workspace root.
+ *
+ * Distinct from {@link isDaemonOwnWorkspace}, which is subtree-aware because a
+ * subdirectory's `.env` belongs to the same workspace. Publishing the
+ * process-global settings cache is a different decision: a request scoped to
+ * `<root>/packages/api` reads `<root>/packages/api/.qwen/settings.json`, so
+ * adopting it would repoint every daemon-global reader at a subdirectory file.
+ * Cache adoption therefore requires exact identity, not membership.
+ */
+export function isSameWorkspaceRoot(daemonRoot: string, dir: string): boolean {
+  return canonicalWorkspacePath(dir) === canonicalWorkspacePath(daemonRoot);
+}
+
+/**
  * True when `dir` belongs to the daemon's own workspace, i.e. publishing its
  * `.env` into the shared `process.env` cannot clobber a sibling session.
  *
