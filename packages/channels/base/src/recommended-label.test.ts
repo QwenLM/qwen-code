@@ -30,11 +30,18 @@ describe('stripTrailingRecommendedMarkers', () => {
     expect(stripTrailingRecommendedMarkers(label)).toBe(expected);
   });
 
-  it('stays linear on long labels with many legacy markers', () => {
-    const label = `A${' (Recommended)'.repeat(3000)}`;
+  it('caps repeated legacy markers at 8 and stays linear on long non-matching labels', () => {
+    const repeated = `A${' (Recommended)'.repeat(3000)}`;
     const started = performance.now();
-    stripTrailingRecommendedMarkers(label);
+    expect(stripTrailingRecommendedMarkers(repeated)).toBe(
+      `A${' (Recommended)'.repeat(2992)}`,
+    );
     expect(performance.now() - started).toBeLessThan(500);
+
+    const nonMatching = `A${' ('.repeat(20000)}`;
+    const nonMatchingStart = performance.now();
+    expect(stripTrailingRecommendedMarkers(nonMatching)).toBe(nonMatching);
+    expect(performance.now() - nonMatchingStart).toBeLessThan(500);
   });
 });
 

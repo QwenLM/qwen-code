@@ -113,6 +113,7 @@ import {
   OpenTuiProjectHooksApprovalDialog,
   OpenTuiToolConfirmation,
 } from './dialogs-confirm.js';
+import { setLanguageAsync } from '../../i18n/index.js';
 import {
   layoutProjectHooksLines,
   PROJECT_HOOKS_DIALOG_DESCRIPTION,
@@ -502,31 +503,39 @@ describe('OpenTuiToolConfirmation', () => {
     });
 
     it('renders one localized marker on the option row and keeps the raw answer', async () => {
-      const answers: ToolConfirmationPayload[] = [];
-      const details = askDetails(
-        [
-          {
-            label: 'PostgreSQL (Recommended)',
-            description: 'relational',
-            recommended: true,
+      await setLanguageAsync('zh');
+      try {
+        const answers: ToolConfirmationPayload[] = [];
+        const details = askDetails(
+          [
+            {
+              label: 'PostgreSQL (Recommended)',
+              description: 'relational',
+              recommended: true,
+            },
+            { label: 'SQLite', description: 'embedded' },
+          ],
+          async (_outcome, payload) => {
+            if (payload) answers.push(payload);
           },
-          { label: 'SQLite', description: 'embedded' },
-        ],
-        async (_outcome, payload) => {
-          if (payload) answers.push(payload);
-        },
-      );
-      const container = mount(details);
-      const text = container.textContent ?? '';
-      expect(text).toContain('PostgreSQL (Recommended)');
-      expect(text).not.toContain('(Recommended) (Recommended)');
+        );
+        const container = mount(details);
+        const text = container.textContent ?? '';
+        expect(text).toContain('PostgreSQL（推荐）');
+        expect(text).not.toContain('(Recommended)');
 
-      press({ name: 'return', sequence: '\r' });
-      await act(async () => {});
-      expect(answers).toEqual([{ answers: { 0: 'PostgreSQL (Recommended)' } }]);
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {});
+        expect(answers).toEqual([
+          { answers: { 0: 'PostgreSQL (Recommended)' } },
+        ]);
+      } finally {
+        await setLanguageAsync('en');
+      }
     });
 
     it('decorates comma-bearing recommended options and leaves coinciding custom text undecorated in the review tab', async () => {
+      await setLanguageAsync('zh');
       vi.useFakeTimers();
       try {
         const answers: ToolConfirmationPayload[] = [];
@@ -579,15 +588,16 @@ describe('OpenTuiToolConfirmation', () => {
           vi.advanceTimersByTime(200);
         });
         const reviewText = container.textContent ?? '';
-        expect(reviewText).toContain('API: API, v2 (Recommended), gRPC');
+        expect(reviewText).toContain('API: API, v2（推荐）, gRPC');
         expect(reviewText).toContain('Policy: A');
-        expect(reviewText).not.toContain('Policy: A (Recommended)');
+        expect(reviewText).not.toContain('Policy: A（推荐）');
 
         press({ name: 'return', sequence: '\r' });
         await act(async () => {});
         expect(answers).toEqual([{ answers: { 0: 'API, v2, gRPC', 1: 'A' } }]);
       } finally {
         vi.useRealTimers();
+        await setLanguageAsync('en');
       }
     });
 

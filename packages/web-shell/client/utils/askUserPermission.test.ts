@@ -140,6 +140,10 @@ describe('formatAskUserQuestions', () => {
                 recommended: true,
               },
               {
+                label: '（推荐）',
+                recommended: true,
+              },
+              {
                 label: 'SQLite (Recommended)',
                 description: 'Not flagged',
                 recommended: false,
@@ -153,7 +157,8 @@ describe('formatAskUserQuestions', () => {
         '- MySQL [recommended]: Embedded\n' +
         '- PostgreSQL [recommended]: Relational\n' +
         '- MariaDB [recommended]: Fork\n' +
-        '- (Recommended) [recommended]: Marker only\n' +
+        '- [recommended]: Marker only\n' +
+        '- [recommended]\n' +
         '- SQLite (Recommended): Not flagged',
     );
   });

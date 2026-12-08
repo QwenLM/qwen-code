@@ -13,7 +13,7 @@ import {
 
 const OPTION_USAGE_NOTES = `- Users will always be able to select "Other" to provide custom text input
 - Use multiSelect: true to allow multiple answers to be selected for a question
-- If you recommend an option, place it first and set recommended: true (do not append "(Recommended)" to label; the UI localizes it)
+- If you recommend an option, place it first and set recommended: true (do not append "(Recommended)" to label; the UI renders a Recommended badge)
 - Write questions, headers, option labels, and descriptions in the user's language`;
 
 /**

@@ -1045,6 +1045,20 @@ describe('<AskUserQuestionDialog />', () => {
             options,
           ),
         ).toBe('API, v2（推荐）, gRPC');
+        // Non-recommended comma-bearing label must not inherit badge from prefix option "API".
+        expect(
+          formatStructuredAnswerDisplay({ selectedOptions: ['API, v2'] }, [
+            { label: 'API', recommended: true },
+            { label: 'API, v2' },
+          ]),
+        ).toBe('API, v2');
+        // Single-select custom text containing ", " and recommended prefix must stay undecorated.
+        expect(
+          formatStructuredAnswerDisplay(
+            { selectedOptions: [], customText: 'Yes, please' },
+            [{ label: 'Yes', recommended: true }, { label: 'No' }],
+          ),
+        ).toBe('Yes, please');
       } finally {
         await setLanguageAsync('en');
       }
@@ -1159,7 +1173,7 @@ describe('<AskUserQuestionDialog />', () => {
         await wait();
         stdin.write('A');
         await waitForFrame(() => {
-          expect(clean(lastFrame())).toContain('3. A');
+          expect(clean(lastFrame())).toContain('3. > A');
         });
         stdin.write('\r');
         await waitForFrame(() => {

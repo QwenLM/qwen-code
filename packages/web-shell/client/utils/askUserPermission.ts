@@ -6,6 +6,7 @@
 
 import type { PermissionRequest } from '../adapters/types.js';
 import { isAskUserQuestionToolName } from '../constants/toolNames.js';
+import { stripTrailingRecommendedMarkers } from './recommendedLabel.js';
 
 /**
  * True when a pending permission is an AskUserQuestion prompt (it carries a
@@ -24,21 +25,6 @@ export function isAskUserPermission(
   }
   if (!request.toolName) return true;
   return isAskUserQuestionToolName(request.toolName);
-}
-
-// Mirrors the card's stripper so the snapshot and the badge agree. One marker
-// per match keeps the scan linear on long labels.
-const TRAILING_RECOMMENDED_MARKER_RE =
-  /[（(]\s*(?:recommended|推荐|推薦|推奨|おすすめ|empfohlen|recommandé|рекомендуется|موصى به|recomanat|recomendado)\s*[）)][\s.。!！?？,，、;；:：]*$/iu;
-
-function stripTrailingRecommendedMarkers(label: string): string {
-  let stripped = label.trim();
-  for (let i = 0; i < 8; i++) {
-    const next = stripped.replace(TRAILING_RECOMMENDED_MARKER_RE, '');
-    if (next === stripped) break;
-    stripped = next.trim();
-  }
-  return stripped;
 }
 
 /**
@@ -77,16 +63,21 @@ export function formatAskUserQuestions(
         };
         if (typeof label !== 'string' || !label.trim()) continue;
         const isRecommended = recommended === true;
-        const recommendedTag = isRecommended ? ' [recommended]' : '';
         // The card strips legacy markers before showing its own badge; the
-        // snapshot must not carry both, or the side task sees it twice.
-        const display = isRecommended
-          ? stripTrailingRecommendedMarkers(label) || label.trim()
+        // snapshot must not carry both, or the side task sees it twice. A
+        // marker-only label emits `[recommended]` alone, matching the card.
+        const stripped = isRecommended
+          ? stripTrailingRecommendedMarkers(label)
           : label.trim();
+        const itemLabel = isRecommended
+          ? stripped
+            ? `${stripped} [recommended]`
+            : '[recommended]'
+          : stripped;
         lines.push(
           typeof description === 'string' && description.trim()
-            ? `- ${display}${recommendedTag}: ${description.trim()}`
-            : `- ${display}${recommendedTag}`,
+            ? `- ${itemLabel}: ${description.trim()}`
+            : `- ${itemLabel}`,
         );
       }
     }
