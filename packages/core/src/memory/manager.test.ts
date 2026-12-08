@@ -2212,12 +2212,16 @@ describe('MemoryManager', () => {
       await turn(mgr, 2);
       await turn(mgr, 4);
 
-      expect(mgr.listTasksByType('extract', tmp.projectRoot)).toContainEqual(
-        expect.objectContaining({
-          status: 'skipped',
-          metadata: expect.objectContaining({ skippedReason: 'cadence' }),
-        }),
-      );
+      const tasks = mgr.listTasksByType('extract', tmp.projectRoot);
+      expect(tasks.map((task) => task.status).sort()).toEqual([
+        'completed',
+        'skipped',
+      ]);
+      expect(tasks.find((task) => task.status === 'skipped')).toMatchObject({
+        progressText:
+          'Skipped: the last extraction saved nothing and recent turns still fit its window.',
+        metadata: { skippedReason: 'cadence', historyLength: 4 },
+      });
     });
 
     it('records a pressured turn as memory_pressure without spending cadence budget', async () => {
