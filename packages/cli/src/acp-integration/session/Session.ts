@@ -587,6 +587,7 @@ import type {
   SessionContext,
   ToolCallStartParams,
 } from './types.js';
+import { emitHookBlock, PreToolUseAsk } from './pre-tool-use-ask.js';
 import { HistoryReplayer } from './history-replayer.js';
 import {
   recordMidTurnMessage,
@@ -18293,6 +18294,7 @@ export class Session implements SessionContext {
         const toolUseId = generateToolUseId();
         const hooksEnabledForTool = !this.config.getDisableAllHooks?.();
         const messageBusForTool = this.config.getMessageBus?.();
+        let preToolUseAsk: PreToolUseAsk | undefined;
         if (hooksEnabledForTool && messageBusForTool) {
           const preHookResult = await firePreToolUseHook(
             messageBusForTool,
@@ -18308,20 +18310,12 @@ export class Session implements SessionContext {
           const preHookCancellation = cancelBeforeExecutionIfAborted(toolName);
           if (preHookCancellation) return preHookCancellation;
 
-          if (!preHookResult.shouldProceed) {
+          const hookAsk = PreToolUseAsk.from(preHookResult);
+          if (!preHookResult.shouldProceed && !hookAsk) {
             // Hook blocked the tool execution - send notification to UI
             const blockReason =
               preHookResult.blockReason || 'Blocked by PreToolUse hook';
-            try {
-              await this.messageEmitter.emitAgentMessage(
-                `✗ **PreToolUse blocked**: ${toolName} - ${blockReason}`,
-              );
-            } catch (emitError) {
-              debugLogger.debug(
-                '[Session.runTool] Failed to emit PreToolUse block message',
-                emitError,
-              );
-            }
+            await emitHookBlock(this.messageEmitter, toolName, blockReason);
             const blockMessageCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (blockMessageCancellation) return blockMessageCancellation;
@@ -18331,6 +18325,7 @@ export class Session implements SessionContext {
               executionStatus: 'not_started',
             });
           }
+          preToolUseAsk = hookAsk;
           if (preHookResult.updatedInput) args = preHookResult.updatedInput;
         }
         const originalPolicyRequestArgs =
@@ -18806,6 +18801,7 @@ export class Session implements SessionContext {
           let autoModeAllowed =
             finalPermission === 'allow' &&
             !forceAutoReviewForAllow &&
+            !preToolUseAsk &&
             !planShellRequiresConfirmation;
           if (autoModeAllowed && approvalMode === ApprovalMode.AUTO) {
             recordAutoModeAllow(toolParams);
@@ -18862,6 +18858,7 @@ export class Session implements SessionContext {
           // fallback drops through to the existing manual-approval flow.
           if (
             !autoModeAllowed &&
+            !preToolUseAsk &&
             !requiresUserInteraction &&
             shouldRunAutoModeForCall(approvalMode, policyToolName)
           ) {
@@ -19000,12 +18997,13 @@ export class Session implements SessionContext {
           let approvedHookPermissionUpdates: unknown[] | undefined;
           if (
             !autoModeAllowed &&
-            needsConfirmation(
-              planShellRequiresConfirmation ? 'ask' : confirmationPermission,
-              approvalMode,
-              policyToolName,
-              requiresUserInteraction,
-            )
+            (preToolUseAsk !== undefined ||
+              needsConfirmation(
+                planShellRequiresConfirmation ? 'ask' : confirmationPermission,
+                approvalMode,
+                policyToolName,
+                requiresUserInteraction,
+              ))
           ) {
             confirmationDetails = await invocation.getConfirmationDetails(
               activeToolAbortSignal,
@@ -19074,6 +19072,11 @@ export class Session implements SessionContext {
               throw new Error('Unable to prepare shell confirmation.');
             }
 
+            const planModeDetails = confirmationDetails;
+            if (preToolUseAsk) {
+              confirmationDetails = preToolUseAsk.decorate(confirmationDetails);
+            }
+
             // Centralised rule injection (for display and persistence)
             injectPermissionRulesIfMissing(confirmationDetails, pmCtx);
 
@@ -19083,7 +19086,7 @@ export class Session implements SessionContext {
                 isPlanMode,
                 isExitPlanModeTool,
                 isAskUserQuestionTool,
-                confirmationDetails,
+                planModeDetails,
                 isEnterPlanModeTool,
               )
             ) {
@@ -19124,7 +19127,9 @@ export class Session implements SessionContext {
               if (
                 hookResult.hasDecision &&
                 (!hookResult.shouldAllow ||
-                  (!requiresUserInteraction && !autoModeFallbackRequiresHuman))
+                  (!requiresUserInteraction &&
+                    !autoModeFallbackRequiresHuman &&
+                    !preToolUseAsk))
               ) {
                 hookHandled = true;
                 if (hookResult.shouldAllow) {
@@ -19441,6 +19446,7 @@ export class Session implements SessionContext {
             // (same as coreToolScheduler L5 — NOT delegated to the extension),
             // except a call matching a user `permissions.ask` rule.
             if (
+              !preToolUseAsk &&
               !requiresUserInteraction &&
               !pmForcedAsk &&
               !planShellRequiresConfirmation &&
@@ -19506,7 +19512,7 @@ export class Session implements SessionContext {
 
               const permissionOptions = toPermissionOptions(
                 confirmationDetails,
-                pmForcedAsk || requiresUserInteraction,
+                pmForcedAsk || requiresUserInteraction || !!preToolUseAsk,
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,

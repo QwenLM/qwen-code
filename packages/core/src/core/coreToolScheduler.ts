@@ -1781,7 +1781,7 @@ export function isToolCallConcurrencySafe(
  * edit cannot be modified there or in the IDE diff: the hook reviewed the
  * content it was asked about.
  */
-function withPreToolUseAskReason(
+export function withPreToolUseAskReason(
   details: ToolCallConfirmationDetails,
   reason: string,
 ): ToolCallConfirmationDetails {
