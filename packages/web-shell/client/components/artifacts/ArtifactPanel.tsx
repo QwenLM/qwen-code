@@ -143,7 +143,8 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
-import { SessionPanel } from './SessionPanel';
+import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
+import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
   WebShellUnavailableModel,
@@ -373,6 +374,7 @@ export type ArtifactPanelTab =
       title: string;
       sessionId: string;
       workspaceCwd: string;
+      remote?: RemoteSessionTarget;
     }
   | {
       id: string;
@@ -465,12 +467,6 @@ function getArtifactPanelTabKind(
   tab: ArtifactPanelTab,
 ): Exclude<ArtifactPanelTab['kind'], 'pending'> {
   return tab.kind === 'pending' ? tab.targetKind : tab.kind;
-}
-
-function imageDownloadName(src: string): string {
-  const match = src.match(/^data:image\/([a-z0-9+.+-]+)/i);
-  const ext = (match?.[1] ?? 'png').split('+')[0].toLowerCase();
-  return `image.${ext}`;
 }
 
 export interface SideTaskListItem {
@@ -1907,6 +1903,7 @@ export function ArtifactPanel({
             sessionId={activeTab.sessionId}
             workspaceCwd={activeTab.workspaceCwd}
             title={activeTab.title}
+            remote={activeTab.remote}
             onRightPanelOpen={onNestedRightPanelOpen}
             onArtifactsChange={onNestedArtifactsChange}
             onError={onError}

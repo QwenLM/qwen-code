@@ -3,6 +3,7 @@ import type {
   DaemonSessionTaskWithWorkflowStatus,
   SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
+import type { ArtifactPanelTab } from '../components/artifacts/ArtifactPanel';
 import { formatRuntime } from './formatRuntime';
 
 interface RemoteRunChipTask {
@@ -272,4 +273,61 @@ export function buildTaskExplainQuestion(
       .replace(/[\uD800-\uDBFF]$/, '')}…`;
   }
   return t('tasks.explain.question', { facts });
+}
+
+/**
+ * The panel tab of a session chip. A session on a linked daemon gets its own
+ * id, since this daemon can hold a session with the same id.
+ */
+export function sessionTabId(
+  task: Pick<DaemonSessionSubSessionTaskStatus, 'sessionId' | 'daemonLink'>,
+): string {
+  return task.daemonLink
+    ? `session:${task.daemonLink}:${task.sessionId}`
+    : `session:${task.sessionId}`;
+}
+
+export function findComposerTaskTab(
+  tabs: readonly ArtifactPanelTab[],
+  task: ComposerChipTask,
+  sourceSessionId?: string,
+  activeTabId?: string | null,
+): ArtifactPanelTab | undefined {
+  if (!sourceSessionId) return undefined;
+  let ids: string[];
+  switch (task.kind) {
+    case 'remote-run':
+    case 'workflow':
+      return undefined;
+    case 'session':
+      ids = [sessionTabId(task)];
+      break;
+    case 'shell':
+      ids = [`shell:${task.id}`, `background:${sourceSessionId}:${task.id}`];
+      break;
+    case 'monitor':
+      ids = [`monitor:${task.id}`, `background:${sourceSessionId}:${task.id}`];
+      break;
+    case 'agent': {
+      ids = [
+        `subagent:${sourceSessionId}:${task.id}`,
+        `background:${sourceSessionId}:${task.id}`,
+      ];
+      if (task.toolUseId) {
+        ids.push(
+          `subagent:${sourceSessionId}:${task.toolUseId}`,
+          `background:${sourceSessionId}:${task.toolUseId}`,
+        );
+      }
+      break;
+    }
+  }
+  const taskTabKind = task.kind === 'agent' ? 'subagent' : task.kind;
+  return tabs.find(
+    (tab) =>
+      (activeTabId === undefined || tab.id === activeTabId) &&
+      (tab.kind === taskTabKind ||
+        (tab.kind === 'pending' && tab.targetKind === taskTabKind)) &&
+      ids.includes(tab.id),
+  );
 }

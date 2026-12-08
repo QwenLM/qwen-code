@@ -265,13 +265,13 @@ const DaemonSessionTranscriptViewport = forwardRef<
     ref,
     () => ({
       scrollToSearchHit: (hit, isCurrent) => selectSearchHit(hit, isCurrent),
-      scrollToMessage: (id, callId) => {
-        if (list.current?.scrollToMessage(id, callId)) return true;
+      scrollToMessage: (id, callId, searchMatch) => {
+        if (list.current?.scrollToMessage(id, callId, searchMatch)) return true;
         if (!historical && !loading) return false;
         const blockId = props.messages.find((message) => message.id === id)
           ?.sourceBlockIds?.[0];
         if (!blockId) return false;
-        continueLive(blockId);
+        continueLive(blockId, searchMatch);
         return true;
       },
       scrollToBottom: (behavior) => {
@@ -294,30 +294,39 @@ const DaemonSessionTranscriptViewport = forwardRef<
     const changedMessages = lastMessages.current !== messages;
     lastMessages.current = messages;
     lastView.current = viewKey;
-    const targetBlockId =
+    const target =
       viewport.target?.token !== appliedTarget.current
-        ? viewport.target?.blockId
+        ? viewport.target
         : undefined;
     appliedTarget.current = viewport.target?.token;
-    if (!changedView && !changedMessages && !targetBlockId) return;
+    if (!changedView && !changedMessages && !target) return;
     if (changedView) anchor.current = undefined;
-    if (!historical && !targetBlockId) return;
+    if (!historical && !target) return;
     restoring.current = true;
     let frame = 0;
     let remaining = 8;
+    let searchJumpStarted = false;
     const intent = scrollIntent.current;
     const restore = () => {
       if (intent !== scrollIntent.current) return;
       const scroll = scroller();
       if (!scroll) return;
       const saved = anchor.current;
-      const target =
-        targetBlockId &&
+      const targetMessage =
+        target &&
         messages.find((message) =>
-          message.sourceBlockIds?.includes(targetBlockId),
+          message.sourceBlockIds?.includes(target.blockId),
         );
-      if (target) {
-        list.current?.scrollToMessage(target.id);
+      if (targetMessage) {
+        if (!searchJumpStarted) {
+          const located = list.current?.scrollToMessage(
+            targetMessage.id,
+            undefined,
+            target.searchMatch,
+          );
+          // Keep edge loading paused while the list finishes the search jump.
+          searchJumpStarted = Boolean(located && target.searchMatch);
+        }
       } else if (saved) {
         const child = saved.callId
           ? [

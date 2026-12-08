@@ -413,6 +413,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -2222,6 +2224,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2447,6 +2450,19 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();

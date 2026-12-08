@@ -25,15 +25,17 @@ final class HarnessEventRecorder {
     private final String eventEpoch;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
+    // For a stream, whose later text is still to come. A push already holds its whole batch.
+    private final boolean firstTextAtOnce;
     private final Runnable beforeWrite;
     private final List<HarnessEvent> batch = new ArrayList<>();
     private int batchBytes;
     private long acceptedThrough;
-    private boolean flushFirstVisibleText = true;
+    private boolean flushFirstVisibleText;
 
     HarnessEventRecorder(AgentStateStore store, HarnessEventProjector projector,
             TurnRecord turn, String owner, String bootId, String eventEpoch,
-            int batchMaxEvents, int batchMaxBytes, Runnable beforeWrite) {
+            int batchMaxEvents, int batchMaxBytes, boolean firstTextAtOnce, Runnable beforeWrite) {
         this.store = store;
         this.projector = projector;
         this.turn = turn;
@@ -42,6 +44,8 @@ final class HarnessEventRecorder {
         this.eventEpoch = eventEpoch;
         this.batchMaxEvents = batchMaxEvents;
         this.batchMaxBytes = batchMaxBytes;
+        this.firstTextAtOnce = firstTextAtOnce;
+        this.flushFirstVisibleText = firstTextAtOnce;
         this.beforeWrite = beforeWrite;
     }
 
@@ -77,7 +81,7 @@ final class HarnessEventRecorder {
 
             // The replay's first chunk is the new first visible text:
             // the transcript it replaces was just blanked.
-            flushFirstVisibleText = true;
+            flushFirstVisibleText = firstTextAtOnce;
             return false;
         }
         ProjectedEvent projection = projector.project(source, turn.turnId());
