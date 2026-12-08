@@ -14,7 +14,7 @@
     "packages/cli/src/serve/hosted-workspace-tool-turn.ts": 11215,
     "packages/cli/src/serve/routes/session.ts": 14487,
     "packages/cli/src/serve/run-qwen-serve.ts": 12435,
-    "packages/cli/src/serve/server.ts": 5023,
+    "packages/cli/src/serve/server.ts": 5001,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
     "packages/cli/src/ui/hooks/use-llm-stream.ts": 8830,
     "packages/core/src/config/config.ts": 15108,
