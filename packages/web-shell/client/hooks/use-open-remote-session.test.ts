@@ -11,7 +11,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { persistDaemonToken } from '../config/daemon';
 import { DaemonTargetProvider } from '../config/daemon-target';
 import { rememberRemoteConnection } from '../config/remote-connections';
+import { I18nProvider } from '../i18n';
 import { cleanupReact, mountReact } from '../test/reactHarness';
+import {
+  TOAST_REQUEST_EVENT,
+  type ToastRequestDetail,
+} from '../components/ToastHost';
 import {
   findRemoteSessionTarget,
   useOpenRemoteSession,
@@ -54,7 +59,27 @@ const C = 'https://decoy.example';
 const binding = { workspaceId: 'ws-b', workspaceGeneration: 'generation-b' };
 const originalHref = window.location.href;
 
+const closedPanel = {
+  openRef: { current: false },
+  activeTabIdRef: { current: null },
+  close: () => {},
+};
+
+/** The notices the hook raises, as App's toast listener would see them. */
+function listenForNotices() {
+  const unavailable = vi.fn();
+  const handler = (event: Event) =>
+    unavailable((event as CustomEvent<ToastRequestDetail>).detail.message);
+  window.addEventListener(TOAST_REQUEST_EVENT, handler);
+  noticeCleanups.push(() =>
+    window.removeEventListener(TOAST_REQUEST_EVENT, handler),
+  );
+  return unavailable;
+}
+const noticeCleanups: Array<() => void> = [];
+
 afterEach(() => {
+  noticeCleanups.splice(0).forEach((cleanup) => cleanup());
   cleanupReact();
   window.history.replaceState(null, '', originalHref);
   window.localStorage.clear();
@@ -155,15 +180,19 @@ describe('useOpenRemoteSession', () => {
       workspacesByOrigin.set(pageOrigin, [pageBinding]);
 
       const open = vi.fn();
-      const unavailable = vi.fn();
+      const unavailable = listenForNotices();
       function Chip() {
-        const openRemoteSession = useOpenRemoteSession(open, unavailable);
+        const openRemoteSession = useOpenRemoteSession(open, closedPanel);
         return createElement('button', {
           onClick: () => openRemoteSession(task),
         });
       }
       const container = mountReact(
-        createElement(DaemonTargetProvider, null, createElement(Chip)),
+        createElement(
+          I18nProvider,
+          { language: 'en' },
+          createElement(DaemonTargetProvider, null, createElement(Chip)),
+        ),
       );
       await act(async () => container.querySelector('button')!.click());
 
@@ -182,7 +211,9 @@ describe('useOpenRemoteSession', () => {
         expect(unavailable).not.toHaveBeenCalled();
       } else {
         expect(open).not.toHaveBeenCalled();
-        expect(unavailable).toHaveBeenCalledWith(task.daemonLink);
+        expect(unavailable).toHaveBeenCalledWith(
+          expect.stringContaining(`"${task.daemonLink}"`),
+        );
       }
     },
   );
@@ -191,13 +222,17 @@ describe('useOpenRemoteSession', () => {
 describe('session links to a linked daemon', () => {
   function mountListener() {
     const open = vi.fn();
-    const unavailable = vi.fn();
+    const unavailable = listenForNotices();
     function Listener() {
-      useOpenRemoteSession(open, unavailable);
+      useOpenRemoteSession(open, closedPanel);
       return null;
     }
     mountReact(
-      createElement(DaemonTargetProvider, null, createElement(Listener)),
+      createElement(
+        I18nProvider,
+        { language: 'en' },
+        createElement(DaemonTargetProvider, null, createElement(Listener)),
+      ),
     );
     return { open, unavailable };
   }
@@ -302,7 +337,11 @@ describe('session links to a linked daemon', () => {
     await act(async () =>
       openRemoteSession({ daemonLink: 'devbox', sessionId: 'child-1' }),
     );
-    await vi.waitFor(() => expect(unavailable).toHaveBeenCalledWith('devbox'));
+    await vi.waitFor(() =>
+      expect(unavailable).toHaveBeenCalledWith(
+        expect.stringContaining('"devbox"'),
+      ),
+    );
     expect(open).not.toHaveBeenCalled();
   });
 });

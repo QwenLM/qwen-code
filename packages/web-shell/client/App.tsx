@@ -7467,14 +7467,6 @@ export function App({
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
-  const openRemoteSession = useOpenRemoteSession(
-    openSessionPanel,
-    useCallback(
-      (name: string) =>
-        pushToast('info', t('send.remoteSessionUnavailable', { name })),
-      [pushToast, t],
-    ),
-  );
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
       const resolvedSource =
@@ -9686,6 +9678,11 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
+  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
+    openRef: artifactPanelOpenRef,
+    activeTabIdRef: activeArtifactPanelTabIdRef,
+    close: closeArtifactPanel,
+  });
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -21957,21 +21954,7 @@ export function App({
       }
       if (task.kind === 'session' && task.daemonLink) {
         closeTasksPanel();
-        const toggleTabId =
-          toggle && artifactPanelOpenRef.current
-            ? activeArtifactPanelTabIdRef.current
-            : null;
-        openRemoteSession(task, (resolved) => {
-          if (
-            toggleTabId === sessionTabId(resolved) &&
-            artifactPanelOpenRef.current &&
-            activeArtifactPanelTabIdRef.current === toggleTabId
-          ) {
-            closeArtifactPanel();
-            return;
-          }
-          openSessionPanel(resolved);
-        });
+        openRemoteSession(task, toggle);
         return;
       }
       const isOpen = isComposerTaskOpen(task);

@@ -4,16 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { DaemonClient } from '@qwen-code/sdk/daemon';
 import type { RemoteSessionTarget } from '../components/artifacts/SessionPanel';
 import {
   OPEN_REMOTE_SESSION_EVENT,
   type RemoteSessionRequest,
 } from '../components/messages/session-link';
+import { requestToast } from '../components/ToastHost';
 import { getDaemonToken } from '../config/daemon';
 import { useDaemonTargetOptional } from '../config/daemon-target';
 import { readRemoteConnections } from '../config/remote-connections';
+import { useI18n } from '../i18n';
+import { sessionTabId } from '../utils/composerTasks';
 
 /** The workspace path a connection lists for the binding, if it does. */
 async function probe(
@@ -63,6 +66,13 @@ export function findRemoteSessionTarget(
   });
 }
 
+/** The page's side panel, as the chip toggle reads it. */
+export interface SessionPanelState {
+  openRef: { readonly current: boolean };
+  activeTabIdRef: { readonly current: string | null | undefined };
+  close: () => void;
+}
+
 /**
  * Opens a session that a linked daemon runs, over this browser's own
  * connection to it, or reports that no connection serves it. A chip calls
@@ -76,21 +86,42 @@ export function useOpenRemoteSession(
     daemonLink: string;
     remote: RemoteSessionTarget;
   }) => void,
-  unavailable: (daemonLink: string) => void,
+  panel: SessionPanelState,
 ) {
+  const { t } = useI18n();
   const daemonTarget = useDaemonTargetOptional();
+  const panelRef = useRef(panel);
+  panelRef.current = panel;
   const openRemote = useCallback(
     (
       request: Omit<RemoteSessionRequest, 'daemonLink'> & {
         daemonLink?: string;
         label?: string;
       },
-      onOpen = open,
+      toggle = false,
     ) => {
       const { daemonLink, sessionId, workspaceId, workspaceGeneration } =
         request;
       if (!daemonLink) return;
       const label = request.label ?? '';
+      const shownTabId = () =>
+        panelRef.current.openRef.current
+          ? panelRef.current.activeTabIdRef.current
+          : null;
+      // A toggling chip closes its panel only when the session it resolves
+      // to is still the tab in view; the tab id depends on the resolution.
+      const toggleTabId = toggle ? shownTabId() : null;
+      const onOpen: typeof open = (resolved) => {
+        if (
+          toggleTabId &&
+          toggleTabId === sessionTabId(resolved) &&
+          shownTabId() === toggleTabId
+        ) {
+          panelRef.current.close();
+        } else {
+          open(resolved);
+        }
+      };
       // From a panel already open on that daemon.
       if (request.origin) {
         if (request.workspaceCwd) {
@@ -124,10 +155,13 @@ export function useOpenRemoteSession(
               daemonLink,
               remote: { daemonLink, origin: match.origin, workspaceGeneration },
             })
-          : unavailable(daemonLink),
+          : requestToast(
+              'info',
+              t('send.remoteSessionUnavailable', { name: daemonLink }),
+            ),
       );
     },
-    [daemonTarget, open, unavailable],
+    [daemonTarget, open, t],
   );
   useEffect(() => {
     const handler = (event: Event) => {
