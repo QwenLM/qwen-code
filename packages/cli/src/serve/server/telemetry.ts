@@ -18,6 +18,11 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { sanitizeLogText } from '@qwen-code/channel-base';
 import type { NextFunction, Request, Response } from 'express';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
+import {
+  isPortableAbsolutePath,
+  resolveRegisteredWorkspaceRuntimeByPathSelector,
+} from '../workspace-route-runtime.js';
 import {
   CLIENT_ID_HEADER,
   CLIENT_ID_RE,
@@ -1276,5 +1281,36 @@ export function daemonTelemetryMiddleware(
           }
         }),
     ).catch(next);
+  };
+}
+
+export function createDaemonTelemetryWorkspaceResolver(
+  workspaceRegistry: WorkspaceRegistry,
+  primaryBoundWorkspace: string,
+): (req: Request) => string | undefined {
+  return (req) => {
+    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
+    const singularCatalogMatch = req.path.match(
+      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
+    );
+    const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
+    if (rawSelector) {
+      try {
+        const selector = decodeURIComponent(rawSelector);
+        const byId = workspaceRegistry.getByWorkspaceId(selector);
+        if (byId) return byId.workspaceCwd;
+        if (isPortableAbsolutePath(selector)) {
+          const runtime = resolveRegisteredWorkspaceRuntimeByPathSelector(
+            workspaceRegistry,
+            selector,
+          );
+          if (runtime) return runtime.workspaceCwd;
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    }
+    return primaryBoundWorkspace;
   };
 }

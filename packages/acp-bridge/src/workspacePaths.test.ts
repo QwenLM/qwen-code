@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   _setSandboxMountExistsForTest,
+  canonicalizeWorkspaceAsync,
   canonicalizeWorkspaces,
   translateAndCheckAbsoluteWorkspacePath,
   translateWindowsWorkspaceForPosixSandbox,
@@ -49,6 +50,35 @@ describe('canonicalizeWorkspaces', () => {
 
   it('returns an empty array for empty input', () => {
     expect(canonicalizeWorkspaces([])).toEqual([]);
+  });
+});
+
+describe('canonicalizeWorkspaceAsync', () => {
+  it('resolves symlinks asynchronously and falls back to path.resolve on ENOENT', async () => {
+    const scratch = await mkScratch();
+    const target = path.join(scratch, 'target');
+    await fsp.mkdir(target);
+    const alias = path.join(scratch, 'alias');
+    await fsp.symlink(target, alias, 'dir');
+
+    expect(await canonicalizeWorkspaceAsync(alias)).toBe(
+      realpathSync.native(target),
+    );
+
+    const missing = path.join(scratch, 'does-not-exist', 'nested');
+    expect(await canonicalizeWorkspaceAsync(missing)).toBe(
+      path.resolve(missing),
+    );
+  });
+
+  it('propagates non-ENOENT errors such as ELOOP', async () => {
+    const scratch = await mkScratch();
+    const a = path.join(scratch, 'loop-a');
+    const b = path.join(scratch, 'loop-b');
+    await fsp.symlink(b, a);
+    await fsp.symlink(a, b);
+
+    await expect(canonicalizeWorkspaceAsync(a)).rejects.toThrow();
   });
 });
 

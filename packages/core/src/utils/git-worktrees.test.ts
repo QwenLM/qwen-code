@@ -12,7 +12,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   dryRunGitWorktreePrune,
   realpathOnDiskOrSelf,
+  realpathOnDiskOrSelfAsync,
   realpathOrSelf,
+  realpathOrSelfAsync,
   listGitWorktrees,
   parseGitWorktreeList,
   pruneGitWorktrees,
@@ -792,6 +794,25 @@ describe('realpathOrSelf / realpathOnDiskOrSelf', () => {
     const gone = path.join(os.tmpdir(), 'qwen-rp-missing', 'x');
     expect(realpathOrSelf(gone)).toBe(path.resolve(gone));
     expect(realpathOnDiskOrSelf(gone)).toBe(path.resolve(gone));
+  });
+
+  it('async variants preserve the caller-spelling vs on-disk contract', async () => {
+    const root = fs.realpathSync(tmpDir('qwen-rp-async-'));
+    const onDisk = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockResolvedValue('/as/the/disk/Spells/It');
+    try {
+      expect(await realpathOnDiskOrSelfAsync(root)).toBe(
+        '/as/the/disk/Spells/It',
+      );
+      expect(await realpathOrSelfAsync(root)).toBe(root);
+    } finally {
+      onDisk.mockRestore();
+    }
+
+    const gone = path.join(os.tmpdir(), 'qwen-rp-async-missing', 'x');
+    expect(await realpathOrSelfAsync(gone)).toBe(path.resolve(gone));
+    expect(await realpathOnDiskOrSelfAsync(gone)).toBe(path.resolve(gone));
   });
 });
 
