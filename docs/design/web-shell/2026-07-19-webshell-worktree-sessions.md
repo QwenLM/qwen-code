@@ -252,7 +252,7 @@ Git status refresh for worktree sessions matches plain sessions (focus / branch 
 | Modify       | `packages/sdk-typescript/src/daemon/DaemonClient.ts`                      | Add `worktree` to `CreateSessionRequest`                                                                                                                                                                                |
 | Modify       | `packages/sdk-typescript/src/daemon/types.ts`                             | Add `worktree` to `DaemonSessionSummary`                                                                                                                                                                                |
 | Modify       | `packages/web-shell/client/App.tsx`                                       | Pass `worktree` in `createSession`; follow session cwd for git status                                                                                                                                                   |
-| Modify       | Session list & git chip components                                        | Display worktree branch badge and follow session active cwd                                                                                                                                                             |
+| Modify       | Session list & git chip components                                        | Display worktree badge (falling back to slug / short SHA while detached) and follow session active cwd                                                                                                                  |
 
 ## Test Plan
 
@@ -296,7 +296,7 @@ Git status refresh for worktree sessions matches plain sessions (focus / branch 
 
 1. Pass `worktree` in `createSession`.
 2. Route git chip and `/diff` to the session's active cwd.
-3. Show worktree branch badges in the session list.
+3. Show worktree badges in the session list.
 4. Browser verification.
 
 ### Phase 3: Lifecycle Management (Follow-up)

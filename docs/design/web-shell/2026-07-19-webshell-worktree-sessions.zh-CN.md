@@ -252,7 +252,7 @@ worktree session 的 git 状态刷新与普通 session 一致（focus / branch �
 | 修改        | `packages/sdk-typescript/src/daemon/DaemonClient.ts`                       | `CreateSessionRequest` 加 `worktree`                                                                                                                                                       |
 | 修改        | `packages/sdk-typescript/src/daemon/types.ts`                              | `DaemonSessionSummary` 加 `worktree`                                                                                                                                                       |
 | 修改        | `packages/web-shell/client/App.tsx`                                        | `createSession` 传 worktree 参数；git 状态跟随 session cwd                                                                                                                                 |
-| 修改        | session 列表与 git chip 组件                                               | 显示 worktree 分支标记并跟随 session 实际 cwd                                                                                                                                              |
+| 修改        | session 列表与 git chip 组件                                               | 显示 worktree 标记（detached 状态下回退显示 slug / 短 SHA）并跟随 session 实际 cwd                                                                                                         |
 
 ## 测试计划
 
