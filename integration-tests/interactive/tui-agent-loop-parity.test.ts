@@ -1623,11 +1623,17 @@ describeTui(SUITE, () => {
   });
 
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
-    const [current, shared, kernel] = await Promise.all([
-      run(scenario, false),
-      run(scenario, true),
-      run(scenario, true, true),
-    ]);
+    // Settle all arms so one rejection doesn't skip the others' cleanup.
+    const [current, shared, kernel] = (
+      await Promise.allSettled([
+        run(scenario, false),
+        run(scenario, true),
+        run(scenario, true, true),
+      ])
+    ).map((result) => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
     // Only the run with the setting on sends its rounds on the shared loop.
     expect(current.sharedRounds).toBe(0);
     expect(shared.sharedRounds).toBe(scenario.rounds);

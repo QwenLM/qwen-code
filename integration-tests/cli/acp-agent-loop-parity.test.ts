@@ -640,11 +640,17 @@ const allowOnce = () => ({
             await run(scenario, true),
             await run(scenario, true, true),
           ]
-        : await Promise.all([
-            run(scenario, false),
-            run(scenario, true),
-            run(scenario, true, true),
-          ]);
+        : // Settle all arms so one rejection doesn't skip the others' cleanup.
+          (
+            await Promise.allSettled([
+              run(scenario, false),
+              run(scenario, true),
+              run(scenario, true, true),
+            ])
+          ).map((result) => {
+            if (result.status === 'rejected') throw result.reason;
+            return result.value;
+          });
       const dump = process.env['ACP_PARITY_DUMP'];
       if (dump) {
         const slug = scenario.name.replace(/[^a-z0-9]+/gi, '-');
