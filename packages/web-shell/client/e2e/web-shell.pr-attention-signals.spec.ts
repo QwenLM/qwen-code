@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -7,6 +7,45 @@ import {
 
 const workspaceCwd = '/tmp/pr-attention-e2e/project';
 const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
+
+// The pending-checks icon must stay static at every render site, so walk the
+// icon plus every ancestor up to `boundarySelector` rather than a fixed set of
+// layers: a spin anywhere in that subtree is a regression. The boundary keeps
+// the walk inside the site's own container — the Radix tooltip content node
+// above it carries an intentional enter/exit animation.
+async function expectStaticPendingIcon(
+  row: Locator,
+  boundarySelector: string,
+): Promise<void> {
+  const probe = await row.evaluate((el, boundary) => {
+    const animated: string[] = [];
+    const record = (node: Element, label: string) => {
+      const name = getComputedStyle(node).animationName;
+      if (name !== 'none') animated.push(`${label}=${name}`);
+    };
+    const leaf = el.querySelector('svg');
+    if (leaf) record(leaf, 'leaf');
+    let node: Element | null = el;
+    let walked = 0;
+    let reachedBoundary = false;
+    while (node) {
+      record(node, `${node.tagName.toLowerCase()}#${walked}`);
+      walked += 1;
+      if (node.matches(boundary)) {
+        reachedBoundary = true;
+        break;
+      }
+      node = node.parentElement;
+    }
+    return { animated, walked, reachedBoundary, hasLeaf: leaf !== null };
+  }, boundarySelector);
+  // A missing icon or an unreachable boundary would otherwise let the walk
+  // report "no animation" without having inspected the intended subtree.
+  expect(probe.hasLeaf).toBe(true);
+  expect(probe.reachedBoundary).toBe(true);
+  expect(probe.walked).toBeGreaterThanOrEqual(2);
+  expect(probe.animated).toEqual([]);
+}
 
 test('shows PR attention signals, acknowledges remote/comment alerts across reload, and keeps icons visible @smoke', async ({
   page,
@@ -284,8 +323,9 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
     pendingOnlyBadge.locator('[data-pr-signal="approved"]'),
   ).toHaveCount(0);
 
-  // Approved + pending PR displays both icons and accessible labels, with zero CSS animation
-  // across the leaf SVG, signal wrapper, attention group, and badge anchor.
+  // Approved + pending PR displays both icons and accessible labels, with zero CSS
+  // animation from the leaf SVG up through the signal wrapper, attention group and
+  // badge anchor.
   await expect(badge).toHaveAttribute('aria-label', /Checks pending/);
   await expect(badge).toHaveAttribute('aria-label', /Approved/);
   await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
@@ -293,16 +333,10 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
   await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
   for (const target of [pendingOnlyBadge, badge]) {
-    expect(
-      await target.locator('[data-pr-signal="ci_pending"]').evaluate((el) => ({
-        svg: getComputedStyle(el.querySelector('svg')!).animationName,
-        wrapper: getComputedStyle(el).animationName,
-        group: getComputedStyle(el.closest('[data-web-shell-pr-attention]')!)
-          .animationName,
-        anchor: getComputedStyle(el.closest('a[data-web-shell-pr-badge]')!)
-          .animationName,
-      })),
-    ).toEqual({ svg: 'none', wrapper: 'none', group: 'none', anchor: 'none' });
+    await expectStaticPendingIcon(
+      target.locator('[data-pr-signal="ci_pending"]'),
+      'a[data-web-shell-pr-badge]',
+    );
   }
 
   const badgeTooltip = page
@@ -316,14 +350,10 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(
     badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
   ).toContainText('Checks pending');
-  expect(
-    await badgeTooltip
-      .locator('[data-pr-signal="ci_pending"]')
-      .evaluate((el) => ({
-        wrapper: getComputedStyle(el).animationName,
-        svg: getComputedStyle(el.querySelector('svg')!).animationName,
-      })),
-  ).toEqual({ wrapper: 'none', svg: 'none' });
+  await expectStaticPendingIcon(
+    badgeTooltip.locator('[data-pr-signal="ci_pending"]'),
+    '[data-web-shell-pr-badge-tooltip]',
+  );
   await expect(
     badgeTooltip.locator('[data-pr-signal="approved"]'),
   ).toBeVisible();
@@ -349,14 +379,10 @@ test('shows static pending CI indicator, keeps it across click, and clears on pa
   await expect(
     detailsList.locator('[data-pr-signal="ci_pending"]'),
   ).toContainText('Checks pending');
-  expect(
-    await detailsList
-      .locator('[data-pr-signal="ci_pending"]')
-      .evaluate((el) => ({
-        wrapper: getComputedStyle(el).animationName,
-        svg: getComputedStyle(el.querySelector('svg')!).animationName,
-      })),
-  ).toEqual({ wrapper: 'none', svg: 'none' });
+  await expectStaticPendingIcon(
+    detailsList.locator('[data-pr-signal="ci_pending"]'),
+    '[data-web-shell-pr-attention-details]',
+  );
 
   // Clicking the badge does not clear pending CI (absolute PR state).
   await page.evaluate(() => {
