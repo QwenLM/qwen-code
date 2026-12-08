@@ -2434,6 +2434,13 @@ describe('PR 21 — auth device-flow events', () => {
       expect(ignored.planExecutionMode).toBe('default');
       expect(ignored.approvalModeChangedCount).toBe(0);
       expect(ignored.lastApprovalModeChange).toBeUndefined();
+      // The drop must be observable: a view seeded with a stale id otherwise
+      // cannot tell filtering from a silent wire.
+      expect(ignored.ignoredForeignApprovalModeCount).toBe(1);
+      expect(ignored.lastIgnoredForeignApprovalModeChange).toMatchObject({
+        sessionId: 'sess-a',
+        next: 'yolo',
+      });
 
       const applied = reduceDaemonSessionEvent(ignored, {
         id: 11,
@@ -2451,6 +2458,7 @@ describe('PR 21 — auth device-flow events', () => {
       expect(applied.approvalMode).toBe('auto-edit');
       expect(applied.planExecutionMode).toBeUndefined();
       expect(applied.approvalModeChangedCount).toBe(1);
+      expect(applied.ignoredForeignApprovalModeCount).toBe(1);
     });
 
     it('approval_mode_changed: a subscription-seeded view rejects a foreign FIRST frame', () => {
@@ -2472,20 +2480,24 @@ describe('PR 21 — auth device-flow events', () => {
       expect(single.approvalMode).toBeUndefined();
       expect(single.approvalModeChangedCount).toBe(0);
       expect(single.lastApprovalModeChange).toBeUndefined();
+      expect(single.ignoredForeignApprovalModeCount).toBe(1);
 
       const batch = reduceDaemonSessionEvents([foreign], seeded);
       expect(batch.approvalMode).toBeUndefined();
       expect(batch.approvalModeChangedCount).toBe(0);
+      expect(batch.ignoredForeignApprovalModeCount).toBe(1);
 
-      // Positive control: the same seeded view accepts its own frame, so the
-      // rejection above is ownership, not a reducer that ignores the type.
-      const own = reduceDaemonSessionEvent(seeded, {
+      // Positive control: continuing from the rejected state, the same view
+      // accepts its own frame — the rejection is ownership, not a reducer
+      // that ignores the type, and the drop counter survives.
+      const own = reduceDaemonSessionEvent(single, {
         ...foreign,
         id: 2,
         data: { ...foreign.data, sessionId: 'sess-b', next: 'auto-edit' },
       });
       expect(own.approvalMode).toBe('auto-edit');
       expect(own.approvalModeChangedCount).toBe(1);
+      expect(own.ignoredForeignApprovalModeCount).toBe(1);
     });
 
     it('approval_mode_changed: increments counter, copies envelope originator', () => {

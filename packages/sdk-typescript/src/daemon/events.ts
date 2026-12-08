@@ -1471,6 +1471,13 @@ export interface DaemonSessionViewState {
   approvalMode?: string;
   planExecutionMode?: string;
   approvalModeChangedCount: number;
+  /**
+   * `approval_mode_changed` frames rejected because they named a different
+   * session. Without this a view seeded with a stale id cannot tell "the
+   * daemon sent no mode changes" from "every mode change was filtered".
+   */
+  ignoredForeignApprovalModeCount: number;
+  lastIgnoredForeignApprovalModeChange?: DaemonApprovalModeChangedData;
   lastApprovalModeChange?: DaemonApprovalModeChangedData;
   /**
    * Workspace-scoped fan-out -- every session bus receives
@@ -1656,6 +1663,9 @@ export function createDaemonSessionViewState(
     approvalMode: seed.approvalMode,
     planExecutionMode: seed.planExecutionMode,
     approvalModeChangedCount: seed.approvalModeChangedCount ?? 0,
+    ignoredForeignApprovalModeCount: seed.ignoredForeignApprovalModeCount ?? 0,
+    lastIgnoredForeignApprovalModeChange:
+      seed.lastIgnoredForeignApprovalModeChange,
     lastApprovalModeChange: seed.lastApprovalModeChange,
     toolToggleCount: seed.toolToggleCount ?? 0,
     lastToolToggle: seed.lastToolToggle,
@@ -2303,7 +2313,12 @@ export function reduceDaemonSessionEvent(
         event.data.sessionId &&
         event.data.sessionId !== base.sessionId
       ) {
-        return base;
+        return {
+          ...base,
+          ignoredForeignApprovalModeCount:
+            base.ignoredForeignApprovalModeCount + 1,
+          lastIgnoredForeignApprovalModeChange: event.data,
+        };
       }
       return {
         ...base,
