@@ -24,6 +24,7 @@ import {
   injectDocumentIntoHtmlTemplate,
   renderExportTranscriptDocumentToHtml,
   toHtml,
+  toHtmlAsync,
 } from './html.js';
 
 const { createExportTranscriptDocumentV1, createExportTranscriptDocumentV2 } =
@@ -664,4 +665,135 @@ describe('HTML export formatter', () => {
       }),
     ).toThrow('Export transcript renderer version mismatch.');
   });
+
+  it('produces the exact same transcript document from toHtmlAsync as toHtml', async () => {
+    const richRecords = [
+      ...records,
+      {
+        uuid: 'a2',
+        parentUuid: 'u1',
+        sessionId: 'session-secret',
+        timestamp: '2026-08-16T00:00:01.000Z',
+        cwd: '/home/alice/project',
+        type: 'assistant',
+        message: {
+          role: 'model',
+          parts: [
+            {
+              text: 'Check [docs](https://example.com/guide?token=secret) at /home/alice/file.ts\n```ts\nconst ok = true;\n```',
+            },
+          ],
+        },
+      },
+    ];
+    const extractDoc = (html: string): string => {
+      const match = html.match(
+        /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(match?.[1]).toBeTruthy();
+      return match![1]!;
+    };
+
+    const syncHtml = toHtml(sessionData, richRecords);
+    const asyncHtml = await toHtmlAsync(sessionData, richRecords);
+
+    expect(extractDoc(asyncHtml)).toBe(extractDoc(syncHtml));
+    expect(asyncHtml).not.toContain('/home/alice');
+    expect(asyncHtml).not.toContain('token=secret');
+  });
+
+  it('still validates tampered documents passed directly to renderExportTranscriptDocumentToHtml', () => {
+    const document = createExportTranscriptDocumentV2(records, sessionData, {
+      rendererVersion: EXPORT_TRANSCRIPT_RENDERER_VERSION,
+      exportedAt: '2026-08-16T01:00:00.000Z',
+    });
+
+    expect(() =>
+      renderExportTranscriptDocumentToHtml({
+        ...document,
+        blocks: [
+          {
+            ...document.blocks[0]!,
+            kind: 'user',
+            text: 'Leak /home/alice/secret.txt',
+          },
+        ],
+      }),
+    ).toThrow('home_path_forbidden');
+
+    expect(() =>
+      renderExportTranscriptDocumentToHtml({
+        ...document,
+        blocks: [
+          {
+            ...document.blocks[0]!,
+            kind: 'user',
+            text: '[bad](javascript:alert(1))',
+          },
+        ],
+      }),
+    ).toThrow('invalid_markdown_url');
+  });
+
+  it('keeps sync/async envelope fitting byte-identical and slices the fit probes', async () => {
+    // Escape-dense text (`<` inflates 6x under script-data escaping) pushes the
+    // serialized envelope past maxEnvelopeBytes so the binary-search fit runs.
+    // An under/over yield-count differential cannot isolate the fit: fitting
+    // truncates blocks, which removes downstream steps from the over-budget run.
+    // Instead measure the largest event-loop gap directly — sliced fitting keeps
+    // each gap near one serialization probe, while draining the fit synchronously
+    // chains ~10 whole-document probes into a single multi-second gap.
+    const buildRecords = (textLength: number) =>
+      Array.from({ length: 60 }, (_, index) => ({
+        uuid: `over-${index}`,
+        parentUuid: index === 0 ? null : `over-${index - 1}`,
+        sessionId: 'session-secret',
+        timestamp: '2026-08-16T00:00:00.000Z',
+        cwd: '/home/alice/project',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: '<'.repeat(textLength) }] },
+      }));
+    const extractPayload = (html: string): string => {
+      const match = html.match(
+        /<script[^>]*id="transcript-document"[^>]*>([\s\S]*?)<\/script>/,
+      );
+      expect(match?.[1]).toBeTruthy();
+      return match![1]!;
+    };
+    const maxEnvelopeBytes =
+      exportTranscriptDocument.EXPORT_TRANSCRIPT_LIMITS_V1.maxEnvelopeBytes;
+    const overRecords = buildRecords(100_000);
+
+    let maxGap = 0;
+    let last = performance.now();
+    const heartbeat = setInterval(() => {
+      const now = performance.now();
+      const gap = now - last - 10;
+      if (gap > maxGap) maxGap = gap;
+      last = now;
+    }, 10);
+    const startedAt = performance.now();
+    let asyncHtml: string;
+    try {
+      asyncHtml = await toHtmlAsync(sessionData, overRecords);
+    } finally {
+      clearInterval(heartbeat);
+    }
+    const totalMs = performance.now() - startedAt;
+    // Sliced: the longest stall is one probe, a small fraction of the export.
+    // Unsliced fit: the chained probes dominate the whole call.
+    expect(maxGap).toBeLessThan(totalMs / 2);
+
+    const syncHtml = toHtml(sessionData, overRecords);
+    const syncPayload = extractPayload(syncHtml);
+    const asyncPayload = extractPayload(asyncHtml);
+    expect(asyncPayload).toBe(syncPayload);
+    const syncDoc = JSON.parse(syncPayload);
+    expect(JSON.parse(asyncPayload)).toEqual(syncDoc);
+    expect(syncDoc.metadata.truncated).toBe(true);
+    expect(syncDoc.metadata.complete).toBe(false);
+    expect(Buffer.byteLength(asyncPayload, 'utf8')).toBeLessThanOrEqual(
+      maxEnvelopeBytes,
+    );
+  }, 120_000);
 });

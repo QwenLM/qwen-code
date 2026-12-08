@@ -119,11 +119,11 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
    - `throughSequence` 不大于游标时，直接确认，不写入。
 4. **写入。** 按 `consumeStream` 的规则依次处理 envelope：
    - 跳过其他 prompt 的 envelope 和没有 ID 的 envelope。
-   - 增量最多 64 条或 64 KiB 一组。
+   - 增量最多 64 条或 64 KiB 一组。请求里已有整批事件，所以不像拉流那样单独写入首个可见文本。
    - 其他每个投影事件、每次撤回和每个终态事件各自调用一次现有的 `recordHarnessEvents` 或 `retractHarnessTurnOutput`。owner 用 `harness:` + `writerId`，来源键用 `writerId:eventEpoch:sourceId`。
    - 每次调用保持现有的事务、加锁顺序和校验。中途失败时，已提交的前缀保留。Harness 原样重发该请求，已在游标及以下的 envelope 会被忽略。
    - 由于一个请求本身就是一批，事务边界可能与拉流时不同，但写入的事件相同。
-5. **推进并续租。** Turn 未终结时，把游标推进到 `throughSequence`（末尾的 envelope 已被过滤），并以 Harness owner 调用 `renewTurn` 续租。
+5. **推进并续租。** Turn 未终结时，把游标推进到 `throughSequence`（末尾的 envelope 已被过滤）。owner 为 `harness:` 时，每次推进游标的写入都在同一条更新里续租。心跳等没有写入的请求通过 `renewTurn` 续租。
 6. **结束。**
    - `parked` 要求游标等于 head 的已提交序号，然后以 Harness owner 调用 `parkTurnForAction`。
    - `recovery_blocked` 要求同样的游标条件，然后以 `HARNESS_RECOVERY_BLOCKED` 调用 `markTurnRecoveryBlocked`。
