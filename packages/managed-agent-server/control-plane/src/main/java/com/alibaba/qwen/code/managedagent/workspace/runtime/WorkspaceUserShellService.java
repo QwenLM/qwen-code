@@ -106,8 +106,10 @@ public final class WorkspaceUserShellService {
                     ? broker.release(sessionId, runtimeSessionId, false, null)
                     : CompletableFuture.completedFuture(false)).exceptionally(error -> false);
             if (recorded) {
-                // A recorded command outcome is already durable; release the hold best-effort
-                // so the next composer command is not refused by a still-active hold.
+                // A recorded command outcome is already durable. Release the hold
+                // best-effort when the Broker observes the process terminal; an
+                // observe failure leaves the hold unsettled, so the next composer
+                // command is refused rather than assuming the process died.
                 settledAndReleased.toCompletableFuture()
                         .orTimeout(SETTLE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
                         .exceptionally(error -> null).join();
