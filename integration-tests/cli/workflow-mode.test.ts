@@ -57,9 +57,6 @@ describe('DW04: persistent headless Workflow mode', () => {
       join(rig.testDir!, 'system.json'),
     );
     vi.stubEnv('QWEN_CODE_DISABLE_WORKFLOWS', '0');
-    // CI's current leg sets this to '0'; headless ignores it, but agents the
-    // session spawns would inherit it.
-    vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '1');
     // The session stays off the kernel, so it runs the shared loop's
     // procedural path even where the kernel is on by default.
     vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '0');

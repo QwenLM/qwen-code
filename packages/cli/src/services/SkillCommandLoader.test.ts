@@ -253,6 +253,7 @@ describe('SkillCommandLoader', () => {
     expect(commands[0].source).toBe('skill-dir-command');
     expect(commands[0].modelInvocable).toBe(true);
     expect(commands[0].skillDetail?.filePath).toBe(skill.filePath);
+    expect(commands[0].skillDetail).not.toHaveProperty('body');
 
     await recordAutoSkillCommandUsage(mockConfig, commands[0]);
     expect(recordAutoSkillUsageMock).toHaveBeenCalledWith('/test/project', {

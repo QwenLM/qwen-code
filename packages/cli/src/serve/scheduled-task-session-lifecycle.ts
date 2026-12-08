@@ -21,12 +21,12 @@
  */
 
 import { access } from 'node:fs/promises';
+import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import {
   cronTaskSessionDeletionId,
   getCronFilePath,
   updateCronTasks,
-  type DurableCronTask,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 
 /** A task is session-bound when it carries a non-empty `sessionId`. Mirrors the
  * strict check the other scheduled-task modules use (`scheduled-tasks.ts`,

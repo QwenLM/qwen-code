@@ -45,7 +45,7 @@
 
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
