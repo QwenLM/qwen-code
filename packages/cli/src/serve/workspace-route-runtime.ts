@@ -105,15 +105,28 @@ export function resolveWorkspaceEntryBySelector(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
+  const entries = registry.listEntries();
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = canonicalizeWorkspace(selector);
       const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
       if (canonicalMatch) return canonicalMatch;
-      for (const candidate of registry.listEntries()) {
-        if (
-          canonicalizeWorkspace(candidate.workspaceCwd) === canonicalSelector
-        ) {
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      for (const candidate of entries) {
+        let canonical: string;
+        try {
+          canonical = canonicalizeWorkspace(candidate.workspaceCwd);
+        } catch {
+          continue;
+        }
+        if (canonical === canonicalSelector) {
           return candidate;
         }
       }
@@ -122,13 +135,11 @@ export function resolveWorkspaceEntryBySelector(
     }
   }
   const normalizedSelector = normalizePortableAbsolutePath(selector);
-  return registry
-    .listEntries()
-    .find(
-      (candidate) =>
-        normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-        normalizedSelector,
-    );
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export function isPortableAbsolutePath(value: string): boolean {

@@ -7136,6 +7136,86 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     }
   });
 
+  it('aborts dir-switch release when a concurrent drainNow retains activeWatchDir while getPrWatchDeps stays on dirB (R1-1)', async () => {
+    const store = await import('./pr-watch-store.js');
+    const dirA = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-drain-a-'));
+    const dirB = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-drain-b-'));
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    let selectedWatchDir = dirA;
+    const makeWatchDeps = (dir: string) => ({
+      watchDir: dir,
+      locks: new PathMutexRegistry(),
+      allowedHosts: new Set(['github.com']),
+      drainEnabled: false,
+    });
+
+    let drainDepsEnabled = false;
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => makeWatchDeps(selectedWatchDir),
+      getPrDrainDeps: () =>
+        drainDepsEnabled
+          ? {
+              watchDir: dirA,
+              locks: new PathMutexRegistry(),
+              scanBindings: async () => ({ bindings: [], partial: false }),
+              actionTemplatesForHost: () => undefined,
+              resolveRuntime: (cwd: string) => registry.getByWorkspaceCwd(cwd),
+              isSessionLive: () => false,
+              wakeSession: async () => ({ kind: 'unavailable' as const }),
+              admitPrompt: async () => ({ deduplicated: false }),
+              readPushedHeads: async () => undefined,
+            }
+          : undefined,
+    });
+    const realRelease = store.releaseOwnedPrWatch;
+    let releaseCalls = 0;
+    let releaseOutcome: Awaited<ReturnType<typeof realRelease>> | undefined;
+    let existsRightAfterRelease: boolean | undefined;
+    const releaseSpy = vi
+      .spyOn(store, 'releaseOwnedPrWatch')
+      .mockImplementation(async (dir, shouldRelease) => {
+        releaseCalls += 1;
+        // getPrWatchDeps still returns dirB; a concurrent drainNow re-claims
+        // dirA (retain-claim, keeping the same owner record) and sets
+        // activeWatchDir = dirA via onClaimed before the release proceeds.
+        drainDepsEnabled = true;
+        await handle!.drainNow(trustedCwd);
+        drainDepsEnabled = false;
+        releaseOutcome = await realRelease(dir, shouldRelease);
+        existsRightAfterRelease = existsSync(path.join(dirA, 'owner.pid'));
+        return releaseOutcome;
+      });
+    try {
+      // Tick 1: claims dirA.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle?.whenIdle();
+      expect(existsSync(path.join(dirA, 'owner.pid'))).toBe(true);
+
+      // Tick 2: getPrWatchDeps switches to dirB and stays on dirB, while
+      // drainNow retains dirA during releaseOwnedPrWatch(dirA). Only the
+      // `activeWatchDir !== dirToRelease` conjunct protects dirA/owner.pid.
+      selectedWatchDir = dirB;
+      await vi.advanceTimersByTimeAsync(300_000);
+      await handle?.whenIdle();
+      expect(releaseCalls).toBeGreaterThanOrEqual(1);
+      expect(releaseOutcome).toBe('absent');
+      expect(existsRightAfterRelease).toBe(true);
+      expect(existsSync(path.join(dirA, 'owner.pid'))).toBe(true);
+    } finally {
+      releaseSpy.mockRestore();
+      vi.useRealTimers();
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(dirA);
+      await removeTempTree(dirB);
+    }
+  });
+
   it('stopWatch aborts and awaits an in-flight refresh tick even when no PR watch was claimed', async () => {
     const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
     const registry = createWorkspaceRegistry([trustedRuntime]);

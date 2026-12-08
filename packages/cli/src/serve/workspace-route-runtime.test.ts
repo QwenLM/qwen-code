@@ -35,6 +35,7 @@ import {
   resolveRegisteredWorkspaceRuntimeByPathSelector,
   resolveTrustedRuntime,
   resolveWorkspaceEntryBySelector,
+  resolveWorkspaceEntryBySelectorAsync,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
   resolveWorkspaceRuntimeFromParamAsync,
@@ -1407,6 +1408,70 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
         makeResponse(),
       );
       expect(resolvedFallback).toBe(rt1);
+
+      // Sync twin (R1-2): resolveWorkspaceEntryBySelector must also isolate
+      // per-candidate ELOOP errors and keep returning undefined for an
+      // unresolvable selector outside the registry.
+      const resolvedFallbackSync = resolveWorkspaceEntryBySelector(
+        fallbackRegistry,
+        ws1,
+      );
+      expect(resolvedFallbackSync?.current?.runtime).toBe(rt1);
+      const missingLoopA = path.join(root, 'missing-loop-a');
+      const missingLoopB = path.join(root, 'missing-loop-b');
+      fs.symlinkSync(missingLoopB, missingLoopA);
+      fs.symlinkSync(missingLoopA, missingLoopB);
+      expect(
+        resolveWorkspaceEntryBySelector(fallbackRegistry, missingLoopA),
+      ).toBeUndefined();
+      expect(
+        await resolveWorkspaceEntryBySelectorAsync(
+          fallbackRegistry,
+          missingLoopA,
+        ),
+      ).toBeUndefined();
+
+      // Parity & canonical-first order pin (kills M8-lexical-first-order): on
+      // a synthetic registry holding both a symlink spelling and the canonical
+      // spelling of one directory, trailing/redundant-slash selectors resolve
+      // to the canonical entry in BOTH sync and async resolvers.
+      const collisionRegistry = {
+        getEntryByWorkspaceId: () => undefined,
+        getEntryByWorkspaceCwd: () => undefined,
+        listEntries: () => [
+          {
+            workspaceId: 'via-link',
+            workspaceCwd: linkToWs1,
+            state: 'active',
+            current: { runtime: rtLoop },
+          },
+          {
+            workspaceId: 'via-real',
+            workspaceCwd: ws1,
+            state: 'active',
+            current: { runtime: rt1 },
+          },
+        ],
+      } as unknown as WorkspaceRegistry;
+      for (const selector of [
+        `${ws1}${path.sep}${path.sep}`,
+        `${ws1}${path.sep}`,
+        `${linkToWs1}${path.sep}${path.sep}`,
+        `${linkToWs1}${path.sep}`,
+      ]) {
+        expect(
+          resolveWorkspaceEntryBySelector(collisionRegistry, selector)
+            ?.workspaceId,
+        ).toBe('via-real');
+        expect(
+          (
+            await resolveWorkspaceEntryBySelectorAsync(
+              collisionRegistry,
+              selector,
+            )
+          )?.workspaceId,
+        ).toBe('via-real');
+      }
 
       // 3. When canonicalizing the selector itself fails (e.g. ELOOP), fall
       //    through to lexical normalized matching just like the sync resolver.
