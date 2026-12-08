@@ -2160,10 +2160,11 @@ export interface AvailableCommandsSnapshot {
   availableSkillDetails?: Array<{
     name: string;
     description?: string;
-    body?: string;
     filePath?: string;
     level?: string;
     modelInvocable?: boolean;
+    extensionName?: string;
+    authoredName?: string;
   }>;
 }
 
@@ -2280,7 +2281,6 @@ export async function buildAvailableCommandsSnapshot(
         skillDetailsByName.set(skill.name, {
           name: skill.name,
           description: skill.description,
-          body: skill.body,
           filePath: skill.filePath,
           level: skill.level,
           modelInvocable: skill.disableModelInvocation !== true,
@@ -2299,11 +2299,13 @@ export async function buildAvailableCommandsSnapshot(
     if (command.skillDetail.level === 'extension' && !existing) {
       continue;
     }
-    skillDetailsByName.set(command.skillDetail.name, {
+    const detail = {
       ...existing,
       ...command.skillDetail,
       modelInvocable: command.modelInvocable === true,
-    });
+    };
+    delete (detail as { body?: unknown }).body;
+    skillDetailsByName.set(command.skillDetail.name, detail);
   }
   const availableSkillDetails =
     skillDetailsByName.size > 0
