@@ -36,7 +36,7 @@ import {
   statSync,
 } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import { Minimatch } from 'minimatch';
+import { braceExpand, Minimatch } from 'minimatch';
 import { heapFlagMb } from './heap.js';
 import { stripComments } from './js-source.js';
 
@@ -157,6 +157,9 @@ export function isNegationExcluded(
   return workspaceDirFor(filePath, positives) !== null;
 }
 
+// minimatch's own ceiling (MAX_PATTERN_LENGTH = 1024 * 64); longer throws.
+const MAX_MODELED_GLOB_LENGTH = 1024 * 64;
+
 /**
  * Does the workspace list use a glob shape `workspaceDirFor` does not model?
  *
@@ -174,7 +177,19 @@ export function hasUnmodeledWorkspaceGlob(globs: string[]): boolean {
     const g = glob.replace(/^!/, '').replace(/^\.\//, '');
     // Remove the one supported wildcard, then check the rest of the pattern.
     const base = /^[^*]+\/\*$/.test(g) ? g.slice(0, -2) : g;
-    return new Minimatch(base, { magicalBraces: true }).hasMagic();
+    // minimatch refuses patterns over 64 KiB; an entry that long is not one the
+    // walker can model, so fall back rather than let the throw escape the planner.
+    if (base.length > MAX_MODELED_GLOB_LENGTH) return true;
+    try {
+      // `hasMagic` sees only the deduplicated expansion, so `{a,a}` and `{1..1}`
+      // look literal even though npm expands them. Compare the raw expansion too.
+      return (
+        braceExpand(base)[0] !== base ||
+        new Minimatch(base, { magicalBraces: true }).hasMagic()
+      );
+    } catch {
+      return true;
+    }
   });
 }
 

@@ -754,6 +754,8 @@ describe('hasUnmodeledWorkspaceGlob', () => {
     'packages/@(a|b)',
     'packages/{a,b}/*',
     '!packages/{a,b}',
+    'packages/{a,a}',
+    'packages/{1..1}',
   ])('is true for unsupported non-star glob %s', (glob) => {
     expect(hasUnmodeledWorkspaceGlob([glob])).toBe(true);
   });
@@ -763,6 +765,14 @@ describe('hasUnmodeledWorkspaceGlob', () => {
     expect(hasUnmodeledWorkspaceGlob(['packages/*', 'apps/web'])).toBe(false);
     expect(hasUnmodeledWorkspaceGlob(['!packages/desktop'])).toBe(false);
     expect(hasUnmodeledWorkspaceGlob(['packages/foo(bar)'])).toBe(false);
+    // npm does not expand a single-alternative brace, so it stays a literal.
+    expect(hasUnmodeledWorkspaceGlob(['packages/{a}'])).toBe(false);
+  });
+
+  it("falls back instead of throwing on an entry over minimatch's 64 KiB limit", () => {
+    expect(hasUnmodeledWorkspaceGlob(['packages/' + 'a'.repeat(70_000)])).toBe(
+      true,
+    );
   });
 
   it('treats an unbalanced brace, bracket or extglob as a literal instead of throwing', () => {
