@@ -84,9 +84,7 @@ public final class WorkspaceUserShellService {
             UserShellCommandResult result = invoke(current.getLease(), sessionId, executionId, cwd, command);
             sessions.recordUserShellCompleted(tenantId, sessionId, result);
             recorded = true;
-            if (!settle(tenantId, sessionId, executionId, hold, invocationId, dispatched, recorded)) {
-                throw unavailable("The Session did not settle the shell execution; retry shortly.");
-            }
+            settle(tenantId, sessionId, executionId, hold, invocationId, dispatched, recorded);
             return result;
         } finally {
             if (!recorded) {
@@ -95,7 +93,7 @@ public final class WorkspaceUserShellService {
         }
     }
 
-    private boolean settle(String tenantId, String sessionId, String executionId, ToolExecutionRecord hold,
+    private void settle(String tenantId, String sessionId, String executionId, ToolExecutionRecord hold,
             String invocationId, boolean dispatched, boolean recorded) {
         String runtimeSessionId = hold.getRuntimeSessionId();
         try {
@@ -108,15 +106,14 @@ public final class WorkspaceUserShellService {
                     ? broker.release(sessionId, runtimeSessionId, false, null)
                     : CompletableFuture.completedFuture(false)).exceptionally(error -> false);
             if (recorded) {
-                return Boolean.TRUE.equals(settledAndReleased.toCompletableFuture()
+                // A recorded command outcome is already durable; release the hold best-effort
+                // so the next composer command is not refused by a still-active hold.
+                settledAndReleased.toCompletableFuture()
                         .orTimeout(SETTLE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
-                        .exceptionally(error -> false)
-                        .join());
+                        .exceptionally(error -> null).join();
             }
-            return false;
         } catch (RuntimeException ignored) {
             // The original hold remains observable by the Broker lifecycle.
-            return false;
         }
     }
 
