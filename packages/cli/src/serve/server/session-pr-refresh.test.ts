@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
+import { hydrateSessionPrsForStatus } from '../routes/session-pr-bindings.js';
+import { SESSION_PR_ISSUE_LIST_LIMIT } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
 import { existsSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
@@ -38,12 +40,41 @@ import {
   SessionArchiveCoordinator,
 } from './session-archive.js';
 import * as sessionListModule from './session-list.js';
+import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import {
+  prWatchOwnerPath,
+  buildPrWatchOwnerRecord,
+  prWatchFilePath,
+  readPrWatchStateSync,
+  writePrWatchStateSync,
+  PR_WATCH_PENDING_CAP,
+} from './pr-watch-store.js';
+import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
 import {
   refreshWorkspaceSessionPrStates,
   resolveSessionPrRefreshIntervalMs,
   startSessionPrRefreshTimer,
 } from './session-pr-refresh.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import {
+  isSlowTestHost,
+  slowHostBudgetMs,
+} from '../../test-utils/slow-test-host.js';
+
+// The timer ceiling above is derived, so the waits under it have to be too:
+// a 15s fast ceiling cannot contain a hardcoded 10s + 10s + 30s chain, or
+// vitest truncates the case before the last wait reports its own assertion.
+// An idle host keeps vi.waitFor's 1s default; a saturated one gets the
+// contended budget.
+const OBSERVE_WAIT_MS = slowHostBudgetMs(1_000, 10_000);
+const SETTLE_WAIT_MS = slowHostBudgetMs(1_000, 30_000);
+
+// Captured at module load, before any case installs fake timers: the
+// rotation loop has to give the refresh tail REAL wall time, and inside a
+// fake-timer case `setTimeout` is the faked one. Vitest fakes `setImmediate`
+// as well (it excludes only nextTick/queueMicrotask), so the setImmediate
+// settle idiom used by the real-timer cases below cannot serve here.
+const realSetTimeout = globalThis.setTimeout;
 
 // dispose() stops the next tick but does not await the sweep already in
 // flight, so a sweep can still be writing under the temp tree while teardown
@@ -59,14 +90,27 @@ const removeTempTree = (dir: string) =>
   });
 
 // Delegating spy: the Aone tests seed a real repository, so resolution must
-// really run — the spy only makes its per-sweep cost observable.
+// really run — the spy only makes its per-sweep cost observable. The probe
+// budget is test-generous: on a saturated host the production spawn can time
+// out and degrade resolution to undefined, trading the case's value
+// assertion for a host artifact. A single attempt with headroom keeps the
+// assertion reading "resolution succeeded" instead of "the second attempt
+// succeeded".
 const aoneMocks = vi.hoisted(() => ({
   resolveAoneWorkspaceRepo: vi.fn(),
 }));
 vi.mock('./aone-mrs.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./aone-mrs.js')>();
   aoneMocks.resolveAoneWorkspaceRepo.mockImplementation(
-    actual.resolveAoneWorkspaceRepo,
+    (cwd: string, env?: Readonly<Record<string, string | undefined>>) =>
+      // Derived, not copied: a hand-written literal would drop below the
+      // production budget if GIT_ORIGIN_TIMEOUT_MS ever rose, and resolution
+      // would degrade to undefined again on a saturated host.
+      actual.resolveAoneWorkspaceRepo(
+        cwd,
+        env,
+        actual.GIT_ORIGIN_TIMEOUT_MS * 3,
+      ),
   );
   return {
     ...actual,
@@ -79,6 +123,22 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   fetchGitHubPullRequests: vi.fn(),
   fetchGitHubPullRequestIssues: vi.fn(),
 }));
+
+const attributionMocks = vi.hoisted(() => ({
+  fetchAttributionRepoKeys: vi.fn(),
+}));
+
+// The sweep attests retirement with the repo gh itself resolves, which is the
+// PARENT in a fork checkout — never the origin remote.
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchAttributionRepoKeys: attributionMocks.fetchAttributionRepoKeys,
+  }),
+);
 
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn<typeof import('node:fs/promises').readFile>(),
@@ -230,6 +290,9 @@ describe('refreshWorkspaceSessionPrStates', () => {
     );
     process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
     fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/o/r',
+    });
     markSessionCatalogChanged = vi.fn();
     runtime = {
       workspaceId: 'primary',
@@ -304,7 +367,14 @@ describe('refreshWorkspaceSessionPrStates', () => {
     );
   });
 
-  describe('on an Aone workspace', () => {
+  // The real-git origin probe runs under the test-generous budget above
+  // (GIT_ORIGIN_TIMEOUT_MS * 3 = 15s); the ceiling keeps probe + seeded git +
+  // refresh tail inside the lane budget on contended hosts. The arm is raised
+  // to a flat 60s — never below the probe budget on an idle host, and never
+  // below the 60s the autofix verification gate grants via --testTimeout
+  // (a lower per-file ceiling would outrank that flag; see R4-1).
+  const AONE_CEILING_MS = 60_000;
+  describe('on an Aone workspace', { timeout: AONE_CEILING_MS }, () => {
     const AONE_URL =
       'https://code.alibaba-inc.com/jspt/agentic_coding/codereview/26430560';
 
@@ -328,6 +398,39 @@ describe('refreshWorkspaceSessionPrStates', () => {
         ...overrides,
       };
     }
+
+    it('still retires a marked merged binding: Aone has no closing-issues lookup', async () => {
+      // The marker veto is GitHub-only. On Aone no branch ever fetches an
+      // issue snapshot, so vetoing here would leave the entry inconvergeable
+      // and re-open the per-tick origin resolution this branch prevents.
+      await seedSession(SESSION_A);
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(prPath), { recursive: true });
+      await fsp.writeFile(
+        prPath,
+        JSON.stringify({
+          prs: [
+            {
+              number: 26430560,
+              url: AONE_URL,
+              createdAt: '2026-08-20T00:00:00.000Z',
+              state: 'merged',
+              issues: [19110],
+            },
+          ],
+        }),
+        'utf-8',
+      );
+
+      await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        aoneBackend: fakeAoneBackend(),
+      });
+
+      expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+    });
 
     it('refreshes a binding state through mr view', async () => {
       await seedSession(SESSION_A);
@@ -1252,6 +1355,829 @@ describe('refreshWorkspaceSessionPrStates', () => {
     }
   });
 
+  it('skips terminal empty-list convergence for a merged binding carrying the dropped-issues marker, emits a deduped daemonLog warning, and still converges on authoritative NOT_FOUND', async () => {
+    await seedSession(SESSION_A);
+    const prPathA = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPathA), { recursive: true });
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    // Negative control: a genuinely never-fetched merged binding in another
+    // session still converges to `issues: []` on cli_unavailable (and emits no
+    // dropped-snapshot warning).
+    await seedSession(SESSION_B);
+    const prPathB = sessionService.getPrSessionPathForArchiveState(
+      SESSION_B,
+      'active',
+    );
+    await upsertSessionPr(prPathB, {
+      number: 45,
+      url: 'https://github.com/o/r/pull/45',
+      state: 'merged',
+    });
+
+    const daemonLog = { warn: vi.fn() };
+    const unavailableReplies = [
+      { kind: 'cli_unavailable' as const },
+      { kind: 'not_a_repo' as const },
+      { kind: 'repo_unresolved' as const },
+      {
+        kind: 'failed' as const,
+        message: 'transient error',
+        gitRoot: runtime.workspaceCwd,
+      },
+    ];
+    for (const reply of unavailableReplies) {
+      fetchGitHubPullRequestIssuesMock.mockClear();
+      fetchGitHubPullRequestIssuesMock.mockResolvedValue(reply);
+      const res = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+        daemonLog: daemonLog as never,
+      });
+      // SESSION_B converges on the first iteration; SESSION_A must never gain `issues: []`.
+      expect(res.scanned).toBe(2);
+      expect(res.updated).toBe(reply.kind === 'cli_unavailable' ? 1 : 0);
+      const rawA = JSON.parse(await fsp.readFile(prPathA, 'utf-8')) as {
+        prs: Array<{ issues?: unknown }>;
+      };
+      expect(rawA.prs[0]?.issues).toEqual(overCapIssues);
+      expect((await readSessionPrs(prPathB))?.[0]?.issues).toEqual([]);
+    }
+    // Deduped daemonLog warning fires once across all 4 sweeps for SESSION_A
+    // and never for healthy SESSION_B.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+    );
+
+    // Foreign-repo merged entry with malformed issues is also not stamped `issues: []`,
+    // even when a healthy same-repo lookup runs in the same sweep (`lookupAnswered = true`).
+    await upsertSessionPr(prPathB, {
+      number: 47,
+      url: 'https://github.com/o/r/pull/47',
+      state: 'open',
+    });
+    const foreignPrPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_C,
+      'active',
+    );
+    await seedSession(SESSION_C);
+    await fsp.writeFile(
+      foreignPrPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 46,
+            url: 'https://github.com/other/repo/pull/46',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, [closingIssue(19110)]],
+        [47, []],
+      ]),
+    );
+
+    const healed = await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    expect(healed.scanned).toBe(3);
+    expect(healed.updated).toBe(2);
+    // Healthy lookup heals SESSION_A's merged PR #44 with authoritative issues.
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([
+      closingIssue(19110),
+    ]);
+    // Foreign merged PR #46 was NOT permanently stamped `issues: []`.
+    const rawForeign = JSON.parse(
+      await fsp.readFile(foreignPrPath, 'utf-8'),
+    ) as { prs: Array<{ number: number; issues?: unknown }> };
+    expect(rawForeign.prs.find((p) => p.number === 46)?.issues).toEqual([
+      19110,
+    ]);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    expect(daemonLog.warn).toHaveBeenLastCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      { sessionId: SESSION_C, dropped: '#46 (issues)' },
+    );
+
+    // Authoritative NOT_FOUND (`kind: 'ok'` with PR absent) MUST converge even
+    // a dropped-issues merged entry so deleted/transferred PRs do not burn
+    // GraphQL lookups every sweep forever.
+    await fsp.writeFile(
+      prPathA,
+      JSON.stringify({
+        prs: [
+          {
+            number: 48,
+            url: 'https://github.com/o/r/pull/48',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(47, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+    const converged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(converged.updated).toBe(1);
+    expect((await readSessionPrs(prPathA))?.[0]?.issues).toEqual([]);
+
+    fetchGitHubPullRequestIssuesMock.mockClear();
+    const afterConverged = await refreshWorkspaceSessionPrStates(runtime);
+    expect(afterConverged.updated).toBe(0);
+    // Only open PR #47 is re-queried on the next sweep; retired #48 is gone.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+  });
+
+  it('keeps the dropped-issues veto after a sibling entry rewrites the whole sidecar', async () => {
+    // The veto must be durable: `updateSessionPrStates` re-reads the sanitized
+    // list and writes it wholesale, so a refresh for the open sibling erases
+    // the malformed `issues` from disk. Without a persisted marker the merged
+    // entry would then look never-fetched and the next unavailable sweep would
+    // retire it with a terminal `issues: []`.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 50,
+            url: 'https://github.com/o/r/pull/50',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(50, 'closed')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'cli_unavailable',
+    });
+
+    // Sweep 1 rewrites the sidecar for the sibling's state change.
+    const first = await refreshWorkspaceSessionPrStates(runtime);
+    expect(first.scanned).toBe(1);
+    expect(first.updated).toBe(1);
+    const afterWrite = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedAfterWrite = afterWrite.prs.find((p) => p.number === 44);
+    expect(mergedAfterWrite?.issues).toBeUndefined();
+    expect(mergedAfterWrite?.issuesDropped).toBe(true);
+    expect(afterWrite.prs.find((p) => p.number === 50)?.issues).toBeUndefined();
+
+    // Sweep 2 still cannot reach GitHub: the merged entry must stay unknown.
+    const second = await refreshWorkspaceSessionPrStates(runtime);
+    expect(second.scanned).toBe(1);
+    const final = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedFinal = final.prs.find((p) => p.number === 44);
+    expect(mergedFinal?.issues).toBeUndefined();
+    expect(mergedFinal?.issuesDropped).toBe(true);
+
+    // A healthy answer heals it and clears the marker.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([[44, [closingIssue(19110)]]]),
+    );
+    await refreshWorkspaceSessionPrStates(runtime);
+    const healed = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown; issuesDropped?: unknown }>;
+    };
+    const mergedHealed = healed.prs.find((p) => p.number === 44);
+    expect(mergedHealed?.issues).toEqual([closingIssue(19110)]);
+    expect(mergedHealed?.issuesDropped).toBeUndefined();
+  });
+
+  it('never retires a marked foreign merged binding when no list query resolved the workspace repo', async () => {
+    // All-merged workspace: `pendingNumbers` carries no open binding, so the
+    // list query is skipped and `repoKey` stays unknown. `isForeign` then
+    // reads every URL as same-repo, and an authoritative answer about the
+    // workspace's own PRs must not be taken as an answer about this one.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, index) => closingIssue(index + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a same-repo marked merged binding in an all-merged workspace via the repo gh resolves', async () => {
+    // No listing runs here either, but the lookup's own repo resolution
+    // attests the binding, so an authoritative NOT_FOUND can retire a
+    // deleted/transferred PR instead of re-querying it every sweep forever.
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never retires a foreign marked binding even when the lookup answers about the workspace repo', async () => {
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/other/repo/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+    const result = await refreshWorkspaceSessionPrStates(runtime);
+
+    // Queried (no listing means nothing is filtered out), but the answer is
+    // about github.com/o/r, so it cannot retire a github.com/other/repo binding.
+    expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalled();
+    expect(result.updated).toBe(0);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('heals a parent-repo binding in a fork+upstream checkout, where gh resolves the upstream', async () => {
+    // origin is the fork; gh resolves the PARENT for PR operations, and that is
+    // where the binding lives. An origin-derived key would read it as foreign.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:me/fork.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    execSync('git remote add upstream git@github.com:org/r.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/org/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    // The answer carries the PARENT url, matching the binding.
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: new Map([
+        [
+          44,
+          {
+            url: 'https://github.com/org/r/pull/44',
+            issues: [closingIssue(19110)],
+          },
+        ],
+      ]),
+    });
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([44]);
+    const healed = (await readSessionPrs(prPath))?.[0];
+    expect(healed?.issues).toEqual([closingIssue(19110)]);
+    expect(healed?.issuesDropped).toBeUndefined();
+  });
+
+  it('retires a parent-repo marked merged binding in a fork+upstream checkout when the answer omits it', async () => {
+    // Retirement is the branch that consults attestation, so it is the one
+    // that distinguishes gh's resolved repo from the origin remote.
+    execSync('git init', { cwd: workspaceCwd, stdio: 'pipe' });
+    execSync('git remote add origin git@github.com:me/fork.git', {
+      cwd: workspaceCwd,
+      stdio: 'pipe',
+    });
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/org/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('never stamps a fork-repo binding the lookup did not cover', async () => {
+    // Mirror direction: the listing resolves the parent, so a binding in the
+    // fork itself is filtered out of the query. The checkout's own key must
+    // not attest it just because the checkout lives there.
+    // Measured gh shape for fork+upstream: gh prefers `upstream`, so it
+    // resolves the parent and reports no `parent` key (the parent is not a fork).
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+          {
+            number: 47,
+            url: 'https://github.com/org/r/pull/47',
+            createdAt: '2026-08-20T00:00:01.000Z',
+            state: 'open',
+            // Already current, so this sweep writes nothing and the fork
+            // entry's on-disk bytes are the ones under test.
+            issues: [],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [
+        { ...pr(47, 'open'), url: 'https://github.com/org/r/pull/47' },
+      ],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[47, []]]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect(fetchGitHubPullRequestIssuesMock.mock.calls[0]?.[2]).toEqual([47]);
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ number: number; issues?: unknown }>;
+    };
+    expect(raw.prs.find((p) => p.number === 44)?.issues).toEqual(overCapIssues);
+  });
+
+  it('retires a marked merged fork binding in an origin-only fork checkout', async () => {
+    // The ONLY layout where `resolved` and `parent` differ: with no upstream
+    // remote gh resolves the fork itself, and the PR queries cover that fork
+    // too (measured: `gh pr list` there returns the fork's own, empty, list).
+    // Preferring `parent` attests the upstream repo the query never covered,
+    // and this binding would re-enter the lookup every sweep forever.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({
+      resolved: 'github.com/me/fork',
+      parent: 'github.com/org/r',
+    });
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/me/fork/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: Array.from(
+              { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+              (_, i) => closingIssue(i + 1),
+            ),
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    expect((await readSessionPrs(prPath))?.[0]?.issues).toEqual([]);
+  });
+
+  it('does not retire a marked merged binding when gh cannot resolve the repo', async () => {
+    // Negative control for the attestation source: no resolution, no proof.
+    attributionMocks.fetchAttributionRepoKeys.mockResolvedValue({});
+    await seedSession(SESSION_A);
+    const prPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const overCapIssues = Array.from(
+      { length: SESSION_PR_ISSUE_LIST_LIMIT + 1 },
+      (_, i) => closingIssue(i + 1),
+    );
+    await fsp.mkdir(path.dirname(prPath), { recursive: true });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'merged',
+            issues: overCapIssues,
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
+
+    await refreshWorkspaceSessionPrStates(runtime);
+
+    const raw = JSON.parse(await fsp.readFile(prPath, 'utf-8')) as {
+      prs: Array<{ issues?: unknown }>;
+    };
+    expect(raw.prs[0]?.issues).toEqual(overCapIssues);
+  });
+
+  it('labels the archived half in the warning so the two files are distinguishable', async () => {
+    await seedSession(SESSION_A);
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+    const payloads = daemonLog.warn.mock.calls.map((c) => c[1]);
+    expect(payloads).toEqual([
+      { sessionId: SESSION_A, dropped: '#44 (issues)' },
+      {
+        sessionId: SESSION_A,
+        dropped: '#44 (issues)',
+        archiveState: 'archived',
+      },
+    ]);
+  });
+
+  it('reports an archived-only malformed sidecar, and shares one warning with the status surface', async () => {
+    await seedSession(SESSION_A);
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    const malformed = JSON.stringify({
+      prs: [
+        {
+          number: 44,
+          url: 'https://github.com/o/r/pull/44',
+          createdAt: '2026-08-20T00:00:00.000Z',
+          state: 'open',
+          issues: [19110],
+        },
+      ],
+    });
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(archivedPath, malformed, 'utf-8');
+    await fsp.copyFile(
+      sessionService
+        .getPrSessionPathForArchiveState(SESSION_A, 'active')
+        .replace(/\.pr\.json$/, '.jsonl'),
+      archivedPath.replace(/\.pr\.json$/, '.jsonl'),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([[44, []]]));
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // The archived half must be reported at all, and labelled as archived.
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+    expect(daemonLog.warn).toHaveBeenCalledWith(
+      'session PR sidecar dropped malformed derived snapshot',
+      {
+        sessionId: SESSION_A,
+        dropped: '#44 (issues)',
+        archiveState: 'archived',
+      },
+    );
+
+    // A status poll reads the ACTIVE half. Give it the same malformed content
+    // and the same logger: the two surfaces must not each emit a line for the
+    // same file.
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    const afterSweep = daemonLog.warn.mock.calls.length;
+    // The sweep heals the file, so restore the malformed content before the
+    // status read: otherwise it reads a clean sidecar and never warns, which
+    // would make this assertion hold for any identity at all.
+    await fsp.writeFile(activePath, malformed, 'utf-8');
+    await hydrateSessionPrsForStatus(
+      activePath,
+      SESSION_A,
+      {},
+      daemonLog as never,
+    );
+    expect(daemonLog.warn.mock.calls.length).toBe(afterSweep);
+  });
+
+  it('keeps one warning per sidecar when a session has a clean archived half', async () => {
+    // The sweep reads both halves of a session. Keying the dedupe on the
+    // session alone lets the clean half re-arm the corrupt half every sweep.
+    await seedSession(SESSION_A);
+    const activePath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'active',
+    );
+    const archivedPath = sessionService.getPrSessionPathForArchiveState(
+      SESSION_A,
+      'archived',
+    );
+    await fsp.mkdir(path.dirname(activePath), { recursive: true });
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await fsp.mkdir(path.dirname(archivedPath), { recursive: true });
+    await fsp.writeFile(
+      archivedPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 45,
+            url: 'https://github.com/o/r/pull/45',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    const archivedTranscript = archivedPath.replace(/\.pr\.json$/, '.jsonl');
+    await fsp.copyFile(
+      activePath.replace(/\.pr\.json$/, '.jsonl'),
+      archivedTranscript,
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(44, 'open'), pr(45, 'open')],
+    });
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(
+      prIssues([
+        [44, []],
+        [45, []],
+      ]),
+    );
+    const daemonLog = { warn: vi.fn() };
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+    // Re-corrupt the active half so a second sweep reads it malformed again.
+    await fsp.writeFile(
+      activePath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 44,
+            url: 'https://github.com/o/r/pull/44',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      daemonLog: daemonLog as never,
+    });
+
+    expect(daemonLog.warn).toHaveBeenCalledTimes(1);
+  });
+
   it('applies fetched issues to bindings spelled with non-canonical urls', async () => {
     // The bind path accepts any http(s) url: `/files`, `www.`, `http:`,
     // `.diff`, `.patch` all name the same PR and must receive its issues,
@@ -1918,9 +2844,1145 @@ describe('refreshWorkspaceSessionPrStates', () => {
       await fsp.rm(parent, { recursive: true, force: true });
     }
   });
+
+  describe('PR watch listing write', () => {
+    const identity42 = {
+      host: 'github.com',
+      repo: 'o/r',
+      number: 42,
+    } as const;
+
+    const allowedHosts = new Set(['github.com']);
+
+    async function seedHiddenCatalogSession(sessionId: string): Promise<void> {
+      await seedSession(sessionId);
+      const chatsDir = path.join(
+        new Storage(workspaceCwd).getProjectDir(),
+        'chats',
+      );
+      await fsp.appendFile(
+        path.join(chatsDir, `${sessionId}.jsonl`),
+        `${JSON.stringify({
+          uuid: `${sessionId}-source`,
+          parentUuid: `${sessionId}-user-1`,
+          sessionId,
+          timestamp: '2026-08-01T00:00:01.000Z',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'agent-host' },
+          cwd: workspaceCwd,
+        })}\n`,
+        'utf8',
+      );
+    }
+
+    async function withWatchDir(
+      run: (watchDir: string) => Promise<void>,
+    ): Promise<void> {
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-'),
+      );
+      try {
+        await run(watchDir);
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    }
+
+    async function seedBinding(...numbers: number[]): Promise<void> {
+      await seedSession(SESSION_A);
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      for (const number of numbers.length > 0 ? numbers : [42]) {
+        await upsertSessionPr(prPath, {
+          number,
+          url: `https://github.com/o/r/pull/${number}`,
+          state: 'open',
+        });
+      }
+    }
+
+    it('records each listed state and returns the keys it covered', async () => {
+      await seedBinding(42, 43, 44);
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-'),
+      );
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [
+          pr(42, 'closed'),
+          { ...pr(43, 'open'), state: 'draft' },
+          pr(44, 'merged'),
+        ],
+      });
+      try {
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+
+        expect(result.listedKeys).toEqual(
+          new Set([
+            'github.com/o/r#42',
+            'github.com/o/r#43',
+            'github.com/o/r#44',
+          ]),
+        );
+        const closed = readPrWatchStateSync(watchDir, identity42);
+        expect(closed.kind).toBe('state');
+        if (closed.kind !== 'state') throw new Error('unreachable');
+        expect(closed.state.state).toBe('closed');
+        expect(closed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
+        // A draft is still open in the watch snapshot.
+        const draft = readPrWatchStateSync(watchDir, {
+          ...identity42,
+          number: 43,
+        });
+        expect(draft.kind === 'state' && draft.state.state).toBe('open');
+        const merged = readPrWatchStateSync(watchDir, {
+          ...identity42,
+          number: 44,
+        });
+        expect(merged.kind === 'state' && merged.state.state).toBe('merged');
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('projects full-detail activity without confusing listing and detail freshness', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          mergeableObserved: 'unknown',
+          latestComment: {
+            id: 'PRRC_1',
+            createdAt: '2026-11-08T00:00:00.000Z',
+            author: 'octocat',
+          },
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual({
+          observedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          mergeable: 'unknown',
+          latestComment: {
+            id: 'PRRC_1',
+            createdAt: '2026-11-08T00:00:00.000Z',
+            author: 'octocat',
+          },
+        });
+        const listed = readPrWatchStateSync(watchDir, identity42);
+        expect(listed.kind).toBe('state');
+        if (listed.kind === 'state') {
+          expect(listed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
+          expect(listed.state.detailObservedAt).toBe(
+            '2026-11-09T00:00:00.000Z',
+          );
+        }
+        const unchanged = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-11T00:00:00.000Z'),
+          },
+        );
+        expect(unchanged.updated).toBe(0);
+      });
+    });
+
+    it('projects watch activity even when the open PR is absent from gh pr list', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+          mergeableObserved: 'conflicting',
+          reviewDecision: 'approved',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual({
+          observedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+          mergeable: 'conflicting',
+          reviewDecision: 'approved',
+        });
+      });
+    });
+
+    it('propagates merged watch state without attaching watch activity for unlisted PRs (R1-3 / R2-10)', async () => {
+      await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'merged',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          mergeableObserved: 'conflicting',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.state).toBe('merged');
+        expect(saved?.activity).toBeUndefined();
+      });
+    });
+
+    it('propagates reopened open state and activity back into a closed unlisted binding (R1-3)', async () => {
+      const foreignUrl = 'https://github.com/other/fork/pull/42';
+      const foreignIdentity = {
+        host: 'github.com',
+        repo: 'other/fork',
+        number: 42,
+      };
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await upsertSessionPr(prPath, {
+        number: 42,
+        url: foreignUrl,
+        state: 'closed',
+      });
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, foreignIdentity, {
+          pr: foreignIdentity,
+          state: 'open',
+          observedAt: '2026-11-10T00:00:00.000Z',
+          detailObservedAt: '2026-11-10T00:00:00.000Z',
+          headSha: 'e'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / reopened'],
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:05:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.state).toBe('open');
+        expect(saved?.activity?.checks).toBe('failing');
+        expect(saved?.activity?.failingChecks).toEqual(['CI / reopened']);
+      });
+    });
+
+    it('does not attach frozen watch activity when a lagging listing still reports open (activityFromWatchState gate)', async () => {
+      await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'merged',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / stale'],
+        });
+        // Another host/owner holds the watch dir so recordListingState skips
+        // overwriting the merged watch snapshot while watchProjectionForBinding
+        // still reads it against the lagging `open` listing.
+        await fsp.writeFile(
+          path.join(watchDir, 'owner.pid'),
+          JSON.stringify({
+            pid: process.pid,
+            procStart: 'other-boot:0',
+            startedAt: '2026-11-09T00:00:00.000Z',
+          }),
+        );
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.activity).toBeUndefined();
+      });
+    });
+
+    it('keeps same-numbered workspace and foreign PRs isolated while projecting foreign watch activity (R1-1 / R2-17)', async () => {
+      const foreignUrl = 'https://github.com/other/fork/pull/42';
+      const foreignIdentity = {
+        host: 'github.com',
+        repo: 'other/fork',
+        number: 42,
+      };
+      const prPathA = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      const prPathB = sessionService.getPrSessionPathForArchiveState(
+        SESSION_B,
+        'active',
+      );
+      const localUrl = pr(42, 'open').url;
+      await upsertSessionPr(prPathA, {
+        number: 42,
+        url: localUrl,
+        state: 'open',
+      });
+      await upsertSessionPr(prPathB, {
+        number: 42,
+        url: foreignUrl,
+        state: 'open',
+      });
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, foreignIdentity, {
+          pr: foreignIdentity,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'd'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / foreign'],
+        });
+        // Workspace repo's own PR #42 is merged (SESSION_A), while SESSION_B bound other/fork#42 (open).
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const localSaved = (await readSessionPrs(prPathA))?.[0];
+        const foreignSaved = (await readSessionPrs(prPathB))?.[0];
+        expect(localSaved?.url).toBe(localUrl);
+        expect(localSaved?.state).toBe('merged');
+        expect(foreignSaved?.url).toBe(foreignUrl);
+        expect(foreignSaved?.state).toBe('open');
+        expect(foreignSaved?.activity?.checks).toBe('failing');
+        expect(foreignSaved?.activity?.failingChecks).toEqual(['CI / foreign']);
+      });
+    });
+
+    it('preserves an existing watch file rather than replacing it', async () => {
+      await seedBinding();
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-'),
+      );
+      writePrWatchStateSync(watchDir, identity42, {
+        pr: identity42,
+        state: 'open',
+        headSha: 'b'.repeat(40),
+        delivered: ['ci_failure@old'],
+        pending: [
+          {
+            type: 'ci_failure',
+            key: 'ci_failure@queued',
+            summary: 'CI failed',
+            detectedAt: '2026-11-09T00:00:00.000Z',
+          },
+        ],
+      });
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed')],
+      });
+      try {
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.state).toBe('closed');
+        // The listing observes state only; the view's own fields survive.
+        expect(after.state.headSha).toBe('b'.repeat(40));
+        expect(after.state.delivered).toEqual(['ci_failure@old']);
+        // The undelivered queue survives, and the closure the listing just
+        // observed is appended to it — the listing is an observer, so it must
+        // fire the state_change the now-skipped view would have fired.
+        expect(after.state.pending).toEqual([
+          {
+            type: 'ci_failure',
+            key: 'ci_failure@queued',
+            summary: 'CI failed',
+            detectedAt: '2026-11-09T00:00:00.000Z',
+          },
+          expect.objectContaining({
+            type: 'state_change',
+            summary: 'PR closed',
+          }),
+        ]);
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('writes nothing while another daemon holds the owner record', async () => {
+      await seedBinding();
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-'),
+      );
+      // A record this machine cannot verify — a foreign PID namespace — blocks
+      // the claim outright. A foreign pid alone would not: the claim only
+      // treats a record as live when its process token matches, so a stale
+      // pid with our own token is swept rather than honoured.
+      const record = buildPrWatchOwnerRecord();
+      await fsp.writeFile(
+        prWatchOwnerPath(watchDir),
+        JSON.stringify({ ...record, pidNs: (record.pidNs ?? 0) + 1 }),
+        'utf8',
+      );
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed')],
+      });
+      try {
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          },
+        );
+        // The keys are still reported: they describe what the listing saw,
+        // not what this daemon was allowed to write.
+        expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
+        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('takes the per-PR lock before writing', async () => {
+      await seedBinding();
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-lock-'),
+      );
+      const locks = new PathMutexRegistry();
+      let openGate: () => void = () => {};
+      const gate = new Promise<void>((resolve) => {
+        openGate = resolve;
+      });
+      let holding = false;
+      // Hold the lock the observation takes — the watch file path, not the
+      // logical key. Holding the key would let a write that locks the key
+      // proceed and this case would pass while serializing with nothing.
+      const held = locks.runExclusive(
+        prWatchFilePath(watchDir, identity42),
+        async () => {
+          holding = true;
+          await gate;
+        },
+      );
+      // Wait on the condition, not on a turn budget: the refresh does real
+      // filesystem work before it reaches the lock, so any fixed number of
+      // event-loop turns is a machine-speed verdict. A bare promise wait would
+      // hang instead of reddening when the lock is never taken at all.
+      await vi.waitFor(() => expect(holding).toBe(true), { timeout: 15_000 });
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed')],
+      });
+      let pending: Promise<unknown> | undefined;
+      try {
+        // Record the lock attempt itself, so the assertion is about a lock that
+        // was actually taken rather than one that has not been reached yet.
+        const attempts: string[] = [];
+        const real = locks.runExclusive.bind(locks);
+        locks.runExclusive = <T>(
+          key: string,
+          fn: () => Promise<T>,
+          signal?: AbortSignal,
+        ): Promise<T> => {
+          attempts.push(key);
+          return real(key, fn, signal);
+        };
+        pending = refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: { watchDir, locks, allowedHosts },
+        });
+        await vi.waitFor(() => expect(attempts).toHaveLength(1), {
+          timeout: 15_000,
+        });
+        // The identity is the watch file path, not the logical key.
+        expect(attempts).toEqual([prWatchFilePath(watchDir, identity42)]);
+        // The lock is held by someone else, so the write must still be waiting.
+        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        openGate();
+        await held;
+        await pending;
+        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+      } finally {
+        openGate();
+        await held;
+        // Settle the refresh before removing the tree: otherwise it writes into
+        // a fixture that is already being torn down and removeTempTree throws
+        // ENOTEMPTY, masking whatever the case actually asserted.
+        await pending?.catch(() => {});
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('logs and re-initialises an invalid watch file', async () => {
+      await seedBinding();
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-invalid-'),
+      );
+      await fsp.writeFile(
+        prWatchFilePath(watchDir, identity42),
+        'not json at all',
+        'utf8',
+      );
+      const logged: string[] = [];
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed')],
+      });
+      try {
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+            log: (m) => logged.push(m),
+          },
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.state).toBe('closed');
+        // A lost baseline must not be silent on this path either.
+        expect(logged.some((m) => m.includes('invalid watch file'))).toBe(true);
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('does not create a watch file for a listed PR with no binding', async () => {
+      await seedBinding(42);
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-unbound-'),
+      );
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed'), pr(43, 'closed')],
+      });
+      try {
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          },
+        );
+        // The key is still reported — it describes what the listing covered.
+        expect(result.listedKeys).toEqual(
+          new Set(['github.com/o/r#42', 'github.com/o/r#43']),
+        );
+        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        // But the unbound one gets no file: the drain deletes unbound files on
+        // a complete scan, so writing it would churn every tick.
+        expect(
+          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+        ).toBe('absent');
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('does not create a watch file for a PR bound only to an archived session', async () => {
+      await seedBinding(42);
+      await seedArchivedSession(SESSION_B);
+      await upsertSessionPr(
+        sessionService.getPrSessionPathForArchiveState(SESSION_B, 'archived'),
+        {
+          number: 43,
+          url: 'https://github.com/o/r/pull/43',
+          state: 'open',
+        },
+      );
+      const watchDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'pr-watch-listing-archived-'),
+      );
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed'), pr(43, 'closed')],
+      });
+      try {
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          },
+        );
+        expect(result.listedKeys).toEqual(
+          new Set(['github.com/o/r#42', 'github.com/o/r#43']),
+        );
+        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('state');
+        // The binder scan the observation and drain share excludes archived
+        // sessions, so this PR is unbound to them despite having a sidecar.
+        expect(
+          readPrWatchStateSync(watchDir, { ...identity42, number: 43 }).kind,
+        ).toBe('absent');
+      } finally {
+        await removeTempTree(watchDir);
+      }
+    });
+
+    it('fires the state_change the skipped view would have fired', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.state).toBe('merged');
+        // The view is the only other producer of transitions and the write
+        // above makes the observation skip it, so without this entry the merge
+        // would never be delivered.
+        expect(after.state.pending).toEqual([
+          {
+            type: 'state_change',
+            key: expect.stringContaining('state_change'),
+            summary: 'PR merged',
+            detectedAt: '2026-11-10T00:00:00.000Z',
+          },
+        ]);
+      });
+    });
+
+    it('records no state_change the operator did not subscribe', async () => {
+      // The mirror of the case above, and the only witness that the filter
+      // reaches the SECOND producer. The listing write is a producer in its
+      // own right: a filter applied at the view path alone would still queue
+      // this state_change and deliver it to an operator who subscribed only
+      // head_change. The state write itself is not filtered — only the
+      // transition it implies.
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+            events: new Set(['head_change']),
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.state).toBe('merged');
+        expect(after.state.pending).toBeUndefined();
+      });
+    });
+
+    it('prefers the per-host subscription over the global set', async () => {
+      // The alias path passes no global set; the listing must use the same
+      // per-host one as the observation, or the second producer would queue a
+      // transition the first one filtered.
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+            events: new Set(['state_change']),
+            eventsForHost: () => new Set(['head_change']),
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.state).toBe('merged');
+        expect(after.state.pending).toBeUndefined();
+      });
+    });
+
+    it('writes a UI baseline without recording an unsubscribed transition', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        // Seed a baselined open watch file with headSha so an accidental
+        // subscription would actually emit a state_change into `pending`.
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          observedAt: '2026-11-09T00:00:00.000Z',
+          state: 'open',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+            eventsForHost: () => new Set(),
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const stored = readPrWatchStateSync(watchDir, identity42);
+        expect(stored.kind).toBe('state');
+        if (stored.kind === 'state') {
+          expect(stored.state.state).toBe('merged');
+          expect(stored.state.pending).toBeUndefined();
+        }
+      });
+    });
+
+    it('does not project activity from a legacy watch file lacking detailObservedAt', async () => {
+      await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          observedAt: '2026-11-09T00:00:00.000Z',
+          state: 'open',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const saved = await readSessionPrs(prPath);
+        expect(saved?.[0]?.activity).toBeUndefined();
+      });
+    });
+
+    it('never projects a watch snapshot older than the sidecar activity (R7-1)', async () => {
+      await seedBinding();
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      // The sidecar already holds a newer detail snapshot than the watch file
+      // this daemon is about to read (the shape a watch-dir switch produces).
+      await updateSessionPrStates(
+        prPath,
+        new Map([
+          [
+            42,
+            {
+              url: 'https://github.com/o/r/pull/42',
+              state: 'open' as const,
+              activity: {
+                observedAt: '2026-11-12T00:00:00.000Z',
+                headSha: 'b'.repeat(40),
+                checks: 'passing' as const,
+                latestComment: {
+                  id: 'IC_newer',
+                  createdAt: '2026-11-11T00:00:00Z',
+                  author: 'alice',
+                },
+              },
+            },
+          ],
+        ]),
+      );
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          observedAt: '2026-11-10T00:00:00.000Z',
+          detailObservedAt: '2026-11-10T00:00:00.000Z',
+          state: 'open',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+          latestComment: {
+            id: 'IC_older',
+            createdAt: '2026-11-09T00:00:00Z',
+            author: 'bob',
+          },
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+          now: () => Date.parse('2026-11-13T00:00:00.000Z'),
+        });
+        const saved = await readSessionPrs(prPath);
+        expect(saved?.[0]?.activity?.observedAt).toBe(
+          '2026-11-12T00:00:00.000Z',
+        );
+        expect(saved?.[0]?.activity?.headSha).toBe('b'.repeat(40));
+        expect(saved?.[0]?.activity?.latestComment?.id).toBe('IC_newer');
+
+        // Contrastive arm: a newer watch snapshot IS projected.
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          observedAt: '2026-11-14T00:00:00.000Z',
+          detailObservedAt: '2026-11-14T00:00:00.000Z',
+          state: 'open',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+          now: () => Date.parse('2026-11-14T00:00:00.000Z'),
+        });
+        const advanced = await readSessionPrs(prPath);
+        expect(advanced?.[0]?.activity?.observedAt).toBe(
+          '2026-11-14T00:00:00.000Z',
+        );
+        expect(advanced?.[0]?.activity?.headSha).toBe('c'.repeat(40));
+      });
+    });
+
+    it('initialises silently when the watch file has no head baseline', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        // A slim file: state and observedAt only, exactly what a previous
+        // listing write leaves. The view path initialises silently on it too.
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'closed')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.state).toBe('closed');
+        expect(after.state.pending).toBeUndefined();
+      });
+    });
+
+    it('does not fire again for a PR already recorded as closed', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'closed',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'closed')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+          },
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.pending).toBeUndefined();
+      });
+    });
+
+    it('does not write for a PR bound only to a hidden-catalog session', async () => {
+      await seedHiddenCatalogSession(SESSION_B);
+      await upsertSessionPr(
+        sessionService.getPrSessionPathForArchiveState(SESSION_B, 'active'),
+        {
+          number: 47,
+          url: 'https://github.com/o/r/pull/47',
+          state: 'open',
+        },
+      );
+      await withWatchDir(async (watchDir) => {
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(47, 'closed')],
+        });
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: {
+              watchDir,
+              locks: new PathMutexRegistry(),
+              allowedHosts,
+            },
+          },
+        );
+        expect(result.listedKeys).toEqual(new Set(['github.com/o/r#47']));
+        // The shared scan drops hidden-catalog sessions, so the drain would
+        // delete this file on every complete scan.
+        expect(
+          readPrWatchStateSync(watchDir, { ...identity42, number: 47 }).kind,
+        ).toBe('absent');
+      });
+    });
+
+    it('does not write for a host outside the allowed set', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'closed')],
+        });
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: {
+              watchDir,
+              locks: new PathMutexRegistry(),
+              allowedHosts: new Set(['github.example.com']),
+            },
+          },
+        );
+        // The key is still reported; only the write is gated. The drain
+        // delivers pending with no host check, so writing here would deliver
+        // an event for a host the observation refuses to view.
+        expect(result.listedKeys).toEqual(new Set(['github.com/o/r#42']));
+        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+      });
+    });
+
+    it.skipIf(!arePermissionBitsEnforced())(
+      'does not overwrite a watch file it could not read',
+      async () => {
+        await seedBinding();
+        await withWatchDir(async (watchDir) => {
+          const filePath = prWatchFilePath(watchDir, identity42);
+          await fsp.writeFile(filePath, '{"pr":{}}', 'utf8');
+          await fsp.chmod(filePath, 0o000);
+          fetchGitHubPullRequestsMock.mockResolvedValue({
+            kind: 'ok',
+            pullRequests: [pr(42, 'closed')],
+          });
+          try {
+            await refreshWorkspaceSessionPrStates(runtime, undefined, {
+              prWatch: {
+                watchDir,
+                locks: new PathMutexRegistry(),
+                allowedHosts,
+              },
+            });
+            // Still unreadable: the write goes through temp-file-and-rename,
+            // which succeeds over an unreadable target, so without the
+            // fail-closed return this file would have been replaced.
+            expect(readPrWatchStateSync(watchDir, identity42).kind).toBe(
+              'error',
+            );
+          } finally {
+            await fsp.chmod(filePath, 0o600);
+          }
+        });
+      },
+    );
+
+    it('logs when the listing write evicts an undelivered transition', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        const full = Array.from({ length: PR_WATCH_PENDING_CAP }, (_, i) => ({
+          type: 'ci_failure' as const,
+          key: `ci_failure@queued-${i}`,
+          summary: 'CI failed',
+          detectedAt: '2026-11-09T00:00:00.000Z',
+        }));
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+          pending: full,
+        });
+        const logged: string[] = [];
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'closed')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: {
+            watchDir,
+            locks: new PathMutexRegistry(),
+            allowedHosts,
+            log: (m) => logged.push(m),
+          },
+        });
+        const after = readPrWatchStateSync(watchDir, identity42);
+        expect(after.kind).toBe('state');
+        if (after.kind !== 'state') throw new Error('unreachable');
+        expect(after.state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
+        // The oldest entry was evicted, so the diagnostic must say so — the
+        // view path logs the same overflow.
+        expect(after.state.pending?.[0]?.key).toBe('ci_failure@queued-1');
+        expect(logged.some((m) => m.includes('pending overflow'))).toBe(true);
+      });
+    });
+
+    it('leaves the result shape untouched without the watch seam', async () => {
+      await seedBinding();
+      fetchGitHubPullRequestsMock.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [pr(42, 'closed')],
+      });
+      const result = await refreshWorkspaceSessionPrStates(runtime);
+      expect(result).toEqual({ scanned: 1, updated: 1 });
+      expect('listedKeys' in result).toBe(false);
+    });
+  });
 });
 
-describe('startSessionPrRefreshTimer', () => {
+// The timer cases chain real-clock vi.waitFor budgets (the rotation case
+// declares waits plus up to 40 interval advances interleaved with real
+// timer pauses for the refresh tail's real fs) and the Aone ones spawn the
+// real-git origin probe; the 15s off-ECS default would let the runner decide
+// the outcome before those waits on a contended host. vi.waitFor measures
+// real time even under vi.useFakeTimers(), so the fake clock does not renew
+// it. The waits are derived; the ceiling's fast arm is left undefined so it
+// inherits whatever the lane grants (15s off-ECS, or the autofix gate's
+// --testTimeout=60000) instead of outranking it with a lower per-file figure
+// (R4-1); a saturated host gets 120s of headroom for the nightly load.
+const TIMER_CEILING_MS = isSlowTestHost() ? 120_000 : undefined;
+describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
   let baseDir: string;
   let trustedCwd: string;
   let untrustedCwd: string;
@@ -1949,12 +4011,13 @@ describe('startSessionPrRefreshTimer', () => {
     workspaceId: string,
     workspaceCwd: string,
     trusted: boolean,
+    primary: boolean = trusted,
   ): WorkspaceRuntime {
     return {
       workspaceId,
       workspaceCwd,
       sessionRuntimeBaseDir: baseDir,
-      primary: trusted,
+      primary,
       trusted,
       env: { mode: 'parent-process', overlayKeys: [] },
       bridge: { markSessionCatalogChanged: vi.fn() },
@@ -1964,6 +4027,7 @@ describe('startSessionPrRefreshTimer', () => {
   async function seedPendingBinding(
     runtime: WorkspaceRuntime,
     sessionId: string,
+    prNumber = 42,
   ): Promise<string> {
     const service = createWorkspaceRuntimeSessionService(runtime);
     const chatsDir = path.join(
@@ -1986,8 +4050,8 @@ describe('startSessionPrRefreshTimer', () => {
     );
     const prPath = service.getPrSessionPathForArchiveState(sessionId, 'active');
     await upsertSessionPr(prPath, {
-      number: 42,
-      url: 'https://github.com/o/r/pull/42',
+      number: prNumber,
+      url: `https://github.com/o/r/pull/${prNumber}`,
       state: 'open',
     });
     return prPath;
@@ -2004,6 +4068,1307 @@ describe('startSessionPrRefreshTimer', () => {
         env: { QWEN_SESSION_PR_REFRESH_MINUTES: '0' },
       }),
     ).toBeUndefined();
+  });
+
+  it('drainNow keeps watch files the single-workspace scan cannot see', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-drain-now-'),
+    );
+    // A watch file with no binder in this scan. A targeted drain scans one
+    // workspace, so every other workspace's bindings are absent from the rows:
+    // declaring the coverage complete would delete this file as unbound.
+    const orphan = { host: 'github.com', repo: 'other/repo', number: 99 };
+    writePrWatchStateSync(watchDir, orphan, {
+      pr: orphan,
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [
+            {
+              sessionId: SESSION_A,
+              workspaceCwd: trustedCwd,
+              prs: [{ number: 42, url: 'https://github.com/o/r/pull/42' }],
+            },
+          ],
+          partial: false,
+        }),
+        resolveRuntime: () => trustedRuntime,
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      await handle?.drainNow(trustedCwd);
+      expect(readPrWatchStateSync(watchDir, orphan).kind).toBe('state');
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('drainNow delivers nothing when no drain deps are provisioned', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    // The drain's watch directory has exactly one source — drainDeps.watchDir,
+    // reached only after the deps gate — so a fixture cannot place a file where
+    // a deps-less drain would look. Pin the effects instead, the way the tick's
+    // sibling case does: no owner claim and no watch-file write. A drainNow
+    // that fell back to a default directory and delivered a previous owner's
+    // entry would have to claim and write, and this would redden.
+    const getPrDrainDeps = vi.fn(() => undefined);
+    const store = await import('./pr-watch-store.js');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
+    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      getPrDrainDeps,
+    });
+    try {
+      await handle?.drainNow(trustedCwd);
+      expect(getPrDrainDeps).toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      claim.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it('drainNow skips an untrusted non-primary workspace', async () => {
+    // The tick only watches trusted-or-primary workspaces. An on-demand drain
+    // must apply the same filter: the ledger runs git in the checkout, and an
+    // untrusted non-primary is never observed in the first place.
+    const untrusted = timerRuntime('un', untrustedCwd, false, false);
+    const primary = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([primary, untrusted]);
+    const scanBindings = vi.fn(async () => ({
+      bindings: [],
+      partial: false,
+    }));
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir: untrustedCwd,
+        locks: new PathMutexRegistry(),
+        scanBindings,
+        resolveRuntime: () => untrusted,
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      await handle?.drainNow(untrustedCwd);
+      expect(scanBindings).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('drainNow is inert without drain deps or a registered workspace', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const scanBindings = vi.fn(async () => ({
+      bindings: [],
+      partial: false,
+    }));
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => undefined,
+    });
+    try {
+      await handle?.drainNow(trustedCwd);
+      expect(scanBindings).not.toHaveBeenCalled();
+      const withDeps = startSessionPrRefreshTimer({
+        workspaceRegistry: registry,
+        env: {},
+        observationEnabled: true,
+        getPrDrainDeps: () => ({
+          watchDir: trustedCwd,
+          locks: new PathMutexRegistry(),
+          scanBindings,
+          resolveRuntime: () => trustedRuntime,
+          isSessionLive: () => false,
+          wakeSession: async () => ({ kind: 'unavailable' as const }),
+          admitPrompt: async () => ({ deduplicated: false }),
+          readPushedHeads: async () => undefined,
+        }),
+      });
+      try {
+        await withDeps?.drainNow('/not-registered');
+        expect(scanBindings).not.toHaveBeenCalled();
+      } finally {
+        withDeps?.dispose();
+      }
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch hands back the owner record an on-demand drain claimed', async () => {
+    // The first tick is a minute away, so no observation has run and the
+    // timer's active watch directory is still unset. The drain claims the
+    // owner record regardless, so shutdown must learn about the claim from
+    // drainNow: a leaked record reads as "held by a live pid" to a successor,
+    // whose entire watch then stays inert until this process dies.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-drain-now-stop-'),
+    );
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({ bindings: [], partial: false }),
+        resolveRuntime: () => trustedRuntime,
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      // No timer advance: the claim has to come from drainNow alone. Proving
+      // it exists first keeps the release assertion below from passing just
+      // because nothing ever claimed.
+      await handle?.drainNow(trustedCwd);
+      await expect(
+        fsp.access(prWatchOwnerPath(watchDir)),
+      ).resolves.toBeUndefined();
+      await handle?.stopWatch();
+      await expect(fsp.access(prWatchOwnerPath(watchDir))).rejects.toThrow();
+      // A resume arriving after shutdown must not claim it back — nothing
+      // would release that record again.
+      await handle?.drainNow(trustedCwd);
+      await expect(fsp.access(prWatchOwnerPath(watchDir))).rejects.toThrow();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('drainNow serves a trusted non-primary workspace', async () => {
+    // Every other positive case lets primary default to trusted, so the trusted
+    // half of the filter was never exercised on its own. The scan call is the
+    // positive evidence that the drain tick actually ran.
+    const secondaryCwd = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-secondary-'),
+    );
+    const primary = timerRuntime('primary', trustedCwd, true);
+    const secondary = timerRuntime('secondary', secondaryCwd, true, false);
+    const registry = createWorkspaceRegistry([primary, secondary]);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-drain-now-secondary-'),
+    );
+    const scanBindings = vi.fn(async (_runtime: WorkspaceRuntime) => ({
+      bindings: [],
+      partial: false,
+    }));
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings,
+        resolveRuntime: () => secondary,
+        isSessionLive: () => false,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+      }),
+    });
+    try {
+      await handle?.drainNow(secondaryCwd);
+      // The trusted non-primary workspace is scanned. The drain now scans every
+      // watched workspace, so assert this one was reached rather than a count.
+      expect(
+        scanBindings.mock.calls.some(
+          ([runtime]) => runtime.workspaceCwd === secondaryCwd,
+        ),
+      ).toBe(true);
+      await expect(
+        fsp.access(prWatchOwnerPath(watchDir)),
+      ).resolves.toBeUndefined();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+      await removeTempTree(secondaryCwd);
+    }
+  });
+
+  it('drainNow clears the resumed session Gone mark only when given its id', async () => {
+    // The reset this seam exists for. Without the clear, a session excluded by
+    // an earlier archive or worktree loss stays filtered out for the whole
+    // rejoin horizon even after the user resumes it.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-drain-now-gone-'),
+    );
+    const clock = Date.parse('2026-11-08T00:00:00.000Z');
+    const identity = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDir, identity, {
+      pr: identity,
+      observedAt: new Date(clock).toISOString(),
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      pending: [
+        {
+          type: 'ci_failure',
+          key: 'k-drain-now-gone',
+          summary: 'CI failing',
+          detectedAt: new Date(clock).toISOString(),
+        },
+      ],
+    });
+    let live = false;
+    const wakeSession = vi.fn(async () => ({ kind: 'gone' as const }));
+    const admitPrompt = vi.fn(async () => ({ deduplicated: false }));
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      now: () => clock,
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [
+            {
+              sessionId: SESSION_A,
+              workspaceCwd: trustedCwd,
+              prs: [{ number: 42, url: 'https://github.com/o/r/pull/42' }],
+            },
+          ],
+          partial: false,
+        }),
+        resolveRuntime: () => trustedRuntime,
+        isSessionLive: () => live,
+        wakeSession,
+        admitPrompt,
+        readPushedHeads: async () => undefined,
+        // The drain reads its own `now ?? Date.now`. Without this the fixture's
+        // literal detectedAt ages against the real wall clock and the case
+        // starts failing seven days after that date.
+        now: () => clock,
+      }),
+    });
+    const settle = async (): Promise<void> => {
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    try {
+      // Dormant and the wake reports Gone: the recipient is marked, not admitted.
+      await handle?.drainNow(trustedCwd);
+      await vi.waitFor(() => expect(wakeSession).toHaveBeenCalledTimes(1));
+      await settle();
+      expect(admitPrompt).not.toHaveBeenCalled();
+
+      // The session is live again, but a drain that does not name it must still
+      // respect the mark. If the mark had never been set this arm would admit,
+      // so the pair below is self-proving rather than vacuous.
+      live = true;
+      await handle?.drainNow(trustedCwd);
+      await settle();
+      expect(admitPrompt).not.toHaveBeenCalled();
+
+      // Naming the restored session clears the mark and delivers.
+      await handle?.drainNow(trustedCwd, SESSION_A);
+      await settle();
+      expect(admitPrompt).toHaveBeenCalledTimes(1);
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('drainNow keeps a leader in another workspace ahead of a live local binder', async () => {
+    // Recipient choice and the persisted delivered ring are global, while
+    // coveragePartial gates only delete/drop. Scanning just the resumed
+    // workspace would hide the more recent binder, deliver to the local one,
+    // and record the key — consuming the transition the leader is owed.
+    const cwdA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-leader-a-'),
+    );
+    const cwdB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-leader-b-'),
+    );
+    const runtimeA = timerRuntime('ws-a', cwdA, true);
+    const runtimeB = timerRuntime('ws-b', cwdB, true, false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-leader-dir-'),
+    );
+    const clock = Date.parse('2026-11-08T00:00:00.000Z');
+    const identity = { host: 'github.com', repo: 'o/r', number: 42 };
+    const key = 'k-leader-other-workspace';
+    writePrWatchStateSync(watchDir, identity, {
+      pr: identity,
+      observedAt: new Date(clock).toISOString(),
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      pending: [
+        {
+          type: 'ci_failure',
+          key,
+          summary: 'CI failing',
+          detectedAt: new Date(clock).toISOString(),
+        },
+      ],
+    });
+    const prs = [{ number: 42, url: 'https://github.com/o/r/pull/42' }];
+    const wakeSession = vi.fn(async () => ({
+      kind: 'restored' as const,
+      release: async () => {},
+    }));
+    const admitPrompt = vi.fn(
+      async (
+        _runtime: WorkspaceRuntime,
+        _sessionId: string,
+        _text: string,
+        _key: string,
+      ) => ({ deduplicated: false }),
+    );
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      now: () => clock,
+      observationEnabled: true,
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async (runtime: WorkspaceRuntime) => ({
+          bindings:
+            runtime.workspaceCwd === cwdA
+              ? [
+                  {
+                    sessionId: 'S_alt',
+                    workspaceCwd: cwdA,
+                    updatedAt: new Date(clock - 60_000).toISOString(),
+                    prs,
+                  },
+                ]
+              : [
+                  {
+                    sessionId: 'S_leader',
+                    workspaceCwd: cwdB,
+                    updatedAt: new Date(clock).toISOString(),
+                    prs,
+                  },
+                ],
+          partial: false,
+        }),
+        resolveRuntime: (cwd: string) => (cwd === cwdA ? runtimeA : runtimeB),
+        // The leader is dormant, the local binder is live: only the complete
+        // row set keeps the drain from preferring the live one.
+        isSessionLive: (_runtime: WorkspaceRuntime, sessionId: string) =>
+          sessionId === 'S_alt',
+        wakeSession,
+        admitPrompt,
+        readPushedHeads: async () => undefined,
+        now: () => clock,
+      }),
+    });
+    try {
+      await handle?.drainNow(cwdA);
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      // The transition goes to the leader, not to the live local binder. With
+      // a one-workspace row set the leader is invisible and this admission
+      // would name S_alt instead, consuming what the leader is owed.
+      expect(wakeSession).toHaveBeenCalledWith('S_leader', cwdB);
+      expect(admitPrompt).toHaveBeenCalledTimes(1);
+      expect(admitPrompt.mock.calls[0]?.[1]).toBe('S_leader');
+      const after = readPrWatchStateSync(watchDir, identity);
+      expect(after.kind).toBe('state');
+      if (after.kind !== 'state') throw new Error('unreachable');
+      expect(after.state.delivered ?? []).toContain(key);
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+      await removeTempTree(cwdA);
+      await removeTempTree(cwdB);
+    }
+  });
+
+  it('threads the language into the listing write producer', async () => {
+    // The listing write is the second summary producer. Pin the hop directly:
+    // the timer's watchSeam must carry watchDeps.language into prWatch.language
+    // and from there into the detector. A lost hop persists an English
+    // state_change while the view producer persists zh, and the drain passes
+    // the persisted summary through verbatim.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-listing-lang-'),
+    );
+    const identity = { host: 'github.com', repo: 'o/r', number: 42 };
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    writePrWatchStateSync(watchDir, identity, {
+      pr: identity,
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      observedAt: '2026-11-07T00:00:00.000Z',
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'closed')],
+    });
+    const observation = await import('./pr-watch-observation.js');
+    const detect = vi.spyOn(observation, 'detectPrTransitions');
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        language: 'zh' as const,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: 'a'.repeat(40),
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(detect).toHaveBeenCalled();
+      });
+      // Each listing-write call carries the language. The filter keeps only
+      // the closed-PR observations, which this fixture produces from the
+      // listing alone; the view producer is pinned by
+      // pr-watch-drain.scenario.test.ts.
+      const listingCalls = detect.mock.calls.filter(
+        (c) =>
+          c[2] !== undefined && (c[2] as { state: string }).state === 'closed',
+      );
+      expect(listingCalls.length).toBeGreaterThan(0);
+      for (const call of listingCalls) {
+        expect(call[5]).toBe('zh');
+      }
+    } finally {
+      handle?.dispose();
+      detect.mockRestore();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('threads the watch log into the listing write seam', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-log-seam-'),
+    );
+    // A directory where the watch file belongs makes every read fail. The
+    // observation logs its own wording and skips; only the listing write says
+    // "listing write skipped", so asserting that substring cannot be satisfied
+    // by the observation's log alone.
+    const identity = { host: 'github.com', repo: 'o/r', number: 42 };
+    await fsp.mkdir(prWatchFilePath(watchDir, identity));
+    const logged: string[] = [];
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'closed')],
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: 'a'.repeat(40),
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+        now,
+        log: (m: string) => logged.push(m),
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(logged.some((m) => m.includes('listing write skipped'))).toBe(
+          true,
+        );
+      });
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('never watches when no PR-watch deps are provisioned', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const getPrWatchDeps = vi.fn(() => undefined);
+    const store = await import('./pr-watch-store.js');
+    const claim = vi.spyOn(store, 'claimPrWatchOwnershipSync');
+    const write = vi.spyOn(store, 'writePrWatchStateSync');
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      getPrWatchDeps,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000); // crosses the first-run delay
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalled();
+      });
+      // Enablement is deps presence: the tick consults the seam, finds it
+      // unprovisioned, and does nothing further. Pin each named effect, not
+      // just the seam read — a claim or a write would otherwise pass silently.
+      expect(getPrWatchDeps).toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      claim.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it('stopWatch reads no watch seam while no watch deps are provisioned', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const getPrWatchDeps = vi.fn(() => undefined);
+    const getPrDrainDeps = vi.fn(() => undefined);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      getPrWatchDeps,
+      getPrDrainDeps,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      getPrWatchDeps.mockClear();
+      getPrDrainDeps.mockClear();
+      const store = await import('./pr-watch-store.js');
+      const release = vi.spyOn(store, 'releaseOwnedPrWatchSync');
+      await handle?.stopWatch();
+      // Shutdown must not read a seam the off state never reads, nor even
+      // attempt to release an owner record this daemon never claimed.
+      expect(getPrWatchDeps).not.toHaveBeenCalled();
+      expect(getPrDrainDeps).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      release.mockRestore();
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch stops the refresh timer while no watch deps are provisioned', async () => {
+    // The off path's early return calls the same dispose(); pin it by effect.
+    // Stop before any tick runs, like 'stops ticking after dispose' — once a
+    // sweep is in flight its `running` guard skips later ticks under fake
+    // timers, so a post-sweep count would not distinguish armed from stopped.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'merged')],
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      getPrWatchDeps: () => undefined,
+      getPrDrainDeps: () => undefined,
+    });
+    try {
+      await handle?.stopWatch();
+      // Far past the first-run delay and many default intervals: a still-armed
+      // timer would have swept long before this point.
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+    }
+  });
+
+  it('stopWatch releases the owner record after the watch has run', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-stop-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    const view = vi.fn(async (url: string) => ({
+      kind: 'ok' as const,
+      view: {
+        url,
+        title: 'PR 42',
+        headSha: 'a'.repeat(40),
+        state: 'open' as const,
+        checks: 'passing' as const,
+        failingChecks: [] as string[],
+      },
+    }));
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      // The observation claimed the watch; shutdown must hand it back.
+      await vi.waitFor(() => {
+        expect(
+          readPrWatchStateSync(watchDir, {
+            host: 'github.com',
+            repo: 'o/r',
+            number: 42,
+          }).kind,
+        ).toBe('state');
+      });
+      await handle?.stopWatch();
+      await expect(fsp.access(prWatchOwnerPath(watchDir))).rejects.toThrow();
+      // Pin the stop-timer arm by its effect, not its mechanism: three more
+      // intervals must produce no further view or listing, and must not
+      // re-claim the record this daemon just handed back.
+      const viewsAtStop = view.mock.calls.length;
+      const listingsAtStop = fetchGitHubPullRequestsMock.mock.calls.length;
+      expect(viewsAtStop).toBeGreaterThan(0);
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(view.mock.calls.length).toBe(viewsAtStop);
+      expect(fetchGitHubPullRequestsMock.mock.calls.length).toBe(
+        listingsAtStop,
+      );
+      await expect(fsp.access(prWatchOwnerPath(watchDir))).rejects.toThrow();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('stopWatch keeps the owner record while an observation is in flight', async () => {
+    // The observation holds the claim for the whole tick, but it is not drain
+    // work: the drain state cannot see it. Releasing on drain-idle alone would
+    // let a successor claim and deliver while this daemon is still viewing.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-stop-inflight-'),
+    );
+    const now = () => Date.parse('2026-11-08T00:00:00.000Z');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    let openView: () => void = () => {};
+    const viewGate = new Promise<void>((resolve) => {
+      openView = resolve;
+    });
+    let viewStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (url: string) => {
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'ok' as const,
+            view: {
+              url,
+              title: 'PR 42',
+              headSha: 'a'.repeat(40),
+              state: 'open' as const,
+              checks: 'passing' as const,
+              failingChecks: [] as string[],
+            },
+          };
+        },
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      // Parked mid-view: the claim is held, no drain tick has started.
+      await started;
+      let stopped = false;
+      const stopping = handle?.stopWatch().then(() => {
+        stopped = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).toBe(false);
+      await expect(
+        fsp.access(prWatchOwnerPath(watchDir)),
+      ).resolves.toBeUndefined();
+      openView();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopping;
+      await expect(fsp.access(prWatchOwnerPath(watchDir))).rejects.toThrow();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('stopWatch waits for a restore the tick dispatches after shutdown began', async () => {
+    // The full combination: shutdown lands mid-observation, the tick then
+    // enters the drain and dispatches a dormant restore that outlives it.
+    // Drain-idle sampled alongside the tick is already true, so the record
+    // would be released while that restore is still admitting.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-stop-restore-'),
+    );
+    const clock = Date.parse('2026-11-08T00:00:00.000Z');
+    const now = () => clock;
+    const identity = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDir, identity, {
+      pr: identity,
+      observedAt: new Date(clock).toISOString(),
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      pending: [
+        {
+          type: 'ci_failure',
+          key: 'k-stop-restore',
+          summary: 'CI failing',
+          detectedAt: new Date(clock).toISOString(),
+        },
+      ],
+    });
+    let openView: () => void = () => {};
+    const viewGate = new Promise<void>((resolve) => {
+      openView = resolve;
+    });
+    let viewStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    let openWake: () => void = () => {};
+    const wakeGate = new Promise<void>((resolve) => {
+      openWake = resolve;
+    });
+    const wakeSession = vi.fn(() =>
+      wakeGate.then(() => ({
+        kind: 'restored' as const,
+        release: async () => {},
+      })),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async (url: string) => {
+          viewStarted();
+          await viewGate;
+          return {
+            kind: 'ok' as const,
+            view: {
+              url,
+              title: 'PR 42',
+              headSha: 'a'.repeat(40),
+              state: 'open' as const,
+              checks: 'passing' as const,
+              failingChecks: [] as string[],
+            },
+          };
+        },
+        now,
+      }),
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        scanBindings: async () => ({
+          bindings: [
+            {
+              sessionId: SESSION_A,
+              workspaceCwd: trustedCwd,
+              prs: [{ number: 42, url: 'https://github.com/o/r/pull/42' }],
+            },
+          ],
+          partial: false,
+        }),
+        resolveRuntime: () => trustedRuntime,
+        isSessionLive: () => false,
+        wakeSession,
+        admitPrompt: async () => ({ deduplicated: false }),
+        readPushedHeads: async () => undefined,
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await started;
+      let stopped = false;
+      const stopping = handle?.stopWatch().then(() => {
+        stopped = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).toBe(false);
+      // Let the observation finish and the tick run on into the drain. The
+      // state sweep below is only reached once the drain tick has returned.
+      openView();
+      await vi.waitFor(() => {
+        expect(fetchGitHubPullRequestsMock).toHaveBeenCalled();
+      });
+      await vi.waitFor(() => expect(wakeSession).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      // The tick is over, its restore is not: the record must still be held.
+      expect(stopped).toBe(false);
+      await expect(
+        fsp.access(prWatchOwnerPath(watchDir)),
+      ).resolves.toBeUndefined();
+      openWake();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await stopping;
+      await expect(fsp.access(prWatchOwnerPath(watchDir))).rejects.toThrow();
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('never reads the PR-drain deps while no watch deps are provisioned', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      getPrDrainDeps,
+    });
+    await vi.advanceTimersByTimeAsync(60_000); // crosses the first-run delay
+    await vi.waitFor(() => {
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalled();
+    });
+    // No deps are provisioned: the drain seam is never read (no drain, no
+    // admission, no restore, no deletion), exactly like the observation seam.
+    expect(getPrDrainDeps).not.toHaveBeenCalled();
+    handle?.dispose();
+  });
+
+  it('drains the tick transitions behind the same gate, only for covered workspaces', async () => {
+    const untrustedPrimary = timerRuntime('up', untrustedCwd, false, true);
+    const trustedNonPrimary = timerRuntime('tn', trustedCwd, true, false);
+    const unCwd = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-timer-un-'),
+    );
+    const untrustedNonPrimary = timerRuntime('un', unCwd, false, false);
+    const registry = createWorkspaceRegistry([
+      untrustedPrimary,
+      trustedNonPrimary,
+      untrustedNonPrimary,
+    ]);
+    await seedPendingBinding(trustedNonPrimary, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-drain-timer-'),
+    );
+    const clock = Date.parse('2026-11-08T00:00:00.000Z');
+    const now = () => clock;
+    const identity = { host: 'github.com', repo: 'o/r', number: 42 };
+    // The transition the observation queues; the view below reports the same
+    // head, so the observation preserves it and the drain delivers it.
+    writePrWatchStateSync(watchDir, identity, {
+      pr: identity,
+      observedAt: new Date(clock).toISOString(),
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+      pending: [
+        {
+          type: 'ci_failure',
+          key: 'k-timer-drain',
+          summary: 'CI failing',
+          detectedAt: new Date(clock).toISOString(),
+        },
+      ],
+    });
+    const locks = new PathMutexRegistry();
+    const view = vi.fn(async (url: string) => ({
+      kind: 'ok' as const,
+      view: {
+        url,
+        title: 'PR 42',
+        headSha: 'a'.repeat(40),
+        state: 'open' as const,
+        checks: 'passing' as const,
+        failingChecks: [] as string[],
+      },
+    }));
+    const scanBindings = vi.fn(async (runtime: WorkspaceRuntime) => ({
+      bindings: runtime.trusted
+        ? [
+            {
+              sessionId: SESSION_A,
+              workspaceCwd: runtime.workspaceCwd,
+              prs: [{ number: 42, url: 'https://github.com/o/r/pull/42' }],
+            },
+          ]
+        : [],
+      partial: false,
+    }));
+    const admitPrompt = vi.fn(
+      async (
+        _runtime: WorkspaceRuntime,
+        _sessionId: string,
+        _promptText: string,
+        _idempotencyKey: string,
+      ) => ({ deduplicated: false }),
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+      getPrDrainDeps: () => ({
+        watchDir,
+        locks,
+        scanBindings,
+        resolveRuntime: (cwd: string) =>
+          [untrustedPrimary, trustedNonPrimary].find(
+            (r) => r.workspaceCwd === cwd,
+          ),
+        isSessionLive: () => true,
+        wakeSession: async () => ({ kind: 'unavailable' as const }),
+        admitPrompt,
+        readPushedHeads: async () => undefined,
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(admitPrompt).toHaveBeenCalledTimes(1);
+      });
+      expect(admitPrompt.mock.calls[0][3]).toBe('k-timer-drain');
+      // The drain sees the covered list (trusted plus primary), never the
+      // untrusted non-primary workspace the timer filters out.
+      const scannedCwds = scanBindings.mock.calls.map((c) => c[0].workspaceCwd);
+      expect(scannedCwds).toContain(trustedCwd);
+      expect(scannedCwds).toContain(untrustedCwd);
+      expect(scannedCwds).not.toContain(unCwd);
+      const stored = readPrWatchStateSync(watchDir, identity);
+      expect(stored.kind).toBe('state');
+      if (stored.kind === 'state') {
+        expect(stored.state.pending).toBeUndefined();
+        expect(stored.state.delivered).toContain('k-timer-drain');
+      }
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+      await removeTempTree(unCwd);
+    }
+  });
+
+  it('observes before a slow refresh consumes the tick deadline', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-timer-'),
+    );
+    let clock = 0;
+    const now = () => clock;
+    const view = vi.fn(async (url: string) => ({
+      kind: 'ok' as const,
+      view: {
+        url,
+        title: 'PR 42',
+        headSha: 'a'.repeat(40),
+        state: 'open' as const,
+        checks: 'passing' as const,
+        failingChecks: [] as string[],
+      },
+    }));
+    // The old refresh's slim listing burns 40s, past the 30s observation
+    // deadline (1-minute interval). Observation must run first to get views.
+    fetchGitHubPullRequestsMock.mockImplementation(async () => {
+      clock += 40_000;
+      return { kind: 'ok', pullRequests: [] };
+    });
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000); // crosses the first-run delay
+      // Wait for BOTH: the refresh runs after the observation in the same tick,
+      // so asserting it outside the wait races the awaits in between on a
+      // saturated runner. The ordering is still pinned by the clock — were the
+      // refresh first, its 40s would pass the 30s deadline and `view` would
+      // never be called. The explicit timeout replaces waitFor's 1s default,
+      // which also expired under load.
+      await vi.waitFor(
+        () => {
+          expect(view).toHaveBeenCalled();
+          expect(fetchGitHubPullRequestsMock).toHaveBeenCalled();
+        },
+        { timeout: OBSERVE_WAIT_MS },
+      );
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('sweeps trusted workspaces and the untrusted primary, never the untrusted non-primary, and rotates the order each tick', async () => {
+    // One primary (untrusted), a trusted non-primary, and an untrusted
+    // non-primary. The filter `trusted || primary` must admit the first two
+    // and exclude the third; each disjunct is load-bearing.
+    const untrustedPrimary = timerRuntime('up', untrustedCwd, false, true);
+    const trustedNonPrimary = timerRuntime('tn', trustedCwd, true, false);
+    const unCwd = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-timer-un-'),
+    );
+    const untrustedNonPrimary = timerRuntime('un', unCwd, false, false);
+    const registry = createWorkspaceRegistry([
+      untrustedPrimary,
+      trustedNonPrimary,
+      untrustedNonPrimary,
+    ]);
+    // Distinct PRs so the per-tick dedup does not collapse the workspaces.
+    await seedPendingBinding(untrustedPrimary, SESSION_A, 42);
+    await seedPendingBinding(trustedNonPrimary, SESSION_B, 43);
+    await seedPendingBinding(untrustedNonPrimary, SESSION_A, 44);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-rotate-'),
+    );
+    let clock = 0;
+    const now = () => clock;
+    // Each view burns 40s, past the 30s half-interval deadline, so only the
+    // FIRST workspace in the rotated order is viewed per tick. Rotation then
+    // decides which workspace that is.
+    const view = vi.fn(async (url: string) => {
+      clock += 40_000;
+      return {
+        kind: 'ok' as const,
+        view: {
+          url,
+          title: 'PR',
+          headSha: 'a'.repeat(40),
+          state: 'open' as const,
+          checks: 'passing' as const,
+          failingChecks: [] as string[],
+        },
+      };
+    });
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      now,
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      // Tick 1: rotation 0 → untrusted primary first, views PR 42.
+      await vi.advanceTimersByTimeAsync(60_000);
+      // The explicit timeout replaces waitFor's 1s default, which expires
+      // under load on the contended macOS nightly hosts (same shape as the
+      // sibling observation-order case above).
+      await vi.waitFor(
+        () => {
+          expect(view).toHaveBeenCalledTimes(1);
+        },
+        { timeout: OBSERVE_WAIT_MS },
+      );
+      // Tick 1's refresh tail runs after the view and awaits real fs; the
+      // re-entrancy guard silently skips the next interval while it is still
+      // in flight (the race `sweepDone` documents). This tick commits no
+      // sidecar, so the issue lookup that ends the tail is the signal.
+      await vi.waitFor(
+        () => {
+          expect(fetchGitHubPullRequestIssuesMock).toHaveBeenCalledTimes(1);
+        },
+        { timeout: OBSERVE_WAIT_MS },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      // Tick 2: rotation 1 → trusted non-primary first, views PR 43.
+      // The re-entrancy guard skips an interval whose predecessor's refresh
+      // tail is still in flight (real fs under load), and a skipped tick
+      // does not advance the rotation counter — so keep advancing intervals
+      // until the second view lands instead of assuming the very next one
+      // runs; the executed tick's rotation is 1 either way, and the order
+      // stays [42, 43]. advanceTimersByTimeAsync drains fake timers and
+      // microtasks, so on its own every advance can run while tick()'s
+      // `if (running) return` is still set and none of them advances the
+      // rotation — dispatch 43599265724 (cli 1/3) ended at one view after
+      // the full 30s. Yielding real macrotasks instead (MessageChannel, 10
+      // per advance) is not enough either: measured on a host at load 14
+      // and again at load 22, that variant still failed at ~30s, because
+      // the tail's fs work needs wall time to finish, not just event-loop
+      // turns. So pause on a real timer. The pause cannot itself start a
+      // third tick: the fake clock is frozen while it runs, so no further
+      // interval fires, and the guard skips the next advance's tick while
+      // this one is still in flight. The loop reads the call count only
+      // after the tick it just triggered has had real time to finish, and
+      // exits on the second view.
+      for (let i = 0; i < 40 && view.mock.calls.length < 2; i++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await new Promise((resolve) => realSetTimeout(resolve, 200));
+      }
+      await vi.waitFor(
+        () => {
+          expect(view).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      expect(view.mock.calls.map((call) => call[0])).toEqual([
+        'https://github.com/o/r/pull/42',
+        'https://github.com/o/r/pull/43',
+      ]);
+      // The untrusted non-primary's PR 44 is never viewed.
+    } finally {
+      handle?.dispose();
+      await removeTempTree(watchDir);
+      await removeTempTree(unCwd);
+    }
   });
 
   it('sweeps only trusted workspaces after the first-run delay', async () => {
@@ -2047,6 +5412,51 @@ describe('startSessionPrRefreshTimer', () => {
     });
     // The untrusted workspace's sidecar must never be read or rewritten.
     expect((await readSessionPrs(untrustedPrPath))?.[0]?.state).toBe('open');
+
+    handle?.dispose();
+  });
+
+  it('hands its daemonLog to the sweep so dropped snapshots are reported', async () => {
+    // Pins the timer→sweep forward itself. The sweep's own suite passes a
+    // logger directly, and the serve-entry assertion inspects a stubbed timer,
+    // so neither covers this hop.
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A);
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            createdAt: '2026-08-20T00:00:00.000Z',
+            state: 'open',
+            issues: [19110],
+          },
+        ],
+      }),
+      'utf-8',
+    );
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const daemonLog = { warn: vi.fn() };
+    vi.useFakeTimers();
+
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      daemonLog: daemonLog as never,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => {
+      expect(daemonLog.warn).toHaveBeenCalledWith(
+        'session PR sidecar dropped malformed derived snapshot',
+        { sessionId: SESSION_A, dropped: '#42 (issues)' },
+      );
+    });
 
     handle?.dispose();
   });
@@ -2217,7 +5627,7 @@ describe('startSessionPrRefreshTimer', () => {
           runtime.bridge.markSessionCatalogChanged as ReturnType<typeof vi.fn>,
         ).toHaveBeenCalledTimes(times);
       },
-      { timeout: 30_000 },
+      { timeout: SETTLE_WAIT_MS },
     );
 
   it('rotates the Aone view window across timer ticks', async () => {
@@ -2463,7 +5873,7 @@ describe('startSessionPrRefreshTimer', () => {
       () => {
         expect(assertOpen).toHaveBeenCalled();
       },
-      { timeout: 30_000 },
+      { timeout: SETTLE_WAIT_MS },
     );
     expect(view).toHaveBeenCalledTimes(AONE_MAX_MR_VIEW_CALLS_PER_RUN);
 
@@ -2485,5 +5895,1002 @@ describe('startSessionPrRefreshTimer', () => {
       perTickViews[0][perTickViews[0].length - 1] + 1,
     );
     handle?.dispose();
+  });
+
+  it('releases the previous watchDir owner when getPrWatchDeps switches directories and passes coveragePartial to observation ticks (R3-3, R3-4 & R4-3)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    // Provide listWorkspaceSessions so scanWorkspaceBindings succeeds with
+    // partial=false, making `coveragePartial` the SOLE arm blocking pruning (R4-3).
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 99);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(99, 'merged')],
+    });
+    let drainingPresent = true;
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () =>
+        drainingPresent
+          ? [
+              { state: 'active', current: { runtime: trustedRuntime } },
+              { state: 'draining', current: undefined },
+            ]
+          : [{ state: 'active', current: { runtime: trustedRuntime } }],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-switch-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-switch-b-'),
+    );
+    // Seed an existing watch file in watchDirA for an unrelated PR #42:
+    // because registry coverage is partial (draining entry), an
+    // observation-only tick must NOT prune it.
+    const watchIdentity = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, watchIdentity, {
+      pr: watchIdentity,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        drainEnabled: false,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR',
+            headSha: 'a'.repeat(40),
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await sweepDone(trustedRuntime, 1);
+      await handle?.whenIdle();
+      expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(true);
+      // Coverage is partial (only because of the draining entry) -> watch file preserved (R3-3 & R4-3).
+      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe('state');
+
+      // Contrastive check: once the draining entry finishes (full coverage),
+      // the very next tick prunes the unbound watch file in watchDirA.
+      drainingPresent = false;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+      expect(readPrWatchStateSync(watchDirA, watchIdentity).kind).toBe(
+        'absent',
+      );
+
+      // Switch watchDir to watchDirB -> next tick releases watchDirA/owner.pid (R3-4).
+      currentDir = watchDirB;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+      expect(existsSync(path.join(watchDirB, 'owner.pid'))).toBe(true);
+      expect(existsSync(path.join(watchDirA, 'owner.pid'))).toBe(false);
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
+
+  it('suppresses gap transition replay on the first tick after switching back to a watchDir (R4-8)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-gap-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-gap-b-'),
+    );
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    // Seed a frozen baselined file in watchDirA (open, head 'a', passing).
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    let currentChecks: 'passing' | 'failing' = 'passing';
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change', 'ci_failure'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: currentHead,
+            state: 'open' as const,
+            checks: currentChecks,
+            failingChecks: currentChecks === 'failing' ? ['CI / unit'] : [],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    try {
+      // Tick 1 on watchDirA: baseline open/head-a/passing.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Switch to watchDirB (unsubscribed) while PR #42 advances head to 'b' and fails CI.
+      currentDir = watchDirB;
+      currentHead = 'b'.repeat(40);
+      currentChecks = 'failing';
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Switch back to watchDirA (subscribed): first tick refreshes watchDirA
+      // to head-b/failing WITHOUT queuing stale gap transitions into pending.
+      currentDir = watchDirA;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterSwitchBack.kind).toBe('state');
+      if (afterSwitchBack.kind === 'state') {
+        expect(afterSwitchBack.state.headSha).toBe('b'.repeat(40));
+        expect(afterSwitchBack.state.checks).toBe('failing');
+        expect(afterSwitchBack.state.pending ?? []).toEqual([]);
+      }
+
+      // Contrastive check: the NEXT tick in watchDirA detects genuine new
+      // changes normally (suppression applies only to the first switch tick).
+      currentHead = 'c'.repeat(40);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(4);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+      const afterNextTick = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterNextTick.kind).toBe('state');
+      if (afterNextTick.kind === 'state') {
+        expect(afterNextTick.state.headSha).toBe('c'.repeat(40));
+        expect(
+          (afterNextTick.state.pending ?? []).some(
+            (entry) => entry.type === 'head_change',
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
+
+  it('does not record activeWatchDir when drainNow is blocked by a live foreign owner (C2 / F3)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-c2-blocked-'),
+    );
+    const sleeper = spawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      { stdio: 'ignore' },
+    );
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const scanBindings = vi.fn(async () => ({
+      bindings: [],
+      partial: false,
+    }));
+    const locks = new PathMutexRegistry();
+    vi.useFakeTimers();
+    const makeHandle = () =>
+      startSessionPrRefreshTimer({
+        workspaceRegistry: registry,
+        env: {},
+        observationEnabled: true,
+        getPrDrainDeps: () => ({
+          watchDir,
+          locks,
+          wakeDormant: false,
+          scanBindings,
+          resolveRuntime: () => trustedRuntime,
+          isSessionLive: () => false,
+          wakeSession: async () => ({ kind: 'unavailable' as const }),
+          admitPrompt: async () => ({ deduplicated: false }),
+          readPushedHeads: async () => undefined,
+        }),
+      });
+    try {
+      const childPid = sleeper.pid!;
+      const childToken = readPidfileProcessToken(childPid);
+      const foreignRecord = JSON.stringify({
+        ...buildPrWatchOwnerRecord(),
+        pid: childPid,
+        procStart: childToken,
+      });
+
+      // Control arm (R6-3): this process legitimately claims the directory,
+      // then a live foreign record appears before shutdown, so stopWatch DOES
+      // attempt a release and DOES log the refusal. Without this arm the
+      // negative assertion below would silently disarm if the log line were
+      // ever reworded, because `releaseOwnedPrWatchSync` refuses to remove a
+      // live foreign record either way.
+      const owning = makeHandle();
+      await owning?.drainNow(trustedCwd);
+      expect(scanBindings).toHaveBeenCalled();
+      await fsp.writeFile(prWatchOwnerPath(watchDir), foreignRecord);
+      stderrSpy.mockClear();
+      await owning?.stopWatch();
+      const controlLogged = stderrSpy.mock.calls
+        .map((c) => String(c[0]))
+        .join('');
+      expect(controlLogged).toContain('kept the owner record');
+      owning?.dispose();
+
+      // Blocked arm: the foreign record is already held, so the claim is
+      // refused, activeWatchDir stays undefined and stopWatch takes the inert
+      // path without attempting any release.
+      scanBindings.mockClear();
+      const blocked = makeHandle();
+      await blocked?.drainNow(trustedCwd);
+      expect(scanBindings).not.toHaveBeenCalled();
+
+      stderrSpy.mockClear();
+      await blocked?.stopWatch();
+      const logged = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(logged).not.toContain('kept the owner record');
+      expect(existsSync(prWatchOwnerPath(watchDir))).toBe(true);
+      expect(
+        JSON.parse(await fsp.readFile(prWatchOwnerPath(watchDir), 'utf8')).pid,
+      ).toBe(childPid);
+      blocked?.dispose();
+    } finally {
+      sleeper.kill('SIGTERM');
+      stderrSpy.mockRestore();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('also suppresses gap state_change replay in recordListedPrStates when observation misses a PR on switch-back (R5-1)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    let listedState: 'open' | 'closed' = 'open';
+    fetchGitHubPullRequestsMock.mockImplementation(async () => ({
+      kind: 'ok' as const,
+      pullRequests: [pr(42, listedState)],
+    }));
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r51-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
+    );
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let failView = false;
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['state_change'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) =>
+          failView
+            ? {
+                kind: 'failed' as const,
+                reason: 'gh_failed' as const,
+                message: 'transient error',
+              }
+            : {
+                kind: 'ok' as const,
+                view: {
+                  url,
+                  title: 'PR 42',
+                  headSha: 'a'.repeat(40),
+                  state: 'open' as const,
+                  checks: 'passing' as const,
+                  failingChecks: [] as string[],
+                },
+              },
+      }),
+      getPrDrainDeps,
+    });
+    try {
+      // Tick 1 on watchDirA: baseline open.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 2 on watchDirB (unsubscribed): PR remains open during tick 2,
+      // then closes before tick 3 switches back to watchDirA.
+      currentDir = watchDirB;
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(2);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 3 switches back to watchDirA: viewPullRequest fails so observation
+      // skips PR #42, leaving recordListedPrStates to observe `closed` from
+      // the listing. Suppression must also cover recordListedPrStates (R5-1).
+      currentDir = watchDirA;
+      failView = true;
+      listedState = 'closed';
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(3);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      const afterSwitchBack = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterSwitchBack.kind).toBe('state');
+      if (afterSwitchBack.kind === 'state') {
+        expect(afterSwitchBack.state.state).toBe('closed');
+        expect(afterSwitchBack.state.pending ?? []).toEqual([]);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
+
+  it('keeps a key suppressed across ticks until its own first post-switch refresh (R6-1)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 43);
+    // The listing covers only #42, so #43 can only be refreshed by a view.
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r61-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r61-b-'),
+    );
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    const pr43 = { host: 'github.com', repo: 'o/r', number: 43 };
+    for (const identity of [pr42, pr43]) {
+      writePrWatchStateSync(watchDirA, identity, {
+        pr: identity,
+        observedAt: '2026-11-10T00:00:00.000Z',
+        state: 'open',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      });
+    }
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    // #43's view fails on the switch-back tick only, so its pre-switch baseline
+    // survives that tick — the case a one-tick global flag would leak.
+    let failViewFor43 = false;
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) => {
+          if (failViewFor43 && url.endsWith('/43')) {
+            return {
+              kind: 'failed' as const,
+              reason: 'gh_failed' as const,
+              message: 'transient error',
+            };
+          }
+          return {
+            kind: 'ok' as const,
+            view: {
+              url,
+              title: 'PR',
+              headSha: currentHead,
+              state: 'open' as const,
+              checks: 'passing' as const,
+              failingChecks: [] as string[],
+            },
+          };
+        },
+      }),
+      getPrDrainDeps,
+    });
+    const advanceTick = async (expectedCalls: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(expectedCalls);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+    };
+    try {
+      // Tick 1 on watchDirA: both keys baselined at head 'a'.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 2 on watchDirB (unsubscribed) while both PRs advance to head 'b'.
+      currentDir = watchDirB;
+      currentHead = 'b'.repeat(40);
+      await advanceTick(2);
+
+      // Tick 3 switches back to watchDirA: #42 refreshes silently, #43's view
+      // fails and the listing does not cover it, so its baseline stays frozen.
+      currentDir = watchDirA;
+      failViewFor43 = true;
+      await advanceTick(3);
+      const refreshed42 = readPrWatchStateSync(watchDirA, pr42);
+      expect(refreshed42.kind).toBe('state');
+      if (refreshed42.kind === 'state') {
+        expect(refreshed42.state.headSha).toBe('b'.repeat(40));
+        expect(refreshed42.state.pending ?? []).toEqual([]);
+      }
+      const stillFrozen43 = readPrWatchStateSync(watchDirA, pr43);
+      expect(stillFrozen43.kind).toBe('state');
+      if (stillFrozen43.kind === 'state') {
+        expect(stillFrozen43.state.headSha).toBe('a'.repeat(40));
+      }
+
+      // Tick 4: #43's view succeeds at last. Its first post-switch refresh must
+      // still be silent — a one-tick flag would replay the gap's head_change.
+      failViewFor43 = false;
+      await advanceTick(4);
+      const lateRefresh43 = readPrWatchStateSync(watchDirA, pr43);
+      expect(lateRefresh43.kind).toBe('state');
+      if (lateRefresh43.kind === 'state') {
+        expect(lateRefresh43.state.headSha).toBe('b'.repeat(40));
+        expect(lateRefresh43.state.pending ?? []).toEqual([]);
+      }
+
+      // Contrastive arm: the NEXT genuine change on #43 is detected normally,
+      // so suppression ended with that key's own refresh rather than never.
+      currentHead = 'c'.repeat(40);
+      await advanceTick(5);
+      const afterNewChange = readPrWatchStateSync(watchDirA, pr43);
+      expect(afterNewChange.kind).toBe('state');
+      if (afterNewChange.kind === 'state') {
+        expect(afterNewChange.state.headSha).toBe('c'.repeat(40));
+        expect(
+          (afterNewChange.state.pending ?? []).some(
+            (entry) => entry.type === 'head_change',
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
+
+  it('survives an unlistable watch dir on switch, stays fail-closed and re-enumerates later', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const root = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-unlistable-'),
+    );
+    const watchDirA = path.join(root, 'a');
+    const watchDirB = path.join(root, 'b');
+    await fsp.mkdir(watchDirA, { recursive: true });
+    await fsp.mkdir(watchDirB, { recursive: true });
+    // A regular file in the parent path makes readdirSync throw ENOTDIR, which
+    // `listPrWatchStateFilesSync` rethrows (only ENOENT is swallowed).
+    const blocker = path.join(root, 'blocker');
+    await fsp.writeFile(blocker, 'not a directory', 'utf8');
+    const unlistableDir = path.join(blocker, 'sub');
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: currentHead,
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    const advanceTick = async (expectedCalls: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(expectedCalls);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      currentDir = watchDirB;
+      currentHead = 'b'.repeat(40);
+      await advanceTick(2);
+
+      // The switch target cannot be listed. The tick must not reject, must log
+      // the refusal, and must leave the frozen baseline untouched.
+      currentDir = unlistableDir;
+      stderrSpy.mockClear();
+      await advanceTick(3);
+      const logged = stderrSpy.mock.calls.map((c) => String(c[0])).join('');
+      expect(logged).toContain('failed to list');
+      const untouched = readPrWatchStateSync(watchDirA, pr42);
+      expect(untouched.kind).toBe('state');
+      if (untouched.kind === 'state') {
+        expect(untouched.state.headSha).toBe('a'.repeat(40));
+        expect(untouched.state.pending ?? []).toEqual([]);
+      }
+
+      // Back on a listable directory the enumeration succeeds again, so the
+      // gap's head change is absorbed silently rather than replayed.
+      currentDir = watchDirA;
+      await advanceTick(4);
+      const recovered = readPrWatchStateSync(watchDirA, pr42);
+      expect(recovered.kind).toBe('state');
+      if (recovered.kind === 'state') {
+        expect(recovered.state.headSha).toBe('b'.repeat(40));
+        expect(recovered.state.pending ?? []).toEqual([]);
+      }
+
+      // Contrastive arm: a later genuine change is detected normally.
+      currentHead = 'c'.repeat(40);
+      await advanceTick(5);
+      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterNewChange.kind).toBe('state');
+      if (afterNewChange.kind === 'state') {
+        expect(
+          (afterNewChange.state.pending ?? []).some(
+            (entry) => entry.type === 'head_change',
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      stderrSpy.mockRestore();
+      await removeTempTree(root);
+    }
+  });
+  it('keeps a listed key suppressed when the listing only carried its baseline forward (R5-1)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    // The listing covers #42 on every tick, so it writes the file even when
+    // the view fails — but a listing carries headSha/checks forward.
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const watchDirA = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r51-a-'),
+    );
+    const watchDirB = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-r51-b-'),
+    );
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    let failView = false;
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change', 'ci_failure'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) =>
+          failView
+            ? {
+                kind: 'failed' as const,
+                reason: 'gh_failed' as const,
+                message: 'transient error',
+              }
+            : {
+                kind: 'ok' as const,
+                view: {
+                  url,
+                  title: 'PR 42',
+                  headSha: currentHead,
+                  state: 'open' as const,
+                  checks: 'passing' as const,
+                  failingChecks: [] as string[],
+                },
+              },
+      }),
+      getPrDrainDeps,
+    });
+    const advanceTick = async (expectedCalls: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(expectedCalls);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Gap: unsubscribed directory, head advances to 'b'.
+      currentDir = watchDirB;
+      currentHead = 'b'.repeat(40);
+      await advanceTick(2);
+
+      // Switch back with the view failing: only the listing writes #42, and it
+      // carries the pre-switch head forward, so the key must stay suppressed.
+      currentDir = watchDirA;
+      failView = true;
+      await advanceTick(3);
+      const carried = readPrWatchStateSync(watchDirA, pr42);
+      expect(carried.kind).toBe('state');
+      if (carried.kind === 'state') {
+        expect(carried.state.headSha).toBe('a'.repeat(40));
+        expect(carried.state.pending ?? []).toEqual([]);
+      }
+
+      // The first successful view after the switch must still be silent.
+      failView = false;
+      await advanceTick(4);
+      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      expect(refreshed.kind).toBe('state');
+      if (refreshed.kind === 'state') {
+        expect(refreshed.state.headSha).toBe('b'.repeat(40));
+        expect(refreshed.state.pending ?? []).toEqual([]);
+      }
+
+      // Contrastive arm: a later genuine change is detected normally.
+      currentHead = 'c'.repeat(40);
+      await advanceTick(5);
+      const afterNewChange = readPrWatchStateSync(watchDirA, pr42);
+      expect(afterNewChange.kind).toBe('state');
+      if (afterNewChange.kind === 'state') {
+        expect(
+          (afterNewChange.state.pending ?? []).some(
+            (entry) => entry.type === 'head_change',
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(watchDirA);
+      await removeTempTree(watchDirB);
+    }
+  });
+  it('rebinds the suppression set when switching back after a failed enumeration (F2)', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    trustedRuntime.bridge.listWorkspaceSessions = vi.fn(() => []);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(42, 'open')],
+    });
+    const registry = {
+      listAll: () => [trustedRuntime],
+      listAllEntries: () => [
+        { state: 'active', current: { runtime: trustedRuntime } },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-pr-watch-f2-'));
+    const watchDirA = path.join(root, 'a');
+    await fsp.mkdir(watchDirA, { recursive: true });
+    // A regular file where a directory is expected: readdirSync throws ENOTDIR.
+    const blocker = path.join(root, 'blocker');
+    await fsp.writeFile(blocker, 'not a directory', 'utf8');
+    const unlistableDir = path.join(blocker, 'sub');
+    const pr42 = { host: 'github.com', repo: 'o/r', number: 42 };
+    writePrWatchStateSync(watchDirA, pr42, {
+      pr: pr42,
+      observedAt: '2026-11-10T00:00:00.000Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'passing',
+    });
+    let currentDir = watchDirA;
+    let currentHead = 'a'.repeat(40);
+    const locks = new PathMutexRegistry();
+    const getPrDrainDeps = vi.fn(() => undefined);
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir: currentDir,
+        locks,
+        allowedHosts: new Set(['github.com']),
+        eventsForHost: () =>
+          currentDir === watchDirA
+            ? new Set(['head_change'] as const)
+            : new Set(),
+        drainEnabled: currentDir === watchDirA,
+        viewPullRequest: async (url: string) => ({
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: 'PR 42',
+            headSha: currentHead,
+            state: 'open' as const,
+            checks: 'passing' as const,
+            failingChecks: [] as string[],
+          },
+        }),
+      }),
+      getPrDrainDeps,
+    });
+    const advanceTick = async (n: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(n);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(
+        () => {
+          expect(getPrDrainDeps).toHaveBeenCalledTimes(1);
+        },
+        { timeout: SETTLE_WAIT_MS },
+      );
+      await handle?.whenIdle();
+
+      // Tick 2 selects the unlistable directory: the wildcard is computed for
+      // IT, and lastWatchDir stays on A because the enumeration failed.
+      currentDir = unlistableDir;
+      currentHead = 'b'.repeat(40);
+      await advanceTick(2);
+
+      // Tick 3 switches BACK to A. The wildcard must not survive into A.
+      currentDir = watchDirA;
+      await advanceTick(3);
+      const refreshed = readPrWatchStateSync(watchDirA, pr42);
+      expect(refreshed.kind).toBe('state');
+      if (refreshed.kind === 'state') {
+        expect(refreshed.state.headSha).toBe('b'.repeat(40));
+        expect(refreshed.state.pending ?? []).toEqual([]);
+      }
+
+      // Tick 4: a genuine later change in A must be detected again — the
+      // unscoped wildcard used to swallow every one of them forever.
+      currentHead = 'c'.repeat(40);
+      await advanceTick(4);
+      const after = readPrWatchStateSync(watchDirA, pr42);
+      expect(after.kind).toBe('state');
+      if (after.kind === 'state') {
+        expect(after.state.headSha).toBe('c'.repeat(40));
+        expect(
+          (after.state.pending ?? []).some((e) => e.type === 'head_change'),
+        ).toBe(true);
+      }
+    } finally {
+      await handle?.stopWatch();
+      handle?.dispose();
+      await removeTempTree(root);
+    }
   });
 });

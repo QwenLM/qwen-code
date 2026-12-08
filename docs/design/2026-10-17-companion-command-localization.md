@@ -2,6 +2,12 @@
 
 [English](2026-10-17-companion-command-localization.md) | [简体中文](2026-10-17-companion-command-localization.zh-CN.md)
 
+Upstream [#19371](https://github.com/QwenLM/qwen-code/pull/19371) implemented the
+manifest localization described below and added Traditional Chinese. The
+follow-up adds package-content coverage for all three shipped catalogs and
+documents VS Code's display-language behavior in the integration guide. The
+original design and Simplified Chinese screenshots are preserved below.
+
 ## Problem and scope
 
 Issue #13967 asks for broader Companion localization. The maintainer explicitly welcomes a standalone manifest contribution: nine of twelve command titles are hardcoded English, while the three copy commands already use native VS Code NLS keys. `qwen-code.logout` and `qwen-code.upgrade`, added to `main` later with literal English titles, are converted the same way.

@@ -1,9 +1,9 @@
 {
   "name": "qwen-code-vscode-ide-companion",
   "private": true,
-  "displayName": "Qwen Code Companion",
-  "description": "Enable Qwen Code with direct access to your VS Code workspace.",
-  "version": "0.26.8",
+  "displayName": "%qwen-code.displayName%",
+  "description": "%qwen-code.description%",
+  "version": "0.29.6",
   "publisher": "qwenlm",
   "icon": "assets/icon.png",
   "repository": {
@@ -70,50 +70,50 @@
     "commands": [
       {
         "command": "qwen.diff.accept",
-        "title": "%qwen.diff.accept.title%",
+        "title": "%qwen-code.command.acceptDiff%",
         "icon": "$(check)"
       },
       {
         "command": "qwen.diff.cancel",
-        "title": "%qwen.diff.cancel.title%",
+        "title": "%qwen-code.command.closeDiff%",
         "icon": "$(close)"
       },
       {
         "command": "qwen-code.runQwenCode",
-        "title": "%qwen-code.runQwenCode.title%"
+        "title": "%qwen-code.command.run%"
       },
       {
         "command": "qwen-code.showNotices",
-        "title": "%qwen-code.showNotices.title%"
+        "title": "%qwen-code.command.showNotices%"
       },
       {
         "command": "qwen-code.openChat",
-        "title": "%qwen-code.openChat.title%",
+        "title": "%qwen-code.command.open%",
         "icon": "./assets/icon.png"
       },
       {
         "command": "qwen-code.auth",
-        "title": "%qwen-code.auth.title%"
+        "title": "%qwen-code.command.auth%"
       },
       {
         "command": "qwen-code.logout",
-        "title": "%qwen-code.logout.title%"
+        "title": "%qwen-code.command.logout%"
       },
       {
         "command": "qwen-code.upgrade",
-        "title": "%qwen-code.upgrade.title%"
+        "title": "%qwen-code.command.upgrade%"
       },
       {
         "command": "qwen-code.focusChat",
-        "title": "%qwen-code.focusChat.title%"
+        "title": "%qwen-code.command.focusChat%"
       },
       {
         "command": "qwen-code.newConversation",
-        "title": "%qwen-code.newConversation.title%"
+        "title": "%qwen-code.command.newConversation%"
       },
       {
         "command": "qwen-code.showLogs",
-        "title": "%qwen-code.showLogs.title%"
+        "title": "%qwen-code.command.showLogs%"
       },
       {
         "command": "qwen-code.copyMessage",
@@ -305,7 +305,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.14.1",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@qwen-code/acp-bridge": "*",
     "@qwen-code/qwen-code-core": "*",
     "@qwen-code/sdk": "*",
@@ -314,11 +314,11 @@
     "dotenv": "^17.1.0",
     "express": "^5.1.0",
     "lucide-react": "^1.24.0",
-    "markdown-it": "^14.1.0",
+    "markdown-it": "^14.3.3",
     "punycode": "^2.3.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "semver": "^7.7.2",
-    "zod": "^3.25.76"
+    "zod": "^4.6.6"
   }
 }

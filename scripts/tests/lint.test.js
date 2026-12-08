@@ -451,7 +451,8 @@ describe('linter directories', () => {
 // "fatal: detected dubious ownership", so the git-sourced file list reached
 // the lanes empty — yamllint failed on a zero-file invocation whose only
 // output was its own usage screen, and shellcheck PASSED having linted
-// nothing (its pipeline ends in sed, which swallows every upstream status).
+// nothing (its pipeline then ended in sed, which swallowed every upstream
+// status; the pipe has since been removed so findings fail the lane).
 // Both lanes now stage the list first and refuse to run on an empty one, so
 // the lane fails on git's own error instead of a misleading usage screen or
 // a false green. `xargs -r` alone would only convert the loud failure into
@@ -479,7 +480,9 @@ describe('git-sourced lint lanes', () => {
       repo = path.join(root, 'repo');
       mkdirSync(repo);
       for (const [name, content] of Object.entries(files)) {
-        writeFileSync(path.join(repo, name), content);
+        const file = path.join(repo, name);
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, content);
       }
       execSync('git init -q && git add -A', { cwd: repo });
     }
@@ -644,7 +647,8 @@ describe('git-sourced lint lanes', () => {
 
   it('shellcheck refuses to pass when no shell scripts are detected', async (ctx) => {
     const linters = await getLintersOrSkip(ctx);
-    const { root, repo, bin } = setup({ 'README.md': '# hi\n' });
+    // Reach the file(1) guard; the empty-candidates case covers regex rejection.
+    const { root, repo, bin } = setup({ 'tool.sh': 'plain text\n' });
     try {
       const shellcheckLog = path.join(root, 'shellcheck.log');
       stub(
@@ -663,6 +667,78 @@ describe('git-sourced lint lanes', () => {
     }
   });
 
+  it('shellcheck refuses to pass when the per-child capture directory cannot be created', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({ 'tool.sh': '#!/bin/sh\necho hi\n' });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(
+        bin,
+        'file',
+        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
+      );
+      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      // `mkdir` failing leaves the capture dir uncreated, so every child's
+      // redirect fails and no shellcheck runs; without the guard the lane's
+      // terminal `rm -rf` still exits 0 and the step reports green.
+      stub(bin, 'mkdir', 'exit 1');
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('cannot create');
+      expect(existsSync(shellcheckLog)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('shellcheck refuses to pass when a child cannot create its capture file', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({
+      'good.sh': '#!/bin/sh\necho good\n',
+      'bad.sh': '#!/bin/sh\necho bad\n',
+    });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(
+        bin,
+        'file',
+        '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
+      );
+      stub(
+        bin,
+        'shellcheck',
+        `echo "$@" >> '${shellcheckLog}'\necho 'good.sh:1:1: note: double quote to prevent globbing [SC2086]'`,
+      );
+      // BSD/macOS `wc` right-aligns its count with leading spaces; the lane
+      // must strip them or `captured 1 of 2 scripts` never matches.
+      stub(bin, 'wc', 'n=$(/usr/bin/wc -l)\nprintf \'%8s\\n\' "$n"');
+      // `mkdir` succeeds, so the dir exists; the stubbed `sh` refuses to run
+      // the `bad.sh` child (no capture file), which must red the lane via the
+      // capture-count guard, not the `mkdir` guard or shellcheck's own status.
+      stub(
+        bin,
+        'sh',
+        'for last do :; done\ncase "$last" in\n  *bad.sh) exit 1 ;;\nesac\nexec /bin/sh "$@"',
+      );
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('captured 1 of 2 scripts');
+      // The good child's diagnostic must reach stdout before the guard exits
+      // (the pre-guard cat emits it, not the terminal rm), so a transient
+      // capture failure stays distinguishable from a genuinely broken script.
+      // The sed severity rewrite is gone with --severity=warning, so the
+      // stub's line passes through unrewritten.
+      expect(result.stdout).toContain(
+        'good.sh:1:1: note: double quote to prevent globbing [SC2086]',
+      );
+      // Only the good child reached shellcheck; the bad child produced no file.
+      expect(readFileSync(shellcheckLog, 'utf8')).toContain('good.sh');
+      expect(readFileSync(shellcheckLog, 'utf8')).not.toContain('bad.sh');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('shellcheck lints exactly the files file(1) detects as shell scripts', async (ctx) => {
     const linters = await getLintersOrSkip(ctx);
     const { root, repo, bin } = setup({
@@ -676,31 +752,103 @@ describe('git-sourced lint lanes', () => {
         'file',
         '[ "$1" = "--mime-type" ] && shift\nfor f in "$@"; do\n  case "$f" in\n    *.sh) echo "$f: text/x-shellscript";;\n    *) echo "$f: text/plain";;\n  esac\ndone',
       );
-      // Emit one note:-level finding on stdout so the lane's trailing sed
-      // severity rewrite is observed end to end, not just present in source.
+      // A finding must survive the output aggregation and fail the lane.
       stub(
         bin,
         'shellcheck',
-        `echo "$@" >> '${shellcheckLog}'\necho 'tool.sh:1:1: note: double quote to prevent globbing [SC2086]'`,
+        `echo "$@" >> '${shellcheckLog}'\necho 'tool.sh:1:1: note: double quote to prevent globbing [SC2086]'\nexit 1`,
       );
 
       const result = runLane(linters.shellcheck.run, { repo, bin });
-      expect(result.status).toBe(0);
+      expect(result.status).not.toBe(0);
       expect(result.stdout).toContain(
-        'tool.sh:1:1: warning: double quote to prevent globbing [SC2086]',
+        'tool.sh:1:1: note: double quote to prevent globbing [SC2086]',
       );
-      expect(result.stdout).not.toContain('note:');
-      // Exact argv: pins --format=gcc, --enable=all, the exclude list and
+      // Exact argv: pins --format=gcc, the exclude list and
       // the awk colon-strip (a surviving colon would log 'tool.sh:').
       const args = readFileSync(shellcheckLog, 'utf8');
       expect(args.trim()).toBe(
-        '--check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
-          ' --severity=style --format=gcc --color=never tool.sh',
+        '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+          ' --severity=warning --format=gcc --color=never tool.sh',
       );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('selects an extensionless shebang script through the [^.]+ arm', async (ctx) => {
+    const linters = await getLintersOrSkip(ctx);
+    const { root, repo, bin } = setup({ tool: '#!/bin/sh\necho hi\n' });
+    try {
+      const shellcheckLog = path.join(root, 'shellcheck.log');
+      stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+      const result = runLane(linters.shellcheck.run, { repo, bin });
+      expect(result.status).toBe(0);
+      expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
+        '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+          ' --severity=warning --format=gcc --color=never tool',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'enrols the sourced apt-mirror probe in the shellcheck lane via its shebang',
+    async (ctx) => {
+      // Drive the lane's own candidate selection (name regex + real file(1)
+      // mime filter) with only shellcheck stubbed, so a change to the lane's
+      // filter that drops the probe is caught here (#16278 R2-1). The fixture
+      // sits at the probe's real dot-directory path: `^([^.]+)` cannot match a
+      // leading dot, so only the `.*\.(sh|zsh|bash)` arm can select it —
+      // at the repo root that arm could be deleted without reddening this
+      // case. Removing the probe's shebang still makes file(1) report
+      // text/plain and reddens it too.
+      const linters = await getLintersOrSkip(ctx);
+      const probeSrc = readFileSync(
+        '.github/scripts/apt-mirror-probe.sh',
+        'utf8',
+      );
+      const probePath = '.github/scripts/apt-mirror-probe.sh';
+      const { root, repo, bin } = setup({ [probePath]: probeSrc });
+      try {
+        const shellcheckLog = path.join(root, 'shellcheck.log');
+        stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+        const result = runLane(linters.shellcheck.run, { repo, bin });
+        expect(result.status).toBe(0);
+        // Exact argv: pins the lane options and the awk colon-strip, and
+        // proves this file (not a root-level namesake) reached shellcheck.
+        expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
+          '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+            ` --severity=warning --format=gcc --color=never ${probePath}`,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'enrols the sourced docker-build-network helper in the shellcheck lane via its shebang',
+    async (ctx) => {
+      const linters = await getLintersOrSkip(ctx);
+      const helperPath = '.github/scripts/docker-build-network.sh';
+      const helperSrc = readFileSync(helperPath, 'utf8');
+      const { root, repo, bin } = setup({ [helperPath]: helperSrc });
+      try {
+        const shellcheckLog = path.join(root, 'shellcheck.log');
+        stub(bin, 'shellcheck', `echo "$@" >> '${shellcheckLog}'`);
+        const result = runLane(linters.shellcheck.run, { repo, bin });
+        expect(result.status).toBe(0);
+        expect(readFileSync(shellcheckLog, 'utf8').trim()).toBe(
+          '-x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310' +
+            ` --severity=warning --format=gcc --color=never ${helperPath}`,
+        );
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('appends the pip --user bin dir after the inherited PATH', async () => {
     const { getLinterPath } = await import('../lint.js');
@@ -797,5 +945,14 @@ describe('prettier lane', () => {
       'prettier --experimental-cli --check',
     );
     expect(gateIsExperimental).toBe(formatIsExperimental);
+  });
+
+  it('uses a repo-relative content cache path for full Prettier scans', () => {
+    expect(lintSource).toContain(
+      "PRETTIER_CACHE_LOCATION =\n  'node_modules/.cache/prettier-cli-cache.json'",
+    );
+    expect(lintSource).toContain(
+      'prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}',
+    );
   });
 });

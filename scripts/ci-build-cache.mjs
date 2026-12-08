@@ -6,11 +6,15 @@
 
 // Incremental `prepare` build for CI.
 //
-//   key           print a hash of every workspace's build inputs
+//   key [--at <commit>]  print a hash of every workspace's build inputs, in
+//                 the worktree or, with --at, in a commit's tree (the cache key
+//                 a pull request's base saved under)
 //   build <dir>   build the tree, reusing what <dir> holds from an earlier
 //                 run: only workspaces whose inputs changed rebuild
 //   pack <dir>    store the built tree and its input hashes in <dir>
 //   paths         print the built paths, NUL-separated, for `tar -T -`
+//   host-assets   after unpacking a tree built on another host, recopy the
+//                 bundle's platform-specific assets for this host
 //
 // A workspace's hash covers its tracked files (tests excluded: no build
 // reads them), the global inputs every build shares, and the hashes of the
@@ -39,8 +43,10 @@ export const isTestFile = (file) =>
   /(^|\/)(__tests__|__snapshots__)\//.test(file);
 
 // Root-level files and the shared build scripts every workspace build reads.
+const NON_BUILD_ROOT_DOCS = new Set(['CONTRIBUTING.md', 'SECURITY.md']);
+
 export const isGlobalInput = (file) =>
-  !file.includes('/') ||
+  (!file.includes('/') && !NON_BUILD_ROOT_DOCS.has(file)) ||
   file.startsWith('patches/') ||
   (file.startsWith('scripts/') && !file.startsWith('scripts/tests/'));
 
@@ -108,8 +114,14 @@ function listWorkspaces() {
     });
 }
 
-function trackedFiles() {
-  return execFileSync('git', ['ls-files', '-s', '-z'], {
+// `ls-files -s` prints `<mode> <blob> <stage>`, `ls-tree -r` prints
+// `<mode> <type> <blob>`: the same blob ids, so a commit's tree hashes exactly
+// as the worktree did when that commit was checked out.
+function trackedFiles(commit) {
+  const [args, blobField] = commit
+    ? [['ls-tree', '-r', '-z', '--full-tree', commit], 2]
+    : [['ls-files', '-s', '-z'], 1];
+  return execFileSync('git', args, {
     cwd: root,
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
@@ -118,7 +130,7 @@ function trackedFiles() {
     .filter(Boolean)
     .map((line) => {
       const [meta, path] = line.split('\t');
-      return { path, blob: meta.split(' ')[1] };
+      return { path, blob: meta.split(' ')[blobField] };
     });
 }
 
@@ -134,7 +146,7 @@ function builtPaths(dirs = []) {
       '--exclude-standard',
       '--directory',
       '--',
-      ...dirs,
+      ...dirs.map((dir) => `${dir}/`),
     ],
     { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )
@@ -142,21 +154,45 @@ function builtPaths(dirs = []) {
     .filter((path) => path && !/(^|\/)node_modules\/$/.test(path));
 }
 
-const run = (command) => execSync(command, { cwd: root, stdio: 'inherit' });
+const run = (command, env = process.env) => {
+  const start = performance.now();
+  try {
+    execSync(command, { cwd: root, stdio: 'inherit', env });
+  } finally {
+    const seconds = ((performance.now() - start) / 1000).toFixed(1);
+    console.log(`Build timing: ${seconds}s (${command})`);
+  }
+};
 
-function currentHashes() {
-  return hashWorkspaces(listWorkspaces(), trackedFiles());
+/** One key for the whole tree, from the per-workspace hashes. */
+export function combinedKey(hashes) {
+  const combined = createHash('sha256');
+  for (const name of Object.keys(hashes).sort()) {
+    combined.update(`${name}\0${hashes[name]}\n`);
+  }
+  return combined.digest('hex');
 }
 
-export function main(argv) {
+export async function main(argv) {
   const [mode, dir] = argv;
   if (mode === 'key') {
-    const hashes = currentHashes();
-    const combined = createHash('sha256');
-    for (const name of Object.keys(hashes).sort()) {
-      combined.update(`${name}\0${hashes[name]}\n`);
+    if (argv[1] !== undefined && (argv[1] !== '--at' || !argv[2])) {
+      throw new Error('usage: ci-build-cache.mjs key [--at <commit>]');
     }
-    console.log(combined.digest('hex'));
+    // The workspace graph comes from the worktree either way; a commit whose
+    // graph differed changed a package.json, which its own hash covers.
+    console.log(
+      combinedKey(hashWorkspaces(listWorkspaces(), trackedFiles(argv[2]))),
+    );
+    return;
+  }
+  if (mode === 'host-assets') {
+    // Every built path is JavaScript except the renderer's native library,
+    // which the bundle copies for the platform it was installed on.
+    if (existsSync(join(root, 'dist', 'cli.js'))) {
+      const { copyOpenTuiAssets } = await import('./copy_bundle_assets.js');
+      copyOpenTuiAssets({ root, distDir: join(root, 'dist') });
+    }
     return;
   }
   if (mode === 'paths') {
@@ -169,7 +205,7 @@ export function main(argv) {
   }
   if (!dir || (mode !== 'build' && mode !== 'pack')) {
     throw new Error(
-      'usage: ci-build-cache.mjs key | build <dir> | pack <dir> | paths',
+      'usage: ci-build-cache.mjs key [--at <commit>] | build <dir> | pack <dir> | paths | host-assets',
     );
   }
   const cacheDir = resolve(dir);
@@ -225,10 +261,9 @@ export function main(argv) {
     // selecting the root runs scripts/build.js, every workspace again.
     const filters = dirs.map((dir) => `--filter "{./${dir}}"`).join(' ');
     // The heap `npm run build` gives the same pnpm run.
-    execSync(`corepack pnpm -r ${filters} run build`, {
-      cwd: root,
-      stdio: 'inherit',
-      env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=6144' },
+    run(`corepack pnpm -r ${filters} run build`, {
+      ...process.env,
+      NODE_OPTIONS: '--max-old-space-size=6144',
     });
   }
   run('node --import tsx/esm scripts/generate-settings-schema.ts');
@@ -239,5 +274,5 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

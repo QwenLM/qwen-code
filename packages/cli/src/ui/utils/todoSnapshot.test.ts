@@ -12,7 +12,6 @@ import {
   getStickyTodoMaxVisibleItems,
   getStickyTodoMaxVisibleItemsForMode,
   getStickyTodos,
-  getStickyTodosLayoutKey,
   getStickyTodosRenderKey,
 } from './todoSnapshot.js';
 
@@ -146,6 +145,36 @@ describe('getStickyTodos', () => {
         status: 'pending',
       },
     ]);
+  });
+
+  it('ignores a result display whose JSON is null', () => {
+    const todos = [
+      {
+        id: 'todo-1',
+        content: 'Keep this task',
+        status: 'in_progress' as const,
+      },
+    ];
+    const history: HistoryItem[] = [
+      makeCustomTodoToolGroup(todos, 1) as HistoryItem,
+      {
+        type: 'tool_group',
+        id: 2,
+        tools: [
+          {
+            callId: 'null-display',
+            name: 'TodoWrite',
+            description: 'Update todos',
+            resultDisplay: 'null',
+            status: ToolCallStatus.Success,
+            confirmationDetails: undefined,
+          },
+        ],
+      },
+      makeLlmHistoryItem('Response', 3),
+    ];
+
+    expect(getStickyTodos(history, [])).toEqual(todos);
   });
 
   it('does not show sticky todos while a pending todo snapshot is visible', () => {
@@ -295,8 +324,8 @@ describe('getStickyTodos', () => {
   });
 });
 
-describe('sticky todo layout helpers', () => {
-  it('changes the layout key for status-only updates', () => {
+describe('sticky todo display helpers', () => {
+  it('changes the render key for status-only updates', () => {
     const pendingTodos = [
       {
         id: 'todo-1',
@@ -312,114 +341,8 @@ describe('sticky todo layout helpers', () => {
       },
     ];
 
-    expect(getStickyTodosLayoutKey(pendingTodos, 64, 5)).not.toBe(
-      getStickyTodosLayoutKey(inProgressTodos, 64, 5),
-    );
     expect(getStickyTodosRenderKey(pendingTodos)).not.toBe(
       getStickyTodosRenderKey(inProgressTodos),
-    );
-  });
-
-  it('uses the rendered open todos for the layout key', () => {
-    const todos = [
-      {
-        id: 'todo-1',
-        content: 'Finished task',
-        status: 'completed' as const,
-      },
-      {
-        id: 'todo-2',
-        content: 'Active task',
-        status: 'in_progress' as const,
-      },
-      {
-        id: 'todo-3',
-        content: 'Pending task',
-        status: 'pending' as const,
-      },
-    ];
-
-    expect(getStickyTodosLayoutKey(todos, 64, 5)).toBe(
-      getStickyTodosLayoutKey(todos.slice(1), 64, 5),
-    );
-    expect(getStickyTodosLayoutKey(todos, 64, 1)).not.toBe(
-      getStickyTodosLayoutKey(todos, 64, 2),
-    );
-  });
-
-  it('changes the layout key when wrapping-sensitive inputs change', () => {
-    const todos = [
-      {
-        id: 'todo-1',
-        content: 'Run focused tests',
-        status: 'pending' as const,
-      },
-    ];
-
-    expect(getStickyTodosLayoutKey(todos, 64, 5)).not.toBe(
-      getStickyTodosLayoutKey(todos, 40, 5),
-    );
-    expect(getStickyTodosLayoutKey(todos, 64, 5)).not.toBe(
-      getStickyTodosLayoutKey(
-        [{ ...todos[0], content: 'Run focused tests and build' }],
-        64,
-        5,
-      ),
-    );
-    expect(getStickyTodosLayoutKey(todos, 64, 5)).not.toBe(
-      getStickyTodosLayoutKey(todos, 64, 2),
-    );
-  });
-
-  it('keeps the layout key stable when only hidden todos change', () => {
-    const todos = Array.from({ length: 6 }, (_, index) => ({
-      id: `todo-${index + 1}`,
-      content: `Task ${index + 1}`,
-      status: 'pending' as const,
-    }));
-    const changedHiddenTodo = todos.map((todo, index) =>
-      index === 5 ? { ...todo, content: 'Changed hidden task' } : todo,
-    );
-
-    expect(getStickyTodosLayoutKey(todos, 64, 5)).toBe(
-      getStickyTodosLayoutKey(changedHiddenTodo, 64, 5),
-    );
-    expect(getStickyTodosLayoutKey(todos, 64, 5)).toBe(
-      getStickyTodosLayoutKey(
-        [
-          ...todos,
-          {
-            id: 'todo-7',
-            content: 'Additional hidden task',
-            status: 'pending' as const,
-          },
-        ],
-        64,
-        5,
-      ),
-    );
-  });
-
-  it('changes the layout key when the hidden item summary first appears', () => {
-    const visibleTodos = Array.from({ length: 5 }, (_, index) => ({
-      id: `todo-${index + 1}`,
-      content: `Task ${index + 1}`,
-      status: 'pending' as const,
-    }));
-
-    expect(getStickyTodosLayoutKey(visibleTodos, 64, 5)).not.toBe(
-      getStickyTodosLayoutKey(
-        [
-          ...visibleTodos,
-          {
-            id: 'todo-6',
-            content: 'First hidden task',
-            status: 'pending' as const,
-          },
-        ],
-        64,
-        5,
-      ),
     );
   });
 
@@ -467,7 +390,10 @@ describe('sticky todo layout helpers', () => {
     });
   });
 
-  describe('unchanged snapshot guard', () => {
+  describe.each([false, true])('unchanged guard (JSON: %s)', (json) => {
+    const encodeDisplay = <T>(display: T): T | string =>
+      json ? JSON.stringify(display) : display;
+
     it('falls back to previous snapshot when the latest committed snapshot is unchanged', () => {
       const history = [
         makeCustomTodoToolGroup(
@@ -483,13 +409,13 @@ describe('sticky todo layout helpers', () => {
               callId: 'todo-unchanged',
               name: 'TodoWrite',
               description: 'Update todos',
-              resultDisplay: {
+              resultDisplay: encodeDisplay({
                 type: 'todo_list' as const,
                 todos: [
                   { id: '1', content: 'Old Task', status: 'in_progress' },
                 ],
                 unchanged: true,
-              },
+              }),
               status: ToolCallStatus.Success,
               confirmationDetails: undefined,
             },
@@ -522,13 +448,13 @@ describe('sticky todo layout helpers', () => {
               callId: 'todo-pending-unchanged',
               name: 'TodoWrite',
               description: 'Update todos',
-              resultDisplay: {
+              resultDisplay: encodeDisplay({
                 type: 'todo_list' as const,
                 todos: [
                   { id: '1', content: 'History Task', status: 'pending' },
                 ],
                 unchanged: true,
-              },
+              }),
               status: ToolCallStatus.Success,
               confirmationDetails: undefined,
             },
@@ -539,6 +465,38 @@ describe('sticky todo layout helpers', () => {
       expect(getStickyTodos(history, pendingHistoryItems)).toEqual([
         { id: '1', content: 'History Task', status: 'pending' },
       ]);
+    });
+
+    it('does not revive an unchanged task list after a later user turn', () => {
+      const todos = [
+        { id: '1', content: 'Old task', status: 'pending' as const },
+      ];
+      const history: HistoryItem[] = [
+        makeCustomTodoToolGroup(todos, 1) as HistoryItem,
+        makeUserHistoryItem('A new task', 2),
+        {
+          type: 'tool_group',
+          id: 3,
+          tools: [
+            {
+              callId: 'unchanged',
+              name: 'TodoWrite',
+              description: 'Update todos',
+              resultDisplay: encodeDisplay({
+                type: 'todo_list' as const,
+                todos,
+                unchanged: true,
+              }),
+              status: ToolCallStatus.Success,
+              confirmationDetails: undefined,
+            },
+          ],
+        },
+        makeLlmHistoryItem('Response', 4),
+        makeLlmHistoryItem('More output', 5),
+      ];
+
+      expect(getStickyTodos(history, [])).toBeNull();
     });
   });
 });

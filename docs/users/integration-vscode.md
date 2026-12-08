@@ -18,7 +18,7 @@
 
 ### Command language
 
-Command Palette titles and command labels in editor menus follow VS Code’s display language. English and Simplified Chinese are supported; other display languages use the English titles. This is independent of the CLI’s `general.language` setting.
+Command Palette titles and command labels in editor menus follow VS Code’s display language. English, Simplified Chinese, and Traditional Chinese are supported. Other display languages use the English titles. This is independent of the CLI’s `general.language` setting.
 
 ### Requirements
 

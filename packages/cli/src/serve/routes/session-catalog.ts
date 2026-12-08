@@ -32,6 +32,7 @@ import {
   resolveWorkspaceEntryBySelector,
 } from '../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 
 const READ_CONCURRENCY = 4;
 
@@ -53,6 +54,7 @@ const catalogRequestSchema = z
     ]),
     options: z
       .object({
+        sortBy: z.enum(['updatedAt', 'lastUserPromptAt']).optional(),
         size: z.number().int().min(1).max(100).optional(),
         archiveState: z.enum(['active', 'archived']).optional(),
         view: z.literal('organized').optional(),
@@ -189,9 +191,11 @@ export function registerSessionCatalogRoutes(
                   { ...options, cursor },
                   {
                     mergeLive: runtime.trusted,
+                    allowSidecarWrite: runtime.trusted,
                     paginateMerged: true,
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                     signal: controller.signal,
                   },
                 );

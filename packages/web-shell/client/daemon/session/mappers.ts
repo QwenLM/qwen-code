@@ -289,12 +289,17 @@ export function mapWorkflowMode(
 
 export function getConfigOptionsUpdate(
   event: DaemonEvent,
-): { configOptions: unknown } | undefined {
+): { configOptions: unknown; reasoningPersisted?: true } | undefined {
   if (event.type !== 'session_update') return undefined;
   const update = getSessionUpdatePayload(event.data);
-  return update?.sessionUpdate === 'config_option_update'
-    ? { configOptions: update.configOptions }
-    : undefined;
+  if (update?.sessionUpdate !== 'config_option_update') return undefined;
+  return {
+    configOptions: update.configOptions,
+    ...(getRecord(update['_meta'])?.['qwenCode/reasoningSelectionPersisted'] ===
+    true
+      ? { reasoningPersisted: true }
+      : {}),
+  };
 }
 
 export function applyConfigOptions(

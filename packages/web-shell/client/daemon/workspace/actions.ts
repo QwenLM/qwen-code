@@ -7,6 +7,7 @@
 import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
+  DaemonHttpError,
   type GoalControlRequest,
   type GoalSnapshotV2,
   type GoalStateResponse,
@@ -14,10 +15,13 @@ import {
 import { withActionTimeout } from '../timing.js';
 import { createDaemonRestRequest } from '../rest-request.js';
 import type {
+  DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
+  DaemonChannelObservedContacts,
   DaemonDirectoryListing,
   DaemonFileStat,
   DaemonGoal,
+  DaemonInputHistoryKind,
   DaemonScheduledTask,
   DaemonWorkspaceActions,
   DaemonWorkspaceDirectoryPickerResult,
@@ -25,6 +29,21 @@ import type {
 } from './types.js';
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
+const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
+
+function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
+  const data =
+    raw && typeof raw === 'object'
+      ? (raw as Partial<DaemonAutofixPrWatchList>)
+      : {};
+  return {
+    available: data.available === true,
+    ...(typeof data.root === 'string' ? { root: data.root } : {}),
+    ...(typeof data.now === 'string' ? { now: data.now } : {}),
+    watches: Array.isArray(data.watches) ? data.watches : [],
+    ...(Array.isArray(data.unreadable) ? { unreadable: data.unreadable } : {}),
+  };
+}
 
 function hasGoalSnapshot(value: unknown): value is DaemonGoal {
   if (!value || typeof value !== 'object') return false;
@@ -229,6 +248,23 @@ export function createDaemonWorkspaceActions({
       return { catalog, snapshot };
     },
 
+    async listChannelObservedContacts(workspaceId) {
+      requireClient(getClient, 'Load observed channel contacts failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/channel/observed-contacts`
+        : '/workspace/channel/observed-contacts';
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          headers: createDaemonHeaders(token),
+        }),
+        'Load observed channel contacts timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `GET ${path}`));
+      }
+      return (await res.json()) as DaemonChannelObservedContacts;
+    },
+
     async listChannelEvents(query) {
       const workspace = requireWorkspaceClient(
         getClient,
@@ -293,6 +329,56 @@ export function createDaemonWorkspaceActions({
         'Restart channel failed',
       );
       return workspace.restartWorkspaceChannel(name);
+    },
+
+    channelQrLogin: {
+      async start(name, clientId) {
+        const workspace = requireWorkspaceClient(
+          getClient,
+          getWorkspaceCwd,
+          'Start channel QR login failed',
+        );
+        return workspace.startWorkspaceChannelQrLogin(name, { clientId });
+      },
+
+      async state(loginId, clientId) {
+        const workspace = requireWorkspaceClient(
+          getClient,
+          getWorkspaceCwd,
+          'Load channel QR login failed',
+        );
+        return withActionTimeout(
+          workspace.workspaceChannelQrLogin(loginId, { clientId }),
+          'Load channel QR login timed out',
+        );
+      },
+
+      async cancel(loginId, clientId) {
+        const workspace = requireWorkspaceClient(
+          getClient,
+          getWorkspaceCwd,
+          'Cancel channel QR login failed',
+        );
+        return workspace.cancelWorkspaceChannelQrLogin(loginId, { clientId });
+      },
+
+      async release(loginId, clientId, workspaceCwd) {
+        // A raw REST call rather than the SDK method: the release must survive
+        // the document, and only `keepalive` does that. Same shape as
+        // detachDaemonClient, which exists for the same reason.
+        const cwd = workspaceCwd ?? getWorkspaceCwd();
+        if (!cwd) return;
+        const path = `/workspaces/${encodeURIComponent(cwd)}/channel-qr-logins/${encodeURIComponent(loginId)}`;
+        const headers: Record<string, string> = {
+          ...(createDaemonHeaders(token) as Record<string, string>),
+        };
+        if (clientId) headers['X-Qwen-Client-Id'] = clientId;
+        await requestRest(createDaemonRequestUrl(baseUrl, path), {
+          method: 'DELETE',
+          keepalive: true,
+          headers,
+        });
+      },
     },
 
     channelPairing: {
@@ -857,16 +943,35 @@ export function createDaemonWorkspaceActions({
         'Create scheduled task timed out',
       );
       if (!res.ok) {
-        throw new Error(await readDaemonError(res, `POST ${path}`));
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `POST ${path}`),
+        );
       }
       return (await res.json()) as DaemonScheduledTask;
     },
 
-    async updateScheduledTask(id, patch, workspaceId) {
-      requireClient(getClient, 'Update scheduled task failed');
+    async assertScheduledTaskOwnerSelection(expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Scheduled task owner selection failed'),
+        expectedSessionId,
+      );
+    },
+
+    async updateScheduledTask(id, patch, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Update scheduled task failed'),
+        expectedSessionId,
+      );
       const path = scheduledTasksPath(
         workspaceId,
         `/${encodeURIComponent(id)}`,
+        expectedSessionId,
       );
       const url = createDaemonRequestUrl(baseUrl, path);
       const res = await withActionTimeout(
@@ -883,11 +988,15 @@ export function createDaemonWorkspaceActions({
       return (await res.json()) as DaemonScheduledTask;
     },
 
-    async runScheduledTask(id, workspaceId) {
-      requireClient(getClient, 'Run scheduled task failed');
+    async runScheduledTask(id, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Run scheduled task failed'),
+        expectedSessionId,
+      );
       const path = scheduledTasksPath(
         workspaceId,
         `/${encodeURIComponent(id)}/run`,
+        expectedSessionId,
       );
       const url = createDaemonRequestUrl(baseUrl, path);
       const res = await withActionTimeout(
@@ -898,16 +1007,28 @@ export function createDaemonWorkspaceActions({
         'Run scheduled task timed out',
       );
       if (!res.ok) {
-        throw new Error(await readDaemonError(res, `POST ${path}`));
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `POST ${path}`),
+        );
       }
       return (await res.json()) as DaemonScheduledTask;
     },
 
-    async deleteScheduledTask(id, workspaceId) {
-      requireClient(getClient, 'Delete scheduled task failed');
+    async deleteScheduledTask(id, workspaceId, expectedSessionId) {
+      await requireScheduledOwnerSelection(
+        requireClient(getClient, 'Delete scheduled task failed'),
+        expectedSessionId,
+      );
       const path = scheduledTasksPath(
         workspaceId,
         `/${encodeURIComponent(id)}`,
+        expectedSessionId,
       );
       const url = createDaemonRequestUrl(baseUrl, path);
       const res = await withActionTimeout(
@@ -939,25 +1060,213 @@ export function createDaemonWorkspaceActions({
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
-      const data = (await res.json()) as Partial<DaemonAutofixPrWatchList>;
-      return {
-        available: data.available === true,
-        ...(typeof data.root === 'string' ? { root: data.root } : {}),
-        ...(typeof data.now === 'string' ? { now: data.now } : {}),
-        watches: Array.isArray(data.watches) ? data.watches : [],
-        ...(Array.isArray(data.unreadable)
-          ? { unreadable: data.unreadable }
-          : {}),
+      return normalizeAutofixPrWatchList(await res.json());
+    },
+
+    async listAutofixPrWatchesBatch(workspaceIds) {
+      requireClient(getClient, 'List autofix-pr watches failed');
+      const uniqueIds = Array.from(
+        new Set(workspaceIds.filter((id) => id.length > 0)),
+      );
+      const out = new Map<string, DaemonAutofixPrWatchBatchEntry>();
+      if (uniqueIds.length === 0) return out;
+      const url = createDaemonRequestUrl(baseUrl, '/autofix-pr/watches');
+      const chunks: string[][] = [];
+      for (
+        let offset = 0;
+        offset < uniqueIds.length;
+        offset += AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE
+      ) {
+        chunks.push(
+          uniqueIds.slice(offset, offset + AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE),
+        );
+      }
+
+      let anyChunkSucceeded = false;
+      let firstChunkError: Error | null = null;
+      for (const chunk of chunks) {
+        let rawPayload: unknown;
+        try {
+          const res = await withActionTimeout(
+            requestRest(url, {
+              method: 'POST',
+              headers: createDaemonJsonHeaders(token),
+              body: JSON.stringify({ workspaces: chunk }),
+            }),
+            'List autofix-pr watches timed out',
+          );
+          if (!res.ok) {
+            throw new Error(
+              await readDaemonError(res, 'POST /autofix-pr/watches'),
+            );
+          }
+          rawPayload = await res.json();
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          firstChunkError ??= error;
+          if (chunks.length === 1) {
+            throw error;
+          }
+          for (const requestedId of chunk) {
+            out.set(requestedId, { ok: false, error: error.message });
+          }
+          continue;
+        }
+        anyChunkSucceeded = true;
+        const payload = (
+          rawPayload && typeof rawPayload === 'object' ? rawPayload : {}
+        ) as {
+          clones?: Record<string, unknown>;
+          workspaces?: Array<{
+            workspace?: unknown;
+            available?: unknown;
+            cloneKey?: unknown;
+            error?: { message?: unknown };
+          }>;
+        };
+        const chunkSet = new Set(chunk);
+        const normalizedClones = new Map<string, DaemonAutofixPrWatchList>();
+        if (
+          payload.clones &&
+          typeof payload.clones === 'object' &&
+          !Array.isArray(payload.clones)
+        ) {
+          for (const [cloneKey, rawList] of Object.entries(payload.clones)) {
+            normalizedClones.set(
+              cloneKey,
+              normalizeAutofixPrWatchList(rawList),
+            );
+          }
+        }
+        const members = Array.isArray(payload.workspaces)
+          ? payload.workspaces
+          : [];
+        for (const member of members) {
+          if (
+            typeof member?.workspace !== 'string' ||
+            !chunkSet.has(member.workspace)
+          ) {
+            continue;
+          }
+          if (member.error && typeof member.error === 'object') {
+            const msg =
+              typeof member.error.message === 'string' &&
+              member.error.message.length > 0
+                ? member.error.message
+                : 'Could not read the autofix-pr watches of this workspace';
+            out.set(member.workspace, { ok: false, error: msg });
+            continue;
+          }
+          if (
+            member.available === true &&
+            typeof member.cloneKey === 'string' &&
+            normalizedClones.has(member.cloneKey)
+          ) {
+            out.set(member.workspace, {
+              ok: true,
+              list: normalizedClones.get(member.cloneKey)!,
+            });
+            continue;
+          }
+          if (member.available === false) {
+            out.set(member.workspace, {
+              ok: true,
+              list: { available: false, watches: [] },
+            });
+            continue;
+          }
+          out.set(member.workspace, {
+            ok: false,
+            error: 'Malformed autofix-pr watches batch response',
+          });
+        }
+        for (const requestedId of chunk) {
+          if (!out.has(requestedId)) {
+            out.set(requestedId, {
+              ok: false,
+              error: 'Missing workspace in autofix-pr watches batch response',
+            });
+          }
+        }
+      }
+      if (!anyChunkSucceeded && firstChunkError) {
+        throw firstChunkError;
+      }
+      return out;
+    },
+
+    async loadInputHistory({ kind, limit, workspaceId, ifNoneMatch }) {
+      requireClient(getClient, 'Load input history failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/input-history`
+        : '/workspace/input-history';
+      const url = createDaemonRequestUrl(baseUrl, path);
+      url.searchParams.set('kind', kind);
+      if (limit !== undefined) {
+        url.searchParams.set('limit', String(limit));
+      }
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      if (ifNoneMatch) headers['If-None-Match'] = ifNoneMatch;
+      const res = await withActionTimeout(
+        requestRest(url, { headers }),
+        'Load input history timed out',
+      );
+      if (res.status === 304) {
+        return { notModified: true };
+      }
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `GET ${path}`));
+      }
+      const data = (await res.json()) as {
+        kind?: unknown;
+        entries?: unknown;
+        revision?: unknown;
       };
+      const resolvedKind: DaemonInputHistoryKind =
+        data.kind === 'shell' ? 'shell' : kind;
+      return {
+        notModified: false,
+        kind: resolvedKind,
+        entries: Array.isArray(data.entries)
+          ? data.entries.filter(
+              (item): item is string => typeof item === 'string',
+            )
+          : [],
+        revision: typeof data.revision === 'string' ? data.revision : '',
+      };
+    },
+
+    async recordInputHistory({ kind, entry, workspaceId }) {
+      requireClient(getClient, 'Record input history failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/input-history`
+        : '/workspace/input-history';
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          method: 'POST',
+          headers: createDaemonJsonHeaders(token),
+          body: JSON.stringify({ kind, entry }),
+        }),
+        'Record input history timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `POST ${path}`));
+      }
     },
 
     // Goals. `GET /goals` is REST-only (like /scheduled-tasks) and not on the
     // DaemonClient transport; the clear path reuses the existing per-session
     // route so a page-level clear and a `/goal clear` in chat take the same
-    // code path in the daemon.
-    async listGoals() {
+    // code path in the daemon. With a `workspaceId` the listing targets that
+    // workspace's qualified route; without one it hits the primary surface.
+    async listGoals(workspaceId) {
       requireClient(getClient, 'List goals failed');
-      const url = createDaemonRequestUrl(baseUrl, '/goals');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/goals`
+        : '/goals';
+      const url = createDaemonRequestUrl(baseUrl, path);
       const res = await withActionTimeout(
         requestRest(url, {
           headers: createDaemonHeaders(token),
@@ -965,7 +1274,7 @@ export function createDaemonWorkspaceActions({
         'List goals timed out',
       );
       if (!res.ok) {
-        throw new Error(await readDaemonError(res, 'GET /goals'));
+        throw new Error(await readDaemonError(res, `GET ${path}`));
       }
       const data = (await res.json()) as {
         goals?: unknown[];
@@ -1185,12 +1494,13 @@ export function createDaemonWorkspaceActions({
     },
 
     activateSubscription(options) {
+      const { workspaceCwd, ...request } = options ?? {};
       const workspace = requireWorkspaceClient(
         getClient,
-        getWorkspaceCwd,
+        () => workspaceCwd ?? getWorkspaceCwd(),
         'Connect Qwen Subscription failed',
       );
-      return workspace.activateSubscription(options);
+      return workspace.activateSubscription(request);
     },
 
     getSubscriptionConfig(options) {
@@ -1214,6 +1524,11 @@ export function createDaemonWorkspaceActions({
     getSubscriptionUserInfo(options) {
       return subscriptionRequest((client) =>
         client.getSubscriptionUserInfo(options),
+      );
+    },
+    getSubscriptionDefaultModel(options) {
+      return subscriptionRequest((client) =>
+        client.getSubscriptionDefaultModel(options),
       );
     },
     signOutSubscription() {
@@ -1363,6 +1678,20 @@ export function createDaemonWorkspaceActions({
         options?.timeoutMs,
       );
     },
+
+    async artifactLibrary(workspaceSelector, options) {
+      const client = requireClient(getClient, 'Load artifact library failed');
+      return client
+        .workspaceByCwd(workspaceSelector)
+        .artifactLibrary({ signal: options?.signal });
+    },
+
+    artifactLibraryStream(workspaceSelector, options) {
+      const client = requireClient(getClient, 'Stream artifact library failed');
+      return client
+        .workspaceByCwd(workspaceSelector)
+        .artifactLibraryStream({ signal: options?.signal });
+    },
   };
 }
 
@@ -1377,6 +1706,19 @@ function requireClient(
     throw new Error(`${action}: DaemonClient is not connected`);
   }
   return client;
+}
+
+async function requireScheduledOwnerSelection(
+  client: DaemonClient,
+  expectedSessionId: string | null | undefined,
+): Promise<void> {
+  if (expectedSessionId === undefined) return;
+  const capabilities = await client.capabilities();
+  if (!capabilities.features.includes('scheduled_task_owner_selection')) {
+    throw new Error(
+      'This daemon cannot safely select a scheduled task by owner. Upgrade it before using expectedSessionId.',
+    );
+  }
 }
 
 function requireWorkspaceCwd(
@@ -1403,11 +1745,21 @@ function requireWorkspaceClient(
 // primary surface. `suffix` appends the task id (and `/run`) for item routes.
 // The aggregated view passes the primary workspace as `undefined`, so the
 // primary keeps its trust-free unqualified surface while secondaries use the
-// (trust-checked) qualified one.
-function scheduledTasksPath(workspaceId?: string, suffix = ''): string {
-  return workspaceId
+// (trust-checked) qualified one; the primary still applies the server-side
+// runtime trust gate.
+function scheduledTasksPath(
+  workspaceId?: string,
+  suffix = '',
+  expectedSessionId?: string | null,
+): string {
+  const path = workspaceId
     ? `/workspaces/${encodeURIComponent(workspaceId)}/scheduled-tasks${suffix}`
     : `/scheduled-tasks${suffix}`;
+  if (expectedSessionId === undefined) return path;
+  const query = new URLSearchParams({
+    expectedSessionId: expectedSessionId ?? '',
+  });
+  return `${path}?${query.toString()}`;
 }
 
 function createDaemonHeaders(token: string | undefined): HeadersInit {

@@ -11,16 +11,16 @@ import {
   TestRig,
   applyContainerSandboxNoProxy,
   fakeServerHostOptions,
+  headlessLoopPaths,
+  readDebugLogs,
+  sharedLoopRoundCount,
 } from '../test-helper.js';
 import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 
-describe.each([
-  { loop: 'legacy', shared: false },
-  { loop: 'shared', shared: true },
-])('DW04: persistent headless Workflow mode ($loop)', ({ shared }) => {
+describe('DW04: persistent headless Workflow mode', () => {
   let rig: TestRig;
   let server: FakeOpenAIServer;
   let restoreProxy: () => void;
@@ -34,7 +34,7 @@ describe.each([
       'home/settings.json',
       JSON.stringify({
         tools: { workflowsEnabled: true },
-        experimental: { unifiedAgentLoop: shared },
+        experimental: { eventBusAgentLoop: false },
         security: { auth: { selectedType: 'openai' } },
         memory: {
           enableManagedAutoMemory: false,
@@ -57,7 +57,13 @@ describe.each([
       join(rig.testDir!, 'system.json'),
     );
     vi.stubEnv('QWEN_CODE_DISABLE_WORKFLOWS', '0');
-    vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
+    // CI's current leg sets this to '0'; headless ignores it, but agents the
+    // session spawns would inherit it.
+    vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '1');
+    // The session stays off the kernel, so it runs the shared loop's
+    // procedural path even where the kernel is on by default.
+    vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '0');
+    vi.stubEnv('QWEN_DEBUG_LOG_FILE', '1');
     server = await startFakeOpenAIServer(
       () => ({ content: 'DW04_HEADLESS_DONE' }),
       fakeServerHostOptions(),
@@ -124,6 +130,14 @@ describe.each([
     server.requests.splice(0);
     await rig.run('DW04_OFF_RESUME ordinary input', ...args, '--resume', id);
     expect(current()).toContain('Workflow mode is off for this session.');
+    expect(sharedLoopRoundCount(join(rig.testDir!, 'runtime'))).toBeGreaterThan(
+      0,
+    );
+    expect([
+      ...new Set(
+        headlessLoopPaths(readDebugLogs(join(rig.testDir!, 'runtime'))),
+      ),
+    ]).toEqual(['shared']);
   }, 150_000);
 
   it('leaves absent mode off without inventing keyword provenance', async () => {

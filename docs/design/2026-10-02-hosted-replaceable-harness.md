@@ -236,6 +236,42 @@ because a Turn written turn_settled completed and must never be stamped
 a terminal failure — the daemon's own projection writes the terminal
 record once the plain attach is admitted).
 
+An eighth reason, `public_child_recovery_unsupported` (#17260), names a
+Session whose own durable shape the Harness cannot open at all: a
+public-child Session persisted under the shell topology now served by a
+Harness without public child agents, or a saved approval continuation
+whose public-child profile no longer matches the active topology.
+Unlike the journal-state declines no settlement route can pay on this
+Harness, so the coordinator abandons the recovery on the first drive —
+cancellation included — settling the Turn FAILED as
+`managed_runtime_recovery_blocked` without the reconcile/park detour,
+which removes it from both recovery sweeps permanently. The recorded
+message follows what was established: a Session with a bound harness boot
+reports the abandoned park, while a boot-less Session — driven through
+`createOrLoad`, where nothing was parked and nothing was replayed — reports
+the Turn settled without dispatch.
+
+The verdict reaches the coordinator by two routes. The connector raises it
+locally from its capability probe, and the daemon answers the same typed
+decline on the wire when the saved continuation's own profile is what
+mismatches — a shape the probe never sees. Every connector entry point that
+drives a load therefore maps the `hosted_turn_recovery_declined` body code
+onto the typed exception, the plain open/load route included. The mapping
+keys on the code, never the 409 status alone: a bare 409 still means "the
+Harness already holds the Session" for the attachment fallbacks.
+
+Like `checkpoint_blocked`, this reason fires only on positive durable
+evidence: the connector's admission-shaped capability probe folds an
+unreachable daemon (and a pooled placement) into "unsupported", which is
+safe for refusing new launches but would terminally fail Turns on a
+transient outage. The decline therefore requires a completed capabilities
+read that proves the feature absent; an unreadable capability surface
+keeps the ordinary transient refusal. After the fenced terminal write,
+the cached-attachment discard is best-effort: its failure is logged and
+never holds the terminal back, because the terminal row already keeps
+every sweep from re-offering the Turn and the next process drops the
+cache anyway.
+
 `checkpoint_blocked` fires only on durable verdicts (`opaque_state`,
 `invalid_state`, `identity_mismatch`). A transient Managed Session Store
 failure erased into `missing_state` / `missing_checkpoint` by the
@@ -623,16 +659,18 @@ against the packaged stack and use the existing fake model.
    - the count of older-generation transactions, renewals included.
 
    It waits until two snapshots six seconds apart agree, so the
-   replacement has gone quiet. Then it turns the MySQL general log on and
-   sends SIGCONT. Before comparing, it waits until the general log shows an
-   `UPDATE ma_turn` sent after the wake that carries the former owner id.
-   That proves the woken Spring tried its stale claim. It also waits for the
-   woken Harness to log the store's stale-writer refusal ("The Managed
-   Session writer grant is stale or unavailable"), which must not appear
-   before the wake. That proves the woken Harness presented its stale writer
-   grant (for a write, a renewal or a read) and the store refused it. An unchanged snapshot therefore means both were
-   fenced, not that nothing ran. Six seconds later every snapshot value must
-   be unchanged. Only then are the former
+   replacement has gone quiet. It asserts the Turn's dispatch owner is the
+   frozen Harness (`harness:<boot id>`), then verifies the former Spring is
+   silent on its health endpoint and the former Harness's health heartbeat
+   has stopped, and that the Harness home still exists. It then sends
+   SIGCONT and waits for both the former Spring to answer and the former
+   Harness to refresh its health heartbeat. Before comparing, it waits for
+   the woken Harness to log the store's writer refusal ("The writer
+   credential is not valid for this Session"), which must not appear before
+   the wake. That proves the woken Harness presented its stale placement
+   credential and the store refused it. An unchanged snapshot therefore
+   means both were fenced, not that nothing ran. Six seconds later every
+   snapshot value must be unchanged. Only then are the former
    owners killed and a next Turn run through the second Spring. Two live
    control planes would race for a new Turn's claim, and routing between
    them is out of scope.

@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOADER_ALLOWED_ENVIRONMENT_KEYS } from '../utils/load-simple-git.js';
 import {
   checkForExtensionUpdate,
   cloneFromGit,
@@ -73,6 +74,15 @@ vi.mock('simple-git');
 describe('git extension helpers', () => {
   beforeEach(() => {
     vi.stubEnv('GITHUB_TOKEN', '');
+    // The simple-git loader enumerates the ambient indexed operator config
+    // (GIT_CONFIG_COUNT/KEY_n/VALUE_n/PARAMETERS — CI runners set these for
+    // safe.directory) into every client's allowlist, so clear it here: the
+    // pinned-options assertions must not depend on the runner's environment.
+    for (const key of Object.keys(process.env)) {
+      if (/^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$/i.test(key)) {
+        vi.stubEnv(key, undefined);
+      }
+    }
     resetLocalGitVersionCacheForTesting();
   });
 
@@ -284,6 +294,14 @@ describe('git extension helpers', () => {
       allowUnsafeProtocolOverride: true,
       allowUnsafeFsMonitor: true,
     },
+    // simple-git v4 throws on guarded env keys unless the client names them;
+    // the loader unions in the keys gitEnv() restores.
+    allowEnvironment: [
+      ...LOADER_ALLOWED_ENVIRONMENT_KEYS,
+      'GIT_CONFIG_NOSYSTEM',
+      'GIT_CONFIG_GLOBAL',
+      'GIT_TERMINAL_PROMPT',
+    ],
   };
   const CREDENTIALED_UNSAFE = {
     allowUnsafeConfigPaths: true,
@@ -348,6 +366,7 @@ describe('git extension helpers', () => {
         abort: controller.signal,
         config: ['core.fsmonitor=', 'log.showSignature=false'],
         unsafe: { allowUnsafeFsMonitor: true },
+        allowEnvironment: LOADER_ALLOWED_ENVIRONMENT_KEYS,
       });
       expect(mockGit.clone).toHaveBeenCalledWith(myRepo, './', cloneArgs(true));
       expect(mockGit.getRemotes).toHaveBeenCalledWith(true);
@@ -388,7 +407,19 @@ describe('git extension helpers', () => {
 
       await cloneOrigin({ source: githubRepo, networkPolicy: 'public' });
 
-      expect(simpleGit).toHaveBeenLastCalledWith('/dest', PINNED_GIT_OPTIONS);
+      expect(simpleGit).toHaveBeenLastCalledWith('/dest', {
+        ...PINNED_GIT_OPTIONS,
+        allowEnvironment: [
+          ...LOADER_ALLOWED_ENVIRONMENT_KEYS,
+          // The stubbed ambient GIT_CONFIG_COUNT is enumerated into the
+          // loader's allowance — permits-only, so the restricted child
+          // environment below still never carries it.
+          'git_config_count',
+          'GIT_CONFIG_NOSYSTEM',
+          'GIT_CONFIG_GLOBAL',
+          'GIT_TERMINAL_PROMPT',
+        ],
+      });
       expect(mockGit.env).toHaveBeenCalledWith(
         expect.objectContaining({
           GIT_CONFIG_NOSYSTEM: '1',
@@ -2577,7 +2608,8 @@ describe('git extension helpers', () => {
         allowContainedSymlinks: true,
       });
 
-    // Aborts once extraction has written data; the file must stay partial.
+    // Aborts once extraction has written data; the destination must stay
+    // half-written.
     async function expectCancelledMidway(
       archivePath: string,
       extractionDest: string,
@@ -2644,19 +2676,105 @@ describe('git extension helpers', () => {
       await expect(scan).rejects.toBe(abortReason);
     });
 
-    it('should cancel while extracting a tar archive', async () => {
-      const archivePath = inTemp('extract-cancel.tar.gz');
-      const content = randomBytes(32 * 1024 * 1024);
+    it('aborts a tar extraction midway and leaves remaining entries unwritten', async () => {
+      const archivePath = inTemp('extract-cancel-multi.tar.gz');
       const extractionDest = await makeDest();
-      await fs.writeFile(inTemp('large.bin'), content);
-      await tgz(archivePath, tempDir, ['large.bin']);
+      const sourceDir = await makeDest('multi-source');
+      // Enough entries that the abort, which fires a few milliseconds after
+      // the first file lands, is guaranteed to arrive before tar.x finishes.
+      const entryCount = 256;
+      const entrySize = 128 * 1024;
+      const payload = randomBytes(entrySize);
+      const entries: string[] = [];
+      await Promise.all(
+        Array.from({ length: entryCount }, async (_, index) => {
+          const name = `entry-${index}.bin`;
+          entries.push(name);
+          await fs.writeFile(path.join(sourceDir, name), payload);
+        }),
+      );
+      await tgz(archivePath, sourceDir, entries);
 
-      await expectCancelledMidway(
+      const controller = new AbortController();
+      const abortReason = new Error('cancel tar extraction');
+      const extraction = extractFile(
         archivePath,
         extractionDest,
-        content.length,
-        'cancel tar extraction',
+        controller.signal,
       );
+      await waitForFileData(path.join(extractionDest, 'entry-0.bin'));
+      controller.abort(abortReason);
+
+      await expect(extraction).rejects.toBe(abortReason);
+      // `onEntry` cancels between entries; without the guard, tar.x runs the
+      // whole archive to completion and this assertion fails.
+      expect((await fs.readdir(extractionDest)).length).toBeLessThan(
+        entryCount,
+      );
+    });
+
+    it('aborts a single-entry tar.gz extraction after the entry is fully written', async () => {
+      const archivePath = inTemp('extract-cancel-single.tar.gz');
+      const extractionDest = await makeDest();
+      const sourceDir = await makeDest('single-source');
+      const content = randomBytes(32 * 1024 * 1024);
+      await fs.writeFile(path.join(sourceDir, 'large.bin'), content);
+      await tgz(archivePath, sourceDir, ['large.bin']);
+
+      const controller = new AbortController();
+      const abortReason = new Error('cancel tar extraction');
+      const extraction = extractFile(
+        archivePath,
+        extractionDest,
+        controller.signal,
+      );
+      await waitForFileData(path.join(extractionDest, 'large.bin'));
+      controller.abort(abortReason);
+
+      // Cancellation is entry-granular: `onEntry` fires only before the single
+      // entry, so once it starts writing the abort is not observed until tar.x
+      // resolves and the trailing `signal?.throwIfAborted()` rejects. The entry
+      // must still be written in full — that is the cost of the entry-granular
+      // contract.
+      await expect(extraction).rejects.toBe(abortReason);
+      expect(
+        await waitForStableFileSize(path.join(extractionDest, 'large.bin')),
+      ).toBe(content.length);
+    });
+
+    it('aborts a compressible tar.gz extraction without crashing the process', async () => {
+      const archivePath = inTemp('extract-cancel-compressible.tar.gz');
+      const extractionDest = await makeDest();
+      const sourceDir = await makeDest('compressible-source');
+      // A highly compressible, many-entry archive keeps tar 8's gzip codec
+      // draining well after the first file lands. Destroying the input stream
+      // mid-drain (the pre-fix behavior) makes tar enqueue on a closed
+      // ReadableStream controller and raises an uncaught ERR_INVALID_STATE
+      // that kills the process; the fix must surface the abort reason cleanly.
+      const entryCount = 800;
+      const entrySize = 32 * 1024;
+      const payload = Buffer.alloc(entrySize, 0x41);
+      const entries: string[] = [];
+      await Promise.all(
+        Array.from({ length: entryCount }, async (_, index) => {
+          const name = `entry-${index}.bin`;
+          entries.push(name);
+          await fs.writeFile(path.join(sourceDir, name), payload);
+        }),
+      );
+      await tgz(archivePath, sourceDir, entries);
+
+      const controller = new AbortController();
+      const abortReason = new Error('cancel compressible tar extraction');
+      const extraction = extractFile(
+        archivePath,
+        extractionDest,
+        controller.signal,
+      );
+      await waitForFileData(path.join(extractionDest, 'entry-0.bin'));
+      controller.abort(abortReason);
+
+      await expect(extraction).rejects.toBe(abortReason);
     });
 
     it.skipIf(process.platform === 'win32')(

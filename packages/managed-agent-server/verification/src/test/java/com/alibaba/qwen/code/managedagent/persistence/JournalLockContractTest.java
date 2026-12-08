@@ -4,7 +4,6 @@ import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.*;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,8 +28,8 @@ class JournalLockContractTest {
     private static final String SESSION = "journal-session";
     private static final String TOKEN = "a".repeat(32);
     protected StoreLockTrace trace;
-    private ManagedSessionStore raw;
-    private ManagedSessionStore proxy;
+    private JdbcManagedSessionStore raw;
+    private JdbcManagedSessionStore proxy;
     private TransactionTemplate transactions;
     private int notifications;
 
@@ -44,11 +43,11 @@ class JournalLockContractTest {
         trace = new StoreLockTrace(dataSource());
         ManagedSchema.initialize(trace);
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
-        raw = VerificationFixtures.managedSessionStore(jdbc, new ManagedExtensionRecordStore(jdbc),
+        raw = VerificationFixtures.managedSessionStore(jdbc, new JdbcManagedExtensionRecordStore(jdbc),
                 null, null, null, null, null, bytes -> {
                     assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.COMMIT);
                     notifications++;
-                }, com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy.unbound(), null);
+                }, com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy.unbound());
         proxy = AgentLockContractTest.transactional(raw, trace);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(trace));
         proxy.acquireWriter(TENANT, SESSION, TOKEN, new AcquireWriterRequest("workspace", "writer", 60_000L));
@@ -101,14 +100,12 @@ class JournalLockContractTest {
     void ordinaryJournalAndPublicationCheckStorageWithoutLocking(String route) {
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         String physical = "d".repeat(64);
-        jdbc.update("INSERT INTO ma_storage (alias_key, tenant_key, storage_key, tenant_id, storage_id, physical_key,"
+        jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
                         + " storage_kind, registration_state, registration_revision, registration_json)"
-                        + " VALUES (?, ?, ?, ?, 'storage', ?, 'LOCAL', 'REGISTERED', 1, '{}')",
-                JdbcRuntimeBindingRepository.storageAliasKey(TENANT, "storage"),
-                JdbcRuntimeBindingRepository.storageFenceKey(TENANT),
-                JdbcRuntimeBindingRepository.storageFenceKey("storage"), TENANT, physical);
-        jdbc.update("INSERT INTO ma_storage_owner (storage_key, physical_key, storage_kind, mount_state)"
-                + " VALUES (?, ?, 'LOCAL', 'READY')", physical, physical);
+                        + " VALUES (?, 'storage', ?, 'LOCAL', 'REGISTERED', 1, '{}')",
+                TENANT, physical);
+        jdbc.update("INSERT INTO ma_storage_owner (physical_id, storage_kind, mount_state)"
+                + " VALUES (?, 'LOCAL', 'READY')", physical);
         jdbc.update("UPDATE ma_session SET workspace_storage_id = 'storage' WHERE tenant_id = ?", TENANT);
         trace.clear();
         boolean placement = "placement-publication".equals(route);
@@ -124,6 +121,53 @@ class JournalLockContractTest {
         assertThat(reads).hasSize(2).allSatisfy(sql -> assertThat(sql.contains("for update") || sql.contains("for share")).isEqualTo(placement));
         trace.assertRootBeforeHead(TENANT, SESSION);
         trace.assertOneTransaction(TENANT, SESSION);
+    }
+
+    private List<String> commitStatements() {
+        trace.clear();
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        return trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+    }
+
+    @Test
+    void commitReadsItsSessionRootAndHeadOnce() {
+        var statements = commitStatements();
+        assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
+        assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void commitRegistersARootNoWriterRegistered() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 0 WHERE tenant_id = ?", TENANT);
+        commitStatements();
+        trace.assertRootBeforeHead(TENANT, SESSION);
+        assertThat(jdbc.queryForObject("SELECT is_publication_retention_registered FROM ma_session WHERE tenant_id = ?",
+                Integer.class, TENANT)).isEqualTo(1);
+    }
+
+    @Test
+    void commitRefusesARetiredSession() {
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(() -> proxy.commit(TENANT, SESSION, TOKEN, genesis()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+    }
+
+    @Test
+    void commitRefusesNewWorkWhileTheHeadNamesALifecycleOperation() {
+        proxy.commit(TENANT, SESSION, TOKEN, genesis());
+        new ManagedSchemaJdbcTemplate(trace).update("UPDATE ma_session_head SET operation_id = 'close' WHERE tenant_id = ?", TENANT);
+        byte[] records = ("{\"subtype\":\"managed_session_event_v1\",\"managedSession\":{\"kind\":\"input.accepted\"}}\n"
+                + "{\"subtype\":\"managed_session_commit_v1\"}\n").getBytes(StandardCharsets.UTF_8);
+        String digest = DigestUtils.sha256Hex(records);
+        var turn = new CommitTransactionRequest("workspace", "writer", 1, 1, 0, "turn", "turn.submit", "turn", digest,
+                1, 1, 1, digest, null, digest, 0, null, 2, Base64.getEncoder().encodeToString(records), digest, List.of());
+        assertThatThrownBy(() -> proxy.commit(TENANT, SESSION, TOKEN, turn))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_admission_closed"));
     }
 
     @Test
@@ -194,7 +238,11 @@ class JournalLockContractTest {
         var external = new TransactionTemplate(new DataSourceTransactionManager(business));
         external.executeWithoutResult(status -> raw.sealWriter(TENANT, SESSION, TOKEN,
                 new SealWriterRequest("workspace", "writer", 1)));
-        assertThat(roots()).isEqualTo(2);
+        // The unrelated transaction is not on this DataSource, so the standalone
+        // path still takes its own root lock on the autocommit connection ahead
+        // of the head row; it must not skip that lock just because a transaction
+        // is active elsewhere.
+        assertThat(roots()).isEqualTo(1);
         assertThat(heads()).isEqualTo(1);
         assertThat(trace.successful(TENANT, SESSION)).allMatch(StoreLockTrace.Event::autoCommit);
     }
@@ -219,7 +267,8 @@ class JournalLockContractTest {
     }
 
     private long roots() {
-        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id, is_csi_guard from ma_session ")).count();
+        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")
+                || event.sql().contains("is_publication_retention_registered, retired_at from ma_session ")).count();
     }
 
     private long heads() {

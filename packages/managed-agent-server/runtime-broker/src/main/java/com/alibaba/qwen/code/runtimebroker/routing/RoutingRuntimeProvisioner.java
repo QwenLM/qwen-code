@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -43,9 +44,9 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
             Function<RuntimeScope, String> kindSelector, BiConsumer<String, RuntimeLease> leaseRegistrar,
             Consumer<RuntimeLease> leaseReleaser) {
         this.delegates = Map.copyOf(delegates);
-        this.kindSelector = java.util.Objects.requireNonNull(kindSelector, "kindSelector");
-        this.leaseRegistrar = java.util.Objects.requireNonNull(leaseRegistrar, "leaseRegistrar");
-        this.leaseReleaser = java.util.Objects.requireNonNull(leaseReleaser, "leaseReleaser");
+        this.kindSelector = Objects.requireNonNull(kindSelector, "kindSelector");
+        this.leaseRegistrar = Objects.requireNonNull(leaseRegistrar, "leaseRegistrar");
+        this.leaseReleaser = Objects.requireNonNull(leaseReleaser, "leaseReleaser");
         if (delegates.isEmpty() || delegates.entrySet().stream()
                 .anyMatch(entry -> !entry.getValue().supportsKind(entry.getKey()))) {
             throw new IllegalArgumentException("Each routed provider must own its exact kind");
@@ -75,6 +76,12 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public void reserveResource(RuntimeBindingRecord binding) {
         provider(binding.getRequest()).reserveResource(binding);
+    }
+
+    @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        var request = binding.getRequest();
+        return supportsKind(request.getProvisionerKind()) && provider(request).drainProvisioner(binding) != null ? this : null;
     }
 
     @Override
@@ -119,6 +126,11 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public boolean supportsDrainedStop() {
         return delegates.values().stream().allMatch(RuntimeProvisioner::supportsDrainedStop);
+    }
+
+    @Override
+    public boolean supportsDrainedStopKind(String kind) {
+        return kind != null && supportsKind(kind) && provider(kind).supportsDrainedStopKind(kind);
     }
 
     @Override
@@ -169,6 +181,24 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
                 leaseReleaser.accept(lease);
             }
         });
+    }
+
+    @Override
+    public void forgetPlacement(RuntimeBindingRecord binding) {
+        if (binding == null || binding.isActive()) {
+            return;
+        }
+        String kind = binding.getRequest().getProvisionerKind();
+        if (!supportsKind(kind)) {
+            return;
+        }
+        RuntimeProvisioner delegate = provider(kind);
+        delegate.forgetPlacement(binding);
+        RuntimeLease lease = binding.getLease();
+        if (lease != null && !delegate.isUsable(lease)) {
+            issued.remove(leaseKey(lease), kind);
+            leaseReleaser.accept(lease);
+        }
     }
 
     @Override

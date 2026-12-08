@@ -24,12 +24,17 @@ import {
   ApprovalMode,
   APPROVAL_MODES,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { AgentCore } from '@qwen-code/qwen-code-core/agents/runtime/agent-core.js';
+import { tokenLimit } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
+import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import {
   useAgentViewState,
   useAgentViewActions,
 } from '../../contexts/AgentViewContext.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import { StreamingContext } from '../../contexts/StreamingContext.js';
+import { useVirtualViewport } from '../../contexts/VirtualViewportContext.js';
 import { StreamingState } from '../../types.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { useAgentStreamingState } from '../../hooks/useAgentStreamingState.js';
@@ -45,37 +50,73 @@ import { keyMatchers, Command } from '../../keyMatchers.js';
 import { theme } from '../../semantic-colors.js';
 import { usePreferredEditor } from '../../hooks/usePreferredEditor.js';
 import { t } from '../../../i18n/index.js';
-import { getApprovalModePromptStyle } from '../approvalModeVisuals.js';
+import {
+  getApprovalModeCycleHint,
+  getApprovalModeIndicatorColor,
+  getApprovalModeLabel,
+  getApprovalModePromptStyle,
+} from '../approvalModeVisuals.js';
 
 // ─── Types ──────────────────────────────────────────────────
 
 interface AgentComposerProps {
   agentId: string;
+  active?: boolean;
 }
 
-// ─── Layout key ─────────────────────────────────────────────
-
 /**
- * Build the layout key AppContainer's controls-height measure effect depends
- * on to re-measure the agent footer. The footer's height shifts with the
- * agent's streaming state (LoadingIndicator row), terminal status row
- * (Completed/Failed/Cancelled), queued-message display, and input text
- * wrapping — none of which AppContainer can observe through its own state.
- * Syncing this key to AgentViewContext is what triggers the re-measure;
- * mirrors getLiveAgentPanelLayoutKey for the LiveAgentPanel.
+ * The context window the agent tab's usage line is sized against. An agent
+ * on the session's model shares the session's window. An agent on its own
+ * model gets that model's window: the one its registry entry declares, else
+ * the model's known limit. Its runtime config is no guide here, because a
+ * same-provider agent inherits the session's window when the registry
+ * declares none, and a cross-provider agent has no window at all.
  */
-export function getAgentComposerLayoutKey(parts: {
-  streamingState: StreamingState;
-  statusLabel: string;
-  queuedMessageCount: number;
-  inputText: string;
-}): string {
-  return [
-    parts.streamingState,
-    parts.statusLabel,
-    parts.queuedMessageCount,
-    parts.inputText,
-  ].join('|');
+export function getAgentContextWindowSize(
+  config: Pick<
+    Config,
+    'getContentGeneratorConfig' | 'getModel' | 'getModelsConfig'
+  >,
+  core: Pick<AgentCore, 'modelConfig' | 'runtimeView'> | undefined,
+): number | undefined {
+  // The footer can render from inside the agent's own runtime frame, where
+  // these getters answer with the agent's config, so read them outside it.
+  const sessionConfig = runOutsideAgentContext(() =>
+    config.getContentGeneratorConfig(),
+  );
+  const agentModel = core?.modelConfig.model;
+  if (!agentModel) {
+    return sessionConfig?.contextWindowSize;
+  }
+  const sessionModel = runOutsideAgentContext(() => config.getModel());
+  const ownRoute = core?.runtimeView?.contentGeneratorConfig;
+  // The same model id on another provider or endpoint is a different model,
+  // so the session window only applies when the agent also shares its route.
+  const onSessionRoute =
+    !ownRoute ||
+    (ownRoute.authType === sessionConfig?.authType &&
+      ownRoute.baseUrl === sessionConfig?.baseUrl);
+  if (agentModel === sessionModel && onSessionRoute) {
+    return sessionConfig?.contextWindowSize;
+  }
+  const route = ownRoute ?? sessionConfig;
+  const modelsConfig = config.getModelsConfig();
+  // Look up the entry for the route's own endpoint, then the one declared
+  // without a base URL. `null` stops either lookup from taking an entry
+  // declared for some other endpoint.
+  const declared = route?.authType
+    ? (
+        modelsConfig.getResolvedModel(
+          route.authType,
+          agentModel,
+          route.baseUrl ?? null,
+        ) ?? modelsConfig.getResolvedModel(route.authType, agentModel, null)
+      )?.generationConfig.contextWindowSize
+    : undefined;
+  // A declared window of 0 would divide the usage by zero.
+  return declared !== undefined && declared > 0
+    ? declared
+    : tokenLimit(agentModel, 'input');
 }
 
 // ─── Component ──────────────────────────────────────────────
@@ -84,7 +125,10 @@ export function getAgentComposerLayoutKey(parts: {
 // every render.
 const EMPTY_MESSAGE_QUEUE: readonly string[] = [];
 
-export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
+export const AgentComposer: React.FC<AgentComposerProps> = ({
+  agentId,
+  active = true,
+}) => {
   const {
     agents,
     agentTabBarFocused,
@@ -94,7 +138,6 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
   } = useAgentViewState();
   const {
     setAgentInputBufferText,
-    setAgentComposerLayoutKey,
     setAgentTabBarFocused,
     setAgentApprovalMode,
     appendToAgentMessageQueue,
@@ -137,6 +180,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
     },
     {
       isActive:
+        active &&
         streamingState === StreamingState.Responding &&
         !agentShellFocused &&
         contextMenu === null,
@@ -168,7 +212,7 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
     // itself. This one writes straight through to the agent runtime's
     // tool-scheduling policy, so a Shift+Tab aimed at the menu would silently
     // change the approval mode of the very teammate being decided about.
-    { isActive: !agentShellFocused && contextMenu === null },
+    { isActive: active && !agentShellFocused && contextMenu === null },
   );
 
   // ── Input buffer (independent from main agent) ──
@@ -197,10 +241,10 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
   // but isInputActive stays false throughout, so without this extra
   // dependency the focus would never be restored.
   useEffect(() => {
-    if (!isInputActive) {
+    if (active && !isInputActive) {
       setAgentTabBarFocused(true);
     }
-  }, [isInputActive, streamingState, setAgentTabBarFocused]);
+  }, [active, isInputActive, streamingState, setAgentTabBarFocused]);
 
   // ── Focus management between input and tab bar ──
 
@@ -307,25 +351,11 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
     }
   }, [status, interactiveAgent]);
 
-  // Sync a layout key that changes whenever this footer's height can change
-  // (loading row toggling, status row appearing, queued messages growing,
-  // input wrapping). AppContainer's controls-height measure effect depends on
-  // it via AgentViewContext; without the sync, controlsHeight stays
-  // stale-high after the footer grows and the transcript viewport pushes the
-  // composer and tab bar past the terminal bottom (#9507).
-  const composerLayoutKey = getAgentComposerLayoutKey({
-    streamingState,
-    statusLabel: statusLabel?.text ?? '',
-    queuedMessageCount: messageQueue.length,
-    inputText: buffer.text,
-  });
-  useEffect(() => {
-    setAgentComposerLayoutKey(composerLayoutKey);
-  }, [composerLayoutKey, setAgentComposerLayoutKey]);
-
   // ── Approval-mode styling (mirrors main InputPrompt) ──
 
   const approvalModePromptStyle = getApprovalModePromptStyle(agentApprovalMode);
+  const approvalModeInInput = useVirtualViewport();
+  const showApprovalModeInInput = approvalModeInInput && !agentShellFocused;
   const statusColor = approvalModePromptStyle.color;
 
   const inputBorderColor =
@@ -339,6 +369,8 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
     </Text>
   );
   const prefixWidth = 2; // "> " or "* " = 2 chars
+
+  if (!active) return null;
 
   return (
     <StreamingContext.Provider value={streamingState}>
@@ -373,16 +405,27 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({ agentId }) => {
           prefix={prefixNode}
           prefixWidth={prefixWidth}
           borderColor={inputBorderColor}
+          bottomRightLabel={
+            showApprovalModeInInput
+              ? `${getApprovalModeLabel(agentApprovalMode)} ${getApprovalModeCycleHint()}`
+              : undefined
+          }
+          bottomRightLabelColor={getApprovalModeIndicatorColor(
+            agentApprovalMode,
+          )}
           isActive={isInputActive && !agentShellFocused}
         />
 
         {/* Footer: approval mode + context usage */}
         <AgentFooter
           approvalMode={agentApprovalMode}
+          showApprovalMode={!showApprovalModeInInput}
+          showApprovalCycleHint={!agentShellFocused}
           promptTokenCount={lastPromptTokenCount}
-          contextWindowSize={
-            config.getContentGeneratorConfig()?.contextWindowSize
-          }
+          contextWindowSize={getAgentContextWindowSize(
+            config,
+            interactiveAgent?.getCore(),
+          )}
           terminalWidth={terminalWidth}
         />
       </Box>

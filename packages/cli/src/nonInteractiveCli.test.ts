@@ -19,8 +19,9 @@ import type {
   ServerLlmStreamEvent,
   SessionMetrics,
   WorkflowApprovalRequestCallback,
+  WorkflowRunCompletionCallback,
 } from '@qwen-code/qwen-code-core';
-import type { CLIUserMessage } from './nonInteractive/types.js';
+import type { CLIMessage, CLIUserMessage } from './nonInteractive/types.js';
 import {
   executeToolCall,
   isTelemetrySdkInitialized,
@@ -56,12 +57,14 @@ import {
   goalPauseReasonForHeadlessFailure,
   goalPauseReasonForRunBudget,
   GoalPersistenceUnavailableError,
+  LlmClient,
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import type { Content, Part } from '@google/genai';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, getEventListeners } from 'node:events';
 import {
   runNonInteractive,
   formatGoalState,
@@ -272,6 +275,14 @@ describe('runNonInteractive', () => {
     hasUnfinalizedTasks: ReturnType<typeof vi.fn>;
     abortAll: ReturnType<typeof vi.fn>;
   };
+  let mockWorkflowRunRegistry: {
+    setCompletionCallback: ReturnType<typeof vi.fn>;
+    setApprovalRequestCallback: ReturnType<typeof vi.fn>;
+    hasRunningEntries: ReturnType<typeof vi.fn>;
+    list: ReturnType<typeof vi.fn>;
+    getHandle: ReturnType<typeof vi.fn>;
+    abortAll: ReturnType<typeof vi.fn>;
+  };
   let mockMonitorRegistry: {
     setNotificationCallback: ReturnType<typeof vi.fn>;
     setRegisterCallback: ReturnType<typeof vi.fn>;
@@ -291,6 +302,8 @@ describe('runNonInteractive', () => {
     stripOrphanedUserEntriesFromHistory: Mock;
     getHistoryToolCallFingerprints: Mock;
     consumePendingMemoryTaskPromises: Mock;
+    getPendingMemoryTaskPromises: Mock;
+    removePendingMemoryTaskPromises: Mock;
     recordCompletedToolCall: Mock;
     addHistory: Mock;
   };
@@ -347,6 +360,15 @@ describe('runNonInteractive', () => {
       abortAll: vi.fn(),
     };
 
+    mockWorkflowRunRegistry = {
+      setCompletionCallback: vi.fn(),
+      setApprovalRequestCallback: vi.fn(),
+      hasRunningEntries: vi.fn().mockReturnValue(false),
+      list: vi.fn().mockReturnValue([]),
+      getHandle: vi.fn(),
+      abortAll: vi.fn(),
+    };
+
     mockMonitorRegistry = {
       setNotificationCallback: vi.fn(),
       setRegisterCallback: vi.fn(),
@@ -359,6 +381,8 @@ describe('runNonInteractive', () => {
       sendMessageStream: vi.fn(),
       admitUserPrompt: vi.fn(),
       consumePendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
+      getPendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
+      removePendingMemoryTaskPromises: vi.fn(),
       recordCompletedToolCall: vi.fn(),
       addHistory: vi.fn(),
       stripOrphanedUserEntriesFromHistory: vi.fn(),
@@ -427,6 +451,7 @@ describe('runNonInteractive', () => {
         .fn()
         .mockReturnValue(mockBackgroundTaskRegistry),
       getMonitorRegistry: vi.fn().mockReturnValue(mockMonitorRegistry),
+      getWorkflowRunRegistry: vi.fn().mockReturnValue(mockWorkflowRunRegistry),
       // Phase C: headless --resume reads the resumed session + sidecar to
       // restore worktree context. These tests don't exercise resume, so
       // return undefined to short-circuit the helper.
@@ -474,15 +499,9 @@ describe('runNonInteractive', () => {
     vi.restoreAllMocks();
   });
 
-  const bothLoops = [
-    { loop: 'current loop', shared: false },
-    { loop: 'shared loop with Mod tool hooks', shared: true },
-  ] as const;
-
   // With Mod tool hooks the shared loop runs each call through
   // `executeToolCall`, which these tests mock.
   function useSharedLoopWithModToolHooks(): void {
-    Object.assign(mockConfig, { isUnifiedAgentLoopEnabled: () => true });
     vi.spyOn(ModSession, 'create').mockReturnValue({
       initialize: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
@@ -553,6 +572,205 @@ describe('runNonInteractive', () => {
       yield event;
     }
   }
+
+  it.each([
+    { reason: 'SIGINT', stderr: 'once' },
+    { reason: 'budget', stderr: 'once' },
+    { reason: 'SIGINT', stderr: 'always' },
+    { reason: 'budget', stderr: 'always' },
+    { reason: 'SIGINT', stderr: 'healthy' },
+    { reason: 'budget', stderr: 'healthy' },
+  ] as const)(
+    'preserves terminal output after $reason with stderr=$stderr',
+    async ({ reason, stderr }) => {
+      setupMetricsMock();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      vi.mocked(mockConfig.getIncludePartialMessages).mockReturnValue(true);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      if (reason === 'budget') {
+        vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(1);
+      }
+      const controller = new AbortController();
+      const beforeSigint = process.listeners('SIGINT');
+      const beforeSigterm = process.listeners('SIGTERM');
+      const beforeStdout = process.stdout.listeners('error');
+      const beforeAbort = getEventListeners(controller.signal, 'abort');
+      const stderrError = new Error('stderr write failed');
+      const exitSentinel = new Error('committed process.exit');
+      vi.mocked(process.exit).mockImplementation(() => {
+        throw exitSentinel;
+      });
+      let failedWrites = 0;
+      processStderrSpy.mockImplementation(() => {
+        if (
+          controller.signal.aborted &&
+          (stderr === 'always' || (stderr === 'once' && failedWrites === 0))
+        ) {
+          failedWrites++;
+          throw stderrError;
+        }
+        return true;
+      });
+      let notifyBackground: Parameters<
+        ReturnType<
+          Config['getBackgroundTaskRegistry']
+        >['setNotificationCallback']
+      >[0];
+      let notifyMonitor: Parameters<
+        ReturnType<Config['getMonitorRegistry']>['setNotificationCallback']
+      >[0];
+      mockBackgroundTaskRegistry.setNotificationCallback.mockImplementation(
+        (callback) => {
+          notifyBackground = callback;
+        },
+      );
+      mockMonitorRegistry.setNotificationCallback.mockImplementation(
+        (callback) => {
+          notifyMonitor = callback;
+        },
+      );
+      mockMonitorRegistry.abortAll.mockImplementation(
+        (options?: { notify?: boolean }) => {
+          if (options?.notify !== false) {
+            notifyMonitor?.('Monitor cancelled', 'Monitor cancelled', {
+              monitorId: 'abort-monitor',
+              toolUseId: 'monitor-tool',
+              status: 'cancelled',
+              eventCount: 1,
+            });
+          }
+        },
+      );
+      mockLlmClient.sendMessageStream.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'Partial answer' };
+        notifyBackground?.('Task completed', 'Task completed', {
+          agentId: 'abort-task',
+          toolUseId: 'task-tool',
+          status: 'completed',
+        });
+        notifyMonitor?.('Monitor running', 'Monitor running', {
+          monitorId: 'abort-monitor',
+          toolUseId: 'monitor-tool',
+          status: 'running',
+          eventCount: 1,
+        });
+        if (reason === 'SIGINT') {
+          process.emit('SIGINT');
+        } else {
+          await new Promise<void>((resolve) =>
+            controller.signal.addEventListener('abort', () => resolve(), {
+              once: true,
+            }),
+          );
+        }
+        // Resume the actual loop's abort guard after a real partial message.
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
+        };
+      });
+      let settled = false;
+      const run = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Abort during streaming',
+        'abort-stderr',
+        { abortController: controller },
+      )
+        .catch((error: unknown) => error)
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        await vi.waitFor(() =>
+          expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce(),
+        );
+        if (reason === 'budget') await vi.advanceTimersByTimeAsync(1_000);
+        // A re-entered exit latch must fail this assertion, not Vitest's timeout.
+        await vi.waitFor(() => expect(settled).toBe(true), { timeout: 500 });
+        const frames = processStdoutSpy.mock.calls.flatMap(
+          ([chunk]) => JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],
+        );
+        expect(frames.filter((frame) => frame.type === 'result')).toEqual([
+          expect.objectContaining({ is_error: true }),
+        ]);
+        expect(
+          frames.filter(
+            (frame) =>
+              frame.type === 'system' && frame.subtype === 'task_notification',
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            data: expect.objectContaining({
+              task_id: 'abort-task',
+              status: 'completed',
+            }),
+          }),
+          expect.objectContaining({
+            data: expect.objectContaining({
+              task_id: 'abort-monitor',
+              status: 'running',
+            }),
+          }),
+          expect.objectContaining({
+            data: expect.objectContaining({
+              task_id: 'abort-monitor',
+              status: 'cancelled',
+            }),
+          }),
+        ]);
+        expect(
+          frames.filter(
+            (frame) =>
+              frame.type === 'stream_event' &&
+              frame.event.type === 'message_start',
+          ),
+        ).toHaveLength(1);
+        expect(
+          frames.filter(
+            (frame) =>
+              frame.type === 'stream_event' &&
+              frame.event.type === 'message_stop',
+          ),
+        ).toHaveLength(1);
+        expect(mockMonitorRegistry.abortAll).toHaveBeenCalledExactlyOnceWith();
+        expect(notifyBackground).toBeUndefined();
+        expect(notifyMonitor).toBeUndefined();
+        if (stderr === 'always') {
+          await expect(run).resolves.toBe(stderrError);
+          expect(failedWrites).toBe(2);
+          expect(process.exit).not.toHaveBeenCalled();
+        } else {
+          const code = reason === 'budget' ? 55 : 130;
+          await expect(run).resolves.toBe(exitSentinel);
+          expect(process.exit).toHaveBeenCalledExactlyOnceWith(code);
+          expect(failedWrites).toBe(stderr === 'once' ? 1 : 0);
+        }
+        expect(process.listeners('SIGINT')).toEqual(beforeSigint);
+        expect(process.listeners('SIGTERM')).toEqual(beforeSigterm);
+        expect(process.stdout.listeners('error')).toEqual(beforeStdout);
+        expect(getEventListeners(controller.signal, 'abort')).toEqual(
+          beforeAbort,
+        );
+      } finally {
+        vi.useRealTimers();
+        // Keep a failed no-reentry assertion from leaking this run's listeners.
+        for (const listener of process.listeners('SIGINT')) {
+          if (!beforeSigint.includes(listener)) process.off('SIGINT', listener);
+        }
+        for (const listener of process.listeners('SIGTERM')) {
+          if (!beforeSigterm.includes(listener))
+            process.off('SIGTERM', listener);
+        }
+        for (const listener of process.stdout.listeners('error')) {
+          if (!beforeStdout.includes(listener))
+            process.stdout.off('error', listener);
+        }
+      }
+    },
+  );
 
   it.each([false, true])(
     'scopes review lease cleanup to the ordinary runtime (sandbox=%s)',
@@ -699,6 +917,7 @@ describe('runNonInteractive', () => {
   ] as const)(
     'repairs discarded Retry tools and executes only the accepted attempt in %s (drain=%s)',
     async (format, drain) => {
+      useSharedLoopWithModToolHooks();
       vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
       setupMetricsMock();
       const finished: ServerLlmStreamEvent = {
@@ -1023,6 +1242,7 @@ describe('runNonInteractive', () => {
   );
 
   it('repairs a discarded tool when a drain attempt falls back models', async () => {
+    useSharedLoopWithModToolHooks();
     vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
     setupMetricsMock();
     const finished: ServerLlmStreamEvent = {
@@ -1560,6 +1780,7 @@ describe('runNonInteractive', () => {
   });
 
   it('marks a follow-up continuation delivered after a tool-terminated segment', async () => {
+    useSharedLoopWithModToolHooks();
     // Same promotion, other branch: the first segment ends because a tool
     // result terminated the turn (an update_goal proposal), and the real
     // runtime schedules the next continuation from there.
@@ -1724,6 +1945,7 @@ describe('runNonInteractive', () => {
   });
 
   it('starts a teammate invocation when a message joins a Goal tool continuation', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -1811,7 +2033,669 @@ describe('runNonInteractive', () => {
     );
   });
 
+  it('restores the base prompt id for a Goal continuation after a teammate turn (R8-F2)', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+
+    let leaderMessageCallback: ((formatted: string) => void) | null = null;
+    const teamEvents = new EventEmitter();
+    const teamManager = {
+      setLeaderMessageCallback: vi.fn(
+        (callback: ((formatted: string) => void) | null) => {
+          leaderMessageCallback = callback;
+        },
+      ),
+      getEventEmitter: () => teamEvents,
+      hasActiveTeammates: () => false,
+      drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(mockConfig.getTeamManager).mockReturnValue(teamManager as never);
+
+    let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+    vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+      host = bound;
+      return goalRuntime.bindHost(bound);
+    });
+
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      // A teammate message joins the Goal tool continuation, and the runtime
+      // queues a follow-up Goal segment that runs after the teammate turn.
+      leaderMessageCallback?.('Teammate finished the delegated task.');
+      const goal = goalRuntime.getSnapshot().goal!;
+      await host!.startGoalTurn({
+        permit: {
+          goalId: goal.goalId,
+          revision: goal.revision,
+          turnId: 'goal-f2-next',
+        },
+        continuationContext: 'continue after the teammate handoff',
+      });
+      return { responseParts: [{ text: 'tool response' }] };
+    });
+
+    let requestCount = 0;
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: Part[],
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit?: GoalTurnPermit },
+      ) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'goal-f2-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-f2',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]);
+      },
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-f2',
+    );
+
+    const calls = mockLlmClient.sendMessageStream.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    const [, , firstPromptId] = calls[0]!;
+    const [, , secondPromptId, secondOptions] = calls[1]!;
+    const [, , thirdPromptId, thirdOptions] = calls[2]!;
+    expect(firstPromptId).toBe('goal-f2');
+    expect(secondPromptId).toBe('goal-f2/teammate/2');
+    expect(secondOptions).toMatchObject({ type: SendMessageType.Teammate });
+    // The follow-up Goal segment must restore the base id, not inherit the
+    // teammate turn's registered id (which would drop it from the ledger for
+    // the rest of the run).
+    expect(thirdPromptId).toBe('goal-f2');
+    expect(thirdOptions).toMatchObject({ type: SendMessageType.Goal });
+  });
+
+  it('opens a fresh ledger turn for a runtime Goal run while keeping the base prompt id (R10-4)', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+
+    let leaderMessageCallback: ((formatted: string) => void) | null = null;
+    const teamEvents = new EventEmitter();
+    const teamManager = {
+      setLeaderMessageCallback: vi.fn(
+        (callback: ((formatted: string) => void) | null) => {
+          leaderMessageCallback = callback;
+        },
+      ),
+      getEventEmitter: () => teamEvents,
+      hasActiveTeammates: () => false,
+      drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(mockConfig.getTeamManager).mockReturnValue(teamManager as never);
+
+    let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+    vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+      host = bound;
+      return goalRuntime.bindHost(bound);
+    });
+
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      leaderMessageCallback?.('Teammate finished the delegated task.');
+      const goal = goalRuntime.getSnapshot().goal!;
+      await host!.startGoalTurn({
+        permit: {
+          goalId: goal.goalId,
+          revision: goal.revision,
+          turnId: 'goal-ledger-next',
+        },
+        continuationContext: 'continue the goal run',
+      });
+      return { responseParts: [{ text: 'tool response' }] };
+    });
+
+    let requestCount = 0;
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: Part[],
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit?: GoalTurnPermit },
+      ) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'goal-ledger-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-ledger-key',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]);
+      },
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-ledger-key',
+    );
+
+    const calls = mockLlmClient.sendMessageStream.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    const [, , firstPromptId, firstOptions] = calls[0]!;
+    const [, , thirdPromptId, thirdOptions] = calls[2]!;
+    // Both runtime Goal segments keep the base prompt id for identity.
+    expect(firstPromptId).toBe('goal-ledger-key');
+    expect(thirdPromptId).toBe('goal-ledger-key');
+    expect(thirdOptions).toMatchObject({ type: SendMessageType.Goal });
+    // Each runtime Goal run opens its own ledger turn, derived from its stable
+    // goalTurnKey and distinct from the base prompt id, so a fallback the
+    // foreground turn exhausted is re-probed for the Goal run instead of
+    // staying skipped for the rest of the session. Pin the key shape concretely
+    // (not derived from the goalTurnKey field it must prove); the third call
+    // below pins the exact prompt_id + goalTurnKey formula.
+    expect(firstOptions.ledgerTurnKey).toMatch(
+      /^goal-ledger-key\/goal\/goal-runtime:[\w-]+$/,
+    );
+    expect(firstOptions.ledgerTurnKey).not.toBe(firstPromptId);
+    expect(thirdOptions.ledgerTurnKey).toBe(
+      'goal-ledger-key/goal/goal-runtime:goal-ledger-next',
+    );
+    // The two Goal runs are distinct ledger turns, not one shared foreground
+    // turn.
+    expect(thirdOptions.ledgerTurnKey).not.toBe(firstOptions.ledgerTurnKey);
+  });
+
+  it('keeps the teammate id for a teammate turn’s own ToolResult continuation (S3)', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+
+    let leaderMessageCallback: ((formatted: string) => void) | null = null;
+    const teamEvents = new EventEmitter();
+    const teamManager = {
+      setLeaderMessageCallback: vi.fn(
+        (callback: ((formatted: string) => void) | null) => {
+          leaderMessageCallback = callback;
+        },
+      ),
+      getEventEmitter: () => teamEvents,
+      hasActiveTeammates: () => false,
+      drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(mockConfig.getTeamManager).mockReturnValue(teamManager as never);
+
+    let toolExecCount = 0;
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      toolExecCount += 1;
+      // Only the Goal segment's tool handoff raises the teammate message; the
+      // teammate turn's own tool must not raise another one.
+      if (toolExecCount === 1) {
+        leaderMessageCallback?.('Teammate finished the delegated task.');
+      }
+      return { responseParts: [{ text: 'tool response' }] };
+    });
+
+    let requestCount = 0;
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: Part[],
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit?: GoalTurnPermit },
+      ) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'goal-s3-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-s3-cont',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        if (requestCount === 2) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'teammate-s3-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-s3-cont/teammate/2',
+              },
+            },
+          ]);
+        }
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]);
+      },
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-s3-cont',
+    );
+
+    const calls = mockLlmClient.sendMessageStream.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    const [, , secondPromptId, secondOptions] = calls[1]!;
+    const [, , thirdPromptId, thirdOptions] = calls[2]!;
+    expect(secondPromptId).toBe('goal-s3-cont/teammate/2');
+    expect(secondOptions).toMatchObject({ type: SendMessageType.Teammate });
+    // The teammate turn's tool continuation is still background: it keeps the
+    // registered teammate id rather than restoring the base id, so it stays
+    // excluded from the live turn's ledger for the whole teammate turn.
+    expect(thirdPromptId).toBe('goal-s3-cont/teammate/2');
+    expect(thirdOptions).toMatchObject({ type: SendMessageType.ToolResult });
+  });
+
+  it('restores the base id for a queued Goal after a teammate turn ends via terminateTurn (S3)', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+
+    let leaderMessageCallback: ((formatted: string) => void) | null = null;
+    const teamEvents = new EventEmitter();
+    const teamManager = {
+      setLeaderMessageCallback: vi.fn(
+        (callback: ((formatted: string) => void) | null) => {
+          leaderMessageCallback = callback;
+        },
+      ),
+      getEventEmitter: () => teamEvents,
+      hasActiveTeammates: () => false,
+      drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(mockConfig.getTeamManager).mockReturnValue(teamManager as never);
+
+    let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+    vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+      host = bound;
+      return goalRuntime.bindHost(bound);
+    });
+
+    let toolExecCount = 0;
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      toolExecCount += 1;
+      if (toolExecCount === 1) {
+        // The Goal segment's tool handoff raises the teammate message and
+        // queues a follow-up Goal run.
+        leaderMessageCallback?.('Teammate finished the delegated task.');
+        const goal = goalRuntime.getSnapshot().goal!;
+        await host!.startGoalTurn({
+          permit: {
+            goalId: goal.goalId,
+            revision: goal.revision,
+            turnId: 'goal-s3-term-next',
+          },
+          continuationContext: 'continue after the teammate handoff',
+        });
+        return { responseParts: [{ text: 'tool response' }] };
+      }
+      // The teammate turn's own tool ends the turn via terminateTurn.
+      return {
+        responseParts: [{ text: 'proposal recorded' }],
+        terminateTurn: true,
+      };
+    });
+
+    let requestCount = 0;
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: Part[],
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit?: GoalTurnPermit },
+      ) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'goal-s3-term-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-s3-term',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        if (requestCount === 2) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'teammate-s3-update-goal',
+                name: 'update_goal',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-s3-term/teammate/2',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]);
+      },
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-s3-term',
+    );
+
+    const calls = mockLlmClient.sendMessageStream.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    const [, , secondPromptId, secondOptions] = calls[1]!;
+    const [, , thirdPromptId, thirdOptions] = calls[2]!;
+    expect(secondPromptId).toBe('goal-s3-term/teammate/2');
+    expect(secondOptions).toMatchObject({ type: SendMessageType.Teammate });
+    // The terminateTurn queued-goal branch must clear the teammate flag, so the
+    // follow-up Goal run restores the base id rather than inheriting the
+    // teammate turn's registered id.
+    expect(thirdPromptId).toBe('goal-s3-term');
+    expect(thirdOptions).toMatchObject({ type: SendMessageType.Goal });
+  });
+
+  it('restores the base id for a queued Goal after a teammate turn ends via tool_ended_turn (S3)', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+
+    let leaderMessageCallback: ((formatted: string) => void) | null = null;
+    const teamEvents = new EventEmitter();
+    const teamManager = {
+      setLeaderMessageCallback: vi.fn(
+        (callback: ((formatted: string) => void) | null) => {
+          leaderMessageCallback = callback;
+        },
+      ),
+      getEventEmitter: () => teamEvents,
+      hasActiveTeammates: () => false,
+      drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(mockConfig.getTeamManager).mockReturnValue(teamManager as never);
+
+    let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+    vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+      host = bound;
+      return goalRuntime.bindHost(bound);
+    });
+
+    let toolExecCount = 0;
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      toolExecCount += 1;
+      if (toolExecCount === 1) {
+        leaderMessageCallback?.('Teammate finished the delegated task.');
+        const goal = goalRuntime.getSnapshot().goal!;
+        await host!.startGoalTurn({
+          permit: {
+            goalId: goal.goalId,
+            revision: goal.revision,
+            turnId: 'goal-s3-shared-next',
+          },
+          continuationContext: 'continue after the teammate handoff',
+        });
+        return { responseParts: [{ text: 'tool response' }] };
+      }
+      return {
+        responseParts: [{ text: 'proposal recorded' }],
+        terminateTurn: true,
+      };
+    });
+
+    let requestCount = 0;
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: Part[],
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit?: GoalTurnPermit },
+      ) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'goal-s3-shared-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-s3-shared',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        if (requestCount === 2) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'teammate-s3-shared-update-goal',
+                name: 'update_goal',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-s3-shared/teammate/2',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]);
+      },
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-s3-shared',
+    );
+
+    const calls = mockLlmClient.sendMessageStream.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    const [, , secondPromptId, secondOptions] = calls[1]!;
+    const [, , thirdPromptId, thirdOptions] = calls[2]!;
+    expect(secondPromptId).toBe('goal-s3-shared/teammate/2');
+    expect(secondOptions).toMatchObject({ type: SendMessageType.Teammate });
+    // The shared loop's tool_ended_turn queued-goal branch must clear the
+    // teammate flag, so the follow-up Goal run restores the base id rather than
+    // inheriting the teammate turn's registered id.
+    expect(thirdPromptId).toBe('goal-s3-shared');
+    expect(thirdOptions).toMatchObject({ type: SendMessageType.Goal });
+  });
+
+  it('keeps the base id for a Goal first segment coinciding with a teammate batch (R14)', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+
+    let leaderMessageCallback: ((formatted: string) => void) | null = null;
+    const teamEvents = new EventEmitter();
+    const teamManager = {
+      setLeaderMessageCallback: vi.fn(
+        (callback: ((formatted: string) => void) | null) => {
+          leaderMessageCallback = callback;
+        },
+      ),
+      getEventEmitter: () => teamEvents,
+      hasActiveTeammates: () => false,
+      drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(mockConfig.getTeamManager).mockReturnValue(teamManager as never);
+
+    let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
+    vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
+      host = bound;
+      return goalRuntime.bindHost(bound);
+    });
+
+    let toolExecCount = 0;
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      toolExecCount += 1;
+      if (toolExecCount === 1) {
+        leaderMessageCallback?.('Teammate finished the delegated task.');
+        const goal = goalRuntime.getSnapshot().goal!;
+        await host!.startGoalTurn({
+          permit: {
+            goalId: goal.goalId,
+            revision: goal.revision,
+            turnId: 'goal-r14-next',
+          },
+          continuationContext: 'continue after the teammate handoff',
+        });
+        return { responseParts: [{ text: 'tool response' }] };
+      }
+      // The teammate turn's tool raises ANOTHER teammate message (left pending
+      // for the next Goal first segment) and ends the turn via terminateTurn.
+      leaderMessageCallback?.('Another teammate result.');
+      return {
+        responseParts: [{ text: 'proposal recorded' }],
+        terminateTurn: true,
+      };
+    });
+
+    let requestCount = 0;
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: Part[],
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit?: GoalTurnPermit },
+      ) => {
+        requestCount += 1;
+        if (requestCount === 1) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'goal-r14-tool',
+                name: 'testTool',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-r14',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        if (requestCount === 2) {
+          return createStreamFromEvents([
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'teammate-r14-update-goal',
+                name: 'update_goal',
+                args: {},
+                isClientInitiated: false,
+                prompt_id: 'goal-r14/teammate/2',
+                goalContext: sendOptions.goalPermit,
+              },
+            },
+          ]);
+        }
+        return createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]);
+      },
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-r14',
+    );
+
+    const calls = mockLlmClient.sendMessageStream.mock.calls;
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    const [, , secondPromptId, secondOptions] = calls[1]!;
+    const [, , thirdPromptId, thirdOptions] = calls[2]!;
+    expect(secondPromptId).toBe('goal-r14/teammate/2');
+    expect(secondOptions).toMatchObject({ type: SendMessageType.Teammate });
+    // The next Goal first segment coincides with the pending teammate batch:
+    // it is a Goal send (not a Teammate send), so it keeps the base id rather
+    // than wearing the teammate id and rotating the ledger key mid-turn.
+    expect(thirdPromptId).toBe('goal-r14');
+    expect(thirdOptions).toMatchObject({ type: SendMessageType.Goal });
+  });
+
   it('ends a Goal turn without another model call after update_goal', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -1867,7 +2751,65 @@ describe('runNonInteractive', () => {
     });
   });
 
+  it('ends the turn on a tool hook stop and keeps the results in history', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const parts = [
+      {
+        functionResponse: {
+          id: 'hook-stop-call',
+          name: 'read_file',
+          response: { output: 'read' },
+        },
+      },
+    ];
+    mockCoreExecuteToolCall.mockResolvedValue({
+      callId: 'hook-stop-call',
+      responseParts: parts,
+      resultDisplay: 'read',
+      error: undefined,
+      errorType: undefined,
+      hookStopReason: 'budget spent',
+    });
+    mockLlmClient.sendMessageStream.mockImplementation(() =>
+      createStreamFromEvents([
+        {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'hook-stop-call',
+            name: 'read_file',
+            args: {},
+            isClientInitiated: false,
+            prompt_id: 'hook-stop',
+          },
+        },
+      ]),
+    );
+
+    const exitCode = await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'read it',
+      'hook-stop',
+    );
+
+    expect(exitCode).toBe(0);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+    expect(mockLlmClient.addHistory).toHaveBeenCalledWith({
+      role: 'user',
+      parts: [
+        expect.objectContaining({
+          functionResponse: expect.objectContaining({ id: 'hook-stop-call' }),
+        }),
+      ],
+    });
+    expect(processStderrSpy).toHaveBeenCalledWith(
+      'A hook stopped the turn: budget spent\n',
+    );
+  });
+
   it('streams Goal state changes that happen while a headless turn settles', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -1973,6 +2915,7 @@ describe('runNonInteractive', () => {
   });
 
   it('does not charge runtime Goal segments to the generic session turn cap', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2174,6 +3117,7 @@ describe('runNonInteractive', () => {
   });
 
   it('interrupts Goal settlement when the explicit wall-clock budget expires', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2415,83 +3359,76 @@ describe('runNonInteractive', () => {
     });
   });
 
-  it.each([false, true])(
-    'records a user interrupt when a Goal run is cancelled outside any budget (shared loop: %s)',
-    async (shared) => {
-      // `routeAbort` is the writer here, and with no budget tripped the stop
-      // is the user's own, not a run that ran out of its allowance.
-      setupMetricsMock();
-      Object.assign(mockConfig, { isUnifiedAgentLoopEnabled: () => shared });
-      mockGetCommands.mockReturnValue([goalCommand]);
-      await prepareGoalState('paused');
-      const runAbortController = new AbortController();
-      mockLlmClient.sendMessageStream.mockImplementation(() =>
+  it('records a user interrupt when a Goal run is cancelled outside any budget', async () => {
+    // `routeAbort` is the writer here, and with no budget tripped the stop
+    // is the user's own, not a run that ran out of its allowance.
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    const runAbortController = new AbortController();
+    mockLlmClient.sendMessageStream.mockImplementation(() =>
+      (async function* (): AsyncGenerator<ServerLlmStreamEvent> {
+        runAbortController.abort();
+        yield {
+          type: LlmEventType.UserCancelled,
+        } as ServerLlmStreamEvent;
+      })(),
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-user-cancel',
+      { abortController: runAbortController, recoverableCancellation: true },
+    ).catch(() => undefined);
+
+    expect(goalRuntime.getSnapshot().goal).toMatchObject({
+      status: 'paused',
+      lastReason: GOAL_PAUSE_REASON_USER_INTERRUPT,
+    });
+  });
+
+  it('finishes a Goal turn that a Goal pause preempts mid-stream', async () => {
+    // The pause aborts only the Goal signal the client merges in, so the
+    // client reports a cancel while the run itself goes on.
+    setupMetricsMock();
+    mockGetCommands.mockReturnValue([goalCommand]);
+    await prepareGoalState('paused');
+    mockLlmClient.sendMessageStream.mockImplementation(
+      (
+        _parts: unknown,
+        _signal: AbortSignal,
+        _promptId: string,
+        sendOptions: { goalPermit: GoalTurnPermit },
+      ) =>
         (async function* (): AsyncGenerator<ServerLlmStreamEvent> {
-          runAbortController.abort();
-          yield {
-            type: LlmEventType.UserCancelled,
-          } as ServerLlmStreamEvent;
+          await goalRuntime.dispatch({
+            action: 'pause',
+            expectedGoalId: sendOptions.goalPermit.goalId,
+            expectedRevision: sendOptions.goalPermit.revision,
+            reason: 'paused by another client',
+          });
+          yield { type: LlmEventType.UserCancelled } as ServerLlmStreamEvent;
         })(),
-      );
+    );
 
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        '/goal resume',
-        'goal-user-cancel',
-        { abortController: runAbortController, recoverableCancellation: true },
-      ).catch(() => undefined);
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/goal resume',
+      'goal-preempted',
+    );
 
-      expect(goalRuntime.getSnapshot().goal).toMatchObject({
-        status: 'paused',
-        lastReason: GOAL_PAUSE_REASON_USER_INTERRUPT,
-      });
-    },
-  );
-
-  it.each([false, true])(
-    'finishes a Goal turn that a Goal pause preempts mid-stream (shared loop: %s)',
-    async (shared) => {
-      // The pause aborts only the Goal signal the client merges in, so the
-      // client reports a cancel while the run itself goes on.
-      setupMetricsMock();
-      Object.assign(mockConfig, { isUnifiedAgentLoopEnabled: () => shared });
-      mockGetCommands.mockReturnValue([goalCommand]);
-      await prepareGoalState('paused');
-      mockLlmClient.sendMessageStream.mockImplementation(
-        (
-          _parts: unknown,
-          _signal: AbortSignal,
-          _promptId: string,
-          sendOptions: { goalPermit: GoalTurnPermit },
-        ) =>
-          (async function* (): AsyncGenerator<ServerLlmStreamEvent> {
-            await goalRuntime.dispatch({
-              action: 'pause',
-              expectedGoalId: sendOptions.goalPermit.goalId,
-              expectedRevision: sendOptions.goalPermit.revision,
-              reason: 'paused by another client',
-            });
-            yield { type: LlmEventType.UserCancelled } as ServerLlmStreamEvent;
-          })(),
-      );
-
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        '/goal resume',
-        'goal-preempted',
-      );
-
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
-      expect(goalRuntime.getSnapshot().goal).toMatchObject({
-        status: 'paused',
-        lastReason: 'paused by another client',
-      });
-    },
-  );
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+    expect(goalRuntime.getSnapshot().goal).toMatchObject({
+      status: 'paused',
+      lastReason: 'paused by another client',
+    });
+  });
 
   it('records the headless register when a Goal run ends with structured output', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
@@ -2564,48 +3501,45 @@ describe('runNonInteractive', () => {
     });
   });
 
-  it.each(bothLoops)(
-    'waits for an active Goal turn before admitting real user input ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
-      await prepareGoalState('active');
-      const occupyingPermit = goalRuntime.beginTurn('occupying-turn');
-      expect(occupyingPermit).toBeDefined();
-      const finishOccupyingTurn = goalRuntime.finishTurn.bind(goalRuntime);
-      mockFinishedGoalWorker();
-      const beginTurn = vi.spyOn(goalRuntime, 'beginTurn');
+  it('waits for an active Goal turn before admitting real user input', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    await prepareGoalState('active');
+    const occupyingPermit = goalRuntime.beginTurn('occupying-turn');
+    expect(occupyingPermit).toBeDefined();
+    const finishOccupyingTurn = goalRuntime.finishTurn.bind(goalRuntime);
+    mockFinishedGoalWorker();
+    const beginTurn = vi.spyOn(goalRuntime, 'beginTurn');
 
-      const run = runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'A queued user update',
-        'goal-queued-user',
-      );
+    const run = runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'A queued user update',
+      'goal-queued-user',
+    );
 
-      await vi.waitFor(() =>
-        expect(beginTurn).toHaveBeenCalledWith('goal-queued-user'),
-      );
-      expect(mockLlmClient.sendMessageStream).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(beginTurn).toHaveBeenCalledWith('goal-queued-user'),
+    );
+    expect(mockLlmClient.sendMessageStream).not.toHaveBeenCalled();
 
-      await finishOccupyingTurn(occupyingPermit!);
-      await run;
+    await finishOccupyingTurn(occupyingPermit!);
+    await run;
 
-      const sendOptions = mockLlmClient.sendMessageStream.mock.calls[0]![3];
-      expect(sendOptions).toMatchObject({
-        type: SendMessageType.UserQuery,
-        workflowModeEligible: false,
-        goalOrigin: 'user',
-        goalTurnKey: 'goal-queued-user',
-        goalPermit: {
-          goalId: occupyingPermit!.goalId,
-          revision: occupyingPermit!.revision,
-          turnId: expect.any(String),
-        },
-      });
-      expect(sendOptions.goalPermit.turnId).not.toBe(occupyingPermit!.turnId);
-    },
-  );
+    const sendOptions = mockLlmClient.sendMessageStream.mock.calls[0]![3];
+    expect(sendOptions).toMatchObject({
+      type: SendMessageType.UserQuery,
+      workflowModeEligible: false,
+      goalOrigin: 'user',
+      goalTurnKey: 'goal-queued-user',
+      goalPermit: {
+        goalId: occupyingPermit!.goalId,
+        revision: occupyingPermit!.revision,
+        turnId: expect.any(String),
+      },
+    });
+    expect(sendOptions.goalPermit.turnId).not.toBe(occupyingPermit!.turnId);
+  });
 
   it('emits Goal v2 state as the only Goal stream event with partial messages on', async () => {
     setupMetricsMock();
@@ -2679,53 +3613,48 @@ describe('runNonInteractive', () => {
     return { resolveForModel, runtimeView };
   }
 
-  it.each(bothLoops)(
-    'should process input and write text output ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
-      const events: ServerLlmStreamEvent[] = [
-        { type: LlmEventType.Content, value: 'Hello' },
-        { type: LlmEventType.Content, value: ' World' },
-        {
-          type: LlmEventType.Finished,
-          value: { reason: undefined, usageMetadata: { totalTokenCount: 10 } },
-        },
-      ];
-      mockLlmClient.sendMessageStream.mockReturnValue(
-        createStreamFromEvents(events),
-      );
+  it('should process input and write text output', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const events: ServerLlmStreamEvent[] = [
+      { type: LlmEventType.Content, value: 'Hello' },
+      { type: LlmEventType.Content, value: ' World' },
+      {
+        type: LlmEventType.Finished,
+        value: { reason: undefined, usageMetadata: { totalTokenCount: 10 } },
+      },
+    ];
+    mockLlmClient.sendMessageStream.mockReturnValue(
+      createStreamFromEvents(events),
+    );
 
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Test input',
-        'prompt-id-1',
-      );
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Test input',
+      'prompt-id-1',
+    );
 
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
-        [{ text: 'Test input' }],
-        expect.any(AbortSignal),
-        'prompt-id-1',
-        {
-          type: SendMessageType.UserQuery,
-          workflowModeEligible: true,
-          modelOverride: undefined,
-          submittedPrompt: 'Test input',
-          ...(shared ? { onPromptAdmitted: expect.any(Function) } : {}),
-        },
-      );
-      expect(processStdoutSpy).toHaveBeenCalledWith('Hello World\n');
-      expect(mockShutdownTelemetry).toHaveBeenCalled();
-    },
-  );
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
+      [{ text: 'Test input' }],
+      expect.any(AbortSignal),
+      'prompt-id-1',
+      {
+        type: SendMessageType.UserQuery,
+        workflowModeEligible: true,
+        modelOverride: undefined,
+        submittedPrompt: 'Test input',
+        onPromptAdmitted: expect.any(Function),
+      },
+    );
+    expect(processStdoutSpy).toHaveBeenCalledWith('Hello World\n');
+    expect(mockShutdownTelemetry).toHaveBeenCalled();
+  });
 
   it('registers and clears the stream-json workflow approval channel', async () => {
     setupMetricsMock();
-    const setApprovalRequestCallback = vi.fn();
-    mockConfig.getWorkflowRunRegistry = vi.fn().mockReturnValue({
-      setApprovalRequestCallback,
-    });
+    const setApprovalRequestCallback =
+      mockWorkflowRunRegistry.setApprovalRequestCallback;
     const handleWorkflowApproval = vi.fn().mockResolvedValue(undefined);
     const controlService = {
       permission: { handleWorkflowApproval },
@@ -2771,10 +3700,8 @@ describe('runNonInteractive', () => {
 
   it('does not register a workflow approval channel in plain headless mode', async () => {
     setupMetricsMock();
-    const setApprovalRequestCallback = vi.fn();
-    mockConfig.getWorkflowRunRegistry = vi.fn().mockReturnValue({
-      setApprovalRequestCallback,
-    });
+    const setApprovalRequestCallback =
+      mockWorkflowRunRegistry.setApprovalRequestCallback;
     mockLlmClient.sendMessageStream.mockReturnValue(
       createStreamFromEvents([
         {
@@ -2791,6 +3718,210 @@ describe('runNonInteractive', () => {
 
     expect(setApprovalRequestCallback).not.toHaveBeenCalled();
   });
+
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((settle) => {
+      resolve = settle;
+    });
+    return { promise, resolve };
+  }
+
+  it('waits for a failed workflow to finish persisting before notifying the model', async () => {
+    setupMetricsMock();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const onResultEmitted = vi.fn();
+    const { promise: completion, resolve: finishPersisting } = deferred();
+    mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(true);
+    mockWorkflowRunRegistry.getHandle.mockReturnValue({
+      runId: 'wf_bg',
+      completion,
+    });
+    mockLlmClient.sendMessageStream
+      .mockImplementationOnce(async function* () {
+        const notify = mockWorkflowRunRegistry.setCompletionCallback.mock
+          .calls[0]?.[0] as WorkflowRunCompletionCallback | undefined;
+        expect(notify).toBeTypeOf('function');
+        setTimeout(() => {
+          notify?.(
+            'Background workflow "review" failed.',
+            '<task-notification>workflow failed</task-notification>',
+            { runId: 'wf_bg', status: 'failed' },
+          );
+          mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(false);
+          mockWorkflowRunRegistry.list.mockReturnValue([
+            { runId: 'wf_bg', status: 'failed' },
+          ]);
+        }, 150);
+        yield { type: LlmEventType.Content, value: 'Started it.' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+        };
+      })
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'It finished.' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 0 },
+            },
+          },
+        ]),
+      );
+
+    try {
+      const run = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'run it',
+        'p-wf-bg',
+        { onResultEmitted },
+      );
+      await vi.advanceTimersByTimeAsync(400);
+      const turnsBeforePersistence =
+        mockLlmClient.sendMessageStream.mock.calls.length;
+      const resultsBeforePersistence = onResultEmitted.mock.calls.length;
+      finishPersisting();
+      mockWorkflowRunRegistry.getHandle.mockReturnValue(undefined);
+      await vi.advanceTimersByTimeAsync(100);
+      await run;
+      expect(turnsBeforePersistence).toBe(1);
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(resultsBeforePersistence).toBe(0);
+      expect(onResultEmitted).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(
+      JSON.stringify(mockLlmClient.sendMessageStream.mock.calls[1]?.[0]),
+    ).toContain('workflow failed');
+    expect(
+      mockWorkflowRunRegistry.setCompletionCallback,
+    ).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it.each([
+    { reason: 'interrupt', exitCode: 130 },
+    { reason: 'turn limit', exitCode: 53 },
+    { reason: 'provider error', exitCode: 1 },
+  ])(
+    'lets a cancelled workflow record its end before exit on $reason',
+    async ({ reason, exitCode }) => {
+      setupMetricsMock();
+      const order: string[] = [];
+      const { promise: completion, resolve: settle } = deferred();
+      mockWorkflowRunRegistry.list.mockReturnValue([{ runId: 'wf_bg' }]);
+      mockWorkflowRunRegistry.getHandle.mockReturnValue({ completion });
+      mockWorkflowRunRegistry.abortAll.mockImplementation(() => {
+        order.push('aborted');
+        setTimeout(() => {
+          order.push('settled');
+          settle();
+        }, 20);
+      });
+      vi.mocked(process.exit).mockImplementation((code) => {
+        order.push('exit');
+        throw new Error(`process.exit(${code}) called`);
+      });
+      const controller = new AbortController();
+      if (reason === 'turn limit') {
+        vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(0);
+      }
+      if (reason === 'provider error') {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.JSON,
+        );
+      }
+      mockLlmClient.sendMessageStream.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'Started it.' };
+        if (reason === 'provider error') {
+          yield {
+            type: LlmEventType.Error,
+            value: { error: { message: 'Provider failure', status: 500 } },
+          };
+          return;
+        }
+        controller.abort();
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+        };
+      });
+
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'run it', 'p-wf-int', {
+          abortController: controller,
+        }),
+      ).rejects.toThrow(`process.exit(${exitCode}) called`);
+
+      expect(order.slice(0, 3)).toEqual(['aborted', 'settled', 'exit']);
+    },
+  );
+
+  it.each([
+    { kind: 'recoverable', recoverable: true },
+    { kind: 'terminal', recoverable: false },
+  ])(
+    'classifies a $kind interrupt during the workflow wait before cancelling',
+    async ({ recoverable }) => {
+      setupMetricsMock();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const controller = new AbortController();
+      const { promise: waiting, resolve: enterHoldback } = deferred();
+      mockWorkflowRunRegistry.hasRunningEntries.mockImplementation(() => {
+        enterHoldback();
+        return true;
+      });
+      mockWorkflowRunRegistry.list.mockReturnValue([
+        { runId: 'wf_bg', status: 'running' },
+      ]);
+      mockWorkflowRunRegistry.getHandle.mockReturnValue({
+        completion: new Promise<never>(() => {}),
+      });
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 0 } },
+          },
+        ]),
+      );
+
+      try {
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'run it',
+          'p-wf-wait',
+          {
+            abortController: controller,
+            recoverableCancellation: recoverable,
+          },
+        ).catch((error: unknown) => error);
+        await waiting;
+        controller.abort(recoverable ? new TurnInterruptedError() : undefined);
+        await vi.advanceTimersByTimeAsync(2_100);
+        const exitedWithinOneWindow = vi.mocked(process.exit).mock.calls.length;
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        if (recoverable) {
+          expect(await run).toBe(130);
+          expect(process.exit).not.toHaveBeenCalled();
+          expect(mockWorkflowRunRegistry.abortAll).not.toHaveBeenCalled();
+        } else {
+          expect(await run).toEqual(new Error('process.exit(130) called'));
+          expect(exitedWithinOneWindow).toBe(1);
+          expect(mockWorkflowRunRegistry.abortAll).toHaveBeenCalledOnce();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('prepends the recovered background agents notice on a resumed headless prompt', async () => {
     setupMetricsMock();
@@ -3016,50 +4147,47 @@ describe('runNonInteractive', () => {
   });
 
   describe('continueInterrupted', () => {
-    it.each(bothLoops)(
-      're-submits an orphaned trailing user prompt with Retry semantics ($loop)',
-      async ({ shared }) => {
-        if (shared) useSharedLoopWithModToolHooks();
-        setupMetricsMock();
-        // The orphan strip + restore is owned by the Retry send path in
-        // client.ts (covered by client.test.ts); here we only assert the
-        // continuation hands off to that path with Retry semantics.
-        mockLlmClient.getChat = vi.fn(() => ({
-          getDebugResponses: mockGetDebugResponses,
-          getHistoryShallow: vi.fn().mockReturnValue([]),
-          getHistory: vi
-            .fn()
-            .mockReturnValue([
-              { role: 'user', parts: [{ text: 'do the thing' }] },
-            ]),
-        }));
-        mockLlmClient.sendMessageStream.mockReturnValue(
-          createStreamFromEvents([
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 5 },
-              },
-            },
+    it('re-submits an orphaned trailing user prompt with Retry semantics', async () => {
+      useSharedLoopWithModToolHooks();
+      setupMetricsMock();
+      // The orphan strip + restore is owned by the Retry send path in
+      // client.ts (covered by client.test.ts); here we only assert the
+      // continuation hands off to that path with Retry semantics.
+      mockLlmClient.getChat = vi.fn(() => ({
+        getDebugResponses: mockGetDebugResponses,
+        getHistoryShallow: vi.fn().mockReturnValue([]),
+        getHistory: vi
+          .fn()
+          .mockReturnValue([
+            { role: 'user', parts: [{ text: 'do the thing' }] },
           ]),
-        );
+      }));
+      mockLlmClient.sendMessageStream.mockReturnValue(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 5 },
+            },
+          },
+        ]),
+      );
 
-        await runNonInteractive(mockConfig, mockSettings, '', 'prompt-c1', {
-          continueInterrupted: true,
-        });
+      await runNonInteractive(mockConfig, mockSettings, '', 'prompt-c1', {
+        continueInterrupted: true,
+      });
 
-        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
-          [{ text: 'do the thing' }],
-          expect.any(AbortSignal),
-          'prompt-c1',
-          expect.objectContaining({
-            type: SendMessageType.Retry,
-            workflowModeEligible: false,
-          }),
-        );
-      },
-    );
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
+        [{ text: 'do the thing' }],
+        expect.any(AbortSignal),
+        'prompt-c1',
+        expect.objectContaining({
+          type: SendMessageType.Retry,
+          workflowModeEligible: false,
+        }),
+      );
+    });
 
     it.each([
       { name: 'plain prompt', withSnapshot: false, withReminder: false },
@@ -3242,7 +4370,7 @@ describe('runNonInteractive', () => {
       markApiHistoryPrompt(content, 'client-A');
       const historyOwner = {
         history: [content],
-        unaccountedMemorySnapshots: new WeakSet(),
+        unaccountedContextSnapshots: new WeakSet<Part>(),
       } as unknown as LlmChat;
       mockLlmClient.getChat = vi.fn(() => ({
         getDebugResponses: mockGetDebugResponses,
@@ -3508,123 +4636,6 @@ describe('runNonInteractive', () => {
     );
   });
 
-  it('shows the always-on hint (not the skipLoopDetection escape) for a consecutive-identical halt', async () => {
-    setupMetricsMock();
-    const toolCallEvent: ServerLlmStreamEvent = {
-      type: LlmEventType.ToolCallRequest,
-      value: {
-        callId: 'tool-1',
-        name: 'run_shell_command',
-        args: { command: 'echo loop' },
-        isClientInitiated: false,
-        prompt_id: 'prompt-id-consecutive-loop',
-      },
-    };
-    const events: ServerLlmStreamEvent[] = [
-      toolCallEvent,
-      {
-        type: LlmEventType.LoopDetected,
-        value: { loopType: LoopType.CONSECUTIVE_IDENTICAL_TOOL_CALLS },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Repeat a tool',
-      'prompt-id-consecutive-loop',
-    );
-
-    expect(exitCode).toBe(1);
-    // The consecutive guard runs before the skipLoopDetection gate, so the
-    // headless message must point at model.loopProtection, which governs it,
-    // and must NOT suggest skipLoopDetection, which cannot disable it.
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Set `model.loopProtection` to "warn"'),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('`model.skipLoopDetection`'),
-    );
-  });
-
-  it('shows the skipLoopDetection escape hint for a heuristic loop type', async () => {
-    setupMetricsMock();
-    const toolCallEvent: ServerLlmStreamEvent = {
-      type: LlmEventType.ToolCallRequest,
-      value: {
-        callId: 'tool-1',
-        name: 'run_shell_command',
-        args: { command: 'echo loop' },
-        isClientInitiated: false,
-        prompt_id: 'prompt-id-heuristic-loop',
-      },
-    };
-    const events: ServerLlmStreamEvent[] = [
-      toolCallEvent,
-      {
-        type: LlmEventType.LoopDetected,
-        value: { loopType: LoopType.REPETITIVE_THOUGHTS },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Repeat a tool',
-      'prompt-id-heuristic-loop',
-    );
-
-    expect(exitCode).toBe(1);
-    // A heuristic loop IS gated by skipLoopDetection, so the message must offer
-    // that escape hatch and must NOT claim it is an always-on guard. (Mutation
-    // guard: routing all types into the always-on hint would fail here.)
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Set the `model.skipLoopDetection` setting to true',
-      ),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('always-on guard'),
-    );
-  });
-
-  it('describes a chanting halt as output-or-reasoning repetition', async () => {
-    setupMetricsMock();
-    const events: ServerLlmStreamEvent[] = [
-      {
-        type: LlmEventType.LoopDetected,
-        value: { loopType: LoopType.CHANTING_IDENTICAL_SENTENCES },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    const exitCode = await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Chant',
-      'prompt-id-chanting-loop',
-    );
-
-    expect(exitCode).toBe(1);
-    // Reasoning-stream chants fire CHANTING_IDENTICAL_SENTENCES while
-    // getResponseText filters reasoning out of visible output, so the
-    // headless label must name both channels — a halt on an empty stdout
-    // with an "output"-only label reads as a detector misfire.
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'the model repeated the same sentence in its output or reasoning',
-      ),
-    );
-  });
-
   it('shows the maxToolCallsPerTurn hint when the per-turn cap halts the run', async () => {
     setupMetricsMock();
     const events: ServerLlmStreamEvent[] = [
@@ -3653,11 +4664,6 @@ describe('runNonInteractive', () => {
     );
     expect(processStderrSpy).not.toHaveBeenCalledWith(
       expect.stringContaining('cannot be disabled'),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Set the `model.skipLoopDetection` setting to true',
-      ),
     );
   });
 
@@ -3691,44 +4697,6 @@ describe('runNonInteractive', () => {
       expect.stringContaining(
         'the per-turn tool-call limit set by `model.maxToolCallsPerTurn` (3)',
       ),
-    );
-    // The reason replaces the hedged hint that lists every cause.
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('A per-turn tool-call cap was reached'),
-    );
-  });
-
-  it('offers the skipLoopDetection escape for the heuristic global duplicate', async () => {
-    setupMetricsMock();
-    const events: ServerLlmStreamEvent[] = [
-      {
-        type: LlmEventType.LoopDetected,
-        value: {
-          loopType: LoopType.GLOBAL_TOOL_CALL_DUPLICATE,
-          loopReason: LoopReason.REPEATED_CALL,
-        },
-      },
-    ];
-    mockLlmClient.sendMessageStream.mockReturnValue(
-      createStreamFromEvents(events),
-    );
-
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Repeat',
-      'prompt-id-global-dup-reason',
-    );
-
-    // The heuristic detector runs only with skipLoopDetection: false, so the
-    // always-on hint the provider-id breaker gets would be wrong here.
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        '`model.skipLoopDetection` to true to disable this check',
-      ),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining('always-on guard'),
     );
   });
 
@@ -3888,140 +4856,1330 @@ describe('runNonInteractive', () => {
     expect(finalize).not.toHaveBeenCalled();
   });
 
-  it.each(bothLoops)(
-    'should handle a single tool call and respond ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
+  it('should handle a single tool call and respond', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const toolCallEvent: ServerLlmStreamEvent = {
+      type: LlmEventType.ToolCallRequest,
+      value: {
+        callId: 'tool-1',
+        name: 'testTool',
+        args: { arg1: 'value1' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-id-2',
+      },
+    };
+    const toolResponse: Part[] = [{ text: 'Tool response' }];
+    mockCoreExecuteToolCall.mockResolvedValue({
+      responseParts: toolResponse,
+      executionStatus: 'success',
+    });
+
+    const firstCallEvents: ServerLlmStreamEvent[] = [toolCallEvent];
+    const secondCallEvents: ServerLlmStreamEvent[] = [
+      { type: LlmEventType.Content, value: 'Final answer' },
+      {
+        type: LlmEventType.Finished,
+        value: { reason: undefined, usageMetadata: { totalTokenCount: 10 } },
+      },
+    ];
+
+    mockLlmClient.sendMessageStream
+      .mockReturnValueOnce(createStreamFromEvents(firstCallEvents))
+      .mockReturnValueOnce(createStreamFromEvents(secondCallEvents));
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Use a tool',
+      'prompt-id-2',
+      { humanInput: { text: 'ultracode use a tool' } },
+    );
+
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+    expect(mockCoreExecuteToolCall).toHaveBeenCalledWith(
+      mockConfig,
+      expect.objectContaining({ name: 'testTool' }),
+      expect.any(AbortSignal),
+      expect.objectContaining({
+        outputUpdateHandler: expect.any(Function),
+      }),
+    );
+    // Verify first call has type: UserQuery
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      1,
+      [{ text: 'Use a tool' }],
+      expect.any(AbortSignal),
+      'prompt-id-2',
+      {
+        type: SendMessageType.UserQuery,
+        workflowModeEligible: true,
+        modelOverride: undefined,
+        submittedPrompt: 'Use a tool',
+        humanInput: { text: 'ultracode use a tool' },
+        onPromptAdmitted: expect.any(Function),
+      },
+    );
+
+    // Verify second call (after tool execution) has type: ToolResult
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      2,
+      [{ text: 'Tool response' }],
+      expect.any(AbortSignal),
+      'prompt-id-2',
+      { type: SendMessageType.ToolResult, workflowModeEligible: false },
+    );
+    expect(processStdoutSpy).toHaveBeenCalledWith('Final answer\n');
+    // Verify recordCompletedToolCall is called with the tool name and args.
+    expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
+      'testTool',
+      { arg1: 'value1' },
+    );
+    // Verify getPendingMemoryTaskPromises is called at the end of the session.
+    expect(mockLlmClient.getPendingMemoryTaskPromises).toHaveBeenCalled();
+  });
+
+  it('records the result of a tool call the run cancelled', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const recordToolResult = vi.fn();
+    (
+      mockConfig as Config & {
+        getChatRecordingService: () => {
+          recordToolResult: typeof recordToolResult;
+          finalize: ReturnType<typeof vi.fn>;
+          flush: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).getChatRecordingService = () => ({
+      recordToolResult,
+      finalize: vi.fn(),
+      flush: vi.fn().mockResolvedValue(undefined),
+    });
+    const controller = new AbortController();
+    mockCoreExecuteToolCall.mockImplementation(
+      async (_config: unknown, request: { callId: string; name: string }) => {
+        controller.abort();
+        const error = new Error('Tool call cancelled by user.');
+        return {
+          callId: request.callId,
+          responseParts: [
+            {
+              functionResponse: {
+                id: request.callId,
+                name: request.name,
+                response: { error: error.message },
+              },
+            },
+          ],
+          resultDisplay: error.message,
+          error,
+          errorType: ToolErrorType.EXECUTION_FAILED,
+          executionStatus: 'cancelled',
+        };
+      },
+    );
+    const request = (callId: string): ServerLlmStreamEvent => ({
+      type: LlmEventType.ToolCallRequest,
+      value: {
+        callId,
+        name: 'testTool',
+        args: {},
+        isClientInitiated: false,
+        prompt_id: 'prompt-cancel',
+      },
+    });
+    mockLlmClient.sendMessageStream.mockReturnValueOnce(
+      createStreamFromEvents([request('cancelled-1')]),
+    );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Use a tool',
+      'prompt-cancel',
+      { abortController: controller },
+    ).catch(() => undefined);
+
+    expect(mockCoreExecuteToolCall).toHaveBeenCalledOnce();
+    expect(recordToolResult.mock.calls.map((call) => call[1]?.callId)).toEqual([
+      'cancelled-1',
+    ]);
+  });
+
+  describe('managed memory settlement on terminal paths', () => {
+    let finishMemory: (count: number) => void;
+    let rejectMemory: (error: Error) => void;
+    let memoryTask: Promise<number>;
+
+    beforeEach(() => {
       setupMetricsMock();
-      const toolCallEvent: ServerLlmStreamEvent = {
-        type: LlmEventType.ToolCallRequest,
-        value: {
-          callId: 'tool-1',
-          name: 'testTool',
-          args: { arg1: 'value1' },
-          isClientInitiated: false,
-          prompt_id: 'prompt-id-2',
+      memoryTask = new Promise<number>((resolve, reject) => {
+        finishMemory = resolve;
+        rejectMemory = reject;
+      });
+      mockLlmClient.getPendingMemoryTaskPromises.mockReturnValueOnce([
+        memoryTask,
+      ]);
+    });
+
+    it.each(['SIGINT', 'budget'] as const)(
+      'does not duplicate a delivered result when %s stderr fails during memory drain',
+      async (reason) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.STREAM_JSON,
+        );
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        if (reason === 'budget') {
+          vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(1);
+        }
+        mockLlmClient.sendMessageStream.mockReturnValue(
+          createStreamFromEvents([
+            { type: LlmEventType.Content, value: 'Completed answer' },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: undefined,
+                usageMetadata: { totalTokenCount: 1 },
+              },
+            },
+          ]),
+        );
+        const controller = new AbortController();
+        const beforeSigint = process.listeners('SIGINT');
+        const beforeAbort = getEventListeners(controller.signal, 'abort');
+        const stderrError = new Error('stderr write failed after result');
+        let failedWrites = 0;
+        processStderrSpy.mockImplementation(() => {
+          if (controller.signal.aborted && failedWrites === 0) {
+            failedWrites++;
+            throw stderrError;
+          }
+          return true;
+        });
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Complete then cancel',
+          'abort-after-result',
+          { abortController: controller, onResultEmitted },
+        )
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
+        try {
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalledOnce(),
+          );
+          expect(onResultEmitted).toHaveBeenCalledOnce();
+          expect(settled).toBe(false);
+          if (reason === 'budget') await vi.advanceTimersByTimeAsync(1_000);
+          else process.emit('SIGINT');
+          await vi.waitFor(() => expect(settled).toBe(true), { timeout: 500 });
+          // This handler is already inside the outer catch. A stderr failure
+          // propagates; it must not recursively retry or duplicate the result.
+          await expect(run).resolves.toBe(stderrError);
+          expect(process.exit).not.toHaveBeenCalled();
+          expect(failedWrites).toBe(1);
+          const frames = processStdoutSpy.mock.calls.flatMap(
+            ([chunk]) => JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],
+          );
+          expect(frames.filter((frame) => frame.type === 'result')).toEqual([
+            expect.objectContaining({ is_error: false }),
+          ]);
+          expect(onResultEmitted).toHaveBeenCalledOnce();
+          // The unresolved task remains available for a later invocation.
+          expect(
+            mockLlmClient.consumePendingMemoryTaskPromises,
+          ).not.toHaveBeenCalled();
+          expect(
+            mockLlmClient.removePendingMemoryTaskPromises,
+          ).toHaveBeenCalledExactlyOnceWith([]);
+          expect(process.listeners('SIGINT')).toEqual(beforeSigint);
+          expect(getEventListeners(controller.signal, 'abort')).toEqual(
+            beforeAbort,
+          );
+        } finally {
+          vi.useRealTimers();
+          finishMemory(0);
+        }
+      },
+    );
+
+    it('bounds the one-shot memory drain on a non-abort error terminal', async () => {
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      // The one-shot shape (llm.tsx calls runNonInteractive with no
+      // options, so no memoryWaitStopSignal): a failed run whose memory
+      // extraction is in flight must not stay alive forever after its
+      // error envelope is already on the wire (R6-2).
+      const failure = new Error('gateway failed before any content');
+      mockLlmClient.sendMessageStream.mockImplementationOnce(
+        async function* () {
+          yield Promise.reject(failure);
         },
-      };
-      const toolResponse: Part[] = [{ text: 'Tool response' }];
-      mockCoreExecuteToolCall.mockResolvedValue({
-        responseParts: toolResponse,
-        executionStatus: 'success',
+      );
+      let drainEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        drainEntered = resolve;
+      });
+      let drainCalls = 0;
+      mockLlmClient.getPendingMemoryTaskPromises
+        .mockReset()
+        .mockImplementation(() => {
+          drainCalls += 1;
+          if (drainCalls === 1) {
+            drainEntered();
+            return [memoryTask];
+          }
+          return [];
+        });
+      let settled = false;
+      const run = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'fail with an extraction in flight',
+        'one-shot-error-drain',
+      )
+        .catch((error: unknown) => error)
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        // The drain holds the memory task and its bounded window just
+        // armed; vi.waitFor is avoided here because it advances the fake
+        // clock and would eat the window's budget.
+        await entered.promise;
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(settled).toBe(true), { timeout: 500 });
+        // The run settles with its original error outcome, and stopping
+        // the wait neither cancels the task nor drops its identity.
+        await expect(run).resolves.toBe(failure);
+        expect(
+          mockLlmClient.removePendingMemoryTaskPromises,
+        ).toHaveBeenCalledWith([]);
+      } finally {
+        vi.useRealTimers();
+        finishMemory(0);
+      }
+    });
+
+    it('waits past the failure window for memory on a success terminal', async () => {
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      // The success terminal keeps the invocation alive for the memory
+      // writes its own turn started, bounded only by the run's abort —
+      // the base behavior (R6-2): advancing past the failure window must
+      // not end the wait while a task is still in flight.
+      mockLlmClient.sendMessageStream.mockImplementationOnce(
+        async function* () {
+          yield { type: LlmEventType.Content, value: 'Done' };
+          yield {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          };
+        },
+      );
+      let drainEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        drainEntered = resolve;
+      });
+      let drainCalls = 0;
+      mockLlmClient.getPendingMemoryTaskPromises
+        .mockReset()
+        .mockImplementation(() => {
+          drainCalls += 1;
+          if (drainCalls === 1) {
+            drainEntered();
+            return [memoryTask];
+          }
+          return [];
+        });
+      let settled = false;
+      const run = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'succeed with an extraction in flight',
+        'one-shot-success-drain',
+      )
+        .catch((error: unknown) => error)
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        await entered.promise;
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(settled).toBe(false);
+        finishMemory(0);
+        await vi.waitFor(() => expect(settled).toBe(true), { timeout: 500 });
+        await expect(run).resolves.toBe(0);
+      } finally {
+        vi.useRealTimers();
+        finishMemory(0);
+      }
+    });
+
+    it.each([
+      { interruption: 'during memory drain', mixed: false },
+      { interruption: 'before catch drain', mixed: false },
+      { interruption: 'during memory drain with mixed tasks', mixed: true },
+    ])(
+      'keeps interrupted memory tracked for the next invocation after interruption $interruption',
+      async ({ interruption, mixed }) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.STREAM_JSON,
+        );
+        const rejectedTask = Promise.reject(new Error('Memory write failed'));
+        void rejectedTask.catch(() => undefined);
+        const queueOwner = {
+          pendingMemoryTaskPromises: mixed
+            ? [Promise.resolve(2), rejectedTask, memoryTask]
+            : [memoryTask],
+        };
+        const clientOwner = queueOwner as unknown as LlmClient;
+        mockLlmClient.getPendingMemoryTaskPromises
+          .mockReset()
+          .mockImplementation(() =>
+            LlmClient.prototype.getPendingMemoryTaskPromises.call(clientOwner),
+          );
+        mockLlmClient.removePendingMemoryTaskPromises.mockImplementation(
+          (tasks: ReadonlyArray<Promise<number>>) =>
+            LlmClient.prototype.removePendingMemoryTaskPromises.call(
+              clientOwner,
+              tasks,
+            ),
+        );
+        mockLlmClient.consumePendingMemoryTaskPromises.mockImplementation(() =>
+          LlmClient.prototype.consumePendingMemoryTaskPromises.call(
+            clientOwner,
+          ),
+        );
+        let finishNewTask!: (count: number) => void;
+        const newTask = new Promise<number>((resolve) => {
+          finishNewTask = resolve;
+        });
+        const abortController = new AbortController();
+        const signalListeners = process.listeners('SIGINT');
+        const firstResult = vi.fn();
+        mockLlmClient.sendMessageStream.mockImplementation(() => {
+          if (interruption === 'before catch drain') {
+            abortController.abort(new TurnInterruptedError());
+            throw abortController.signal.reason;
+          }
+          return createStreamFromEvents([
+            { type: LlmEventType.Content, value: 'First answer' },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: undefined,
+                usageMetadata: { totalTokenCount: 1 },
+              },
+            },
+          ]);
+        });
+        let firstSettled = false;
+        const firstRun = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'First input',
+          'prompt-interrupted-memory-first',
+          {
+            abortController,
+            recoverableCancellation: true,
+            onResultEmitted: firstResult,
+          },
+        ).finally(() => {
+          firstSettled = true;
+        });
+        let secondRun: Promise<number> | undefined;
+        let secondSettled = false;
+        const secondResult = vi.fn();
+
+        try {
+          await vi.waitFor(() => expect(firstResult).toHaveBeenCalledOnce());
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalled(),
+          );
+          if (interruption !== 'before catch drain') {
+            expect(firstSettled).toBe(false);
+            if (mixed) queueOwner.pendingMemoryTaskPromises.push(newTask);
+            abortController.abort(new TurnInterruptedError());
+          }
+          await expect(firstRun).resolves.toBe(130);
+          expect(process.exit).not.toHaveBeenCalled();
+          expect(process.listeners('SIGINT')).toEqual(signalListeners);
+          expect(getEventListeners(abortController.signal, 'abort')).toEqual(
+            [],
+          );
+          expect(queueOwner.pendingMemoryTaskPromises).toHaveLength(
+            mixed ? 2 : 1,
+          );
+          expect(queueOwner.pendingMemoryTaskPromises[0]).toBe(memoryTask);
+          if (mixed) {
+            expect(queueOwner.pendingMemoryTaskPromises[1]).toBe(newTask);
+          }
+
+          mockLlmClient.sendMessageStream.mockImplementation(() =>
+            createStreamFromEvents([
+              { type: LlmEventType.Content, value: 'Second answer' },
+              {
+                type: LlmEventType.Finished,
+                value: {
+                  reason: undefined,
+                  usageMetadata: { totalTokenCount: 1 },
+                },
+              },
+            ]),
+          );
+          secondRun = runNonInteractive(
+            mockConfig,
+            mockSettings,
+            'Second input',
+            'prompt-interrupted-memory-second',
+            { recoverableCancellation: true, onResultEmitted: secondResult },
+          ).finally(() => {
+            secondSettled = true;
+          });
+          await vi.waitFor(() => expect(secondResult).toHaveBeenCalledOnce());
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(secondSettled).toBe(false);
+          expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+        } finally {
+          finishMemory(1);
+          finishNewTask(3);
+          await firstRun;
+          if (secondRun) await secondRun;
+        }
+        await expect(secondRun).resolves.toBe(0);
+        expect(process.exit).not.toHaveBeenCalled();
+        expect(queueOwner.pendingMemoryTaskPromises).toEqual([]);
+        expect(
+          mockLlmClient.consumePendingMemoryTaskPromises,
+        ).not.toHaveBeenCalled();
+        expect(process.listeners('SIGINT')).toEqual(signalListeners);
+      },
+    );
+
+    it.each([false, true])(
+      'stops the memory wait without cancelling a successful turn (already stopped=%s)',
+      async (alreadyStopped) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.STREAM_JSON,
+        );
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
+          createStreamFromEvents([
+            { type: LlmEventType.Content, value: 'Answer' },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: undefined,
+                usageMetadata: { totalTokenCount: 1 },
+              },
+            },
+          ]),
+        );
+        const abortController = new AbortController();
+        const memoryWaitStopController = new AbortController();
+        const signalListeners = process.listeners('SIGINT');
+        const abortListeners = getEventListeners(
+          abortController.signal,
+          'abort',
+        );
+        const stopListeners = getEventListeners(
+          memoryWaitStopController.signal,
+          'abort',
+        );
+        if (alreadyStopped) memoryWaitStopController.abort();
+        const flushOutput = vi.fn().mockResolvedValue(undefined);
+        const modSession = {
+          initialize: vi.fn().mockResolvedValue(undefined),
+          flushLogs: vi.fn(),
+          flushOutput,
+          discardSubmittedPrompts: () => {},
+          notePersonPrompt: () => {},
+          submitPrompt: () => ({ text: '', context: undefined }),
+          hasSubmittedPrompts: () => false,
+          takeSubmittedPrompt: () => undefined,
+          hasToolHooks: () => false,
+          syncSession: () => Promise.resolve(undefined),
+          startTurn: () => undefined,
+        } as unknown as ModSession;
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Test input',
+          'prompt-memory-wait-stop',
+          {
+            abortController,
+            memoryWaitStopSignal: memoryWaitStopController.signal,
+            modSession,
+            onResultEmitted,
+          },
+        )
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
+
+        try {
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalledOnce(),
+          );
+          expect(onResultEmitted).toHaveBeenCalledOnce();
+          expect(flushOutput).toHaveBeenCalled();
+          if (!alreadyStopped) {
+            expect(settled).toBe(false);
+            memoryWaitStopController.abort();
+          }
+          await vi.waitFor(() => expect(settled).toBe(true));
+          await expect(run).resolves.toBe(0);
+          expect(abortController.signal.aborted).toBe(false);
+          expect(process.exit).not.toHaveBeenCalled();
+          expect(onResultEmitted).toHaveBeenCalledOnce();
+          const results = processStdoutSpy.mock.calls
+            .map(([chunk]) => JSON.parse(String(chunk)) as CLIMessage)
+            .filter((message) => message.type === 'result');
+          expect(results).toEqual([
+            expect.objectContaining({ is_error: false, result: 'Answer' }),
+          ]);
+          expect(
+            mockLlmClient.removePendingMemoryTaskPromises,
+          ).toHaveBeenCalledExactlyOnceWith([]);
+          expect(process.listeners('SIGINT')).toEqual(signalListeners);
+          expect(getEventListeners(abortController.signal, 'abort')).toEqual(
+            abortListeners,
+          );
+          expect(
+            getEventListeners(memoryWaitStopController.signal, 'abort'),
+          ).toEqual(stopListeners);
+        } finally {
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+
+    it.each([
+      { cancellation: 'SIGINT before catch', beforeCatch: true },
+      { cancellation: 'SIGINT during catch drain', beforeCatch: false },
+      { cancellation: 'wall-time budget during catch drain', budget: true },
+      {
+        cancellation: 'recoverable interrupt before catch',
+        beforeCatch: true,
+        recoverable: true,
+      },
+      {
+        cancellation: 'recoverable interrupt during catch drain',
+        recoverable: true,
+      },
+      {
+        cancellation: 'SIGINT with memory wait stopped',
+        memoryWaitStopped: true,
+      },
+      {
+        cancellation: 'budget with memory wait stopped',
+        budget: true,
+        memoryWaitStopped: true,
+      },
+    ])(
+      'stops waiting for pending memory on $cancellation',
+      async ({ beforeCatch, budget, recoverable, memoryWaitStopped }) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.STREAM_JSON,
+        );
+        if (budget) {
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          // Below the one-shot drain's default window (5 s) so the budget
+          // cancellation is still what releases the wait.
+          vi.mocked(mockConfig.getMaxWallTimeSeconds).mockReturnValue(2);
+        }
+        const abortController = new AbortController();
+        const memoryWaitStopController = new AbortController();
+        const signalListeners = process.listeners('SIGINT');
+        const abortListeners = getEventListeners(
+          abortController.signal,
+          'abort',
+        );
+        if (memoryWaitStopped) {
+          abortController.signal.addEventListener(
+            'abort',
+            () => memoryWaitStopController.abort(),
+            { once: true },
+          );
+        }
+        const cancel = () => {
+          if (recoverable) {
+            abortController.abort(new TurnInterruptedError());
+          } else {
+            process.emit('SIGINT');
+          }
+        };
+        const executionError = new Error('Model stream failed');
+        mockLlmClient.sendMessageStream.mockImplementation(() => {
+          if (beforeCatch) cancel();
+          throw executionError;
+        });
+        const adapter = new StreamJsonOutputAdapter(mockConfig, false);
+        const emitResult = vi.spyOn(adapter, 'emitResult');
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Test input',
+          'prompt-memory-cancellation',
+          {
+            adapter,
+            abortController,
+            memoryWaitStopSignal: memoryWaitStopped
+              ? memoryWaitStopController.signal
+              : undefined,
+            recoverableCancellation: recoverable,
+            onResultEmitted,
+          },
+        )
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
+
+        try {
+          await vi.waitFor(() =>
+            expect(onResultEmitted).toHaveBeenCalledOnce(),
+          );
+          if (!beforeCatch) {
+            await vi.waitFor(() =>
+              expect(
+                mockLlmClient.getPendingMemoryTaskPromises,
+              ).toHaveBeenCalledOnce(),
+            );
+            expect(settled).toBe(false);
+            expect(abortController.signal.aborted).toBe(false);
+            if (budget) {
+              await vi.advanceTimersByTimeAsync(10_000);
+              vi.useRealTimers();
+            } else {
+              cancel();
+            }
+          }
+          expect(abortController.signal.aborted).toBe(true);
+          if (memoryWaitStopped) {
+            expect(memoryWaitStopController.signal.aborted).toBe(true);
+          }
+
+          // Memory has no completion timer: cancellation must finish the run
+          // while it remains pending, before the fixture releases it below.
+          await vi.waitFor(() => expect(settled).toBe(true));
+          if (recoverable) {
+            await expect(run).resolves.toBe(130);
+            expect(process.exit).not.toHaveBeenCalled();
+          } else {
+            await expect(run).resolves.toEqual(
+              new Error(`process.exit(${budget ? 55 : 130}) called`),
+            );
+            expect(process.exit).toHaveBeenCalledExactlyOnceWith(
+              budget ? 55 : 130,
+            );
+          }
+          rejectMemory(new Error('Memory task failed after cancellation'));
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(emitResult).toHaveBeenCalledOnce();
+          expect(onResultEmitted).toHaveBeenCalledOnce();
+          expect(process.listeners('SIGINT')).toEqual(signalListeners);
+          expect(getEventListeners(abortController.signal, 'abort')).toEqual(
+            abortListeners,
+          );
+        } finally {
+          vi.useRealTimers();
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+
+    it.each([
+      'success',
+      'structured success',
+      'GLOBAL_TOOL_CALL_DUPLICATE',
+      'drain-turn loop detection',
+      'drain-turn structured success',
+      'TEXT loop detection',
+      'TEXT already reported error',
+    ] as const)(
+      'honors SIGINT while memory remains pending after %s',
+      async (terminal) => {
+        useSharedLoopWithModToolHooks();
+        const textMode = terminal.startsWith('TEXT');
+        const structured = terminal.endsWith('structured success');
+        const drainTurn = terminal.startsWith('drain-turn');
+        const duplicate = terminal === 'GLOBAL_TOOL_CALL_DUPLICATE';
+        const loop = duplicate || terminal.endsWith('loop detection');
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          textMode ? OutputFormat.TEXT : OutputFormat.STREAM_JSON,
+        );
+        if (structured) {
+          vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
+            type: 'object',
+            properties: { summary: { type: 'string' } },
+            required: ['summary'],
+          });
+          mockCoreExecuteToolCall.mockResolvedValue({
+            responseParts: [{ text: 'ok' }],
+          });
+        }
+        const terminalEvent: ServerLlmStreamEvent = structured
+          ? {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'memory-cancel-structured',
+                name: 'structured_output',
+                args: { summary: 'done' },
+                isClientInitiated: false,
+                prompt_id: 'prompt-memory-terminal-cancel',
+              },
+            }
+          : loop
+            ? {
+                type: LlmEventType.LoopDetected,
+                value: { loopType: LoopType.TURN_TOOL_CALL_CAP },
+              }
+            : terminal === 'TEXT already reported error'
+              ? {
+                  type: LlmEventType.Error,
+                  value: {
+                    error: { message: '429 Too Many Requests', status: 429 },
+                  },
+                }
+              : {
+                  type: LlmEventType.Finished,
+                  value: {
+                    reason: undefined,
+                    usageMetadata: { totalTokenCount: 1 },
+                  },
+                };
+        if (drainTurn) {
+          mockMonitorRegistry.setNotificationCallback.mockImplementation(
+            (callback) => {
+              callback?.(
+                'Monitor ready',
+                '<task-notification>ready</task-notification>',
+                {
+                  monitorId: 'memory-cancel-monitor',
+                  toolUseId: 'memory-cancel-tool',
+                  status: 'running',
+                  eventCount: 1,
+                },
+              );
+            },
+          );
+          mockLlmClient.sendMessageStream.mockReturnValueOnce(
+            createStreamFromEvents([
+              {
+                type: LlmEventType.Finished,
+                value: {
+                  reason: undefined,
+                  usageMetadata: { totalTokenCount: 1 },
+                },
+              },
+            ]),
+          );
+        }
+        if (duplicate) {
+          vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
+          const toolCall: ServerLlmStreamEvent = {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'memory-cancel-duplicate',
+              providerCallId: 'memory-cancel-duplicate',
+              name: 'testTool',
+              args: { arg1: 'value1' },
+              isClientInitiated: false,
+              prompt_id: 'prompt-memory-terminal-cancel',
+            },
+          };
+          mockCoreExecuteToolCall.mockResolvedValue({
+            responseParts: [{ text: 'Tool response' }],
+          });
+          mockLlmClient.sendMessageStream
+            .mockReturnValueOnce(createStreamFromEvents([toolCall]))
+            .mockReturnValueOnce(createStreamFromEvents([toolCall]))
+            .mockReturnValueOnce(createStreamFromEvents([toolCall]));
+        } else {
+          mockLlmClient.sendMessageStream.mockReturnValueOnce(
+            createStreamFromEvents([terminalEvent]),
+          );
+        }
+        const abortController = new AbortController();
+        const signalListeners = process.listeners('SIGINT');
+        const abortListeners = getEventListeners(
+          abortController.signal,
+          'abort',
+        );
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Test input',
+          'prompt-memory-terminal-cancel',
+          { abortController, onResultEmitted },
+        )
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
+
+        try {
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalledOnce(),
+          );
+          expect(settled).toBe(false);
+          expect(onResultEmitted).toHaveBeenCalledTimes(textMode ? 0 : 1);
+          // Returning a terminal helper without awaiting it must not remove
+          // the invocation's signal handlers while that helper still waits.
+          expect(process.listeners('SIGINT')).toHaveLength(
+            signalListeners.length + 1,
+          );
+          process.emit('SIGINT');
+          expect(abortController.signal.aborted).toBe(true);
+          await vi.waitFor(() => expect(settled).toBe(true));
+          await expect(run).resolves.toEqual(
+            new Error('process.exit(130) called'),
+          );
+          expect(process.exit).toHaveBeenCalledExactlyOnceWith(130);
+          if (textMode) {
+            expect(processStdoutSpy).not.toHaveBeenCalled();
+            expect(processStderrSpy).toHaveBeenCalledTimes(2);
+            expect(
+              processStderrSpy.mock.calls.map(([chunk]) => String(chunk)),
+            ).toEqual([
+              expect.stringContaining(
+                terminal === 'TEXT loop detection'
+                  ? 'Loop detection halted the run (turn_tool_call_cap:'
+                  : '429 Too Many Requests',
+              ),
+              'Operation cancelled.\n',
+            ]);
+          } else {
+            const results = processStdoutSpy.mock.calls
+              .flatMap(
+                ([chunk]) =>
+                  JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],
+              )
+              .filter((message) => message.type === 'result');
+            expect(results).toEqual([
+              expect.objectContaining(
+                loop
+                  ? {
+                      is_error: true,
+                      error: {
+                        message: expect.stringContaining(
+                          duplicate
+                            ? LoopType.GLOBAL_TOOL_CALL_DUPLICATE
+                            : LoopType.TURN_TOOL_CALL_CAP,
+                        ),
+                      },
+                    }
+                  : {
+                      is_error: false,
+                      ...(structured
+                        ? { structured_result: { summary: 'done' } }
+                        : {}),
+                    },
+              ),
+            ]);
+            expect(onResultEmitted).toHaveBeenCalledOnce();
+          }
+          expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(
+            duplicate ? 3 : drainTurn ? 2 : 1,
+          );
+          expect(process.listeners('SIGINT')).toEqual(signalListeners);
+          expect(getEventListeners(abortController.signal, 'abort')).toEqual(
+            abortListeners,
+          );
+        } finally {
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+
+    it('serializes real continued turns behind pending memory after one result', async () => {
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      mockLlmClient.getChat.mockReturnValue({
+        getDebugResponses: mockGetDebugResponses,
+        getHistoryShallow: vi.fn().mockReturnValue([]),
+        getHistory: vi.fn().mockReturnValue([
+          {
+            role: 'user',
+            parts: [{ text: 'Continue the interrupted work' }],
+          },
+        ]),
+      });
+      mockLlmClient.sendMessageStream.mockImplementation(() =>
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Answer' },
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
+          },
+        ]),
+      );
+      const adapter = new StreamJsonOutputAdapter(mockConfig, false);
+      const emitResult = vi.spyOn(adapter, 'emitResult');
+      const onResultEmitted = vi.fn();
+      const options = { adapter, onResultEmitted, continueInterrupted: true };
+      const runFirst = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        '',
+        'prompt-memory-continued-first',
+        options,
+      );
+      // Match the caller's serialization boundary using real invocations:
+      // receiving a result alone must not release the next invocation.
+      const runSecond = runFirst.then(() =>
+        runNonInteractive(
+          mockConfig,
+          mockSettings,
+          '',
+          'prompt-memory-continued-second',
+          options,
+        ),
+      );
+      const runs = Promise.all([runFirst, runSecond]);
+      void runs.catch(() => undefined);
+
+      try {
+        await vi.waitFor(() =>
+          expect(
+            mockLlmClient.getPendingMemoryTaskPromises,
+          ).toHaveBeenCalledOnce(),
+        );
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(emitResult).toHaveBeenCalledOnce();
+        expect(onResultEmitted).toHaveBeenCalledOnce();
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledExactlyOnceWith(
+          [{ text: 'Continue the interrupted work' }],
+          expect.any(AbortSignal),
+          'prompt-memory-continued-first',
+          expect.objectContaining({ type: SendMessageType.Retry }),
+        );
+
+        finishMemory(1);
+        await expect(runs).resolves.toEqual([0, 0]);
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(mockLlmClient.sendMessageStream).toHaveBeenLastCalledWith(
+          [{ text: 'Continue the interrupted work' }],
+          expect.any(AbortSignal),
+          'prompt-memory-continued-second',
+          expect.objectContaining({ type: SendMessageType.Retry }),
+        );
+        expect(emitResult).toHaveBeenCalledTimes(2);
+        expect(onResultEmitted).toHaveBeenCalledTimes(2);
+        expect(process.exit).not.toHaveBeenCalled();
+      } finally {
+        finishMemory(0);
+        await runs;
+      }
+    });
+
+    it.each([
+      { terminal: 'schema error', drainTurn: false, format: OutputFormat.JSON },
+      {
+        terminal: 'structured success',
+        drainTurn: false,
+        format: OutputFormat.STREAM_JSON,
+      },
+      {
+        terminal: 'structured success',
+        drainTurn: true,
+        format: OutputFormat.STREAM_JSON,
+      },
+    ])(
+      'emits $terminal before memory settles and waits before returning (drain=$drainTurn)',
+      async ({ terminal, drainTurn, format }) => {
+        useSharedLoopWithModToolHooks();
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+        vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
+          type: 'object',
+          properties: { summary: { type: 'string' } },
+          required: ['summary'],
+        });
+        const structuredResult = { summary: 'done' };
+        const plainTextTurn: ServerLlmStreamEvent[] = [
+          { type: LlmEventType.Content, value: 'Plain text answer' },
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
+          },
+        ];
+        if (drainTurn) {
+          mockMonitorRegistry.setNotificationCallback.mockImplementation(
+            (callback) => {
+              callback?.(
+                'Monitor ready',
+                '<task-notification>ready</task-notification>',
+                {
+                  monitorId: 'memory-test-monitor',
+                  toolUseId: 'memory-test-tool',
+                  status: 'running',
+                  eventCount: 1,
+                },
+              );
+            },
+          );
+          mockLlmClient.sendMessageStream.mockReturnValueOnce(
+            createStreamFromEvents(plainTextTurn),
+          );
+        }
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
+          createStreamFromEvents(
+            terminal === 'schema error'
+              ? plainTextTurn
+              : [
+                  {
+                    type: LlmEventType.ToolCallRequest,
+                    value: {
+                      callId: 'memory-test-structured',
+                      name: 'structured_output',
+                      args: structuredResult,
+                      isClientInitiated: false,
+                      prompt_id: 'prompt-memory-schema',
+                    },
+                  },
+                ],
+          ),
+        );
+        mockCoreExecuteToolCall.mockResolvedValue({
+          responseParts: [{ text: 'ok' }],
+        });
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Return structured output',
+          'prompt-memory-schema',
+          { onResultEmitted },
+        ).finally(() => {
+          settled = true;
+        });
+        const results = () =>
+          processStdoutSpy.mock.calls
+            .flatMap(
+              ([chunk]) =>
+                JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],
+            )
+            .filter((message) => message.type === 'result');
+
+        try {
+          await vi.waitFor(() =>
+            expect(onResultEmitted).toHaveBeenCalledOnce(),
+          );
+          expect(results()).toEqual([
+            expect.objectContaining(
+              terminal === 'schema error'
+                ? {
+                    is_error: true,
+                    error: {
+                      message: expect.stringContaining('structured_output'),
+                    },
+                  }
+                : { is_error: false, structured_result: structuredResult },
+            ),
+          ]);
+          expect(
+            mockLlmClient.getPendingMemoryTaskPromises,
+          ).toHaveBeenCalledOnce();
+          expect(settled).toBe(false);
+          finishMemory(1);
+          await expect(run).resolves.toBe(terminal === 'schema error' ? 1 : 0);
+          expect(results()).toHaveLength(1);
+          expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(
+            drainTurn ? 2 : 1,
+          );
+        } finally {
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+
+    it('emits one stream-JSON schema error before mixed memory tasks settle', async () => {
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+        OutputFormat.STREAM_JSON,
+      );
+      vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+        required: ['summary'],
+      });
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Plain text answer' },
+          {
+            type: LlmEventType.Finished,
+            value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
+          },
+        ]),
+      );
+      let finishSecondMemory!: (count: number) => void;
+      let rejectSecondMemory!: (error: Error) => void;
+      const secondMemoryTask = new Promise<number>((resolve, reject) => {
+        finishSecondMemory = resolve;
+        rejectSecondMemory = reject;
+      });
+      mockLlmClient.getPendingMemoryTaskPromises
+        .mockReset()
+        .mockReturnValue([])
+        .mockReturnValueOnce([memoryTask, secondMemoryTask]);
+      const onResultEmitted = vi.fn();
+      let settled = false;
+      const run = runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Return structured output',
+        'prompt-memory-schema-mixed',
+        { onResultEmitted },
+      ).finally(() => {
+        settled = true;
       });
 
-      const firstCallEvents: ServerLlmStreamEvent[] = [toolCallEvent];
-      const secondCallEvents: ServerLlmStreamEvent[] = [
-        { type: LlmEventType.Content, value: 'Final answer' },
-        {
-          type: LlmEventType.Finished,
-          value: { reason: undefined, usageMetadata: { totalTokenCount: 10 } },
-        },
-      ];
+      try {
+        await vi.waitFor(() => expect(onResultEmitted).toHaveBeenCalledOnce());
+        const outputAtResult = processStdoutSpy.mock.calls.map(([chunk]) =>
+          String(chunk),
+        );
+        const results = outputAtResult
+          .map((chunk) => JSON.parse(chunk) as CLIMessage)
+          .filter((message) => message.type === 'result');
+        expect(results).toEqual([
+          expect.objectContaining({
+            is_error: true,
+            error: { message: expect.stringContaining('structured_output') },
+          }),
+        ]);
+        expect(settled).toBe(false);
+        finishMemory(1);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(settled).toBe(false);
+        rejectSecondMemory(new Error('Memory task failed'));
+        await expect(run).resolves.toBe(1);
+        expect(onResultEmitted).toHaveBeenCalledOnce();
+        expect(
+          processStdoutSpy.mock.calls.map(([chunk]) => String(chunk)),
+        ).toEqual(outputAtResult);
+        expect(
+          mockLlmClient.removePendingMemoryTaskPromises,
+        ).toHaveBeenCalledWith([memoryTask, secondMemoryTask]);
+      } finally {
+        finishMemory(0);
+        finishSecondMemory(0);
+        await run;
+      }
+    });
 
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(createStreamFromEvents(firstCallEvents))
-        .mockReturnValueOnce(createStreamFromEvents(secondCallEvents));
-
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Use a tool',
-        'prompt-id-2',
-        { humanInput: { text: 'ultracode use a tool' } },
-      );
-
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
-      expect(mockCoreExecuteToolCall).toHaveBeenCalledWith(
-        mockConfig,
-        expect.objectContaining({ name: 'testTool' }),
-        expect.any(AbortSignal),
-        expect.objectContaining({
-          outputUpdateHandler: expect.any(Function),
-        }),
-      );
-      // Verify first call has type: UserQuery
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        1,
-        [{ text: 'Use a tool' }],
-        expect.any(AbortSignal),
-        'prompt-id-2',
-        {
-          type: SendMessageType.UserQuery,
-          workflowModeEligible: true,
-          modelOverride: undefined,
-          submittedPrompt: 'Use a tool',
-          humanInput: { text: 'ultracode use a tool' },
-          ...(shared ? { onPromptAdmitted: expect.any(Function) } : {}),
-        },
-      );
-      // Verify second call (after tool execution) has type: ToolResult
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        2,
-        [{ text: 'Tool response' }],
-        expect.any(AbortSignal),
-        'prompt-id-2',
-        { type: SendMessageType.ToolResult, workflowModeEligible: false },
-      );
-      expect(processStdoutSpy).toHaveBeenCalledWith('Final answer\n');
-      // Verify recordCompletedToolCall is called with the tool name and args.
-      expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
-        'testTool',
-        { arg1: 'value1' },
-      );
-      // Verify consumePendingMemoryTaskPromises is called at the end of the session.
-      expect(mockLlmClient.consumePendingMemoryTaskPromises).toHaveBeenCalled();
-    },
-  );
-
-  it.each(bothLoops)(
-    'uses a tool-selected full-turn model for the next request ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
-      const model = 'qwen3-vl-plus\0';
-      mockCoreExecuteToolCall.mockImplementation(
-        async (_config, request, _signal, options) => {
-          if (request.callId === 'tool-image') {
-            expect(options.onToolResultFullTurnModel?.(model)).toBe(true);
-            return {
-              responseParts: [{ text: 'Tool response with image' }],
-              modelOverride: model,
-            };
-          }
-          return {
-            responseParts: [{ text: 'Skill response' }],
-            modelOverride: undefined,
-          };
-        },
-      );
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
+    it.each(['loop detection', 'already reported error'] as const)(
+      'drains memory before leaving TEXT mode after %s without duplicating output',
+      async (terminal) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.TEXT,
+        );
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
           createStreamFromEvents([
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'tool-image',
-                name: 'screenshot_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-tool-image',
-              },
-            },
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'skill-after-image',
-                name: 'skill_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-tool-image',
-              },
-            },
+            terminal === 'loop detection'
+              ? {
+                  type: LlmEventType.LoopDetected,
+                  value: { loopType: LoopType.TURN_TOOL_CALL_CAP },
+                }
+              : {
+                  type: LlmEventType.Error,
+                  value: {
+                    error: { message: '429 Too Many Requests', status: 429 },
+                  },
+                },
           ]),
+        );
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Test input',
+          'prompt-memory-text-error',
+          { onResultEmitted },
         )
-        .mockReturnValueOnce(
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
+
+        try {
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalledOnce(),
+          );
+          expect(settled).toBe(false);
+          expect(processStderrSpy).toHaveBeenCalledTimes(1);
+          expect(processStderrSpy).toHaveBeenCalledWith(
+            expect.stringContaining(
+              terminal === 'loop detection'
+                ? 'Loop detection halted the run'
+                : '429 Too Many Requests',
+            ),
+          );
+          rejectMemory(new Error('Memory task failed'));
+          if (terminal === 'loop detection') {
+            await expect(run).resolves.toBe(1);
+          } else {
+            await expect(run).resolves.toBeInstanceOf(AlreadyReportedError);
+          }
+          expect(processStderrSpy).toHaveBeenCalledTimes(1);
+          expect(processStdoutSpy).not.toHaveBeenCalled();
+          expect(onResultEmitted).not.toHaveBeenCalled();
+        } finally {
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+
+    it.each(['emit', 'flush'] as const)(
+      'preserves output error after successful generation when terminal %s fails',
+      async (failure) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.STREAM_JSON,
+        );
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
           createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Image understood' },
             {
               type: LlmEventType.Finished,
               value: {
@@ -4031,255 +6189,465 @@ describe('runNonInteractive', () => {
             },
           ]),
         );
-
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Use the screenshot tool',
-        'prompt-tool-image',
-      );
-
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        2,
-        [{ text: 'Tool response with image' }, { text: 'Skill response' }],
-        expect.any(AbortSignal),
-        'prompt-tool-image',
-        {
-          type: SendMessageType.ToolResult,
-          workflowModeEligible: false,
-          modelOverride: model,
-        },
-      );
-    },
-  );
-
-  it.each(bothLoops)(
-    'rejects a conflicting tool-selected full-turn model within a batch ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
-      const first = 'qwen3-vl-plus\0';
-      const second = 'qwen3-vl-max\0';
-      const accepted: Record<string, boolean> = {};
-      mockCoreExecuteToolCall.mockImplementation(
-        async (_config, request, _signal, options) => {
-          if (request.callId === 'tool-image-a') {
-            accepted['a'] = options.onToolResultFullTurnModel?.(first) ?? false;
-            return {
-              responseParts: [{ text: 'first image' }],
-              modelOverride: first,
-            };
-          }
-          if (request.callId === 'tool-image-b') {
-            accepted['b'] =
-              options.onToolResultFullTurnModel?.(second) ?? false;
-            return {
-              responseParts: [{ text: 'second image' }],
-              modelOverride: second,
-            };
-          }
-          return {
-            responseParts: [{ text: 'other' }],
-            modelOverride: undefined,
-          };
-        },
-      );
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'tool-image-a',
-                name: 'screenshot_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-tool-image',
-              },
-            },
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'tool-image-b',
-                name: 'screenshot_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-tool-image',
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Image understood' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 1 },
-              },
-            },
-          ]),
-        );
-
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Use the screenshot tool',
-        'prompt-tool-image',
-      );
-
-      expect(accepted['a']).toBe(true);
-      expect(accepted['b']).toBe(false);
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        2,
-        [{ text: 'first image' }, { text: 'second image' }],
-        expect.any(AbortSignal),
-        'prompt-tool-image',
-        {
-          type: SendMessageType.ToolResult,
-          workflowModeEligible: false,
-          modelOverride: first,
-        },
-      );
-    },
-  );
-
-  it.each(bothLoops)(
-    'rejects a conflicting tool-selected full-turn model in a drain item ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
-      const first = 'qwen3-vl-plus\0';
-      const second = 'qwen3-vl-max\0';
-      const accepted: Record<string, boolean> = {};
-
-      let notificationCallback:
-        | ((
-            displayText: string,
-            modelText: string,
-            meta: { agentId: string; toolUseId?: string; status: string },
-          ) => void)
-        | null = null;
-      mockBackgroundTaskRegistry.setNotificationCallback.mockImplementation(
-        (cb) => {
-          notificationCallback = cb;
-        },
-      );
-
-      mockCoreExecuteToolCall.mockImplementation(
-        async (_config, request, _signal, options) => {
-          if (request.callId === 'tool-main') {
-            notificationCallback?.('Agent done', 'Agent completed', {
-              agentId: 'bg-1',
-              status: 'completed',
+        const outputError = new Error('Output failed');
+        const retryError = new Error('Error output also failed');
+        const adapter = new StreamJsonOutputAdapter(mockConfig, false);
+        const emitResult = vi.spyOn(adapter, 'emitResult');
+        const flushOutput = vi.fn().mockResolvedValue(undefined);
+        if (failure === 'emit') {
+          emitResult
+            .mockImplementationOnce(() => {
+              throw outputError;
+            })
+            .mockImplementation(() => {
+              throw retryError;
             });
-            return { responseParts: [{ text: 'main tool done' }] };
-          }
-          if (request.callId === 'drain-tool-a') {
-            accepted['a'] = options.onToolResultFullTurnModel?.(first) ?? false;
-            return {
-              responseParts: [{ text: 'drain image a' }],
-              modelOverride: first,
-            };
-          }
-          if (request.callId === 'drain-tool-b') {
-            accepted['b'] =
-              options.onToolResultFullTurnModel?.(second) ?? false;
-            return {
-              responseParts: [{ text: 'drain image b' }],
-              modelOverride: second,
-            };
-          }
-          return {
-            responseParts: [{ text: 'other' }],
-            modelOverride: undefined,
-          };
-        },
-      );
+        } else {
+          flushOutput.mockRejectedValueOnce(outputError);
+        }
+        const modSession = {
+          initialize: vi.fn().mockResolvedValue(undefined),
+          flushLogs: vi.fn(),
+          flushOutput,
+          discardSubmittedPrompts: () => {},
+          notePersonPrompt: () => {},
+          submitPrompt: () => ({ text: '', context: undefined }),
+          hasSubmittedPrompts: () => false,
+          takeSubmittedPrompt: () => undefined,
+          hasToolHooks: () => false,
+          syncSession: () => Promise.resolve(undefined),
+          startTurn: () => undefined,
+        } as unknown as ModSession;
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Test input',
+          'prompt-memory-success-output-failure',
+          { adapter, modSession, onResultEmitted },
+        )
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
 
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'tool-main',
-                name: 'some_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-drain',
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Main done' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 1 },
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'drain-tool-a',
-                name: 'screenshot_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-drain',
-              },
-            },
-            {
-              type: LlmEventType.ToolCallRequest,
-              value: {
-                callId: 'drain-tool-b',
-                name: 'screenshot_tool',
-                args: {},
-                isClientInitiated: false,
-                prompt_id: 'prompt-drain',
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Drain done' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 1 },
-              },
-            },
-          ]),
+        try {
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalledOnce(),
+          );
+          expect(emitResult).toHaveBeenCalledOnce();
+          expect(emitResult).toHaveBeenNthCalledWith(
+            1,
+            expect.objectContaining({ isError: false }),
+          );
+          expect(onResultEmitted).toHaveBeenCalledTimes(
+            failure === 'emit' ? 0 : 1,
+          );
+          expect(flushOutput).toHaveBeenCalledTimes(failure === 'emit' ? 0 : 1);
+          expect(settled).toBe(false);
+          rejectMemory(new Error('Memory task failed'));
+          await expect(run).resolves.toBe(outputError);
+          expect(emitResult).toHaveBeenCalledTimes(failure === 'emit' ? 2 : 1);
+          if (failure === 'emit') {
+            expect(emitResult).toHaveBeenNthCalledWith(
+              2,
+              expect.objectContaining({
+                isError: true,
+                errorMessage: outputError.message,
+              }),
+            );
+          }
+          expect(onResultEmitted).toHaveBeenCalledTimes(
+            failure === 'emit' ? 0 : 1,
+          );
+          const results = processStdoutSpy.mock.calls
+            .map(([chunk]) => JSON.parse(String(chunk)) as CLIMessage)
+            .filter((message) => message.type === 'result');
+          expect(results).toEqual(
+            failure === 'emit'
+              ? []
+              : [expect.objectContaining({ is_error: false })],
+          );
+        } finally {
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+
+    it.each(['emit', 'flush'] as const)(
+      'drains memory when terminal output %s fails and preserves the execution error',
+      async (failure) => {
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(
+          OutputFormat.STREAM_JSON,
         );
+        const executionError = new Error('Execution failed');
+        mockLlmClient.sendMessageStream.mockImplementation(() => {
+          throw executionError;
+        });
+        const outputError = new Error('Output failed');
+        const adapter = new StreamJsonOutputAdapter(mockConfig, false);
+        const emitResult = vi.spyOn(adapter, 'emitResult');
+        const flushOutput = vi.fn().mockResolvedValue(undefined);
+        if (failure === 'emit') {
+          emitResult.mockImplementation(() => {
+            throw outputError;
+          });
+        } else {
+          flushOutput.mockRejectedValueOnce(outputError);
+        }
+        const modSession = {
+          initialize: vi.fn().mockResolvedValue(undefined),
+          flushLogs: vi.fn(),
+          flushOutput,
+          discardSubmittedPrompts: () => {},
+          notePersonPrompt: () => {},
+          submitPrompt: () => ({ text: '', context: undefined }),
+          hasSubmittedPrompts: () => false,
+          takeSubmittedPrompt: () => undefined,
+          hasToolHooks: () => false,
+          syncSession: () => Promise.resolve(undefined),
+          startTurn: () => undefined,
+        } as unknown as ModSession;
+        const onResultEmitted = vi.fn();
+        let settled = false;
+        const run = runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Test input',
+          'prompt-memory-output-failure',
+          { adapter, modSession, onResultEmitted },
+        )
+          .catch((error: unknown) => error)
+          .finally(() => {
+            settled = true;
+          });
 
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Do something',
-        'prompt-drain',
+        try {
+          await vi.waitFor(() =>
+            expect(
+              mockLlmClient.getPendingMemoryTaskPromises,
+            ).toHaveBeenCalledOnce(),
+          );
+          expect(emitResult).toHaveBeenCalledOnce();
+          expect(onResultEmitted).toHaveBeenCalledTimes(
+            failure === 'emit' ? 0 : 1,
+          );
+          expect(flushOutput).toHaveBeenCalledTimes(failure === 'emit' ? 0 : 1);
+          expect(settled).toBe(false);
+          rejectMemory(new Error('Memory task failed'));
+          await expect(run).resolves.toBe(executionError);
+          expect(emitResult).toHaveBeenCalledOnce();
+          expect(onResultEmitted).toHaveBeenCalledTimes(
+            failure === 'emit' ? 0 : 1,
+          );
+        } finally {
+          finishMemory(0);
+          await run;
+        }
+      },
+    );
+  });
+
+  it('uses a tool-selected full-turn model for the next request', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const model = 'qwen3-vl-plus\0';
+    mockCoreExecuteToolCall.mockImplementation(
+      async (_config, request, _signal, options) => {
+        if (request.callId === 'tool-image') {
+          expect(options.onToolResultFullTurnModel?.(model)).toBe(true);
+          return {
+            responseParts: [{ text: 'Tool response with image' }],
+            modelOverride: model,
+          };
+        }
+        return {
+          responseParts: [{ text: 'Skill response' }],
+          modelOverride: undefined,
+        };
+      },
+    );
+    mockLlmClient.sendMessageStream
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'tool-image',
+              name: 'screenshot_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-tool-image',
+            },
+          },
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'skill-after-image',
+              name: 'skill_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-tool-image',
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Image understood' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          },
+        ]),
       );
 
-      expect(accepted['a']).toBe(true);
-      expect(accepted['b']).toBe(false);
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        4,
-        [{ text: 'drain image a' }, { text: 'drain image b' }],
-        expect.any(AbortSignal),
-        'prompt-drain/automatic/3',
-        { type: SendMessageType.ToolResult, modelOverride: first },
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Use the screenshot tool',
+      'prompt-tool-image',
+    );
+
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      2,
+      [{ text: 'Tool response with image' }, { text: 'Skill response' }],
+      expect.any(AbortSignal),
+      'prompt-tool-image',
+      {
+        type: SendMessageType.ToolResult,
+        workflowModeEligible: false,
+        modelOverride: model,
+      },
+    );
+  });
+
+  it('rejects a conflicting tool-selected full-turn model within a batch', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const first = 'qwen3-vl-plus\0';
+    const second = 'qwen3-vl-max\0';
+    const accepted: Record<string, boolean> = {};
+    mockCoreExecuteToolCall.mockImplementation(
+      async (_config, request, _signal, options) => {
+        if (request.callId === 'tool-image-a') {
+          accepted['a'] = options.onToolResultFullTurnModel?.(first) ?? false;
+          return {
+            responseParts: [{ text: 'first image' }],
+            modelOverride: first,
+          };
+        }
+        if (request.callId === 'tool-image-b') {
+          accepted['b'] = options.onToolResultFullTurnModel?.(second) ?? false;
+          return {
+            responseParts: [{ text: 'second image' }],
+            modelOverride: second,
+          };
+        }
+        return {
+          responseParts: [{ text: 'other' }],
+          modelOverride: undefined,
+        };
+      },
+    );
+    mockLlmClient.sendMessageStream
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'tool-image-a',
+              name: 'screenshot_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-tool-image',
+            },
+          },
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'tool-image-b',
+              name: 'screenshot_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-tool-image',
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Image understood' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          },
+        ]),
       );
-    },
-  );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Use the screenshot tool',
+      'prompt-tool-image',
+    );
+
+    expect(accepted['a']).toBe(true);
+    expect(accepted['b']).toBe(false);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      2,
+      [{ text: 'first image' }, { text: 'second image' }],
+      expect.any(AbortSignal),
+      'prompt-tool-image',
+      {
+        type: SendMessageType.ToolResult,
+        workflowModeEligible: false,
+        modelOverride: first,
+      },
+    );
+  });
+
+  it('rejects a conflicting tool-selected full-turn model in a drain item', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const first = 'qwen3-vl-plus\0';
+    const second = 'qwen3-vl-max\0';
+    const accepted: Record<string, boolean> = {};
+
+    let notificationCallback:
+      | ((
+          displayText: string,
+          modelText: string,
+          meta: { agentId: string; toolUseId?: string; status: string },
+        ) => void)
+      | null = null;
+    mockBackgroundTaskRegistry.setNotificationCallback.mockImplementation(
+      (cb) => {
+        notificationCallback = cb;
+      },
+    );
+
+    mockCoreExecuteToolCall.mockImplementation(
+      async (_config, request, _signal, options) => {
+        if (request.callId === 'tool-main') {
+          notificationCallback?.('Agent done', 'Agent completed', {
+            agentId: 'bg-1',
+            status: 'completed',
+          });
+          return { responseParts: [{ text: 'main tool done' }] };
+        }
+        if (request.callId === 'drain-tool-a') {
+          accepted['a'] = options.onToolResultFullTurnModel?.(first) ?? false;
+          return {
+            responseParts: [{ text: 'drain image a' }],
+            modelOverride: first,
+          };
+        }
+        if (request.callId === 'drain-tool-b') {
+          accepted['b'] = options.onToolResultFullTurnModel?.(second) ?? false;
+          return {
+            responseParts: [{ text: 'drain image b' }],
+            modelOverride: second,
+          };
+        }
+        return {
+          responseParts: [{ text: 'other' }],
+          modelOverride: undefined,
+        };
+      },
+    );
+
+    mockLlmClient.sendMessageStream
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'tool-main',
+              name: 'some_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-drain',
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Main done' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'drain-tool-a',
+              name: 'screenshot_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-drain',
+            },
+          },
+          {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'drain-tool-b',
+              name: 'screenshot_tool',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'prompt-drain',
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Drain done' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          },
+        ]),
+      );
+
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Do something',
+      'prompt-drain',
+    );
+
+    expect(accepted['a']).toBe(true);
+    expect(accepted['b']).toBe(false);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      4,
+      [{ text: 'drain image a' }, { text: 'drain image b' }],
+      expect.any(AbortSignal),
+      'prompt-drain/automatic/3',
+      { type: SendMessageType.ToolResult, modelOverride: first },
+    );
+  });
 
   describe('parallel tool execution', () => {
     const finishTurn: ServerLlmStreamEvent[] = [
@@ -4307,119 +6675,117 @@ describe('runNonInteractive', () => {
       }));
     }
 
-    it.each(bothLoops)(
-      'isolates enter_plan_mode from headless siblings without charging skipped calls to the budget ($loop)',
-      async ({ shared }) => {
-        setupMetricsMock();
-        if (shared) useSharedLoopWithModToolHooks();
-        const recordToolResult = vi.fn();
-        (
-          mockConfig as Config & {
-            getChatRecordingService: () => {
-              recordToolResult: typeof recordToolResult;
-              finalize: ReturnType<typeof vi.fn>;
-              flush: ReturnType<typeof vi.fn>;
-            };
-          }
-        ).getChatRecordingService = () => ({
-          recordToolResult,
-          finalize: vi.fn(),
-          flush: vi.fn().mockResolvedValue(undefined),
-        });
-        vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
-        vi.mocked(mockToolRegistry.getTool).mockImplementation(
-          (name: string) =>
-            ({
-              kind:
-                name === ToolNames.READ_FILE
-                  ? Kind.Read
-                  : name === ToolNames.WRITE_FILE
-                    ? Kind.Edit
-                    : Kind.Other,
-            }) as unknown as ReturnType<typeof mockToolRegistry.getTool>,
-        );
-        mockCoreExecuteToolCall.mockImplementation(
-          async (
-            _config: unknown,
-            request: { callId: string; name: string },
-          ) => ({
-            responseParts: [
-              {
-                functionResponse: {
-                  id: request.callId,
-                  name: request.name,
-                  response: { output: 'entered plan mode' },
-                },
+    it('isolates enter_plan_mode from headless siblings without charging skipped calls to the budget', async () => {
+      setupMetricsMock();
+      useSharedLoopWithModToolHooks();
+      const recordToolResult = vi.fn();
+      (
+        mockConfig as Config & {
+          getChatRecordingService: () => {
+            recordToolResult: typeof recordToolResult;
+            finalize: ReturnType<typeof vi.fn>;
+            flush: ReturnType<typeof vi.fn>;
+          };
+        }
+      ).getChatRecordingService = () => ({
+        recordToolResult,
+        finalize: vi.fn(),
+        flush: vi.fn().mockResolvedValue(undefined),
+      });
+      vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
+      vi.mocked(mockToolRegistry.getTool).mockImplementation(
+        (name: string) =>
+          ({
+            kind:
+              name === ToolNames.READ_FILE
+                ? Kind.Read
+                : name === ToolNames.WRITE_FILE
+                  ? Kind.Edit
+                  : Kind.Other,
+          }) as unknown as ReturnType<typeof mockToolRegistry.getTool>,
+      );
+      mockCoreExecuteToolCall.mockImplementation(
+        async (
+          _config: unknown,
+          request: { callId: string; name: string },
+        ) => ({
+          responseParts: [
+            {
+              functionResponse: {
+                id: request.callId,
+                name: request.name,
+                response: { output: 'entered plan mode' },
               },
-            ],
-            resultDisplay: 'entered plan mode',
-          }),
-        );
+            },
+          ],
+          resultDisplay: 'entered plan mode',
+        }),
+      );
 
-        mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(
-            createStreamFromEvents([
-              ...toolCallEvents(
-                ['write-before-entry'],
-                ToolNames.WRITE_FILE,
-                'p-plan-boundary',
-              ),
-              ...toolCallEvents(
-                ['enter-plan'],
-                ToolNames.ENTER_PLAN_MODE,
-                'p-plan-boundary',
-              ),
-              ...toolCallEvents(
-                ['read-after-entry-1', 'read-after-entry-2'],
-                ToolNames.READ_FILE,
-                'p-plan-boundary',
-              ),
-            ]),
-          )
-          .mockReturnValueOnce(createStreamFromEvents(finishTurn));
+      mockLlmClient.sendMessageStream
+        .mockReturnValueOnce(
+          createStreamFromEvents([
+            ...toolCallEvents(
+              ['write-before-entry'],
+              ToolNames.WRITE_FILE,
+              'p-plan-boundary',
+            ),
+            ...toolCallEvents(
+              ['enter-plan'],
+              ToolNames.ENTER_PLAN_MODE,
+              'p-plan-boundary',
+            ),
+            ...toolCallEvents(
+              ['read-after-entry-1', 'read-after-entry-2'],
+              ToolNames.READ_FILE,
+              'p-plan-boundary',
+            ),
+          ]),
+        )
+        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
 
-        await runNonInteractive(
-          mockConfig,
-          mockSettings,
-          'enter plan mode',
-          'p-plan-boundary',
-        );
+      await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'enter plan mode',
+        'p-plan-boundary',
+      );
 
-        expect(mockCoreExecuteToolCall).toHaveBeenCalledOnce();
-        expect(mockCoreExecuteToolCall.mock.calls[0][1]).toMatchObject({
-          callId: 'enter-plan',
-          name: ToolNames.ENTER_PLAN_MODE,
-        });
-        const nextTurnParts = mockLlmClient.sendMessageStream.mock
-          .calls[1][0] as Part[];
-        expect(nextTurnParts.map((part) => part.functionResponse?.id)).toEqual([
-          'write-before-entry',
-          'enter-plan',
-          'read-after-entry-1',
-          'read-after-entry-2',
-        ]);
-        expect(nextTurnParts[0].functionResponse?.response).toEqual({
-          error: PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
-        });
-        expect(nextTurnParts[1].functionResponse?.response).toEqual({
-          output: 'entered plan mode',
-        });
-        expect(nextTurnParts[2].functionResponse?.response).toEqual({
-          error: PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
-        });
-        expect(nextTurnParts[3].functionResponse?.response).toEqual({
-          error: PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
-        });
-        expect(
-          recordToolResult.mock.calls
-            .map((call) => call[1])
-            .filter((metadata) => metadata.callId !== 'enter-plan')
-            .map((metadata) => metadata.executionStatus),
-        ).toEqual(['not_started', 'not_started', 'not_started']);
-      },
-    );
+      expect(mockCoreExecuteToolCall).toHaveBeenCalledOnce();
+      expect(mockCoreExecuteToolCall.mock.calls[0][1]).toMatchObject({
+        callId: 'enter-plan',
+        name: ToolNames.ENTER_PLAN_MODE,
+      });
+      const nextTurnParts = mockLlmClient.sendMessageStream.mock
+        .calls[1][0] as Part[];
+      expect(nextTurnParts.map((part) => part.functionResponse?.id)).toEqual([
+        'write-before-entry',
+        'enter-plan',
+        'read-after-entry-1',
+        'read-after-entry-2',
+      ]);
+      expect(nextTurnParts[0].functionResponse?.response).toEqual({
+        error: PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
+      });
+      expect(nextTurnParts[1].functionResponse?.response).toEqual({
+        output: 'entered plan mode',
+      });
+      expect(nextTurnParts[2].functionResponse?.response).toEqual({
+        error: PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
+      });
+      expect(nextTurnParts[3].functionResponse?.response).toEqual({
+        error: PLAN_MODE_ENTRY_SIBLING_SKIP_MESSAGE,
+      });
+      expect(
+        recordToolResult.mock.calls
+          .map((call) => call[1])
+          .filter((metadata) => metadata.callId !== 'enter-plan')
+          .map((metadata) => metadata.executionStatus),
+      ).toEqual(['not_started', 'not_started', 'not_started']);
+    });
 
     it('stamps a Goal turn’s tool results with the permit that asked for them', async () => {
+      useSharedLoopWithModToolHooks();
       // The evidence catalog derives provenance from this stamp; without it a
       // headless Goal produces no `external_fact` at all, so a completion can
       // only ever cite the model's own words and the verifier refuses it.
@@ -4595,231 +6961,8 @@ describe('runNonInteractive', () => {
       }
     });
 
-    it.each([
-      ['no hooks', false, ['git status', 'git status'], 2],
-      ['a PreToolUse hook', true, ['git status', 'git status'], 1],
-      [
-        'a skill earlier in the batch',
-        false,
-        ['skill', 'git status', 'git status'],
-        1,
-      ],
-    ])(
-      'limits read-only shell call concurrency with %s',
-      async (_label, preToolUseHook, commands, maxInFlight) => {
-        setupMetricsMock();
-        Object.assign(mockConfig, {
-          getDisableAllHooks: () => false,
-          hasHooksForEvent: (event: string) =>
-            preToolUseHook && event === 'PreToolUse',
-        });
-        vi.mocked(mockToolRegistry.getTool).mockImplementation(
-          (name: string) =>
-            ({
-              kind: name === ToolNames.SKILL ? Kind.Other : Kind.Execute,
-            }) as unknown as ReturnType<typeof mockToolRegistry.getTool>,
-        );
-        let inFlight = 0;
-        let peak = 0;
-        mockCoreExecuteToolCall.mockImplementation(
-          async (_config: unknown, req: { callId: string; name: string }) => {
-            if (req.name !== ToolNames.SKILL) {
-              inFlight += 1;
-              peak = Math.max(peak, inFlight);
-              await new Promise((resolve) => setTimeout(resolve, 10));
-              inFlight -= 1;
-            }
-            return { responseParts: [{ text: `resp-${req.callId}` }] };
-          },
-        );
-        mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(
-            createStreamFromEvents(
-              commands.map((command, index) => ({
-                type: LlmEventType.ToolCallRequest,
-                value: {
-                  callId: `shell-${index}`,
-                  name: command === 'skill' ? ToolNames.SKILL : ToolNames.SHELL,
-                  args: command === 'skill' ? {} : { command },
-                  isClientInitiated: false,
-                  prompt_id: 'p-shell',
-                },
-              })),
-            ),
-          )
-          .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-        await runNonInteractive(mockConfig, mockSettings, 'go', 'p-shell');
-
-        expect(peak).toBe(maxInFlight);
-      },
-    );
-
-    it('runs a batch of concurrency-safe tool calls concurrently', async () => {
-      setupMetricsMock();
-      // Kind.Read is concurrency-safe, so the whole batch is one parallel
-      // partition (mirrors the interactive scheduler).
-      vi.mocked(mockToolRegistry.getTool).mockReturnValue({
-        kind: Kind.Read,
-      } as unknown as ReturnType<typeof mockToolRegistry.getTool>);
-
-      const total = 3;
-      const startOrder: string[] = [];
-      let started = 0;
-      let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        openGate = resolve;
-      });
-      // Each call blocks on `gate`, which only opens once EVERY call in the
-      // batch has started. Under the old one-at-a-time loop, call #2 never
-      // starts until call #1 resolves — but call #1 is parked on the gate, so
-      // the gate never opens and the run deadlocks (the test then times out).
-      // Reaching `started === total` therefore proves the batch ran in
-      // parallel.
-      mockCoreExecuteToolCall.mockImplementation(
-        async (_config: unknown, req: { callId: string }) => {
-          startOrder.push(req.callId);
-          started += 1;
-          if (started === total) openGate();
-          await gate;
-          return { responseParts: [{ text: `resp-${req.callId}` }] };
-        },
-      );
-
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents(
-            toolCallEvents(
-              ['tool-1', 'tool-2', 'tool-3'],
-              'read',
-              'p-parallel',
-            ),
-          ),
-        )
-        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-      await runNonInteractive(mockConfig, mockSettings, 'go', 'p-parallel');
-
-      expect(started).toBe(total);
-      expect(startOrder).toEqual(['tool-1', 'tool-2', 'tool-3']);
-      expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(total);
-    });
-
-    it.each(['object', 'string'])('parallelizes %s bridges', async (format) => {
-      setupMetricsMock();
-      const targetName = 'mcp__docs__read';
-      vi.mocked(mockToolRegistry.getTool).mockImplementation(
-        (name: string) =>
-          (name === targetName
-            ? { name: targetName, kind: Kind.Read }
-            : undefined) as unknown as ReturnType<
-            typeof mockToolRegistry.getTool
-          >,
-      );
-      vi.mocked(mockToolRegistry.isDeferredAndHidden).mockImplementation(
-        (name: string) => name === targetName,
-      );
-
-      const total = 2;
-      let started = 0;
-      let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        openGate = resolve;
-      });
-      // R4-6: capture what production actually hands to executeToolCall —
-      // the envelope must survive partitioning (a refactor forwarding the
-      // computed unwrapped request would run the hidden target under its
-      // own name and desync the provider's function-call/response names).
-      const executedRequests: Array<{
-        callId: string;
-        name: string;
-        args: Record<string, unknown>;
-      }> = [];
-      mockCoreExecuteToolCall.mockImplementation(
-        async (_config, request, _signal, options) => {
-          executedRequests.push({
-            callId: request.callId,
-            name: request.name,
-            args: request.args as Record<string, unknown>,
-          });
-          started += 1;
-          if (started === total) openGate();
-          await gate;
-          const response = {
-            responseParts: [
-              {
-                functionResponse: {
-                  id: request.callId,
-                  name: ToolNames.TOOL_CALL,
-                  response: { output: 'ok' },
-                },
-              },
-            ],
-          };
-          await options.onAllToolCallsComplete?.([
-            {
-              status: 'success',
-              request: {
-                ...request,
-                name: targetName,
-                args: { path: request.callId },
-              },
-              response,
-              durationMs: 1,
-            } as never,
-          ]);
-          return response;
-        },
-      );
-
-      const bridgeEvents = ['bridge-1', 'bridge-2'].map((callId) => ({
-        type: LlmEventType.ToolCallRequest,
-        value: {
-          callId,
-          name: ToolNames.TOOL_CALL,
-          args: {
-            name: targetName,
-            arguments:
-              format === 'string'
-                ? JSON.stringify({ path: callId })
-                : { path: callId },
-          },
-          isClientInitiated: false,
-          prompt_id: 'p-bridge-parallel',
-        },
-      })) as ServerLlmStreamEvent[];
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(createStreamFromEvents(bridgeEvents))
-        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'read both',
-        'p-bridge-parallel',
-      );
-
-      expect(started).toBe(total);
-      expect(executedRequests).toHaveLength(2);
-      for (const req of executedRequests) {
-        const args = { path: req.callId };
-        expect(req.name).toBe(ToolNames.TOOL_CALL);
-        expect(req.args).toEqual({
-          name: targetName,
-          arguments: format === 'string' ? JSON.stringify(args) : args,
-        });
-      }
-      expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
-        targetName,
-        { path: 'bridge-1' },
-      );
-      expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
-        targetName,
-        { path: 'bridge-2' },
-      );
-    });
-
     it('degrades a malformed string-arguments envelope without throwing', async () => {
+      useSharedLoopWithModToolHooks();
       // A truncated model output leaves `arguments` as unparseable text; the
       // partition predicate must pass the envelope through untouched (the
       // bridge's own refusal downstream) rather than throw synchronously and
@@ -4884,59 +7027,6 @@ describe('runNonInteractive', () => {
       expect(executedNames).toEqual([ToolNames.TOOL_CALL]);
     });
 
-    it('finalizes concurrent results in request order despite out-of-order completion', async () => {
-      setupMetricsMock();
-      vi.mocked(mockToolRegistry.getTool).mockReturnValue({
-        kind: Kind.Read,
-      } as unknown as ReturnType<typeof mockToolRegistry.getTool>);
-
-      const resolvers: Record<string, () => void> = {};
-      mockCoreExecuteToolCall.mockImplementation(
-        (_config: unknown, req: { callId: string }) =>
-          new Promise((resolve) => {
-            resolvers[req.callId] = () =>
-              resolve({
-                responseParts: [
-                  {
-                    functionResponse: {
-                      id: req.callId,
-                      name: req.callId,
-                      response: { output: `r-${req.callId}` },
-                    },
-                  },
-                ],
-              });
-          }),
-      );
-
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents(
-            toolCallEvents(['a', 'b', 'c'], 'read', 'p-order'),
-          ),
-        )
-        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-      const run = runNonInteractive(mockConfig, mockSettings, 'go', 'p-order');
-      // Wait for all three to launch, then resolve them out of order.
-      await vi.waitFor(() =>
-        expect(Object.keys(resolvers).sort()).toEqual(['a', 'b', 'c']),
-      );
-      resolvers['c']();
-      resolvers['a']();
-      resolvers['b']();
-      await run;
-
-      // The next model turn must receive the tool responses in the original
-      // request order a, b, c — not the completion order c, a, b.
-      const nextTurnParts = mockLlmClient.sendMessageStream.mock
-        .calls[1][0] as Part[];
-      const ids = nextTurnParts
-        .map((part) => part.functionResponse?.id)
-        .filter((id): id is string => id === 'a' || id === 'b' || id === 'c');
-      expect(ids).toEqual(['a', 'b', 'c']);
-    });
-
     it('hard-caps the aggregate headless tool response before the next model turn', async () => {
       setupMetricsMock();
       const recordToolResult = vi.fn();
@@ -4998,6 +7088,7 @@ describe('runNonInteractive', () => {
     });
 
     it('runs side-effecting (unsafe) tool calls sequentially', async () => {
+      useSharedLoopWithModToolHooks();
       setupMetricsMock();
       // Kind.Edit is a mutator: each unsafe call forms its own sequential
       // batch, so call #2 must not start until call #1 has settled.
@@ -5038,6 +7129,7 @@ describe('runNonInteractive', () => {
     });
 
     it('caps a parallel batch at exactly --max-tool-calls', async () => {
+      useSharedLoopWithModToolHooks();
       setupMetricsMock();
       vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(2);
       vi.mocked(mockToolRegistry.getTool).mockReturnValue({
@@ -5077,180 +7169,10 @@ describe('runNonInteractive', () => {
 
       void run;
     });
-
-    it('partitions a mixed batch: parallel reads, sequential edit, parallel reads', async () => {
-      setupMetricsMock();
-      // read → Kind.Read (safe), edit → Kind.Edit (unsafe). The batch
-      // [r1,r2,e1,r3,r4] partitions to [r1,r2](parallel), [e1](sequential),
-      // [r3,r4](parallel).
-      vi.mocked(mockToolRegistry.getTool).mockImplementation(
-        (name: string) =>
-          ({
-            kind: name.startsWith('read') ? Kind.Read : Kind.Edit,
-          }) as unknown as ReturnType<typeof mockToolRegistry.getTool>,
-      );
-
-      const startOrder: string[] = [];
-      const resolvers: Record<string, () => void> = {};
-      mockCoreExecuteToolCall.mockImplementation(
-        (_config: unknown, req: { callId: string }) =>
-          new Promise((resolve) => {
-            startOrder.push(req.callId);
-            resolvers[req.callId] = () =>
-              resolve({ responseParts: [{ text: `resp-${req.callId}` }] });
-          }),
-      );
-
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            ...toolCallEvents(['r1', 'r2'], 'read', 'p-mixed'),
-            ...toolCallEvents(['e1'], 'edit', 'p-mixed'),
-            ...toolCallEvents(['r3', 'r4'], 'read', 'p-mixed'),
-          ]),
-        )
-        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-      const run = runNonInteractive(mockConfig, mockSettings, 'go', 'p-mixed');
-
-      // Batch 1: r1 and r2 launch together; the edit and later reads wait.
-      await vi.waitFor(() => expect(startOrder).toEqual(['r1', 'r2']));
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(startOrder).toEqual(['r1', 'r2']);
-      resolvers['r1']();
-      resolvers['r2']();
-
-      // Batch 2: the edit runs alone; r3/r4 must not start until it settles.
-      await vi.waitFor(() => expect(startOrder).toEqual(['r1', 'r2', 'e1']));
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(startOrder).toEqual(['r1', 'r2', 'e1']);
-      resolvers['e1']();
-
-      // Batch 3: r3 and r4 launch together.
-      await vi.waitFor(() =>
-        expect(startOrder).toEqual(['r1', 'r2', 'e1', 'r3', 'r4']),
-      );
-      resolvers['r3']();
-      resolvers['r4']();
-      await run;
-
-      expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(5);
-    });
-
-    it('throttles a parallel batch to QWEN_CODE_MAX_TOOL_CONCURRENCY in flight', async () => {
-      setupMetricsMock();
-      const prev = process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'];
-      process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'] = '2';
-      try {
-        vi.mocked(mockToolRegistry.getTool).mockReturnValue({
-          kind: Kind.Read,
-        } as unknown as ReturnType<typeof mockToolRegistry.getTool>);
-
-        let active = 0;
-        let maxActive = 0;
-        const startOrder: string[] = [];
-        const resolvers: Record<string, () => void> = {};
-        mockCoreExecuteToolCall.mockImplementation(
-          (_config: unknown, req: { callId: string }) =>
-            new Promise((resolve) => {
-              startOrder.push(req.callId);
-              active += 1;
-              maxActive = Math.max(maxActive, active);
-              resolvers[req.callId] = () => {
-                active -= 1;
-                resolve({ responseParts: [{ text: `resp-${req.callId}` }] });
-              };
-            }),
-        );
-
-        mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(
-            createStreamFromEvents(
-              toolCallEvents(['c1', 'c2', 'c3', 'c4'], 'read', 'p-cap'),
-            ),
-          )
-          .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-        const run = runNonInteractive(mockConfig, mockSettings, 'go', 'p-cap');
-
-        // Cap = 2: only c1 and c2 start; c3 waits on Promise.race(inFlight).
-        await vi.waitFor(() => expect(startOrder).toEqual(['c1', 'c2']));
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(startOrder).toEqual(['c1', 'c2']);
-        // Freeing one slot admits the next call, one at a time.
-        resolvers['c1']();
-        await vi.waitFor(() => expect(startOrder).toEqual(['c1', 'c2', 'c3']));
-        resolvers['c2']();
-        await vi.waitFor(() =>
-          expect(startOrder).toEqual(['c1', 'c2', 'c3', 'c4']),
-        );
-        resolvers['c3']();
-        resolvers['c4']();
-        await run;
-
-        expect(maxActive).toBe(2);
-        expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(4);
-      } finally {
-        if (prev === undefined) {
-          delete process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'];
-        } else {
-          process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'] = prev;
-        }
-      }
-    });
-
-    it('canonicalizes legacy tool aliases so they partition like the interactive path', async () => {
-      setupMetricsMock();
-      // `search_file_content` is a legacy alias for `grep_search`
-      // (Kind.Search, concurrency-safe). The registry only knows the canonical
-      // name, so the partitioner must canonicalize before the kind lookup —
-      // otherwise these classify unsafe → sequential here while the TUI runs
-      // them in parallel.
-      vi.mocked(mockToolRegistry.getTool).mockImplementation(
-        (name: string) =>
-          (name === 'grep_search'
-            ? { kind: Kind.Search }
-            : undefined) as unknown as ReturnType<
-            typeof mockToolRegistry.getTool
-          >,
-      );
-
-      const total = 2;
-      const startOrder: string[] = [];
-      let started = 0;
-      let openGate!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        openGate = resolve;
-      });
-      mockCoreExecuteToolCall.mockImplementation(
-        async (_config: unknown, req: { callId: string }) => {
-          startOrder.push(req.callId);
-          started += 1;
-          if (started === total) openGate();
-          await gate;
-          return { responseParts: [{ text: `resp-${req.callId}` }] };
-        },
-      );
-
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents(
-            toolCallEvents(['s1', 's2'], 'search_file_content', 'p-alias'),
-          ),
-        )
-        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-      await runNonInteractive(mockConfig, mockSettings, 'go', 'p-alias');
-
-      // Both alias calls run in parallel (the gate opens only once both have
-      // started); a raw-name lookup would classify them sequential and this
-      // would deadlock.
-      expect(started).toBe(total);
-      expect(startOrder).toEqual(['s1', 's2']);
-    });
   });
 
   it('should ignore duplicate provider tool-call ids across rounds', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
     const toolCallEvent: ServerLlmStreamEvent = {
@@ -5302,6 +7224,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should stop repeated duplicate provider tool-call responses', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(1);
     const toolCallEvent: ServerLlmStreamEvent = {
@@ -5359,16 +7282,6 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(
       expect.stringContaining(
         'the provider replayed a tool call id that had already run',
-      ),
-    );
-    expect(processStderrSpy).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'always-on guard and cannot be disabled via `model.skipLoopDetection`',
-      ),
-    );
-    expect(processStderrSpy).not.toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Set the `model.skipLoopDetection` setting to true',
       ),
     );
   });
@@ -5526,6 +7439,7 @@ describe('runNonInteractive', () => {
   });
 
   it('executes an id-colliding tool call whose args differ from the handled call', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     mockLlmClient.getHistoryToolCallFingerprints.mockReturnValue(
       new Map([
@@ -5594,6 +7508,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should execute only the first duplicate provider tool-call id in the same batch', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     const recordToolResult = vi.fn();
     (
@@ -5708,6 +7623,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should handle error during tool execution and should send error back to the model', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     const toolCallEvent: ServerLlmStreamEvent = {
       type: LlmEventType.ToolCallRequest,
@@ -5795,6 +7711,7 @@ describe('runNonInteractive', () => {
   ])(
     'tells the headless user why $label did not run',
     async ({ approvalRequired, reason, expected, unexpected }) => {
+      useSharedLoopWithModToolHooks();
       setupMetricsMock();
       const toolCallEvent: ServerLlmStreamEvent = {
         type: LlmEventType.ToolCallRequest,
@@ -5877,6 +7794,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should not exit if a tool is not found, and should send error back to model', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     const toolCallEvent: ServerLlmStreamEvent = {
       type: LlmEventType.ToolCallRequest,
@@ -5991,6 +7909,7 @@ describe('runNonInteractive', () => {
   });
 
   it('keeps an agent-capable image route for the full headless tool chain', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     await mockHeadlessImageInput();
     const { resolveForModel, runtimeView } = configureHeadlessVisionModel({
@@ -6056,6 +7975,7 @@ describe('runNonInteractive', () => {
         workflowModeEligible: true,
         modelOverride: selector,
         submittedPrompt: 'inspect @image.png',
+        onPromptAdmitted: expect.any(Function),
       },
     );
     expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
@@ -6081,6 +8001,7 @@ describe('runNonInteractive', () => {
   });
 
   it('does not leak a headless image route into a notification drain', async () => {
+    useSharedLoopWithModToolHooks();
     setupMetricsMock();
     await mockHeadlessImageInput();
     configureHeadlessVisionModel({
@@ -6438,6 +8359,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should write JSON output with stats for tool-only commands (no text response)', async () => {
+    useSharedLoopWithModToolHooks();
     // Test the scenario where a command completes successfully with only tool calls
     // but no text response - this would have caught the original bug
     const toolCallEvent: ServerLlmStreamEvent = {
@@ -6700,10 +8622,55 @@ describe('runNonInteractive', () => {
     },
   );
 
-  describe.each([false, true])('Mod turns (shared loop: %s)', (shared) => {
-    beforeEach(() => {
-      Object.assign(mockConfig, { isUnifiedAgentLoopEnabled: () => shared });
-    });
+  describe('event-bus agent loop opt-in', () => {
+    const answerStream = () =>
+      createStreamFromEvents([
+        { type: LlmEventType.Content, value: 'Answer' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
+        },
+      ]);
+
+    it.each([false, true])(
+      'runs the shared loop on the bus only when the flag is on (bus=%s)',
+      async (bus) => {
+        setupMetricsMock();
+        Object.assign(mockConfig, {
+          isEventBusAgentLoopEnabled: vi.fn(() => bus),
+        });
+        // Execution marker: the bus path publishes loop events, the
+        // procedural shared loop never touches the bus.
+        const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(answerStream());
+
+        await expect(
+          runNonInteractive(mockConfig, mockSettings, 'Hello', 'prompt-bus'),
+        ).resolves.toBe(0);
+
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+        // Headless must resolve the bus switch for the 'headless' surface.
+        expect(
+          (
+            mockConfig as unknown as {
+              isEventBusAgentLoopEnabled: ReturnType<typeof vi.fn>;
+            }
+          ).isEventBusAgentLoopEnabled,
+        ).toHaveBeenCalledWith('headless');
+        if (bus) {
+          expect(publishSpy).toHaveBeenCalled();
+        } else {
+          expect(publishSpy).not.toHaveBeenCalled();
+        }
+        const stdout = processStdoutSpy.mock.calls
+          .map(([chunk]) => String(chunk))
+          .join('');
+        expect(stdout).toContain('Answer');
+      },
+    );
+  });
+
+  describe('Mod turns', () => {
     const installModTurn = () => {
       const order: string[] = [];
       let abort = (): boolean => false;
@@ -6758,7 +8725,7 @@ describe('runNonInteractive', () => {
             syncSession: vi.fn().mockResolvedValue(undefined),
             // With Mod tool hooks the shared loop runs each call through
             // `executeToolCall`, which these tests mock.
-            hasToolHooks: shared,
+            hasToolHooks: true,
             toolCall: () => undefined,
             startTurn,
             submitPrompt,
@@ -7951,57 +9918,54 @@ describe('runNonInteractive', () => {
     expect(processStderrSpy).toHaveBeenCalledWith(`${jsonError}\n`);
   });
 
-  it.each(bothLoops)(
-    'should execute a slash command that returns a prompt ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
-      const mockCommand = {
-        name: 'testcommand',
-        description: 'a test command',
-        kind: CommandKind.FILE,
-        action: vi.fn().mockResolvedValue({
-          type: 'submit_prompt',
-          content: [{ text: 'Prompt from command' }],
-        }),
-      };
-      mockGetCommands.mockReturnValue([mockCommand]);
+  it('should execute a slash command that returns a prompt', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
+    const mockCommand = {
+      name: 'testcommand',
+      description: 'a test command',
+      kind: CommandKind.FILE,
+      action: vi.fn().mockResolvedValue({
+        type: 'submit_prompt',
+        content: [{ text: 'Prompt from command' }],
+      }),
+    };
+    mockGetCommands.mockReturnValue([mockCommand]);
 
-      const events: ServerLlmStreamEvent[] = [
-        { type: LlmEventType.Content, value: 'Response from command' },
-        {
-          type: LlmEventType.Finished,
-          value: { reason: undefined, usageMetadata: { totalTokenCount: 5 } },
-        },
-      ];
-      mockLlmClient.sendMessageStream.mockReturnValue(
-        createStreamFromEvents(events),
-      );
+    const events: ServerLlmStreamEvent[] = [
+      { type: LlmEventType.Content, value: 'Response from command' },
+      {
+        type: LlmEventType.Finished,
+        value: { reason: undefined, usageMetadata: { totalTokenCount: 5 } },
+      },
+    ];
+    mockLlmClient.sendMessageStream.mockReturnValue(
+      createStreamFromEvents(events),
+    );
 
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        '/testcommand',
-        'prompt-id-slash',
-      );
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      '/testcommand',
+      'prompt-id-slash',
+    );
 
-      // Ensure the prompt sent to the model is from the command, not the raw input
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
-        [{ text: 'Prompt from command' }],
-        expect.any(AbortSignal),
-        'prompt-id-slash',
-        {
-          type: SendMessageType.UserQuery,
-          workflowModeEligible: false,
-          modelOverride: undefined,
-          submittedPrompt: '/testcommand',
-          ...(shared ? { onPromptAdmitted: expect.any(Function) } : {}),
-        },
-      );
+    // Ensure the prompt sent to the model is from the command, not the raw input
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
+      [{ text: 'Prompt from command' }],
+      expect.any(AbortSignal),
+      'prompt-id-slash',
+      {
+        type: SendMessageType.UserQuery,
+        workflowModeEligible: false,
+        modelOverride: undefined,
+        submittedPrompt: '/testcommand',
+        onPromptAdmitted: expect.any(Function),
+      },
+    );
 
-      expect(processStdoutSpy).toHaveBeenCalledWith('Response from command\n');
-    },
-  );
+    expect(processStdoutSpy).toHaveBeenCalledWith('Response from command\n');
+  });
 
   describe('UserPromptSubmit admission before a command expands', () => {
     const spies: Array<{ mockRestore: () => void }> = [];
@@ -8678,171 +10642,163 @@ describe('runNonInteractive', () => {
     });
   });
 
-  it.each([false, true])(
-    'keeps notifications from different Todo work chains in separate batches (shared loop: %s)',
-    async (shared) => {
-      setupMetricsMock();
-      Object.assign(mockConfig, { isUnifiedAgentLoopEnabled: () => shared });
+  it('keeps notifications from different Todo work chains in separate batches', async () => {
+    setupMetricsMock();
 
-      const firstNotificationXml =
-        '<task-notification>\n' +
-        '<task-id>mon_1</task-id>\n' +
-        '<kind>monitor</kind>\n' +
-        '<status>running</status>\n' +
-        '<summary>Monitor emitted event #1.</summary>\n' +
-        '<result>ready</result>\n' +
-        '</task-notification>';
-      const secondNotificationXml =
-        '<task-notification>\n' +
-        '<task-id>mon_2</task-id>\n' +
-        '<kind>monitor</kind>\n' +
-        '<status>running</status>\n' +
-        '<summary>Monitor emitted event #2.</summary>\n' +
-        '<result>also ready</result>\n' +
-        '</task-notification>';
+    const firstNotificationXml =
+      '<task-notification>\n' +
+      '<task-id>mon_1</task-id>\n' +
+      '<kind>monitor</kind>\n' +
+      '<status>running</status>\n' +
+      '<summary>Monitor emitted event #1.</summary>\n' +
+      '<result>ready</result>\n' +
+      '</task-notification>';
+    const secondNotificationXml =
+      '<task-notification>\n' +
+      '<task-id>mon_2</task-id>\n' +
+      '<kind>monitor</kind>\n' +
+      '<status>running</status>\n' +
+      '<summary>Monitor emitted event #2.</summary>\n' +
+      '<result>also ready</result>\n' +
+      '</task-notification>';
 
-      mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-        if (!cb) {
-          return;
-        }
-        cb('Monitor "logs" event #1: ready', firstNotificationXml, {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'running',
-          eventCount: 1,
-          todoWorkChainId: 'chain-1',
-        });
-        cb('Monitor "build" event #1: ready', secondNotificationXml, {
-          monitorId: 'mon_2',
-          toolUseId: 'tool_mon_2',
-          status: 'running',
-          eventCount: 1,
-          todoWorkChainId: 'chain-2',
-        });
+    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
+      if (!cb) {
+        return;
+      }
+      cb('Monitor "logs" event #1: ready', firstNotificationXml, {
+        monitorId: 'mon_1',
+        toolUseId: 'tool_mon_1',
+        status: 'running',
+        eventCount: 1,
+        todoWorkChainId: 'chain-1',
       });
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Started.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 1 },
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'First notification.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 1 },
-              },
-            },
-          ]),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Second notification.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 1 },
-              },
-            },
-          ]),
-        );
-
-      await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Watch the logs',
-        'prompt-monitor-work-chains',
-      );
-
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        2,
-        [{ text: firstNotificationXml }],
-        expect.any(AbortSignal),
-        'prompt-monitor-work-chains/automatic/2',
-        expect.objectContaining({
-          todoWorkChainId: 'chain-1',
-        }),
-      );
-      expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
-        3,
-        [{ text: secondNotificationXml }],
-        expect.any(AbortSignal),
-        'prompt-monitor-work-chains/automatic/3',
-        expect.objectContaining({
-          todoWorkChainId: 'chain-2',
-        }),
-      );
-    },
-  );
-
-  it.each(bothLoops)(
-    'answers an interrupt during a tool call with its result ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
-      setupMetricsMock();
-      // A stream-json session interrupts the running turn this way.
-      const abortController = new AbortController();
-      mockCoreExecuteToolCall.mockImplementation(async () => {
-        abortController.abort(new TurnInterruptedError());
-        return {
-          callId: 'interrupted-call',
-          responseParts: [{ text: 'cancelled' }],
-          resultDisplay: 'cancelled',
-          error: new Error('cancelled'),
-          errorType: undefined,
-        };
+      cb('Monitor "build" event #1: ready', secondNotificationXml, {
+        monitorId: 'mon_2',
+        toolUseId: 'tool_mon_2',
+        status: 'running',
+        eventCount: 1,
+        todoWorkChainId: 'chain-2',
       });
-      mockLlmClient.sendMessageStream.mockReturnValue(
+    });
+    mockLlmClient.sendMessageStream
+      .mockReturnValueOnce(
         createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Started.' },
           {
-            type: LlmEventType.ToolCallRequest,
+            type: LlmEventType.Finished,
             value: {
-              callId: 'interrupted-call',
-              name: 'run_shell_command',
-              args: { command: 'sleep 10' },
-              isClientInitiated: false,
-              prompt_id: 'interrupted-tool',
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'First notification.' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Second notification.' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 1 },
             },
           },
         ]),
       );
 
-      const exitCode = await runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Run it',
-        'interrupted-tool',
-        { abortController, recoverableCancellation: true },
-      );
+    await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Watch the logs',
+      'prompt-monitor-work-chains',
+    );
 
-      expect(exitCode).toBe(130);
-      const messages = JSON.parse(
-        processStdoutSpy.mock.calls.map((call) => String(call[0])).join(''),
-      );
-      expect(messages.at(-1)).toMatchObject({
-        type: 'result',
-        is_error: true,
-        error: { message: 'Operation cancelled.' },
-      });
-    },
-  );
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      2,
+      [{ text: firstNotificationXml }],
+      expect.any(AbortSignal),
+      'prompt-monitor-work-chains/automatic/2',
+      expect.objectContaining({
+        todoWorkChainId: 'chain-1',
+      }),
+    );
+    expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
+      3,
+      [{ text: secondNotificationXml }],
+      expect.any(AbortSignal),
+      'prompt-monitor-work-chains/automatic/3',
+      expect.objectContaining({
+        todoWorkChainId: 'chain-2',
+      }),
+    );
+  });
+
+  it('answers an interrupt during a tool call with its result', async () => {
+    useSharedLoopWithModToolHooks();
+    vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+    setupMetricsMock();
+    // A stream-json session interrupts the running turn this way.
+    const abortController = new AbortController();
+    mockCoreExecuteToolCall.mockImplementation(async () => {
+      abortController.abort(new TurnInterruptedError());
+      return {
+        callId: 'interrupted-call',
+        responseParts: [{ text: 'cancelled' }],
+        resultDisplay: 'cancelled',
+        error: new Error('cancelled'),
+        errorType: undefined,
+      };
+    });
+    mockLlmClient.sendMessageStream.mockReturnValue(
+      createStreamFromEvents([
+        {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'interrupted-call',
+            name: 'run_shell_command',
+            args: { command: 'sleep 10' },
+            isClientInitiated: false,
+            prompt_id: 'interrupted-tool',
+          },
+        },
+      ]),
+    );
+
+    const exitCode = await runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Run it',
+      'interrupted-tool',
+      { abortController, recoverableCancellation: true },
+    );
+
+    expect(exitCode).toBe(130);
+    const messages = JSON.parse(
+      processStdoutSpy.mock.calls.map((call) => String(call[0])).join(''),
+    );
+    expect(messages.at(-1)).toMatchObject({
+      type: 'result',
+      is_error: true,
+      error: { message: 'Operation cancelled.' },
+    });
+  });
 
   it('ends the run at the client session turn limit on the shared loop (#15325)', async () => {
     setupMetricsMock();
-    Object.assign(mockConfig, { isUnifiedAgentLoopEnabled: () => true });
     mockLlmClient.sendMessageStream.mockReturnValueOnce(
       createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
     );
@@ -8863,89 +10819,80 @@ describe('runNonInteractive', () => {
   // Intended difference: headless charges a drain item one turn, while the
   // client counts each of its rounds, and only the shared loop honours the
   // client's limit.
-  it.each(bothLoops)(
-    'handles the client session turn limit inside a drain item ($loop)',
-    async ({ shared }) => {
-      if (shared) useSharedLoopWithModToolHooks();
-      setupMetricsMock();
+  it('handles the client session turn limit inside a drain item', async () => {
+    useSharedLoopWithModToolHooks();
+    setupMetricsMock();
 
-      const notificationXml =
-        '<task-notification>\n' +
-        '<task-id>mon_1</task-id>\n' +
-        '<kind>monitor</kind>\n' +
-        '<status>running</status>\n' +
-        '<summary>Monitor emitted event #1.</summary>\n' +
-        '<result>ready</result>\n' +
-        '</task-notification>';
-      mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-        if (!cb) return;
-        cb('Monitor "logs" event #1: ready', notificationXml, {
-          monitorId: 'mon_1',
-          toolUseId: 'tool_mon_1',
-          status: 'running',
-          eventCount: 1,
-        });
+    const notificationXml =
+      '<task-notification>\n' +
+      '<task-id>mon_1</task-id>\n' +
+      '<kind>monitor</kind>\n' +
+      '<status>running</status>\n' +
+      '<summary>Monitor emitted event #1.</summary>\n' +
+      '<result>ready</result>\n' +
+      '</task-notification>';
+    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
+      if (!cb) return;
+      cb('Monitor "logs" event #1: ready', notificationXml, {
+        monitorId: 'mon_1',
+        toolUseId: 'tool_mon_1',
+        status: 'running',
+        eventCount: 1,
       });
+    });
 
-      const drainToolCallEvent: ServerLlmStreamEvent = {
-        type: LlmEventType.ToolCallRequest,
-        value: {
-          callId: 'tool-drain',
-          name: 'testTool',
-          args: { arg1: 'value1' },
-          isClientInitiated: false,
-          prompt_id: 'prompt-id-drain-turn-cap',
-        },
-      };
-      mockCoreExecuteToolCall.mockResolvedValue({
-        responseParts: [{ text: 'Tool response' }],
-      });
+    const drainToolCallEvent: ServerLlmStreamEvent = {
+      type: LlmEventType.ToolCallRequest,
+      value: {
+        callId: 'tool-drain',
+        name: 'testTool',
+        args: { arg1: 'value1' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-id-drain-turn-cap',
+      },
+    };
+    mockCoreExecuteToolCall.mockResolvedValue({
+      responseParts: [{ text: 'Tool response' }],
+    });
 
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Monitor launched.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 2 },
-              },
+    mockLlmClient.sendMessageStream
+      .mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Monitor launched.' },
+          {
+            type: LlmEventType.Finished,
+            value: {
+              reason: undefined,
+              usageMetadata: { totalTokenCount: 2 },
             },
-          ]),
-        )
-        .mockReturnValueOnce(createStreamFromEvents([drainToolCallEvent]))
-        .mockReturnValueOnce(
-          createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
-        );
-
-      // A drain item runs detached from the run's promise, so a throwing exit
-      // would surface as an unhandled rejection; hold the exit open instead,
-      // as the real process ends there.
-      if (shared) {
-        vi.mocked(process.exit).mockImplementation(
-          () => new Promise<never>(() => {}) as never,
-        );
-      }
-      const run = runNonInteractive(
-        mockConfig,
-        mockSettings,
-        'Watch the logs',
-        'prompt-id-drain-turn-cap',
+          },
+        ]),
+      )
+      .mockReturnValueOnce(createStreamFromEvents([drainToolCallEvent]))
+      .mockReturnValueOnce(
+        createStreamFromEvents([{ type: LlmEventType.MaxSessionTurns }]),
       );
 
-      if (shared) {
-        await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(53));
-        expect(processStderrSpy).toHaveBeenCalledWith(
-          expect.stringContaining('Reached max session turns'),
-        );
-      } else {
-        await expect(run).resolves.toBe(0);
-      }
-      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
-      expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
-    },
-  );
+    // A drain item runs detached from the run's promise, so a throwing exit
+    // would surface as an unhandled rejection; hold the exit open instead,
+    // as the real process ends there.
+    vi.mocked(process.exit).mockImplementation(
+      () => new Promise<never>(() => {}) as never,
+    );
+    void runNonInteractive(
+      mockConfig,
+      mockSettings,
+      'Watch the logs',
+      'prompt-id-drain-turn-cap',
+    );
+
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(53));
+    expect(processStderrSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Reached max session turns'),
+    );
+    expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
+    expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
+  });
 
   it.skip('should emit a single user envelope when userEnvelope is provided', async () => {
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
@@ -9556,6 +11503,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should emit tool results as user messages in stream-json format', async () => {
+    useSharedLoopWithModToolHooks();
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
     (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
     setupMetricsMock();
@@ -9981,6 +11929,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should execute only the first duplicate tool call id in stream-json format', async () => {
+    useSharedLoopWithModToolHooks();
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
     (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
     setupMetricsMock();
@@ -10090,6 +12039,7 @@ describe('runNonInteractive', () => {
   });
 
   it('should execute every tool call with an empty call id in stream-json format', async () => {
+    useSharedLoopWithModToolHooks();
     (mockConfig.getOutputFormat as Mock).mockReturnValue('stream-json');
     (mockConfig.getIncludePartialMessages as Mock).mockReturnValue(false);
     setupMetricsMock();
@@ -10590,6 +12540,7 @@ describe('runNonInteractive', () => {
     };
 
     it('stops executing remaining tool calls from the same turn once structured_output succeeds', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -10721,6 +12672,7 @@ describe('runNonInteractive', () => {
     });
 
     it('skips side-effecting tool calls that precede structured_output in the same turn', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -10756,7 +12708,7 @@ describe('runNonInteractive', () => {
       const leadingCall: ServerLlmStreamEvent = {
         type: LlmEventType.ToolCallRequest,
         value: {
-          callId: 'tool-structured',
+          callId: 'tool-leading',
           name: 'side_effect_tool',
           args: { path: '/tmp/should-not-write' },
           isClientInitiated: false,
@@ -10820,7 +12772,7 @@ describe('runNonInteractive', () => {
       // tool_result event so the event log pairs every tool_use with a
       // tool_result on the success path.
       const leadingToolResult = events.find((m: unknown) => {
-        if (extractToolResultId(m) !== 'tool-structured') {
+        if (extractToolResultId(m) !== 'tool-leading') {
           return false;
         }
         const content = (
@@ -10847,6 +12799,7 @@ describe('runNonInteractive', () => {
     });
 
     it('tries multiple structured_output calls in the same turn until one succeeds', async () => {
+      useSharedLoopWithModToolHooks();
       // Same-turn batch: [structured_output(bad), structured_output(good)].
       // The first fails validation; the second has valid args and should
       // be tried in-order, ending the session without an extra turn —
@@ -10970,6 +12923,7 @@ describe('runNonInteractive', () => {
     });
 
     it('keeps the session running when structured_output args fail validation so the model can retry', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -11047,86 +13001,72 @@ describe('runNonInteractive', () => {
 
     // Intended difference: the shared loop keys structured_output by its call
     // id like any other call, so a resubmission under a reused id is a replay.
-    it.each(bothLoops)(
-      'handles a structured_output resubmitted under a reused call id ($loop)',
-      async ({ shared }) => {
-        if (shared) useSharedLoopWithModToolHooks();
-        (mockConfig.getJsonSchema as Mock).mockReturnValue({
-          type: 'object',
-          properties: { summary: { type: 'string' } },
-          required: ['summary'],
-        });
-        (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.JSON);
-        setupMetricsMock();
+    it('handles a structured_output resubmitted under a reused call id', async () => {
+      useSharedLoopWithModToolHooks();
+      (mockConfig.getJsonSchema as Mock).mockReturnValue({
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+        required: ['summary'],
+      });
+      (mockConfig.getOutputFormat as Mock).mockReturnValue(OutputFormat.JSON);
+      setupMetricsMock();
 
-        const reusedStructured: ServerLlmStreamEvent = {
-          type: LlmEventType.ToolCallRequest,
-          value: {
-            callId: 'tool-structured-reused',
-            name: 'structured_output',
-            args: {},
-            isClientInitiated: false,
-            prompt_id: 'prompt-id-reused',
-          },
-        };
-        const validStructured: ServerLlmStreamEvent = {
-          type: LlmEventType.ToolCallRequest,
-          value: {
-            callId: 'tool-structured-valid',
-            name: 'structured_output',
-            args: { summary: 'fourth try' },
-            isClientInitiated: false,
-            prompt_id: 'prompt-id-reused',
-          },
-        };
+      const reusedStructured: ServerLlmStreamEvent = {
+        type: LlmEventType.ToolCallRequest,
+        value: {
+          callId: 'tool-structured-reused',
+          name: 'structured_output',
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'prompt-id-reused',
+        },
+      };
+      const validStructured: ServerLlmStreamEvent = {
+        type: LlmEventType.ToolCallRequest,
+        value: {
+          callId: 'tool-structured-valid',
+          name: 'structured_output',
+          args: { summary: 'fourth try' },
+          isClientInitiated: false,
+          prompt_id: 'prompt-id-reused',
+        },
+      };
 
-        mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(createStreamFromEvents([reusedStructured]))
-          .mockReturnValueOnce(createStreamFromEvents([reusedStructured]))
-          .mockReturnValueOnce(createStreamFromEvents([reusedStructured]))
-          .mockReturnValueOnce(createStreamFromEvents([validStructured]));
+      mockLlmClient.sendMessageStream
+        .mockReturnValueOnce(createStreamFromEvents([reusedStructured]))
+        .mockReturnValueOnce(createStreamFromEvents([reusedStructured]))
+        .mockReturnValueOnce(createStreamFromEvents([reusedStructured]))
+        .mockReturnValueOnce(createStreamFromEvents([validStructured]));
 
-        const invalid = {
-          error: new Error('args failed schema validation'),
-          errorType: 'TOOL_INVALID_ARGUMENTS',
-          responseParts: [
-            { text: 'Tool error: args failed schema validation' },
-          ],
-        };
-        mockCoreExecuteToolCall
-          .mockResolvedValueOnce(invalid)
-          .mockResolvedValueOnce(invalid)
-          .mockResolvedValueOnce(invalid)
-          .mockResolvedValueOnce({ responseParts: [{ text: 'ok' }] });
+      const invalid = {
+        error: new Error('args failed schema validation'),
+        errorType: 'TOOL_INVALID_ARGUMENTS',
+        responseParts: [{ text: 'Tool error: args failed schema validation' }],
+      };
+      mockCoreExecuteToolCall
+        .mockResolvedValueOnce(invalid)
+        .mockResolvedValueOnce(invalid)
+        .mockResolvedValueOnce(invalid)
+        .mockResolvedValueOnce({ responseParts: [{ text: 'ok' }] });
 
-        const exitCode = await runNonInteractive(
-          mockConfig,
-          mockSettings,
-          'Emit structured output',
-          'prompt-id-reused',
-        );
+      const exitCode = await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Emit structured output',
+        'prompt-id-reused',
+      );
 
-        if (shared) {
-          // Round 2 is answered as a duplicate; round 3 repeats it and ends
-          // the run as a provider duplicate loop.
-          expect(exitCode).toBe(1);
-          expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
-          expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
-          const duplicateParts = mockLlmClient.sendMessageStream.mock
-            .calls[2][0] as Part[];
-          expect(
-            duplicateParts[0].functionResponse?.response?.['error'],
-          ).toContain(
-            'Duplicate provider tool call id "tool-structured-reused"',
-          );
-        } else {
-          // Today every resubmission runs again until a valid one lands.
-          expect(exitCode).toBe(0);
-          expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(4);
-          expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(4);
-        }
-      },
-    );
+      // Round 2 is answered as a duplicate; round 3 repeats it and ends
+      // the run as a provider duplicate loop.
+      expect(exitCode).toBe(1);
+      expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(3);
+      const duplicateParts = mockLlmClient.sendMessageStream.mock
+        .calls[2][0] as Part[];
+      expect(duplicateParts[0].functionResponse?.response?.['error']).toContain(
+        'Duplicate provider tool call id "tool-structured-reused"',
+      );
+    });
 
     it('errors with non-zero exit when model emits plain text instead of structured_output', async () => {
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
@@ -11225,6 +13165,7 @@ describe('runNonInteractive', () => {
     });
 
     it('synthesises tool_result for suppressed sibling calls when structured_output fails validation', async () => {
+      useSharedLoopWithModToolHooks();
       // Same-turn batch: [side_effect_tool, structured_output(bad)]. The
       // pre-scan suppresses the side_effect_tool; structured_output then
       // fails validation. The retry turn must still pair both tool_use
@@ -11365,6 +13306,7 @@ describe('runNonInteractive', () => {
     });
 
     it('keeps duplicate provider responses when structured_output fails validation', async () => {
+      useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -11504,6 +13446,7 @@ describe('runNonInteractive', () => {
     });
 
     it('captures structured_output emitted from a drain-turn (queued notification)', async () => {
+      useSharedLoopWithModToolHooks();
       // Main turn ends with plain text → control falls into the drain
       // block. A monitor notification then arrives and the model's reply
       // to it calls structured_output. The synthetic tool is registered
@@ -11629,6 +13572,7 @@ describe('runNonInteractive', () => {
     });
 
     it('holds back for in-flight background tasks before emitting structured success', async () => {
+      useSharedLoopWithModToolHooks();
       // The structured-success terminal block has a bounded holdback:
       // `while (Date.now() < holdbackDeadline && registry.hasUnfinalizedTasks())`
       // sleeping 50 ms between polls. All other success-path tests pin
@@ -11773,6 +13717,7 @@ describe('runNonInteractive', () => {
     });
 
     it('emits structuredResult to stdout in OutputFormat.TEXT mode', async () => {
+      useSharedLoopWithModToolHooks();
       // The other --json-schema tests pin OutputFormat.JSON /
       // OutputFormat.STREAM_JSON. TEXT is the default for headless runs
       // (`qwen -p "..."` without --output-format), so it needs its own

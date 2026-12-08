@@ -4,13 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execSync } from 'node:child_process';
+import { execSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetPrCommandScannerForTesting,
+  scanPrCommandsWithRust,
+  setPrCommandScannerBinaryResolverForTesting,
+  setPrCommandScannerSpawnForTesting,
+  type PrCommandScannerSpawn,
+} from '@qwen-code/qwen-code-core/services/pr-command-scanner.js';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   SESSION_PR_LIST_LIMIT,
   Storage,
@@ -1803,11 +1813,12 @@ describe('backfillWorkspaceSessionPrs', () => {
     expect(bridge.setSessionPrs).toHaveBeenCalledTimes(1);
     expect(bridge.setSessionPrs).toHaveBeenCalledWith(
       SESSION_A,
-      persisted?.map(({ number, url, state, role }) => ({
+      persisted?.map(({ number, url, state, role, source }) => ({
         number,
         url,
         ...(state ? { state } : {}),
         ...(role ? { role } : {}),
+        ...(source ? { source } : {}),
       })),
     );
 
@@ -5872,6 +5883,243 @@ describe('backfillWorkspaceSessionPrs', () => {
 
     expect(result.scanned).toBe(total);
   }, 60_000);
+
+  it('honors Rust status=skip without falling back to streaming JS', async () => {
+    await seedSession(SESSION_A);
+    await appendUserText(SESSION_A, '/review 77');
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(77, 'fix/77')],
+    });
+
+    const prevPrDisable = process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+    const prevSessionDisable = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    resetPrCommandScannerForTesting();
+
+    const fakeChild = new EventEmitter() as ChildProcess;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    Object.assign(fakeChild, {
+      stdin,
+      stdout,
+      stderr,
+      kill: vi.fn(() => true),
+    });
+    setPrCommandScannerBinaryResolverForTesting(
+      () => '/fake/qwen-session-scan',
+    );
+    setPrCommandScannerSpawnForTesting((() => {
+      queueMicrotask(() => {
+        stdout.write('{"version":1,"type":"header"}\n');
+        stdout.write('{"type":"file","idx":0,"status":"skip"}\n');
+        stdout.write('{"type":"done"}\n');
+        stdout.end();
+        fakeChild.emit('close', 0, null);
+      });
+      return fakeChild;
+    }) as unknown as PrCommandScannerSpawn);
+
+    try {
+      const result = await backfillWorkspaceSessionPrs(runtime);
+      expect(result).toMatchObject({ scanned: 1, bound: 0 });
+      expect(
+        await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+        ),
+      ).toBeNull();
+    } finally {
+      resetPrCommandScannerForTesting();
+      if (prevPrDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'] = prevPrDisable;
+      }
+      if (prevSessionDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevSessionDisable;
+      }
+    }
+  });
+
+  it('consumes Rust status=ok prompts directly on every platform without re-reading via JS', async () => {
+    // Disk transcript intentionally has NO /review command; only the injected
+    // Rust ok frame supplies `/review 77`, pinning route consumption of ok prompts.
+    await seedSession(SESSION_A);
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [pr(77, 'fix/77')],
+    });
+
+    const prevPrDisable = process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+    const prevSessionDisable = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    resetPrCommandScannerForTesting();
+
+    const fakeChild = new EventEmitter() as ChildProcess;
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    Object.assign(fakeChild, {
+      stdin,
+      stdout,
+      stderr,
+      kill: vi.fn(() => true),
+    });
+    setPrCommandScannerBinaryResolverForTesting(
+      () => '/fake/qwen-session-scan',
+    );
+    setPrCommandScannerSpawnForTesting((() => {
+      queueMicrotask(() => {
+        stdout.write('{"version":1,"type":"header"}\n');
+        stdout.write(
+          '{"type":"file","idx":0,"status":"ok","prompts":["/review 77"]}\n',
+        );
+        stdout.write('{"type":"done"}\n');
+        stdout.end();
+        fakeChild.emit('close', 0, null);
+      });
+      return fakeChild;
+    }) as unknown as PrCommandScannerSpawn);
+
+    try {
+      const result = await backfillWorkspaceSessionPrs(runtime);
+      expect(result).toMatchObject({ scanned: 1, bound: 1 });
+      expect(
+        await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+        ),
+      ).toEqual([expect.objectContaining({ number: 77, role: 'review' })]);
+    } finally {
+      resetPrCommandScannerForTesting();
+      if (prevPrDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'] = prevPrDisable;
+      }
+      if (prevSessionDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevSessionDisable;
+      }
+    }
+  });
+
+  it('produces identical bindings across Rust and QWEN_DISABLE_RUST_PR_COMMAND_SCAN=1 tracks including object-shaped parts and symlink refusal', async () => {
+    const chatsDir = path.dirname(
+      sessionService.getWorktreeSessionPathForArchiveState(SESSION_A, 'active'),
+    );
+    await seedSession(SESSION_A);
+    await appendUserText(SESSION_A, '/review 101');
+
+    // Session B: object-shaped message.parts with "0" key (escalates Rust -> JS fallback)
+    await seedSession(SESSION_B);
+    await fsp.appendFile(
+      path.join(chatsDir, `${SESSION_B}.jsonl`),
+      `${JSON.stringify({
+        type: 'user',
+        sessionId: SESSION_B,
+        cwd: workspaceCwd,
+        message: { role: 'user', parts: { '0': { text: '/verify-pr 202' } } },
+      })}\n`,
+      'utf8',
+    );
+
+    // Session C: symlinked transcript pointing outside chats (must be refused on both tracks)
+    const outsideTranscript = path.join(
+      path.dirname(chatsDir),
+      'outside-symlink.jsonl',
+    );
+    await fsp.writeFile(
+      outsideTranscript,
+      `${JSON.stringify({
+        uuid: `${SESSION_C}-h`,
+        parentUuid: null,
+        sessionId: SESSION_C,
+        cwd: workspaceCwd,
+        timestamp: '2026-08-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: '/review 303' }] },
+      })}\n`,
+      'utf8',
+    );
+    await fsp.symlink(
+      outsideTranscript,
+      path.join(chatsDir, `${SESSION_C}.jsonl`),
+    );
+
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [
+        pr(101, 'fix/101'),
+        pr(202, 'fix/202'),
+        pr(303, 'fix/303'),
+      ],
+    });
+
+    const prevDisable = process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+    const prevSessionDisable = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    resetPrCommandScannerForTesting();
+    try {
+      for (const disableRust of [false, true]) {
+        for (const sid of [SESSION_A, SESSION_B, SESSION_C]) {
+          await fsp
+            .unlink(
+              sessionService.getPrSessionPathForArchiveState(sid, 'active'),
+            )
+            .catch(() => {});
+        }
+        if (disableRust) {
+          process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'] = '1';
+        } else {
+          delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+          if (resolveSessionScanner() !== undefined) {
+            expect(
+              await scanPrCommandsWithRust([
+                path.join(chatsDir, `${SESSION_A}.jsonl`),
+              ]),
+            ).not.toBeNull();
+          }
+        }
+
+        const result = await backfillWorkspaceSessionPrs(runtime);
+        expect(result.bound).toBe(2);
+        const prsA = await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_A, 'active'),
+        );
+        const prsB = await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_B, 'active'),
+        );
+        const prsC = await readSessionPrs(
+          sessionService.getPrSessionPathForArchiveState(SESSION_C, 'active'),
+        );
+        expect(prsA).toEqual([
+          expect.objectContaining({ number: 101, role: 'review' }),
+        ]);
+        expect(prsB).toEqual([
+          expect.objectContaining({ number: 202, role: 'verify' }),
+        ]);
+        expect(prsC).toBeNull();
+      }
+    } finally {
+      resetPrCommandScannerForTesting();
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PR_COMMAND_SCAN'] = prevDisable;
+      }
+      if (prevSessionDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = prevSessionDisable;
+      }
+    }
+  });
 });
 
 describe('registerSessionPrBackfillRoutes', () => {

@@ -176,6 +176,7 @@ describe('AgentTool per-turn size budgets', () => {
 
   it('keeps the deferred summary specific enough to discover Agent', async () => {
     const tool = await buildTool();
+    expect(tool.alwaysListsWhenToUse).toBe(true);
     expect(tool.description.split('\n')[0]).toBe(
       'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.',
     );
@@ -436,7 +437,7 @@ describe('AgentTool per-turn size budgets', () => {
     // it from the constant left every suite green and this 341 delta
     // unchanged, because both arms shrink together.
     for (const clause of [
-      'Defaults to true for top-level regular subagents',
+      'explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true)',
       'headless forks always run in the background',
       'Nested agents run in the foreground',
       'Unnamed caller-owned working_dir launches run in the foreground',

@@ -1,4 +1,4 @@
-import type { ACPToolCall } from './types.js';
+import type { ACPToolCall, PermissionRequest } from './types.js';
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -15,6 +15,13 @@ export function resolveToolCallName(
   return toolName === 'tool_call' && typeof name === 'string' && name.trim()
     ? name
     : toolName;
+}
+
+export function isNamedSubSessionApproval(request: PermissionRequest): boolean {
+  return (
+    request.toolName?.toLowerCase().replaceAll('_', '') ===
+      'createsubsession' && typeof request.rawInput?.workspace === 'string'
+  );
 }
 
 export function isActiveToolStatus(
@@ -67,7 +74,9 @@ export function isSubAgentToolCall(tool: ACPToolCall): boolean {
 // changes in core — the live rule lives in packages/core/src/tools/agent/
 // agent.ts (`backgroundRequested`/`shouldRunInBackground`), and the desktop
 // adapter that used to mirror it has been forked out of this repo. A
-// divergence already exists: `subagentConfig.background` is invisible here.
+// divergence is intentional: `subagentConfig.background` and
+// `agents.defaultBackground` are invisible here. Without `executionMode`, a
+// foreground launch under defaultBackground: false can still appear background.
 export function isBackgroundSubAgentToolCall(tool: ACPToolCall): boolean {
   if (!isSubAgentToolCall(tool)) return false;
   if (tool.executionMode) return tool.executionMode === 'background';
@@ -136,7 +145,7 @@ const BACKGROUND_SHELL_NAMES = new Set([
   'exec',
 ]);
 const BACKGROUND_SHELL_ID_PATTERN =
-  /^(?:Background shell|Promoted to background:)\s+(bg_[\w-]+)/i;
+  /^(?:(?:Background shell|Promoted to background:)\s+(bg_[\w-]+)|Background shell started\.\r?\nid:\s*(bg_[\w-]+))/i;
 
 export function backgroundShellTaskId(tool: ACPToolCall): string | undefined {
   if (
@@ -145,7 +154,7 @@ export function backgroundShellTaskId(tool: ACPToolCall): string | undefined {
   ) {
     return undefined;
   }
-  return typeof tool.rawOutput === 'string'
-    ? BACKGROUND_SHELL_ID_PATTERN.exec(tool.rawOutput)?.[1]
-    : undefined;
+  if (typeof tool.rawOutput !== 'string') return undefined;
+  const match = BACKGROUND_SHELL_ID_PATTERN.exec(tool.rawOutput);
+  return match?.[1] ?? match?.[2];
 }

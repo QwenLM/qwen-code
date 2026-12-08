@@ -226,7 +226,7 @@ process.exit(${status});
     });
 
     it('runs current workflow tooling alongside an unchanged old-tag source tree', () => {
-      const command = workflow.jobs.release.steps
+      const command = workflow.jobs.publish.steps
         .find((item) => item.id === 'publication')
         .run.match(/node (\S+) --check-oss/)[1];
       const script = path.join(temporary, command);
@@ -363,7 +363,10 @@ setInterval(() => {}, 1000);
 
 describe('Managed runtime publication gates', () => {
   const steps = workflow.jobs.release.steps;
-  const step = (name) => steps.find((item) => item.name === name);
+  const publishSteps = workflow.jobs.publish.steps;
+  const step = (name) =>
+    steps.find((item) => item.name === name) ??
+    publishSteps.find((item) => item.name === name);
   it('stages the executable classifier while retaining legacy fallback and runtime download names', () => {
     const verification = step(
       'Verify the executable JAR and publication profile',
@@ -391,35 +394,23 @@ describe('Managed runtime publication gates', () => {
     expect(workflow.jobs.prepare.if).toContain(
       "github.repository == 'QwenLM/qwen-code'",
     );
-    expect(workflow.jobs.release.environment.name).toBe('production-release');
+    // Only the publish job holds the production-release environment and its
+    // OIDC grant; the build job must not.
+    expect(workflow.jobs.publish.environment.name).toBe('production-release');
+    expect(workflow.jobs.release.environment).toBeUndefined();
     expect(workflow.concurrency['cancel-in-progress']).toBe(false);
     expect(workflow.jobs.release.if).toContain(
       "needs.prepare.outputs.eligible == 'true'",
     );
-    for (const name of [
-      'Recheck the immutable tag and existing publication bytes',
-      'Attach only missing GitHub release assets',
-      'Install the verified OSS uploader',
-      'Configure authenticated OSS access',
-      'Upload only missing OSS release assets',
-    ]) {
-      expect(step(name).if).toContain(
-        "github.event_name == 'release' || !inputs.dry_run",
-      );
-    }
+    expect(workflow.jobs.publish.if).toContain(
+      "needs.prepare.outputs.eligible == 'true'",
+    );
+    expect(workflow.jobs.publish.if).toContain(
+      "github.event_name == 'release' || !inputs.dry_run",
+    );
     expect(step('Attach only missing GitHub release assets').run).not.toContain(
       '--clobber',
     );
-    const build = steps.findIndex(
-      (item) =>
-        item.name === 'Verify the executable JAR and publication profile',
-    );
-    for (const name of [
-      'Attach only missing GitHub release assets',
-      'Upload only missing OSS release assets',
-    ]) {
-      expect(build).toBeLessThan(steps.indexOf(step(name)));
-    }
   });
 
   it('distributes the verified runtime without Central publication access or signing credentials', () => {
@@ -449,27 +440,39 @@ describe('Managed runtime publication gates', () => {
       'Recheck the immutable tag and existing publication bytes',
     );
     const upload = step('Upload only missing OSS release assets');
-    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(configure));
-    expect(steps.indexOf(configure)).toBeLessThan(steps.indexOf(preflight));
-    expect(steps.indexOf(preflight)).toBeLessThan(
-      steps.indexOf(step('Attach only missing GitHub release assets')),
+    expect(publishSteps.indexOf(install)).toBeLessThan(
+      publishSteps.indexOf(configure),
     );
-    expect(steps.indexOf(preflight)).toBeLessThan(steps.indexOf(upload));
+    expect(publishSteps.indexOf(configure)).toBeLessThan(
+      publishSteps.indexOf(preflight),
+    );
+    expect(publishSteps.indexOf(preflight)).toBeLessThan(
+      publishSteps.indexOf(step('Attach only missing GitHub release assets')),
+    );
+    expect(publishSteps.indexOf(preflight)).toBeLessThan(
+      publishSteps.indexOf(upload),
+    );
     expect(install.env.OSSUTIL_URL).toContain('/1.7.19/');
     expect(install.env.OSSUTIL_SHA256).toBe(
       'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343',
     );
-    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_ID).toBe(
-      '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}',
+    const auth = step('Authenticate to Aliyun via OIDC');
+    expect(workflow.jobs.publish.permissions['id-token']).toBe('write');
+    expect(auth.uses).toBe(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
     );
-    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_SECRET).toBe(
-      '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}',
+    expect(auth.with['oidc-provider-arn']).toBe(
+      '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}',
     );
+    expect(auth.with['role-to-assume']).toBe('${{ vars.ALIYUN_OSS_ROLE_ARN }}');
+    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_ID).toBeUndefined();
+    expect(configure.env.ALIYUN_OSS_ACCESS_KEY_SECRET).toBeUndefined();
     expect(configure.run).toContain('umask 077');
+    expect(configure.run).toContain('-t "${ALIBABA_CLOUD_SECURITY_TOKEN}"');
     expect(configure.run).toContain(
       '-L EN -c "${RUNNER_TEMP}/managed-ossutilconfig"',
     );
-    expect(workflow.jobs.release.env.ALIYUN_OSS_BUCKET).toContain(
+    expect(workflow.jobs.publish.env.ALIYUN_OSS_BUCKET).toContain(
       'vars.ALIYUN_OSS_BUCKET',
     );
     expect(preflight.run).toContain(
@@ -490,6 +493,19 @@ describe('Managed runtime publication gates', () => {
     );
   });
 
+  it('keeps the install and Maven build out of the OIDC job', () => {
+    // The id-token grant must never sit on the job that runs third-party
+    // install/build code; that job is `release`, and it holds no id-token.
+    expect(workflow.jobs.release.permissions).toEqual({ contents: 'read' });
+    expect(workflow.jobs.release.permissions['id-token']).toBeUndefined();
+    for (const item of publishSteps) {
+      const run = item.run ?? '';
+      expect(run).not.toContain('pnpm install');
+      expect(run).not.toContain('npm ci');
+      expect(run).not.toContain('mvn ');
+    }
+  });
+
   it('pins checkout and reproducible timestamps, and verifies the SDK before packaging the server', () => {
     expect(steps[0].with.ref).toBe('${{ needs.prepare.outputs.sha }}');
     expect(steps[0].with['persist-credentials']).toBe(false);
@@ -501,7 +517,7 @@ describe('Managed runtime publication gates', () => {
       'persist-credentials': false,
     });
     expect(tools.uses).toBe(steps[0].uses);
-    for (const item of steps.filter((item) =>
+    for (const item of [...steps, ...publishSteps].filter((item) =>
       item.run?.includes('managed-runtime-release.js'),
     )) {
       expect(item.run).not.toContain('node scripts/managed-runtime-release.js');
@@ -537,20 +553,27 @@ describe('Managed runtime publication gates', () => {
     expect(verification).not.toContain('-DargLine=');
   });
 
-  it('keeps auxiliary executable JARs out of Central without changing their ordinary build attachment', () => {
+  it('never disables the javadoc gate', () => {
+    // Workflow-wide: no release step may turn off Javadoc validation (the
+    // v0.26.5 repair escaped doclint rather than skipping the javadoc gate).
+    expect(JSON.stringify(workflow)).not.toMatch(
+      /-D(?:maven\.javadoc\.(?:skip|failOnError|failOnWarnings)|doclint=|additionalJOption=)/,
+    );
+    expect(
+      step('Verify the executable JAR and publication profile')[
+        'continue-on-error'
+      ],
+    ).toBeUndefined();
+  });
+
+  it('ships a single executable JAR and keeps the Central release plugins', () => {
     const pom = fs.readFileSync(
       path.join(root, 'packages/managed-agent-server/pom.xml'),
       'utf8',
     );
-    expect(pom).toContain(
-      '<managed.operator-tools.attach>true</managed.operator-tools.attach>',
-    );
     const profile = pom.match(
       /<profile>\s*<id>central-release<\/id>([\s\S]*?)<\/profile>/,
     )[1];
-    expect(profile).toContain(
-      '<managed.operator-tools.attach>false</managed.operator-tools.attach>',
-    );
     for (const plugin of [
       'central-publishing-maven-plugin',
       'maven-source-plugin',
@@ -558,13 +581,18 @@ describe('Managed runtime publication gates', () => {
       'maven-gpg-plugin',
     ])
       expect(profile).toContain(plugin);
+    expect(pom).not.toContain('managed.operator-tools');
     const serverPom = fs.readFileSync(
       path.join(root, 'packages/managed-agent-server/server/pom.xml'),
       'utf8',
     );
-    expect(
-      serverPom.match(/<attach>\$\{managed.operator-tools.attach\}<\/attach>/g),
-    ).toHaveLength(6);
+    expect(serverPom).not.toContain('managed.operator-tools');
+    // Only the exec classifier remains (jar resources plus repackage); the
+    // auxiliary operator-tool jars and their attachment machinery are gone.
+    expect(serverPom.match(/<classifier>[^<]+<\/classifier>/g)).toEqual([
+      '<classifier>exec</classifier>',
+      '<classifier>exec</classifier>',
+    ]);
   });
 });
 
@@ -598,270 +626,12 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
   const gate = workflow.jobs.prepare.steps.find(
     (item) => item.id === 'gate',
   ).run;
-  const preflight = workflow.jobs.release.steps.find(
+  const preflight = workflow.jobs.publish.steps.find(
     (item) => item.id === 'publication',
   ).run;
-  const repair = workflow.jobs.release.steps.find(
-    (item) => item.name === 'Repair the 0.26.3 ownership test fixture',
-  );
-  const repairSource = 'eeee1443a7e36ab22b2f1dcded8dec64b621a7ee';
-  const repairedTest =
-    'packages/managed-agent-server/src/test/java/com/alibaba/qwen/code/managedagent/Issue13180HardenedVerificationTest.java';
-  const repairPatch = 'scripts/patches/managed-runtime-v0.26.3-tests.patch';
 
-  function repairFixture() {
-    const fixed = fs.readFileSync(
-      path.join(
-        root,
-        repairedTest.replace('/src/test/', '/verification/src/test/'),
-      ),
-      'utf8',
-    );
-    const target = path.join(temporary, repairedTest);
-    const patch = path.join(
-      temporary,
-      '.qwen/managed-release-tools',
-      repairPatch,
-    );
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.mkdirSync(path.dirname(patch), { recursive: true });
-    fs.writeFileSync(target, fixed);
-    fs.copyFileSync(path.join(root, repairPatch), patch);
-    const git = (...args) => {
-      const result = spawnSync(
-        'git',
-        [
-          '-c',
-          'core.hooksPath=/dev/null',
-          '-c',
-          'commit.gpgsign=false',
-          '-c',
-          'user.name=Release test',
-          '-c',
-          'user.email=release-test@example.invalid',
-          ...args,
-        ],
-        { cwd: temporary, encoding: 'utf8' },
-      );
-      expect(result.status, result.stderr).toBe(0);
-    };
-    git('init', '--quiet');
-    git('apply', '--reverse', patch);
-    const original = fs.readFileSync(target, 'utf8');
-    fs.writeFileSync(path.join(temporary, 'product.java'), 'original product');
-    git('add', repairedTest, 'product.java');
-    git('commit', '--quiet', '-m', 'Release test fixture');
-    return { fixed, original, target, patch };
-  }
-
-  it('repairs only the 0.26.3 test while retaining the original ownership assertions and product bytes', () => {
-    expect(repair.if).toBe("${{ env.RELEASE_TAG == 'v0.26.3' }}");
-    const { fixed, target } = repairFixture();
-    const result = run(repair.run, {
-      RELEASE_TAG: 'v0.26.3',
-      SOURCE_SHA: repairSource,
-      GITHUB_STEP_SUMMARY: path.join(temporary, 'summary'),
-    });
-    expect(result.status, result.stderr).toBe(0);
-    expect(fs.readFileSync(target, 'utf8')).toBe(fixed);
-    expect(fs.readFileSync(path.join(temporary, 'product.java'), 'utf8')).toBe(
-      'original product',
-    );
-  });
-
-  it.each(['wrong source', 'production patch'])(
-    'refuses the 0.26.3 repair with %s before changing files',
-    (failure) => {
-      const { original, target, patch } = repairFixture();
-      if (failure === 'production patch') {
-        fs.writeFileSync(
-          patch,
-          fs
-            .readFileSync(patch, 'utf8')
-            .replaceAll(repairedTest, 'product.java'),
-        );
-      }
-      const result = run(repair.run, {
-        RELEASE_TAG: 'v0.26.3',
-        SOURCE_SHA: failure === 'wrong source' ? 'other-sha' : repairSource,
-        GITHUB_STEP_SUMMARY: path.join(temporary, 'summary'),
-      });
-      expect(result.status).not.toBe(0);
-      expect(fs.readFileSync(target, 'utf8')).toBe(original);
-      expect(
-        fs.readFileSync(path.join(temporary, 'product.java'), 'utf8'),
-      ).toBe('original product');
-    },
-  );
-
-  const steps = workflow.jobs.release.steps;
-  const step = (name) => steps.find((item) => item.name === name);
-  const releaseRepair = step('Repair the 0.26.5 release inputs');
-  const verificationPom = 'packages/managed-agent-server/verification/pom.xml';
-  const repairPaths = [
-    'packages/managed-agent-server/adapters/src/main/java/com/alibaba/qwen/code/runtimebroker/provisioning/ExternalRuntimeProvisioner.java',
-    'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/event/ManagedEventEnvelopes.java',
-    verificationPom,
-  ];
-
-  function releaseFixture() {
-    // The patches still target the released layout after source moves.
-    const currentPaths = [
-      'packages/managed-agent-server/runtime-external/src/main/java/com/alibaba/qwen/code/runtimebroker/provisioning/external/ExternalRuntimeProvisioner.java',
-      ...repairPaths.slice(1),
-    ];
-    const fixed = currentPaths.map((file) =>
-      fs.readFileSync(path.join(root, file), 'utf8'),
-    );
-    for (const [index, file] of repairPaths.entries()) {
-      const target = path.join(temporary, file);
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, fixed[index]);
-    }
-    const patches = ['javadoc', 'verification'].map((kind) => {
-      const relative = `scripts/patches/managed-runtime-v0.26.5-${kind}.patch`;
-      const patch = path.join(
-        temporary,
-        '.qwen/managed-release-tools',
-        relative,
-      );
-      fs.mkdirSync(path.dirname(patch), { recursive: true });
-      fs.copyFileSync(path.join(root, relative), patch);
-      return patch;
-    });
-    const git = (...args) => {
-      const result = spawnSync(
-        'git',
-        [
-          '-c',
-          'core.hooksPath=/dev/null',
-          '-c',
-          'commit.gpgsign=false',
-          '-c',
-          'user.name=Release test',
-          '-c',
-          'user.email=release-test@example.invalid',
-          ...args,
-        ],
-        { cwd: temporary, encoding: 'utf8' },
-      );
-      expect(result.status, result.stderr).toBe(0);
-    };
-    git('init', '--quiet');
-    git('apply', '--reverse', ...patches);
-    fs.writeFileSync(path.join(temporary, 'product.java'), 'original product');
-    git('add', ...repairPaths, 'product.java');
-    git('commit', '--quiet', '-m', 'Pinned release input fixture');
-    return {
-      fixed,
-      patches,
-      originalPom: fs.readFileSync(
-        path.join(temporary, verificationPom),
-        'utf8',
-      ),
-    };
-  }
-
-  it('repairs the pinned 0.26.5 release inputs while preserving every specialist test profile', () => {
-    expect(releaseRepair.if).toBe("${{ env.RELEASE_TAG == 'v0.26.5' }}");
-    expect(steps.indexOf(releaseRepair)).toBeLessThan(
-      steps.indexOf(step('Build the matching CLI prerequisites')),
-    );
-    const { fixed, patches, originalPom } = releaseFixture();
-    const [patch] = patches;
-    const additions = fs
-      .readFileSync(patch, 'utf8')
-      .split('\n')
-      .filter((line) => line.startsWith('+') && !line.startsWith('+++'));
-    expect(additions).toEqual([
-      '+import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;',
-      '+     * decimal form while 1e-6 ≤ |x| &lt; 1e21, exponential outside it.',
-    ]);
-    expect(
-      fs
-        .readFileSync(patch, 'utf8')
-        .split('\n')
-        .filter((line) => line.startsWith('-') && !line.startsWith('---')),
-    ).toEqual([
-      '-     * decimal form while 1e-6 ≤ |x| < 1e21, exponential outside it.',
-    ]);
-    const result = run(releaseRepair.run, {
-      RELEASE_TAG: 'v0.26.5',
-      SOURCE_SHA: 'db0e4e24a0d89b211b2a15f4af2be22adac71dfc',
-      GITHUB_STEP_SUMMARY: path.join(temporary, 'summary'),
-    });
-    expect(result.status, result.stderr).toBe(0);
-    for (const [index, file] of repairPaths.entries()) {
-      expect(fs.readFileSync(path.join(temporary, file), 'utf8')).toBe(
-        fixed[index],
-      );
-    }
-    expect(fs.readFileSync(path.join(temporary, 'product.java'), 'utf8')).toBe(
-      'original product',
-    );
-    const pom = fs.readFileSync(path.join(temporary, verificationPom), 'utf8');
-    expect(pom.slice(pom.indexOf('<profiles>'))).toBe(
-      originalPom.slice(originalPom.indexOf('<profiles>')),
-    );
-    const defaultBuild = pom
-      .slice(pom.indexOf('<build>'), pom.indexOf('<profiles>'))
-      .replace(/<pluginManagement>[\s\S]*?<\/pluginManagement>/, '');
-    expect(defaultBuild).not.toContain(
-      '<artifactId>maven-failsafe-plugin</artifactId>',
-    );
-    const packaging = (xml) =>
-      xml.match(
-        /<execution>\s*<id>artifact-packaging<\/id>[\s\S]*?<\/execution>/,
-      )?.[0];
-    expect(packaging(pom)).toBeTruthy();
-    expect(packaging(pom)).toBe(packaging(originalPom));
-    expect(fs.readFileSync(path.join(temporary, 'summary'), 'utf8')).toContain(
-      'original tag unchanged',
-    );
-    expect(JSON.stringify(workflow)).not.toMatch(
-      /-D(?:maven\.javadoc\.skip|doclint=|additionalJOption=)/,
-    );
-  });
-
-  it.each([
-    'wrong source',
-    'changed Javadoc patch',
-    'changed verification patch',
-    'dirty checkout',
-  ])(
-    'refuses the 0.26.5 release repair with %s before applying either patch',
-    (failure) => {
-      const { patches } = releaseFixture();
-      if (failure.startsWith('changed ')) {
-        const patch = patches[failure === 'changed Javadoc patch' ? 0 : 1];
-        fs.writeFileSync(patch, `${fs.readFileSync(patch, 'utf8')}\n`);
-      }
-      if (failure === 'dirty checkout') {
-        const target = path.join(temporary, repairPaths[0]);
-        fs.writeFileSync(target, `${fs.readFileSync(target, 'utf8')}\n`);
-      }
-      const before = repairPaths.map((file) =>
-        fs.readFileSync(path.join(temporary, file), 'utf8'),
-      );
-      const result = run(releaseRepair.run, {
-        RELEASE_TAG: 'v0.26.5',
-        SOURCE_SHA:
-          failure === 'wrong source'
-            ? 'other-sha'
-            : 'db0e4e24a0d89b211b2a15f4af2be22adac71dfc',
-        GITHUB_STEP_SUMMARY: path.join(temporary, 'summary'),
-      });
-      expect(result.status).not.toBe(0);
-      for (const [index, file] of repairPaths.entries()) {
-        expect(fs.readFileSync(path.join(temporary, file), 'utf8')).toBe(
-          before[index],
-        );
-      }
-    },
-  );
-
-  it('requires both credentials before creating a private shared OSS configuration', () => {
-    const configure = workflow.jobs.release.steps.find(
+  it('requires all STS credentials before creating a private shared OSS configuration', () => {
+    const configure = workflow.jobs.publish.steps.find(
       (item) => item.name === 'Configure authenticated OSS access',
     ).run;
     executable(
@@ -869,26 +639,24 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
       'touch oss-called; for value do :; done; : > "$value"',
     );
     const env = {
-      ALIYUN_OSS_ACCESS_KEY_ID: 'fixture-id',
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '',
+      ALIBABA_CLOUD_ACCESS_KEY_ID: 'fixture-id',
+      ALIBABA_CLOUD_ACCESS_KEY_SECRET: 'fixture-secret',
+      ALIBABA_CLOUD_SECURITY_TOKEN: 'fixture-token',
       ALIYUN_OSS_ENDPOINT: 'https://example.invalid',
     };
     for (const missing of [
-      'ALIYUN_OSS_ACCESS_KEY_ID',
-      'ALIYUN_OSS_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_ACCESS_KEY_ID',
+      'ALIBABA_CLOUD_ACCESS_KEY_SECRET',
+      'ALIBABA_CLOUD_SECURITY_TOKEN',
     ]) {
       const result = run(configure, {
         ...env,
-        ALIYUN_OSS_ACCESS_KEY_SECRET: 'fixture-secret',
         [missing]: '',
       });
       expect(result.status, result.stderr).not.toBe(0);
     }
     expect(fs.existsSync(path.join(temporary, 'oss-called'))).toBe(false);
-    expect(
-      run(configure, { ...env, ALIYUN_OSS_ACCESS_KEY_SECRET: 'fixture-secret' })
-        .status,
-    ).toBe(0);
+    expect(run(configure, env).status).toBe(0);
     expect(
       fs.statSync(path.join(temporary, 'managed-ossutilconfig')).mode & 0o777,
     ).toBe(0o600);

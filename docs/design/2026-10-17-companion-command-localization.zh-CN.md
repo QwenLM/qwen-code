@@ -2,6 +2,8 @@
 
 [English](2026-10-17-companion-command-localization.md) | [简体中文](2026-10-17-companion-command-localization.zh-CN.md)
 
+上游 [#19371](https://github.com/QwenLM/qwen-code/pull/19371) 已实现下文描述的扩展清单本地化，并添加繁体中文。本次后续改动补充三个发行语言文件的打包测试，并在集成指南中说明 VS Code 显示语言的行为。下文保留原始设计和简体中文截图。
+
 ## 问题与范围
 
 Issue #13967 请求扩展 Companion 的本地化。维护者明确欢迎独立提交扩展清单的改进：十二个命令标题中九个仍硬编码英文，三个复制命令已经使用 VS Code 原生 NLS 键。之后 `main` 新增的 `qwen-code.logout` 和 `qwen-code.upgrade` 也是硬编码英文标题，按同样方式处理。
