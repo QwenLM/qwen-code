@@ -203,6 +203,7 @@ import {
   buildTaskExplainQuestion,
   explainDisplayLabel,
   findComposerTaskTab,
+  findToolCall,
   getRemoteRunChipTasks,
   indexToolCallsById,
   isComposerTask,
@@ -3769,29 +3770,6 @@ export function mergeAgentTrace(
         (!task.toolUseId || !tracedToolUseIds.has(task.toolUseId)),
     ),
   ]);
-}
-
-function findToolCall(
-  messages: readonly Message[],
-  callId: string,
-): ACPToolCall | undefined {
-  const findNested = (
-    tools: readonly ACPToolCall[],
-  ): ACPToolCall | undefined => {
-    for (const tool of tools) {
-      if (tool.callId === callId) return tool;
-      const nested = tool.subTools ? findNested(tool.subTools) : undefined;
-      if (nested) return nested;
-    }
-    return undefined;
-  };
-
-  for (const message of messages) {
-    if (message.role !== 'tool_group') continue;
-    const tool = findNested(message.tools);
-    if (tool) return tool;
-  }
-  return undefined;
 }
 
 /** The id of the tool-group message whose row (or nested row) is `callId`. */

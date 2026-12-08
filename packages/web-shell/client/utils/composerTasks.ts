@@ -40,19 +40,45 @@ export function agentTaskAsToolCall(
   };
 }
 
+function visitToolCalls(
+  messages: readonly Message[],
+  visitor: (tool: ACPToolCall) => boolean | void,
+): boolean {
+  const visit = (tools: readonly ACPToolCall[]): boolean => {
+    for (const tool of tools) {
+      if (visitor(tool) === true) return true;
+      if (tool.subTools && visit(tool.subTools)) return true;
+    }
+    return false;
+  };
+  for (const message of messages) {
+    if (message.role === 'tool_group' && visit(message.tools)) return true;
+  }
+  return false;
+}
+
+export function findToolCall(
+  messages: readonly Message[],
+  callId: string,
+): ACPToolCall | undefined {
+  let match: ACPToolCall | undefined;
+  visitToolCalls(messages, (tool) => {
+    if (tool.callId === callId) {
+      match = tool;
+      return true;
+    }
+    return false;
+  });
+  return match;
+}
+
 export function indexToolCallsById(
   messages: readonly Message[],
 ): ReadonlyMap<string, ACPToolCall> {
   const index = new Map<string, ACPToolCall>();
-  const visit = (tools: readonly ACPToolCall[]) => {
-    for (const tool of tools) {
-      if (!index.has(tool.callId)) index.set(tool.callId, tool);
-      if (tool.subTools) visit(tool.subTools);
-    }
-  };
-  for (const message of messages) {
-    if (message.role === 'tool_group') visit(message.tools);
-  }
+  visitToolCalls(messages, (tool) => {
+    if (!index.has(tool.callId)) index.set(tool.callId, tool);
+  });
   return index;
 }
 
