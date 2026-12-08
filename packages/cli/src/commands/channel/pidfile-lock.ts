@@ -87,7 +87,11 @@ export async function withChannelPidfileLockAsync<T>(
       release = await lockfile.lock(filePath, {
         realpath: false,
         stale: STALE_LOCK_MS,
-        onCompromised: () => {},
+        onCompromised: (err) => {
+          process.stderr.write(
+            `[pidfile-lock] lock compromised for ${filePath}: ${err instanceof Error ? err.message : String(err)}\n`,
+          );
+        },
       });
       break;
     } catch (error) {

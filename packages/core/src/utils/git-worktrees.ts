@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { runGit, runGitCapture, streamGitRecords } from './git-branches.js';
@@ -133,7 +133,10 @@ export function realpathOnDiskOrSelf(target: string): string {
 
 /**
  * Async counterpart of {@link realpathOnDiskOrSelf}. `fs.promises.realpath`
- * invokes the native OS realpath binding on the libuv thread pool.
+ * invokes the native OS realpath binding on the libuv thread pool (equivalent
+ * to `fs.realpathSync.native`), whereas {@link realpathOrSelfAsync} uses
+ * callback `fs.realpath` (Node's JS symlink walker, preserving caller casing).
+ * Falls back to caller-cased resolution on error, matching the sync helper.
  */
 export async function realpathOnDiskOrSelfAsync(
   target: string,

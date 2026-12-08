@@ -668,21 +668,31 @@ async function drainOnePr(
     if (hasBinder) {
       current = { ...current, lastBoundAt: new Date(now()).toISOString() };
     } else if (!partial) {
-      await deletePrWatchState(deps.watchDir, identity);
-      log(
-        `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
-      );
-      deleted = true;
+      if (
+        await deletePrWatchState(deps.watchDir, identity, {
+          expectedDigest: read.rawDigest,
+        })
+      ) {
+        log(
+          `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
+        );
+        deleted = true;
+      }
       return;
     } else if (
       current.lastBoundAt !== undefined &&
       now() - Date.parse(current.lastBoundAt) > PR_WATCH_UNBOUND_AGE_MS
     ) {
-      await deletePrWatchState(deps.watchDir, identity);
-      log(
-        `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
-      );
-      deleted = true;
+      if (
+        await deletePrWatchState(deps.watchDir, identity, {
+          expectedDigest: read.rawDigest,
+        })
+      ) {
+        log(
+          `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
+        );
+        deleted = true;
+      }
       return;
     }
 

@@ -292,6 +292,7 @@ import {
   MAX_BATCH_WORKSPACES,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
+  realpathAsync,
   resolveWorkspaceEntryBySelector,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
@@ -356,15 +357,6 @@ function redactSdkSurfaceEvent<T extends { type: string; data: unknown }>(
   return workspaceTrusted
     ? shaped
     : redactWorkflowsFromAvailableCommandsEvent(shaped);
-}
-
-function realpathAsync(target: string): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    fs.realpath(target, (err, resolved) => {
-      if (err) reject(err);
-      else resolve(resolved);
-    });
-  });
 }
 
 function redactSdkSurfaceReplay<
@@ -1158,13 +1150,23 @@ export function registerSessionRoutes(
     });
   };
 
+  const transcriptCursorCodecByRuntime = new WeakMap<
+    WorkspaceRuntime,
+    SessionTranscriptCursorCodec
+  >();
+
   const getTranscriptCursorCodec = async (
     runtime: WorkspaceRuntime,
   ): Promise<SessionTranscriptCursorCodec> => {
+    const byRuntime = transcriptCursorCodecByRuntime.get(runtime);
+    if (byRuntime) return byRuntime;
     const canonicalCwd = await canonicalizeWorkspaceAsync(runtime.workspaceCwd);
     const cacheKey = `${runtime.workspaceId}\0${canonicalCwd}`;
     const cached = transcriptCursorCodecs.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      transcriptCursorCodecByRuntime.set(runtime, cached);
+      return cached;
+    }
     const derivedKey = crypto.hkdfSync(
       'sha256',
       transcriptCursorMasterKey,
@@ -1174,6 +1176,7 @@ export function registerSessionRoutes(
     );
     const codec = new SessionTranscriptCursorCodec(new Uint8Array(derivedKey));
     transcriptCursorCodecs.set(cacheKey, codec);
+    transcriptCursorCodecByRuntime.set(runtime, codec);
     return codec;
   };
 

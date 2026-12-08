@@ -252,12 +252,12 @@ import {
   type DaemonStatusResponse,
 } from './daemon-status.js';
 import { getSseOccupancy } from './sse-occupancy.js';
-import { DaemonMetricsRing } from './daemon-metrics-ring.js';
 import {
   buildDaemonPerfSnapshot,
   createDaemonPerfCounters,
-  DaemonInFlightTracker,
-} from './server/in-flight-tracker.js';
+  DaemonMetricsRing,
+} from './daemon-metrics-ring.js';
+import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '../runtime/cpu-percent.js';
 import { createLargePipeFrameObserver } from './large-pipe-frame-observer.js';
 import type {

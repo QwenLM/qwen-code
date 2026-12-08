@@ -894,3 +894,43 @@ export async function resolveSessionManagedGitCwdForRoute(
   }
   return cwd;
 }
+
+export function realpathAsync(target: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    fs.realpath(target, (err, resolved) => {
+      if (err) reject(err);
+      else resolve(resolved);
+    });
+  });
+}
+
+export function createDaemonTelemetryWorkspaceResolver(
+  workspaceRegistry: WorkspaceRegistry,
+  primaryBoundWorkspace: string,
+): (req: Request) => string | undefined {
+  return (req) => {
+    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
+    const singularCatalogMatch = req.path.match(
+      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
+    );
+    const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
+    if (rawSelector) {
+      try {
+        const selector = decodeURIComponent(rawSelector);
+        const byId = workspaceRegistry.getByWorkspaceId(selector);
+        if (byId) return byId.workspaceCwd;
+        if (isPortableAbsolutePath(selector)) {
+          const runtime = resolveRegisteredWorkspaceRuntimeByPathSelector(
+            workspaceRegistry,
+            selector,
+          );
+          if (runtime) return runtime.workspaceCwd;
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    }
+    return primaryBoundWorkspace;
+  };
+}

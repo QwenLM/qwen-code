@@ -113,6 +113,21 @@ describe('DaemonInFlightTracker', () => {
         ),
       ),
     ).toBeUndefined();
+    expect(
+      normalizeInFlightRoute(fakeReq('GET', '/session-events')),
+    ).toBeUndefined();
+    expect(
+      normalizeInFlightRoute(
+        fakeReq('GET', '/workspaces/%2Ftmp%2Frepo/session-events'),
+      ),
+    ).toBeUndefined();
+    expect(normalizeInFlightRoute(fakeReq('GET', '/acp'))).toBeUndefined();
+    expect(
+      normalizeInFlightRoute(fakeReq('GET', '/workspaces/%2Ftmp%2Frepo/acp')),
+    ).toBeUndefined();
+    // Bounded work on adversarial deep paths.
+    const deep = `/a/b/c/d/e${'/x'.repeat(2000)}`;
+    expect(normalizeInFlightRoute(fakeReq('GET', deep))).toBe('GET /a/b/c/d/e');
   });
 
   it('captures active requests mid-flight via Express middleware and clears on finish', async () => {

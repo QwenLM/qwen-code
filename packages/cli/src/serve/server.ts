@@ -322,7 +322,6 @@ import {
   safeBody,
 } from './server/request-helpers.js';
 import {
-  createDaemonTelemetryWorkspaceResolver,
   daemonInboundTraceIdCaptureMiddleware,
   daemonTelemetryMiddleware,
   resolveDaemonTelemetryRoute,
@@ -368,6 +367,7 @@ import {
   type WorkspaceRuntimeProvenance,
 } from './managed-scratch-workspace.js';
 import {
+  createDaemonTelemetryWorkspaceResolver,
   requireTrustedWorkspaceRuntime,
   resolveRegisteredWorkspaceRuntimeByPathSelector,
   resolveWorkspaceRuntimeFromParam,

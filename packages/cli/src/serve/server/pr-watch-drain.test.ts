@@ -519,6 +519,40 @@ describe('runPrWatchDrainTick', () => {
     expect(deps.admitPrompt).not.toHaveBeenCalled();
   });
 
+  it('preserves a fresher watch file written by another process between read and unbound delete', async () => {
+    const store = await import('./pr-watch-store.js');
+    const fresherTs = '2026-11-08T01:00:00.000Z';
+    await writePrWatchState(dir, identity, pendingState({ observedAt: T0 }));
+    const realRead = store.readPrWatchState;
+    const spy = vi
+      .spyOn(store, 'readPrWatchState')
+      .mockImplementationOnce(async (watchDir, id) => {
+        const res = await realRead(watchDir, id);
+        // Simulate another process replacing the file with a fresher state
+        // across the async boundary before drainOnePr calls deletePrWatchState.
+        await writePrWatchState(
+          watchDir,
+          id,
+          pendingState({ observedAt: fresherTs }),
+        );
+        return res;
+      });
+    try {
+      const deps = makeDeps({
+        scanBindings: async () => ({ bindings: [], partial: false }),
+      });
+      const result = await runPrWatchDrainTick([runtime()], deps, state);
+      expect(result.deleted).toBe(0);
+      const after = await realRead(dir, identity);
+      expect(after.kind).toBe('state');
+      if (after.kind === 'state') {
+        expect(after.state.observedAt).toBe(fresherTs);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('keeps the file on a partial scan with no binder but deletes after the age horizon', async () => {
     await writePrWatchState(dir, identity, pendingState({ lastBoundAt: T0 }));
     const deps = makeDeps({

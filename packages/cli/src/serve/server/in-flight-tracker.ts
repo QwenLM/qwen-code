@@ -24,8 +24,8 @@ const DYNAMIC_COLLECTION_PARENTS = new Set([
 ]);
 const UUID_OR_HEX_RE =
   /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$/i;
-const SSE_EVENTS_PATH_RE =
-  /^(?:\/workspaces\/[^/]+)?\/session\/[^/]+\/events\/?$/;
+const PERSISTENT_SSE_PATH_RE =
+  /^(?:\/workspaces\/[^/]+)?\/(?:session\/[^/]+\/events|session-events|acp)\/?$/;
 
 export interface DaemonInFlightSnapshot {
   inFlightRequests: number;
@@ -65,37 +65,47 @@ function formatTopEntries(
 }
 
 function normalizeFallbackPath(rawPath: string): string {
-  const rawSegments = rawPath.split('/').filter(Boolean);
-  if (rawSegments.length === 0) return '/';
   const out: string[] = [];
-  for (let i = 0; i < rawSegments.length && i < MAX_FALLBACK_SEGMENTS; i += 1) {
-    const seg = rawSegments[i]!;
-    const prev = i > 0 ? rawSegments[i - 1] : undefined;
-    if (prev === 'workspaces') {
+  let prevRaw: string | undefined;
+  let pos = 0;
+  const len = rawPath.length;
+  while (pos < len && out.length < MAX_FALLBACK_SEGMENTS) {
+    while (pos < len && rawPath.charCodeAt(pos) === 47) pos += 1;
+    if (pos >= len) break;
+    let end = rawPath.indexOf('/', pos);
+    if (end === -1) end = len;
+    const segLen = end - pos;
+    const seg = segLen > 40 ? '' : rawPath.slice(pos, end);
+    if (prevRaw === 'workspaces') {
       out.push(':workspace');
-    } else if (prev !== undefined && DYNAMIC_COLLECTION_PARENTS.has(prev)) {
+    } else if (
+      prevRaw !== undefined &&
+      DYNAMIC_COLLECTION_PARENTS.has(prevRaw)
+    ) {
       out.push(':id');
     } else if (
+      segLen > 40 ||
       !SAFE_STATIC_SEGMENT_RE.test(seg) ||
       UUID_OR_HEX_RE.test(seg) ||
-      /^\d+$/.test(seg) ||
-      seg.length > 40
+      /^\d+$/.test(seg)
     ) {
       out.push(':id');
     } else {
       out.push(seg);
     }
+    prevRaw = seg;
+    pos = end + 1;
   }
-  return `/${out.join('/')}`;
+  return out.length === 0 ? '/' : `/${out.join('/')}`;
 }
 
 export function normalizeInFlightRoute(
   req: Request,
   resolveKnownRoute?: (req: Request) => string | undefined,
 ): string | undefined {
-  const method = req.method.toUpperCase();
-  const rawPath = req.path || '/';
-  if (method === 'GET' && SSE_EVENTS_PATH_RE.test(rawPath)) {
+  const method = (req.method || 'GET').toUpperCase();
+  const rawPath = typeof req.path === 'string' && req.path ? req.path : '/';
+  if (method === 'GET' && PERSISTENT_SSE_PATH_RE.test(rawPath)) {
     return undefined;
   }
   const matched = resolveKnownRoute?.(req);
@@ -161,67 +171,6 @@ export class DaemonInFlightTracker {
         : {}),
     };
   }
-}
-
-export interface DaemonPipeDirectionStats {
-  count: number;
-  totalBytes: number;
-  maxBytes: number;
-}
-
-export interface DaemonPromptQueueWaitStats {
-  count: number;
-  totalMs: number;
-  maxMs: number;
-  lastMs: number | null;
-}
-
-export function createDaemonPerfCounters(): {
-  pipeStats: {
-    inbound: DaemonPipeDirectionStats;
-    outbound: DaemonPipeDirectionStats;
-  };
-  promptQueueWaitStats: DaemonPromptQueueWaitStats;
-} {
-  return {
-    pipeStats: {
-      inbound: { count: 0, totalBytes: 0, maxBytes: 0 },
-      outbound: { count: 0, totalBytes: 0, maxBytes: 0 },
-    },
-    promptQueueWaitStats: { count: 0, totalMs: 0, maxMs: 0, lastMs: null },
-  };
-}
-
-export function buildDaemonPerfSnapshot<TEventLoop, TPipe>(
-  eventLoop: TEventLoop,
-  promptQueueWait: DaemonPromptQueueWaitStats,
-  pipe: { inbound: TPipe; outbound: TPipe },
-): {
-  eventLoop: TEventLoop;
-  promptQueueWait: {
-    count: number;
-    meanMs: number;
-    maxMs: number;
-    lastMs: number | null;
-  };
-  pipe: { inbound: TPipe; outbound: TPipe };
-} {
-  return {
-    eventLoop,
-    promptQueueWait: {
-      count: promptQueueWait.count,
-      meanMs:
-        promptQueueWait.count === 0
-          ? 0
-          : promptQueueWait.totalMs / promptQueueWait.count,
-      maxMs: promptQueueWait.maxMs,
-      lastMs: promptQueueWait.lastMs,
-    },
-    pipe: {
-      inbound: { ...pipe.inbound },
-      outbound: { ...pipe.outbound },
-    },
-  };
 }
 
 export function createInFlightTrackingMiddleware(

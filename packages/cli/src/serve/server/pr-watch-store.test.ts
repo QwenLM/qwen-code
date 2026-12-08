@@ -283,6 +283,37 @@ describe('pr-watch-store', () => {
     expect(await readPrWatchState(dir, identity)).toEqual({ kind: 'absent' });
   });
 
+  it('skips deletion when expectedDigest no longer matches a concurrently updated state', async () => {
+    const t0 = '2026-12-01T10:00:00.000Z';
+    await writePrWatchState(dir, identity, minimalState({ observedAt: t0 }));
+    const first = await readPrWatchState(dir, identity);
+    expect(first.kind).toBe('state');
+    if (first.kind !== 'state') return;
+
+    // Update lastBoundAt while keeping observedAt identical: digest still changes.
+    await writePrWatchState(
+      dir,
+      identity,
+      minimalState({ observedAt: t0, lastBoundAt: '2026-12-01T10:05:00.000Z' }),
+    );
+    expect(
+      await deletePrWatchState(dir, identity, {
+        expectedDigest: first.rawDigest,
+      }),
+    ).toBe(false);
+    const preserved = await readPrWatchState(dir, identity);
+    expect(preserved.kind).toBe('state');
+    if (preserved.kind !== 'state') return;
+    expect(preserved.state.lastBoundAt).toBe('2026-12-01T10:05:00.000Z');
+
+    expect(
+      await deletePrWatchState(dir, identity, {
+        expectedDigest: preserved.rawDigest,
+      }),
+    ).toBe(true);
+    expect(await readPrWatchState(dir, identity)).toEqual({ kind: 'absent' });
+  });
+
   it('sweeps only crash temp files after a claim', async () => {
     const filePath = prWatchFilePath(dir, identity);
     const temp = path.join(

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -173,5 +173,38 @@ describe('withChannelPidfileLockAsync', () => {
     expect(
       await withChannelPidfileLockAsync(pidfile, async () => 'reacquired'),
     ).toBe('reacquired');
+  });
+
+  it('logs a warning on lock compromise and ignores ERELEASED without crashing', async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-channel-pid-lock-async-'),
+    );
+    tempDirs.push(tempDir);
+    const pidfile = path.join(tempDir, 'channels', 'service.pid');
+
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const lockSpy = vi
+      .spyOn(lockfile, 'lock')
+      .mockImplementation(async (_filePath, opts) => {
+        opts?.onCompromised?.(new Error('lock removed externally'));
+        return async () => {
+          throw Object.assign(new Error('already released'), {
+            code: 'ERELEASED',
+          });
+        };
+      });
+    try {
+      expect(await withChannelPidfileLockAsync(pidfile, async () => 'ok')).toBe(
+        'ok',
+      );
+      expect(stderrSpy).toHaveBeenCalledWith(
+        expect.stringContaining('[pidfile-lock] lock compromised'),
+      );
+    } finally {
+      lockSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
   });
 });

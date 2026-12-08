@@ -13,6 +13,7 @@ import {
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import {
   isLocalIdentity,
@@ -445,8 +446,14 @@ export function parsePrWatchState(
 export type PrWatchReadResult =
   | { kind: 'absent' }
   | { kind: 'invalid'; filePath: string }
-  | { kind: 'state'; filePath: string; state: PrWatchState }
+  | { kind: 'state'; filePath: string; state: PrWatchState; rawDigest: string }
   | { kind: 'error'; filePath: string; error: unknown };
+
+const MAX_PR_WATCH_STATE_BYTES = 2 * 1024 * 1024;
+
+function prWatchRawDigest(raw: string): string {
+  return createHash('sha256').update(raw, 'utf8').digest('hex');
+}
 
 function effectiveUid(): number | undefined {
   return process.geteuid?.();
@@ -516,7 +523,7 @@ export async function readPrWatchState(
   }
   const state = parsePrWatchState(parsed, identity);
   if (!state) return { kind: 'invalid', filePath };
-  return { kind: 'state', filePath, state };
+  return { kind: 'state', filePath, state, rawDigest: prWatchRawDigest(raw) };
 }
 
 async function ensureWatchDir(watchDir: string): Promise<void> {
@@ -624,13 +631,24 @@ export async function writePrWatchState(
   }
 }
 
+export interface DeletePrWatchStateOptions {
+  /**
+   * When set, re-verify the on-disk file's SHA-256 digest immediately before
+   * unlinking and skip deletion (returning `false`) if another writer persisted
+   * any update across the caller's async read/delete boundary.
+   */
+  expectedDigest?: string;
+}
+
 export async function deletePrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
+  options?: DeletePrWatchStateOptions,
 ): Promise<boolean> {
   return deletePrWatchStateFile(
     watchDir,
     path.basename(prWatchFilePath(watchDir, identity)),
+    options,
   );
 }
 
@@ -652,6 +670,7 @@ export async function listPrWatchStateFiles(
 export async function deletePrWatchStateFile(
   watchDir: string,
   fileName: string,
+  options?: DeletePrWatchStateOptions,
 ): Promise<boolean> {
   if (!STATE_FILE_PATTERN.test(fileName)) return false;
   const filePath = path.join(watchDir, fileName);
@@ -672,8 +691,50 @@ export async function deletePrWatchStateFile(
       { code: 'ENOTREG' },
     );
   }
-  await fsPromises.unlink(filePath);
-  return true;
+  if (options?.expectedDigest !== undefined) {
+    let handle: FileHandle;
+    try {
+      handle = await openNoFollow(filePath, { nonBlocking: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return false;
+      if (code === 'ELOOP') {
+        throw Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        );
+      }
+      throw error;
+    }
+    try {
+      const openedStats = await handle.stat();
+      if (uid !== undefined && openedStats.uid !== uid) {
+        throw uidMismatchError(filePath, openedStats.uid);
+      }
+      if (!openedStats.isFile()) {
+        throw Object.assign(
+          new Error(`PR watch path ${filePath} is not a regular file.`),
+          { code: 'ENOTREG' },
+        );
+      }
+      if (openedStats.size > MAX_PR_WATCH_STATE_BYTES) {
+        return false;
+      }
+      const raw = await handle.readFile('utf-8');
+      if (prWatchRawDigest(raw) !== options.expectedDigest) {
+        return false;
+      }
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+  try {
+    await fsPromises.unlink(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 /** Remove temp files left by a crash mid-write; called after a claim. */
@@ -798,13 +859,11 @@ async function readOwnerFileGuarded(ownerPath: string): Promise<OwnerFileRead> {
   }
   let handle: FileHandle;
   try {
-    handle = await fsPromises.open(
-      ownerPath,
-      constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
-        (constants.O_NONBLOCK ?? 0),
-    );
+    handle = await openNoFollow(ownerPath, { nonBlocking: true });
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'absent' };
+    }
     return {
       kind: 'error',
       reason: `cannot open ${ownerPath}: ${String(error)}`,
