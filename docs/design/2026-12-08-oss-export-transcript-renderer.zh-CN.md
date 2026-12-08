@@ -2,12 +2,12 @@
 
 [English](2026-12-08-oss-export-transcript-renderer.md) | [简体中文](2026-12-08-oss-export-transcript-renderer.zh-CN.md)
 
-**状态：** 提案（Proposed）
+**状态：** 已实现（OSS 托管见 [#19469](https://github.com/QwenLM/qwen-code/pull/19469)，npm 移除见 [#19568](https://github.com/QwenLM/qwen-code/pull/19568)）
 **日期：** 2026-12-08
 
 ## 问题背景
 
-导出的 HTML 会话记录通过外链加载运行时脚本（`export-transcript-document.js`，约 2.19 MB）和作用域样式表（`export-transcript-document.css`，约 1.93 MB），并启用 `sha384` SRI 校验与 `crossorigin="anonymous"`。当前这两份静态资产随 `@qwen-code/qwen-code` 主包发布到 npm，并通过 `unpkg.com` 分发：
+导出的 HTML 会话记录通过外链加载运行时脚本（`export-transcript-document.js`，约 2.19 MB）和作用域样式表（`export-transcript-document.css`，约 1.93 MB），并启用 `sha384` SRI 校验与 `crossorigin="anonymous"`。迁移至 OSS 之前，这两份静态资产随 `@qwen-code/qwen-code` 主包发布到 npm，并通过 `unpkg.com` 分发：
 
 ```text
 https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,css}
@@ -42,7 +42,7 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 2. **解耦导出渲染器托管与 npm/unpkg**：在 `release.yml` 创建 GitHub Release 之前，将 `export-transcript-document.{js,css}` 直接上传至阿里云 OSS 并完成就绪校验。
 3. **采用基于 `sha384` 的内容寻址不可变 URL**：URL 与 SRI 摘要一一绑定，未变更的资产（特别是 CSS）跨版本自动去重并永久命中浏览器缓存。
 4. **保持安全模型与兼容性零退化**：保留严格 CSP、`sha384` SRI、`crossorigin="anonymous"`、本地 `file://` 打开（`Origin: null` CORS）、委托构建机制，以及历史已导出 HTML 的正常打开。
-5. **过渡期保留 npm 包内原有资产**：不立即从 `@qwen-code/qwen-code` npm 包中移除 `export-transcript-document.{js,css}`，确保现有脚本和外部消费者平滑过渡。*（已落地：`v0.29.7` 是最后一个同时携带两个资产的 npm 版本，其后由 PR #19568 移除。）*
+5. **过渡期保留 npm 包内原有资产**：不立即从 `@qwen-code/qwen-code` npm 包中移除 `export-transcript-document.{js,css}`，确保现有脚本和外部消费者平滑过渡。_（已落地：`v0.29.7` 是最后一个同时携带两个资产的 npm 版本，其后由 PR #19568 移除。）_
 
 ## 范围边界
 
@@ -53,11 +53,11 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 - 在 `.github/workflows/release.yml` 的 `publish` job 中，先上传并校验导出渲染器，再发布 npm 包和 GitHub Release。
 - 更新 `.github/workflows/release-vscode-companion.yml` 的 `Verify published export renderer`，改为校验 OSS URL（含 CORS 头与逐字节 `cmp`），重试预算由 40 分钟缩减至约 60 秒。
 - 同步更新受 URL 格式及 workflow 变更影响的单测、契约测试与 workflow 元测试。
+- 从 `@qwen-code/qwen-code` npm tarball 中移除 `export-transcript-document.{js,css}`（可瘦身约 4.1 MB）。_（已在 `v0.29.7` 之后由 PR #19568 落地；委托构建必须固定到同时发布两个资产的版本——0.23.3 至 `v0.29.7`。）_
 
 ### 非本次范围（后续工作）
 
 - 为 `qwen-code-assets` 接入自定义全球 CDN 域名。更换域名时须同步修改 URL 生成、发布器、预览校验和 Web Shell CSP。
-- 从 `@qwen-code/qwen-code` npm tarball 中移除 `export-transcript-document.{js,css}`（可瘦身约 4.1 MB）。*（已在 `v0.29.7` 之后由 PR #19568 落地；委托构建必须固定到同时发布两个资产的版本——0.23.3 至 `v0.29.7`。）*
 - 修改 `EXPORT_TRANSCRIPT_RENDERER_VERSION` 格式（`<semver>+<16-hex-build-id>`）或 V1/V2 会话导出信封 schema。
 - 修改 `integration-tests/chat-transcript-document.test.ts` 中钉死的 `0.28.3` 历史版本兼容性测试（该用例专门用于验证历史 V1 渲染器，继续沿用 unpkg/npm 路径）。
 
@@ -151,14 +151,14 @@ npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-c
 
 ## 关键设计决策与权衡
 
-| 决策点                               | 选定方案                                                                | 理由                                                                                                                                                      |
-| :----------------------------------- | :---------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| URL 寻址键                           | 基于 SRI 推导的 `sha384-<hex32>`                                        | URL 与 SRI 数学绑定，用于本地构建（发布到 OSS）的资产；委托构建仍沿用按版本寻址的 unpkg URL；CSS 未变更时跨版本自动去重；天然适配 1 年 `immutable` 缓存。 |
-| 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | 构建、发布、预览和 CSP 使用相同的固定域名。                                                                                                               |
-| 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                         | npm 安装和 GitHub Release 都不会早于渲染器就绪。                                                                                                          |
-| 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                        | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                   |
-| npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`，已由 PR #19568 移除                    | 零破坏性变更，兼容既有脚本、镜像与历史用例；`v0.29.7` 是最后一个同时携带两个资产的 npm 版本。                                                                          |
-| `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                  | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                    |
+| 决策点                               | 选定方案                                                                  | 理由                                                                                                                                                      |
+| :----------------------------------- | :------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| URL 寻址键                           | 基于 SRI 推导的 `sha384-<hex32>`                                          | URL 与 SRI 数学绑定，用于本地构建（发布到 OSS）的资产；委托构建仍沿用按版本寻址的 unpkg URL；CSS 未变更时跨版本自动去重；天然适配 1 年 `immutable` 缓存。 |
+| 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer`   | 构建、发布、预览和 CSP 使用相同的固定域名。                                                                                                               |
+| 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                           | npm 安装和 GitHub Release 都不会早于渲染器就绪。                                                                                                          |
+| 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                          | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                   |
+| npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`，已由 PR #19568 移除 | 过渡期内未破坏既有脚本、镜像与历史用例；`v0.29.7` 是最后一个同时携带两个资产的 npm 版本。                                                                 |
+| `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                    | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                    |
 
 ## 约束与风险
 
