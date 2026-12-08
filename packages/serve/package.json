@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/serve",
   "private": true,
-  "version": "0.29.6",
+  "version": "0.29.7-preview.0",
   "description": "The daemon behind qwen serve",
   "repository": {
     "type": "git",
