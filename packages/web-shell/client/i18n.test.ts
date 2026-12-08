@@ -1411,6 +1411,16 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.collapseComposer',
   'composerMobile.expandComposer',
   'composerMobile.expandComposerWithDraft',
+  'composerMobile.expandComposerRunning',
+  'composerMobile.expandComposerRunningWithDraft',
+] as const;
+
+const MOBILE_COLLAPSE_KEYS = [
+  'composerMobile.collapseComposer',
+  'composerMobile.expandComposer',
+  'composerMobile.expandComposerWithDraft',
+  'composerMobile.expandComposerRunning',
+  'composerMobile.expandComposerRunningWithDraft',
 ] as const;
 
 describe('touch follow-up catalog parity', () => {
@@ -1422,6 +1432,17 @@ describe('touch follow-up catalog parity', () => {
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+      }
+    }
+    for (const key of MOBILE_COLLAPSE_KEYS) {
+      const en = getTranslator('en')(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
       }
     }
   });
@@ -1591,6 +1612,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.startFailed',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
+  'autofixPr.action.startInSessionHint',
   'autofixPr.action.resume',
   'autofixPr.action.resumeHint',
   'autofixPr.action.watching',
@@ -1935,9 +1957,11 @@ const BACKGROUND_ROUND_KEYS = [
 
 describe('background rounds catalog parity', () => {
   it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
-    for (const key of BACKGROUND_ROUND_KEYS) {
+    for (const key of [...BACKGROUND_ROUND_KEYS, 'askUser.recommended']) {
       const vars =
-        key.endsWith('expand') || key.endsWith('collapse')
+        key === 'askUser.recommended' ||
+        key.endsWith('expand') ||
+        key.endsWith('collapse')
           ? undefined
           : { count: 20 };
       const en = getTranslator('en')(key, vars);

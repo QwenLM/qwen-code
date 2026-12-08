@@ -14,6 +14,7 @@ import {
   ArchiveIcon,
   DatabaseIcon,
   FlaskConicalIcon,
+  MonitorIcon,
   PaletteIcon,
   ServerIcon,
   Settings2Icon,
@@ -113,6 +114,11 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  /**
+   * Desktop-shell Conversations root selection (#19428). A shell-level,
+   * scope-independent choice; rendered only when the host provides it.
+   */
+  desktopConversationsSection?: ReactNode;
   /** Optional workspace switcher rendered beside the scope tabs. */
   workspaceControl?: ReactNode;
   embedded?: boolean;
@@ -312,6 +318,7 @@ type SettingsPageItem =
   | { type: 'connections' }
   | { type: 'archived-sessions' }
   | { type: 'workspace-directories' }
+  | { type: 'desktop-conversations' }
   | { type: 'model-management' };
 
 interface SettingsPageCategory {
@@ -341,25 +348,27 @@ function CategoryIcon({ category }: { category: string }) {
   const Icon =
     normalized === 'archived'
       ? ArchiveIcon
-      : normalized.includes('ui')
-        ? PaletteIcon
-        : normalized.includes('tool')
-          ? WrenchIcon
-          : normalized.includes('context')
-            ? DatabaseIcon
-            : normalized.includes('privacy')
-              ? ShieldIcon
-              : normalized.includes('model')
-                ? BotIcon
-                : normalized.includes('connection')
-                  ? CableIcon
-                  : normalized.includes('daemon')
-                    ? ServerIcon
-                    : normalized.includes('advanced')
-                      ? SlidersHorizontalIcon
-                      : normalized.includes('experimental')
-                        ? FlaskConicalIcon
-                        : Settings2Icon;
+      : normalized === 'desktop'
+        ? MonitorIcon
+        : normalized.includes('ui')
+          ? PaletteIcon
+          : normalized.includes('tool')
+            ? WrenchIcon
+            : normalized.includes('context')
+              ? DatabaseIcon
+              : normalized.includes('privacy')
+                ? ShieldIcon
+                : normalized.includes('model')
+                  ? BotIcon
+                  : normalized.includes('connection')
+                    ? CableIcon
+                    : normalized.includes('daemon')
+                      ? ServerIcon
+                      : normalized.includes('advanced')
+                        ? SlidersHorizontalIcon
+                        : normalized.includes('experimental')
+                          ? FlaskConicalIcon
+                          : Settings2Icon;
   return <Icon data-icon="inline-start" aria-hidden="true" />;
 }
 
@@ -741,6 +750,7 @@ export function SettingsMessage({
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  desktopConversationsSection,
   workspaceControl,
   embedded = false,
   initialCategory,
@@ -879,6 +889,15 @@ export function SettingsMessage({
         items: [{ type: 'workspace-directories' }],
       });
     }
+    // The desktop Conversations root is a shell-level choice, not a daemon
+    // workspace/user setting, so it shows under both scope tabs.
+    if (desktopConversationsSection) {
+      groups.push({
+        id: 'Desktop',
+        label: formatSettingCategory('Desktop', t),
+        items: [{ type: 'desktop-conversations' }],
+      });
+    }
     return groups
       .map((group) => ({
         ...group,
@@ -899,7 +918,9 @@ export function SettingsMessage({
                       ? 'builtin:archived-sessions'
                       : item.type === 'workspace-directories'
                         ? 'builtin:workspace-directories'
-                        : 'builtin:model-management';
+                        : item.type === 'desktop-conversations'
+                          ? 'builtin:desktop-conversations'
+                          : 'builtin:model-management';
           return isItemVisible(id, presentation);
         }),
       }))
@@ -914,6 +935,7 @@ export function SettingsMessage({
     connections,
     archivedSessions,
     workspaceDirectoriesSection,
+    desktopConversationsSection,
     scope,
     presentation,
     showInitialLoading,
@@ -1000,7 +1022,8 @@ export function SettingsMessage({
         item.type !== 'model-management' &&
         item.type !== 'connections' &&
         item.type !== 'archived-sessions' &&
-        item.type !== 'workspace-directories',
+        item.type !== 'workspace-directories' &&
+        item.type !== 'desktop-conversations',
     ) ?? [];
   const showModelManagement = activeGroup?.items.some(
     (item) => item.type === 'model-management',
@@ -1015,6 +1038,9 @@ export function SettingsMessage({
   );
   const showWorkspaceDirectories = activeGroup?.items.some(
     (item) => item.type === 'workspace-directories',
+  );
+  const showDesktopConversations = activeGroup?.items.some(
+    (item) => item.type === 'desktop-conversations',
   );
 
   const renderSelect = (
@@ -1589,6 +1615,7 @@ export function SettingsMessage({
                   </div>
                 )}
                 {showWorkspaceDirectories && workspaceDirectoriesSection}
+                {showDesktopConversations && desktopConversationsSection}
               </div>
             )}
           </section>

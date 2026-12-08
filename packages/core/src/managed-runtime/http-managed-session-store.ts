@@ -891,6 +891,8 @@ const EXTENSION_RECORD_KINDS = new Set(
   ),
 );
 
+const KNOWN_RESOURCE_LIMIT = 32;
+
 // Resources a pre-closure-edge snapshot may name without having staged them:
 // extension contribution children, plus the children a pre-fix config_install
 // record named. The inspection, native-page and commit walks degrade an absent
@@ -908,7 +910,21 @@ const LEGACY_EXTENSION_CLOSURE_KINDS = new Set([
 class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   private readonly staged = new Map<
     string,
-    { ref: ManagedSessionDurableRef; bytes: Buffer; external?: boolean }
+    {
+      ref: ManagedSessionDurableRef;
+      bytes: Buffer;
+      external?: boolean;
+      nested?: ManagedSessionDurableRef[];
+    }
+  >();
+  // The references of resources the store already holds, so a commit that
+  // closes over one again needs neither its read of up to 32 MiB nor a parse:
+  // a Hosted model request is committed again by its attempt's terminal event,
+  // and every model round's commits reach the Session's definition. Resources
+  // never change, so an entry stays true; the bound keeps the recent ones.
+  private readonly known = new Map<
+    string,
+    { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
   >();
   private client: ManagedSessionStoreHttpClient | undefined;
 
@@ -920,8 +936,15 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     kind: string,
     source: Buffer,
     resourceId?: string,
+    nestedRefs?: readonly ManagedSessionDurableRef[],
   ): Promise<ManagedSessionDurableRef> {
     const safeKind = assertManagedSessionStableId(kind, 'resource kind');
+    const nested = nestedRefs?.map((nestedRef) =>
+      assertManagedSessionDurableRef(
+        nestedRef as unknown as ManagedSessionJsonValue,
+        'nested resource',
+      ),
+    );
     const maxBytes = managedSessionInlineResourceBytes(safeKind);
     const bytes = Buffer.from(source);
     const ref: ManagedSessionDurableRef = {
@@ -938,10 +961,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         );
       }
       await this.client.externalizeResource(ref, bytes);
-      this.staged.set(ref.resourceId, { ref, bytes, external: true });
+      this.staged.set(ref.resourceId, { ref, bytes, external: true, nested });
       return ref;
     }
-    this.staged.set(ref.resourceId, { ref, bytes });
+    this.staged.set(ref.resourceId, { ref, bytes, nested });
     return ref;
   }
 
@@ -1031,7 +1054,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       const staged = this.staged.get(ref.resourceId);
       if (staged !== undefined) {
         requireSameRef(staged.ref, ref);
-        const nested = collectNestedResourceRefs(ref, staged.bytes);
+        // Declared references come from the publisher's own bytes, so they are
+        // not parsed here; the store still validates the resource at commit.
+        const nested =
+          staged.nested ?? collectNestedResourceRefs(ref, staged.bytes);
         const children =
           ref.kind === CHECKPOINT_HISTORY_KIND
             ? nested.filter((child) => this.staged.has(child.resourceId))
@@ -1050,10 +1076,12 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         ref.kind !== CHECKPOINT_HISTORY_KIND &&
         isReferenceContainer(ref.kind)
       ) {
-        for (const nested of collectNestedResourceRefs(
-          ref,
-          await this.read(ref),
-        )) {
+        const known = this.known.get(ref.resourceId);
+        if (known !== undefined) requireSameRef(known.ref, ref);
+        const children =
+          known?.nested ?? collectNestedResourceRefs(ref, await this.read(ref));
+        this.remember(ref, children);
+        for (const nested of children) {
           // A legacy bundle may name a contributions child (or part) that was
           // never staged — the commit-side counterpart of the read-side
           // tolerance (R6-1 / R7-1). Drop only an absent one from the closure;
@@ -1084,11 +1112,27 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   }
 
   releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void {
-    for (const ref of refs) this.staged.delete(ref.resourceId);
+    for (const ref of refs) {
+      const staged = this.staged.get(ref.resourceId);
+      if (staged?.nested !== undefined)
+        this.remember(staged.ref, staged.nested);
+      this.staged.delete(ref.resourceId);
+    }
   }
 
   clear(): void {
     this.staged.clear();
+    this.known.clear();
+  }
+
+  private remember(
+    ref: ManagedSessionDurableRef,
+    nested: ManagedSessionDurableRef[],
+  ): void {
+    this.known.delete(ref.resourceId);
+    this.known.set(ref.resourceId, { ref, nested });
+    if (this.known.size > KNOWN_RESOURCE_LIMIT)
+      this.known.delete(this.known.keys().next().value!);
   }
 }
 
@@ -4252,11 +4296,27 @@ function decodeRecords(bytes: Buffer): unknown[] {
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {
-  const parsed = parseManagedSessionRecordJson(
-    JSON.stringify(value),
-    MANAGED_SESSION_LIMITS.maxEventBytes,
-  );
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text, 'utf8') > MANAGED_SESSION_LIMITS.maxEventBytes) {
+    throw new ManagedSessionRecordError(
+      `record exceeds ${MANAGED_SESSION_LIMITS.maxEventBytes} UTF-8 bytes.`,
+    );
+  }
+  const parsed: unknown = JSON.parse(text);
+  // JSON.stringify writes no duplicate keys and JSON.parse returns only plain
+  // JSON values, so depth is the one record rule this copy can still break.
+  assertRecordDepth(parsed);
   return asRecord(parsed, label);
+}
+
+function assertRecordDepth(value: unknown, depth = 1): void {
+  if (value === null || typeof value !== 'object') return;
+  if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) {
+    throw new ManagedSessionRecordError(
+      `record exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+    );
+  }
+  for (const child of Object.values(value)) assertRecordDepth(child, depth + 1);
 }
 
 export interface StoredTransaction {
@@ -4528,7 +4588,8 @@ export function collectNestedResourceRefs(
     ref.kind === 'managed-definition' ||
     ref.kind === 'managed-action-options' ||
     ref.kind === 'managed-hook-plan' ||
-    ref.kind === 'managed-hook-message-chunks'
+    ref.kind === 'managed-hook-message-chunks' ||
+    ref.kind === 'managed-hook-input-chunks'
   ) {
     // A config_install record names its own bundle, root snapshot and the
     // stage/enable acknowledgements (managed-session-resource-references.ts),
@@ -4541,8 +4602,14 @@ export function collectNestedResourceRefs(
       MANAGED_SESSION_LIMITS.maxEventBytes,
     );
     if (ref.kind === 'managed-hook-plan')
-      return collectRefs([(record as { messagesRef?: unknown }).messagesRef]);
-    if (ref.kind === 'managed-hook-message-chunks')
+      return collectRefs([
+        (record as { messagesRef?: unknown }).messagesRef,
+        (record as { inputRef?: unknown }).inputRef,
+      ]);
+    if (
+      ref.kind === 'managed-hook-message-chunks' ||
+      ref.kind === 'managed-hook-input-chunks'
+    )
       return collectRefs((record as { parts: unknown[] }).parts);
     if (ref.kind === 'managed-config_install') {
       // Exclude previousRecordRef: it belongs to the predecessor's own
@@ -4603,6 +4670,7 @@ function isReferenceContainer(kind: string): boolean {
       'managed-action-options',
       'managed-hook-plan',
       'managed-hook-message-chunks',
+      'managed-hook-input-chunks',
       MANAGED_MESSAGE_CHUNKS_KIND,
       'managed-tool-outcome-chunks',
       // Phase 3b: a draining Harness commits a manifest it never staged in

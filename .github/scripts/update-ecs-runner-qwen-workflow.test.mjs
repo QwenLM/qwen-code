@@ -225,19 +225,20 @@ describe('ECS runner qwen update workflow', () => {
     for (const pool of pools) {
       assert.match(pool, /^ecs-update-(hk|hz)-\d+$/);
     }
-    // The fleet is hz7-hz16 (hz7-hz13 general/review/release + hz14-hz16
-    // dedicated verify pool): every host gets exactly one leg. The former
-    // hk and hz1-hz6 hosts have no registered runners left, and a leg whose
-    // label matches no registered runner never runs and is never reported.
-    // The negative pins use EXACT labels: a substring `includes('hz-1')`
-    // would also match 'hz-13'.
-    for (const host of [7, 8, 9, 10, 11, 12, 13, 14, 15, 16]) {
+    // The fleet is hz7-hz14 and hz16 (hz7-hz13 general/review/release +
+    // hz14/hz16 dedicated verify pool): every host gets exactly one leg. The
+    // former hk, hz1-hz6 and hz15 hosts have no registered runners left —
+    // hz15 now runs only ephemeral container runners, which install qwen per
+    // run — and a leg whose label matches no registered runner never runs and
+    // is never reported. The negative pins use EXACT labels: a substring
+    // `includes('hz-1')` would also match 'hz-13'.
+    for (const host of [7, 8, 9, 10, 11, 12, 13, 14, 16]) {
       assert.ok(
         pools.includes(`ecs-update-hz-${host}`),
         `ecs-update-hz-${host} lost its leg`,
       );
     }
-    for (const host of [1, 2, 3, 4, 5, 6]) {
+    for (const host of [1, 2, 3, 4, 5, 6, 15]) {
       assert.ok(
         !pools.includes(`ecs-update-hz-${host}`),
         `ecs-update-hz-${host} has no registered runner left`,
@@ -251,17 +252,21 @@ describe('ECS runner qwen update workflow', () => {
     }
     // Counted last on purpose: a re-added leg should fail on the host that has
     // no runner, not on an opaque length mismatch.
-    assert.equal(pools.length, 10, 'one leg per host of the hz7-hz16 fleet');
+    assert.equal(
+      pools.length,
+      9,
+      'one leg per host of the hz7-hz14 and hz16 fleet',
+    );
     // Static single-label runs-on: actionlint can still check every matrix
-    // label it sees, and the hz14-hz16 verify pool runners do not carry the
+    // label it sees, and the hz14/hz16 verify pool runners do not carry the
     // default self-hosted/Linux/X64 labels — requiring `self-hosted` or
-    // `linux` here would leave those three legs queued forever.
+    // `linux` here would leave those two legs queued forever.
     assert.ok(workflow.includes("    runs-on: ['${{ matrix.runner }}']"));
     assert.ok(
       !workflow.includes(
         "    runs-on: ['self-hosted', 'linux', '${{ matrix.runner }}']",
       ),
-      'hz14-hz16 runners do not carry self-hosted/linux default labels',
+      'hz14/hz16 runners do not carry self-hosted/linux default labels',
     );
     // Every matrix label must be declared for actionlint, and no declaration
     // may outlive its leg. Both directions read the file with comments gone:
@@ -1005,10 +1010,12 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
       assert.ok(!reported.body.includes(healthy));
     }
     assert.ok(reported.body.includes('Target version: `0.22.3`'));
-    // Clarify host-CLI scope so an hz14-hz16 failure does not mislead an
+    // Clarify host-CLI scope so an hz14/hz16 failure does not mislead an
     // on-call operator into thinking containerized `/verify` reports are stale.
     assert.ok(
-      reported.body.includes('Containerized `/verify` runs on `hz14`–`hz16`'),
+      reported.body.includes(
+        'Containerized `/verify` runs on `hz14` and `hz16`',
+      ),
     );
     assert.ok(reported.calls.includes('gh issue create'));
     assert.ok(!reported.calls.includes('gh issue comment'));

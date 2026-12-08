@@ -894,7 +894,8 @@ public class HarnessCoordinator {
                     admission = ingest
                             ? harness.submit(session.tenantId(), session.sessionId(),
                                     current.promptId(), current.input(),
-                                    current.payloadDigest(), current.turnId())
+                                    current.payloadDigest(), current.turnId(),
+                                    () -> !leaseLost.get())
                             : harness.submit(session.tenantId(),
                                     session.sessionId(), current.promptId(),
                                     current.input(), current.payloadDigest());
@@ -1087,7 +1088,7 @@ public class HarnessCoordinator {
                 incoming));
         HarnessEventRecorder recorder = new HarnessEventRecorder(store,
                 projector, turn, owner, bootId, stream.eventEpoch(),
-                batchMaxEvents, batchMaxBytes, () -> requireLease(leaseLost));
+                batchMaxEvents, batchMaxBytes, true, () -> requireLease(leaseLost));
         long flushAt = 0;
         long statusAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();

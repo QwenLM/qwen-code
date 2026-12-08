@@ -24,7 +24,10 @@ export function runWithWorkspaceRuntimeStorage<T>(
 
 export function createWorkspaceRuntimeSessionService(
   runtime: WorkspaceRuntime,
-  options: Omit<SessionServiceOptions, 'runtimeBaseDir'> = {},
+  options: Omit<
+    SessionServiceOptions,
+    'runtimeBaseDir' | 'allowPersistedIndexCache'
+  > = {},
 ): SessionService {
   const worktreeRoot =
     options.worktreeRoot ??
@@ -33,6 +36,7 @@ export function createWorkspaceRuntimeSessionService(
       : undefined);
   return new SessionService(runtime.workspaceCwd, {
     ...options,
+    allowPersistedIndexCache: runtime.trusted,
     ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });

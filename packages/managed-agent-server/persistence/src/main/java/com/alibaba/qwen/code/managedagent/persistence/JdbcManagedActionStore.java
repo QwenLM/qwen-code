@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -121,15 +122,16 @@ public class JdbcManagedActionStore
             int eventCount,
             byte[] bytes,
             Function<String, StoredResource> resources) {
-        apply(tenantId, workspaceId, sessionId, firstSequence, eventCount, bytes, resources, new HashMap<>());
+        apply(tenantId, workspaceId, sessionId, firstSequence, eventCount, ManagedExtensionRecordStore.parseRecords(bytes),
+                resources, new HashMap<>());
     }
 
     void apply(String tenantId, String workspaceId, String sessionId, long firstSequence,
-            int eventCount, byte[] bytes, Function<String, StoredResource> resources, Map<String, JsonNode> hostedReferences) {
+            int eventCount, List<JsonNode> records, Function<String, StoredResource> resources, Map<String, JsonNode> hostedReferences) {
         int index = -1;
-        for (String line : new String(bytes, StandardCharsets.UTF_8).split("\n")) {
+        for (JsonNode record : records) {
             index++;
-            JsonNode record = read(line);
+            require(record != null);
             if (!"managed_session_event_v1".equals(record.path("subtype").asText())) {
                 continue;
             }
