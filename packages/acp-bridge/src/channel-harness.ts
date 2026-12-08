@@ -388,6 +388,15 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       }
       decrementRuntimeOperationReservation();
       if (
+        options?.signal?.aborted &&
+        channel &&
+        !channel.isDying &&
+        channelLifecycle.has(channel) &&
+        hasNoChannelWork(channel) &&
+        resolvedChannelIdleTimeoutMs(channel.executionEngine) === 0
+      ) {
+        await killChannelWithLog(channel, 'aborted channel preheat');
+      } else if (
         channel &&
         channelLifecycle.has(channel) &&
         resolvedChannelIdleTimeoutMs() > 0
@@ -473,6 +482,33 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
         path.isAbsolute(applied)
         ? applied
         : undefined;
+    },
+    notifyTeardown(
+      cb: BridgeSpawnRequest['onFailedSpawnTeardown'],
+      promise: Promise<unknown>,
+    ): void {
+      cb?.(
+        promise.then(
+          () => true,
+          () => false,
+        ),
+      );
+    },
+    createAbandonedSettlement(
+      set: Set<Promise<void>>,
+      onAbandoned: ((settlement: Promise<void>) => void) | undefined,
+      onFailedTeardown: BridgeSpawnRequest['onFailedSpawnTeardown'],
+    ): (closed: boolean) => void {
+      let resolveClosed!: (closed: boolean) => void;
+      const closedSettlement = new Promise<boolean>((r) => {
+        resolveClosed = r;
+      });
+      const settlement = closedSettlement.then(() => undefined);
+      set.add(settlement);
+      void settlement.finally(() => set.delete(settlement));
+      onAbandoned?.(settlement);
+      onFailedTeardown?.(closedSettlement);
+      return resolveClosed;
     },
     changeSessionCwd(
       channel: HarnessChannel,

@@ -413,6 +413,13 @@ export interface BridgeSpawnRequest {
     path: string;
     allowedRoots?: string[];
   };
+  /**
+   * Optional observer invoked when a failed spawn leaves an in-flight or
+   * abandoned child session/channel whose teardown settles asynchronously
+   * (or could not be confirmed). Resolves to `true` only once the child
+   * session/channel is definitely gone.
+   */
+  onFailedSpawnTeardown?: (settlement: Promise<boolean>) => void;
   /** Branch metadata, set by the daemon route before spawn. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
@@ -3763,7 +3770,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * cold-start latency. Fire-and-forget; failures are logged and the
    * first session falls back to lazy spawn.
    */
-  preheat(options?: { keepAliveMs?: number }): Promise<void>;
+  preheat(options?: {
+    keepAliveMs?: number;
+    signal?: AbortSignal;
+  }): Promise<void>;
 }
 
 export interface BridgeShutdownOptions {

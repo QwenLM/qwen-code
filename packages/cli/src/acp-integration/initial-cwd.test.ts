@@ -182,6 +182,27 @@ describe('ACP initial-cwd helpers', () => {
       code: -32004,
       data: { errorKind: 'containment_violation', path: outsideDir },
     });
+    await expect(
+      resolveInitialSessionWorkingDir({
+        meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: {
+            path: path.dirname(worktreesRoot),
+            allowedRoots: [worktreesRoot],
+          },
+        },
+        workspaceCwd: workspaceDir,
+        settings: makeSettings(false),
+        trustedManagedParent: true,
+        provisionalStandalone: false,
+        agentHostReadOnly: false,
+      }),
+    ).rejects.toMatchObject({
+      code: -32004,
+      data: {
+        errorKind: 'containment_violation',
+        path: path.dirname(worktreesRoot),
+      },
+    });
   });
 
   it('rejects missing directories and regular files with directory_not_found', async () => {
@@ -249,6 +270,28 @@ describe('ACP initial-cwd helpers', () => {
       data: { errorKind: 'directory_not_trusted', path: worktreeDir },
     });
 
+    hoisted.isPathTrusted.mockReturnValue(undefined);
+    await expect(
+      resolveInitialSessionWorkingDir({
+        meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: {
+            path: worktreeDir,
+            allowedRoots: [worktreesRoot],
+          },
+        },
+        workspaceCwd: workspaceDir,
+        settings: makeSettings(true),
+        trustedManagedParent: true,
+        provisionalStandalone: false,
+        agentHostReadOnly: false,
+      }),
+    ).rejects.toMatchObject({
+      code: -32001,
+      data: { errorKind: 'directory_not_trusted', path: worktreeDir },
+    });
+    expect(hoisted.isPathTrusted).toHaveBeenCalledWith(worktreeDir);
+
+    hoisted.isPathTrusted.mockClear();
     hoisted.isPathTrusted.mockReturnValue(true);
     await expect(
       resolveInitialSessionWorkingDir({
@@ -265,9 +308,47 @@ describe('ACP initial-cwd helpers', () => {
         agentHostReadOnly: false,
       }),
     ).resolves.toBe(worktreeDir);
+    expect(hoisted.isPathTrusted).toHaveBeenCalledWith(worktreeDir);
   });
 
   it('rejects unsupported session types and malformed payloads', async () => {
+    await expect(
+      resolveNewSessionCwdOptions(
+        {
+          cwd: workspaceDir,
+          _meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: worktreeDir } },
+        },
+        makeSettings(false),
+        true,
+        'legacy',
+        'standalone',
+        undefined,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
+
+    await expect(
+      resolveInitialSessionWorkingDir({
+        meta: { [SESSION_INITIAL_CWD_META_KEY]: null },
+        workspaceCwd: workspaceDir,
+        settings: makeSettings(false),
+        trustedManagedParent: true,
+        provisionalStandalone: false,
+        agentHostReadOnly: false,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+
+    for (const blank of ['', '   ']) {
+      await expect(
+        resolveInitialSessionWorkingDir({
+          meta: { [SESSION_INITIAL_CWD_META_KEY]: { path: blank } },
+          workspaceCwd: workspaceDir,
+          settings: makeSettings(false),
+          trustedManagedParent: true,
+          provisionalStandalone: false,
+          agentHostReadOnly: false,
+        }),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
     await expect(
       resolveNewSessionCwdOptions(
         {
@@ -302,6 +383,22 @@ describe('ACP initial-cwd helpers', () => {
           [SESSION_INITIAL_CWD_META_KEY]: {
             path: worktreeDir,
             allowedRoots: [],
+          },
+        },
+        workspaceCwd: workspaceDir,
+        settings: makeSettings(false),
+        trustedManagedParent: true,
+        provisionalStandalone: false,
+        agentHostReadOnly: false,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+
+    await expect(
+      resolveInitialSessionWorkingDir({
+        meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: {
+            path: worktreeDir,
+            allowedRoots: ['   '],
           },
         },
         workspaceCwd: workspaceDir,

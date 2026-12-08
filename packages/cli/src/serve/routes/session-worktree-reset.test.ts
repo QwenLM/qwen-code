@@ -2282,7 +2282,7 @@ describe('POST /session/:id/load worktree classifications', () => {
     fixture.fake.spawnOrAttach.mockImplementationOnce(async () => ({
       sessionId: randomUUID(),
       attached: false,
-      currentCwd: fixture.worktreeDir,
+      currentCwd: fixture.realTarget,
     }));
 
     const response = await request(fixture.app)
@@ -2293,7 +2293,7 @@ describe('POST /session/:id/load worktree classifications', () => {
     expect(fixture.fake.spawnOrAttach).toHaveBeenCalledWith(
       expect.objectContaining({
         initialCwd: expect.objectContaining({
-          path: fixture.worktreeDir,
+          path: fixture.realTarget,
         }),
       }),
     );

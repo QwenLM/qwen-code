@@ -1912,7 +1912,7 @@ export async function loadCliConfig(
     bareMode || safeMode
       ? BUILT_IN_OUTPUT_STYLES
       : await loadOutputStyleCatalog({
-          projectRoot: trustedFolder ? workingDir : undefined,
+          projectRoot: trustedFolder ? cwd : undefined,
         });
 
   // Set the context filename in the server's memoryTool module BEFORE loading memory

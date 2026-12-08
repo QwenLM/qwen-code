@@ -16951,16 +16951,26 @@ describe('createServeApp', () => {
       }
     });
 
-    it('overlaps bridge.preheat() with git worktree creation only when the channel is cold', async () => {
+    it('overlaps bridge.preheat() with git worktree creation only when the workspace-control channel is cold', async () => {
       const canonicalPath = `${WS_BOUND}/.qwen/worktrees/cold-wt`;
       const order: string[] = [];
-      let channelLive = false;
+      let controlLive = false;
+      let anyChannelLive = true;
+      let releasePreheat!: () => void;
+      const preheatPending = new Promise<void>((resolve) => {
+        releasePreheat = resolve;
+      });
       const bridge = fakeBridge();
-      vi.spyOn(bridge, 'isChannelLive').mockImplementation(() => channelLive);
+      bridge.isWorkspaceControlLive = vi.fn(() => controlLive);
+      vi.spyOn(bridge, 'isChannelLive').mockImplementation(
+        () => anyChannelLive,
+      );
       const preheatSpy = vi
         .spyOn(bridge, 'preheat')
         .mockImplementation(async () => {
-          order.push('preheat');
+          order.push('preheat-start');
+          await preheatPending;
+          order.push('preheat-done');
         });
       const origSpawn = bridge.spawnOrAttach.bind(bridge);
       vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => ({
@@ -16978,6 +16988,8 @@ describe('createServeApp', () => {
         getRepoTopLevel: () => Promise.resolve(WS_BOUND),
         createUserWorktree: async () => {
           order.push('createUserWorktree');
+          releasePreheat();
+          await Promise.resolve();
           return {
             success: true,
             worktree: { path: canonicalPath, branch: 'worktree-cold-wt' },
@@ -16988,15 +17000,23 @@ describe('createServeApp', () => {
       mockWt.realpath = (p) => p;
 
       try {
+        // Paired bridge: Managed channel is live (`isChannelLive() === true`),
+        // but workspace-control channel is cold (`isWorkspaceControlLive() === false`).
+        // Preheat must still start and overlap with `createUserWorktree` (not serialize).
         const coldRes = await request(app)
           .post('/session')
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ worktree: { slug: 'cold-wt' } });
         expect(coldRes.status).toBe(200);
         expect(preheatSpy).toHaveBeenCalledTimes(1);
-        expect(order).toEqual(['preheat', 'createUserWorktree']);
+        expect(order).toEqual([
+          'preheat-start',
+          'createUserWorktree',
+          'preheat-done',
+        ]);
 
-        channelLive = true;
+        controlLive = true;
+        anyChannelLive = true;
         order.length = 0;
         const warmRes = await request(app)
           .post('/session')
@@ -17005,6 +17025,229 @@ describe('createServeApp', () => {
         expect(warmRes.status).toBe(200);
         expect(preheatSpy).toHaveBeenCalledTimes(1);
         expect(order).toEqual(['createUserWorktree']);
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('retires a cold preheated channel when createUserWorktree fails before spawnOrAttach', async () => {
+      const bridge = fakeBridge();
+      let candidate:
+        | { channelId: string; runtimeEpoch: number; lastUsedAt: number }
+        | undefined;
+      bridge.isWorkspaceControlLive = vi.fn(() => false);
+      bridge.getIdleChannelCandidate = vi.fn(() => candidate);
+      const reclaimSpy = vi.fn(async () => true);
+      bridge.reclaimIdleChannel = reclaimSpy;
+      vi.spyOn(bridge, 'preheat').mockImplementation(async () => {
+        candidate = {
+          channelId: 'preheated-legacy-1',
+          runtimeEpoch: 1,
+          lastUsedAt: 100,
+        };
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: async () => ({
+          success: false,
+          code: 'worktree_merge_in_progress',
+          error: 'merge in progress',
+        }),
+        removeUserWorktree: () => Promise.resolve(),
+      });
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'fail-wt' } });
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_merge_in_progress');
+        await new Promise((r) => setTimeout(r, 0));
+        expect(reclaimSpy).toHaveBeenCalledWith({
+          channelId: 'preheated-legacy-1',
+          runtimeEpoch: 1,
+          lastUsedAt: 100,
+        });
+      } finally {
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('defers failed-spawn worktree removal until onFailedSpawnTeardown settles and warns when inconclusive', async () => {
+      const removed: string[] = [];
+      const warn = vi.fn();
+      const daemonLog = {
+        info: vi.fn(),
+        warn,
+        error: vi.fn(),
+        debug: vi.fn(),
+      } as unknown as Parameters<typeof createServeApp>[2] extends infer D
+        ? D extends { daemonLog?: infer L }
+          ? L
+          : never
+        : never;
+      let resolveTeardown!: (closed: boolean) => void;
+      const bridge = fakeBridge();
+      vi.spyOn(bridge, 'spawnOrAttach').mockImplementationOnce(async (req) => {
+        req.onFailedSpawnTeardown?.(
+          new Promise<boolean>((r) => {
+            resolveTeardown = r;
+          }),
+        );
+        throw new Error('newSession timed out');
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      const wtPath = `${WS_BOUND}/.qwen/worktrees/timeout-wt`;
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: wtPath, branch: 'worktree-timeout-wt' },
+          }),
+        removeUserWorktree: (slug: string) => {
+          removed.push(slug);
+          return Promise.resolve();
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'timeout-wt' } });
+        expect(res.status).toBe(500);
+        // Must NOT remove while abandoned child teardown is still in flight.
+        expect(removed).toEqual([]);
+
+        resolveTeardown(true);
+        await new Promise((r) => setTimeout(r, 0));
+        expect(removed).toEqual(['timeout-wt']);
+
+        // Second run: teardown is inconclusive -> preserve checkout and log warn.
+        removed.length = 0;
+        vi.spyOn(bridge, 'spawnOrAttach').mockImplementationOnce(
+          async (req) => {
+            req.onFailedSpawnTeardown?.(Promise.resolve(false));
+            throw new Error('newSession abandoned');
+          },
+        );
+        const res2 = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ worktree: { slug: 'timeout-wt' } });
+        expect(res2.status).toBe(500);
+        await new Promise((r) => setTimeout(r, 0));
+        expect(removed).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('preserving worktree'),
+          expect.objectContaining({
+            slug: 'timeout-wt',
+            path: wtPath,
+            branch: 'worktree-timeout-wt',
+          }),
+        );
+      } finally {
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+      }
+    });
+
+    it('logs a warning naming slug/path/branch when preserving a worktree after inconclusive session_id_not_honored cleanup', async () => {
+      const removed: string[] = [];
+      const warn = vi.fn();
+      const daemonLog = {
+        info: vi.fn(),
+        warn,
+        error: vi.fn(),
+        debug: vi.fn(),
+      } as unknown as Parameters<typeof createServeApp>[2] extends infer D
+        ? D extends { daemonLog?: infer L }
+          ? L
+          : never
+        : never;
+      const canonicalPath = `${WS_BOUND}/.qwen/worktrees/mismatch-wt`;
+      const bridge = fakeBridge({
+        killImpl: async () => false,
+        summaryImpl: (sessionId) => {
+          if (sessionId !== 'unexpected-other-id') {
+            throw new SessionNotFoundError(sessionId);
+          }
+          return {
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          };
+        },
+      });
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      vi.spyOn(bridge, 'spawnOrAttach').mockImplementationOnce(async (req) => ({
+        ...(await origSpawn(req)),
+        sessionId: 'unexpected-other-id',
+        currentCwd: canonicalPath,
+      }));
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: {
+              path: canonicalPath,
+              branch: 'worktree-mismatch-wt',
+            },
+          }),
+        removeUserWorktree: (slug: string) => {
+          removed.push(slug);
+          return Promise.resolve();
+        },
+      });
+      mockWt.realpath = (p) => p;
+
+      try {
+        const res = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({
+            sessionId: '11111111-1111-4111-8111-111111111111',
+            worktree: { slug: 'mismatch-wt' },
+          });
+        expect(res.status).toBe(500);
+        expect(res.body.code).toBe('session_id_not_honored');
+        expect(removed).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('session_id_not_honored'),
+          expect.objectContaining({
+            sessionId: 'unexpected-other-id',
+            slug: 'mismatch-wt',
+            path: canonicalPath,
+            branch: 'worktree-mismatch-wt',
+          }),
+        );
       } finally {
         mockWt.realpath = undefined;
         mockWt.impl = undefined;

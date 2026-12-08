@@ -5079,6 +5079,71 @@ describe('createAcpSessionBridge', () => {
     await bridge.shutdown();
   });
 
+  it('notifies onFailedSpawnTeardown on shared-channel newSession timeout and settles true only after abandoned close', async () => {
+    const wtRoot = `${WS_A}/.qwen/worktrees`;
+    const wtPath = `${wtRoot}/timed-out-wt`;
+    let resolveLateNewSession!: (resp: { sessionId: string }) => void;
+    let callCount = 0;
+    let closeCalls = 0;
+    const handle = makeChannel({
+      newSessionImpl: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve({ sessionId: 'sess-existing' });
+        }
+        return new Promise((resolve) => {
+          resolveLateNewSession = resolve;
+        });
+      },
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls += 1;
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      initializeTimeoutMs: 40,
+      channelFactory: async () => handle.channel,
+    });
+
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const teardowns: Array<Promise<boolean>> = [];
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          worktree: {
+            slug: 'timed-out-wt',
+            path: wtPath,
+            branch: 'worktree-timed-out-wt',
+          },
+          initialCwd: { path: wtPath, allowedRoots: [wtRoot] },
+          onFailedSpawnTeardown: (settlement) => {
+            teardowns.push(settlement);
+          },
+        }),
+      ).rejects.toThrow(BridgeTimeoutError);
+
+      expect(teardowns).toHaveLength(1);
+      let settled: boolean | undefined;
+      void teardowns[0]!.then((value) => {
+        settled = value;
+      });
+      await Promise.resolve();
+      expect(settled).toBeUndefined();
+
+      resolveLateNewSession({ sessionId: 'sess-late-abandoned' });
+      await expect(teardowns[0]).resolves.toBe(true);
+      expect(closeCalls).toBe(1);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('does not fail initialization when span enrichment throws', async () => {
     const handle = makeChannel({
       initializeImpl: async () => ({

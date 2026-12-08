@@ -347,4 +347,87 @@ describe('channel harness ownership', () => {
       await bridge.shutdown();
     }
   });
+
+  it('retires an unused channel when preheat is aborted with channelIdleTimeoutMs=0 and respects active keepAliveMs', async () => {
+    let resolveInit!: () => void;
+    let markInitStarted!: () => void;
+    const initStarted = new Promise<void>((r) => {
+      markInitStarted = r;
+    });
+    const handle = makeChannel({
+      initializeImpl: () => {
+        markInitStarted();
+        return new Promise((resolve) => {
+          resolveInit = () =>
+            resolve({
+              protocolVersion: 1,
+              agentCapabilities: {},
+              authMethods: [],
+            });
+        });
+      },
+    });
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle.channel,
+      },
+      createChannelHarness,
+    );
+
+    try {
+      const ac = new AbortController();
+      const preheatPromise = bridge.preheat({ signal: ac.signal });
+      await initStarted;
+      ac.abort();
+      resolveInit();
+      await preheatPromise;
+      expect(bridge.isChannelLive()).toBe(false);
+    } finally {
+      await bridge.shutdown();
+    }
+
+    // With a concurrent keepAliveMs preheat, aborting a speculative preheat
+    // must keep the channel alive.
+    let resolveInit2!: () => void;
+    let markInitStarted2!: () => void;
+    const initStarted2 = new Promise<void>((r) => {
+      markInitStarted2 = r;
+    });
+    const handle2 = makeChannel({
+      initializeImpl: () => {
+        markInitStarted2();
+        return new Promise((resolve) => {
+          resolveInit2 = () =>
+            resolve({
+              protocolVersion: 1,
+              agentCapabilities: {},
+              authMethods: [],
+            });
+        });
+      },
+    });
+    const bridge2 = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle2.channel,
+      },
+      createChannelHarness,
+    );
+
+    try {
+      const ac = new AbortController();
+      const speculative = bridge2.preheat({ signal: ac.signal });
+      const pinned = bridge2.preheat({ keepAliveMs: 60_000 });
+      await initStarted2;
+      ac.abort();
+      resolveInit2();
+      await Promise.all([speculative, pinned]);
+      expect(bridge2.isChannelLive()).toBe(true);
+    } finally {
+      await bridge2.shutdown();
+    }
+  });
 });

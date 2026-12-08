@@ -9499,6 +9499,63 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it.each([
+    {
+      label: 'restrictive sandbox',
+      patch: { isRestrictiveSandbox: () => true },
+      expected: { code: -32003, data: { errorKind: 'restrictive_sandbox' } },
+    },
+    {
+      label: 'remote execution environment',
+      patch: { getExecutionEnvironment: () => ({ type: 'ssh' }) },
+      expected: {
+        message: expect.stringContaining('remote execution environment'),
+      },
+    },
+  ])(
+    'rejects initialCwd inside newSession before config.initialize when $label is active',
+    async ({ patch, expected }) => {
+      const previousServeEnv = process.env['QWEN_CODE_SERVE'];
+      delete process.env['QWEN_CODE_SERVE'];
+      const tmpRoot = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-acp-init-deny-')),
+      );
+      const wtRoot = path.join(tmpRoot, '.qwen', 'worktrees');
+      const wtDir = path.join(wtRoot, 'blocked');
+      await fs.mkdir(wtDir, { recursive: true });
+      try {
+        const innerConfig = await setupSessionMocks('worktree-blocked-session');
+        Object.assign(innerConfig, patch);
+        const { agent, agentPromise } = await bootInitializedAcpAgent(
+          makeSessionSettings(),
+          'trusted-parent-cap',
+        );
+
+        await expect(
+          agent.newSession({
+            cwd: tmpRoot,
+            mcpServers: [],
+            _meta: {
+              [SESSION_INITIAL_CWD_META_KEY]: {
+                path: wtDir,
+                allowedRoots: [wtRoot],
+              },
+            },
+          }),
+        ).rejects.toMatchObject(expected);
+        expect(innerConfig.initialize).not.toHaveBeenCalled();
+
+        mockConnectionState.resolve();
+        await agentPromise;
+      } finally {
+        if (previousServeEnv === undefined)
+          delete process.env['QWEN_CODE_SERVE'];
+        else process.env['QWEN_CODE_SERVE'] = previousServeEnv;
+        await fs.rm(tmpRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('dispatches BTW generation through its context-aware helper and actual child deadline', async () => {
     const sessionId = 'btw-positive-dispatch';
     const innerConfig = await setupSessionMocks(sessionId);

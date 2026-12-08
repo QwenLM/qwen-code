@@ -3530,9 +3530,15 @@ export class Config {
     this.fileSystemService = new StandardFileSystemService();
     this.sandbox = params.sandbox;
     this.targetDir = path.resolve(params.targetDir);
+    const workspaceAnchorDir = params.storageTargetDir
+      ? path.resolve(params.storageTargetDir)
+      : this.targetDir;
     this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
-    this.plansDir = Storage.getPlansDir(this.targetDir, params.plansDirectory);
+    this.plansDir = Storage.getPlansDir(
+      workspaceAnchorDir,
+      params.plansDirectory,
+    );
     this.explicitIncludeDirectories = Array.from(
       new Set(params.includeDirectories ?? []),
     );
@@ -3916,12 +3922,7 @@ export class Config {
     this.jsonSchema = params.jsonSchema;
     this.inputFile = params.inputFile;
     this.defaultFileEncoding = params.defaultFileEncoding;
-    this.storage = new Storage(
-      params.storageTargetDir
-        ? path.resolve(params.storageTargetDir)
-        : this.targetDir,
-      this.sessionRuntimeBaseDir,
-    );
+    this.storage = new Storage(workspaceAnchorDir, this.sessionRuntimeBaseDir);
     // Publish the project dir a subprocess needs to find this session's harness
     // records. It is derived from the session's *launch* cwd, so a subprocess
     // that has `cd`-ed elsewhere — which the /review skill explicitly does, into
@@ -4068,7 +4069,7 @@ export class Config {
       );
     }
     this.extensionManager = new ExtensionManager({
-      workspaceDir: this.targetDir,
+      workspaceDir: workspaceAnchorDir,
       enabledExtensionOverrides: this.overrideExtensions,
       isWorkspaceTrusted: this.isTrustedFolder(),
       locale: params.locale,
@@ -5053,7 +5054,8 @@ export class Config {
           // subdir, not the repo root) always early-returned and the
           // sweep was permanently a no-op. Fast-bail still happens, just
           // against the *correct* directory.
-          const root = findGitRoot(this.targetDir) ?? this.targetDir;
+          const anchorRoot = this.storage.getProjectRoot();
+          const root = findGitRoot(anchorRoot) ?? anchorRoot;
           const worktreeRoot = this.getWorktreeRoot();
           const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
           try {
@@ -10858,11 +10860,13 @@ export class Config {
   private getPlansAnchorTargetDir(): string {
     // The canonical Config owns `plansDirectoryConfigured`; a derived
     // Config that owns it is its own anchor. Otherwise walk the prototype
-    // chain to the plans-owning base.
+    // chain to the plans-owning base. Use `storage.getProjectRoot()` so a
+    // session started directly in a worktree keeps its plans anchored to
+    // the admission workspace (`storageTargetDir ?? targetDir`).
     if (
       Object.prototype.hasOwnProperty.call(this, 'plansDirectoryConfigured')
     ) {
-      return this.targetDir;
+      return this.storage.getProjectRoot();
     }
     let current: object | null = Object.getPrototypeOf(this);
     while (current !== null && current !== Config.prototype) {
@@ -10872,11 +10876,11 @@ export class Config {
           'plansDirectoryConfigured',
         )
       ) {
-        return (current as Config).targetDir;
+        return (current as Config).storage.getProjectRoot();
       }
       current = Object.getPrototypeOf(current);
     }
-    return this.targetDir;
+    return this.storage.getProjectRoot();
   }
 
   private assertPlansDirWithinTargetDir(): void {

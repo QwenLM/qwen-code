@@ -1,303 +1,219 @@
-# Web Shell worktree 隔离会话
+# Web Shell Worktree-Isolated Sessions
 
-## 背景
+[English](2026-07-19-webshell-worktree-sessions.md) | [简体中文](2026-07-19-webshell-worktree-sessions.zh-CN.md)
 
-当前 Web Shell 的一个 workspace 同一时间只能有效地跑一个任务：所有 session
-共享同一个 working tree，agent 的文件编辑、`git add`、`git checkout` 等操作
-直接作用于主目录。如果用户想同时推进两个独立任务（比如"修 bug A"和"实现
-feature B"），两个 session 会互相踩踏——一个改了 `foo.ts`，另一个也在改
-`foo.ts`，结果不可预测。
+## Background
 
-CLI 侧已有 worktree 基础设施：
+In Web Shell, a workspace previously could only effectively run one task at a time: all sessions shared the same working tree, so agent file edits, `git add`, `git checkout`, and similar operations directly mutated the main checkout. Running two independent tasks concurrently ("fix bug A" and "implement feature B") meant both sessions could overwrite the same files with unpredictable results.
 
-- `enter_worktree` / `exit_worktree` 工具：agent 可以在会话中手动创建和退出
-  worktree，但这是 **tool 级别** 的——需要 agent 自己调用，且 worktree 内的
-  cwd 切换靠 model 记住路径前缀，不是真正的进程级 cwd 切换。
-- `GitWorktreeService`（`packages/core/src/services/gitWorktreeService.ts`）：
-  成熟的 worktree 生命周期管理——创建（`createUserWorktree`）、slug 生成与
-  校验、分支命名（`worktree-<slug>`）、session marker、symlink 目录、清理
-  （`removeWorktree`）、启动时孤儿扫描（`cleanupStaleAgentWorktrees`）。
-- agent 工具的 `isolation: "worktree"`：子 agent 可以在隔离 worktree 中运行，
-  结果通过 branch 返回。
+The CLI already has worktree infrastructure:
 
-但这些都是 **会话内** 或 **子 agent** 级别的。用户想要的是：**创建 session
-时自动隔离**——点"新建会话"，session 直接在自己的 worktree 里工作，主目录
-干净，多个 session 可以真正并行。
+- `enter_worktree` / `exit_worktree` tools: an agent can manually create and leave a worktree inside a session, but this operates at the **tool level** — the agent must invoke it itself and track path prefixes rather than running with a session-level working directory.
+- `GitWorktreeService` (`packages/core/src/services/gitWorktreeService.ts`): mature worktree lifecycle management — creation (`createUserWorktree`), slug generation and validation, branch naming (`worktree-<slug>`), session markers, symlinked directories, cleanup (`removeWorktree`), and startup orphan sweeping (`cleanupStaleAgentWorktrees`).
+- Agent tool `isolation: "worktree"`: subagents can run in an isolated worktree and return results through a branch.
 
-## 目标
+However, those operate at the **in-session** or **subagent** level. Users want **automatic isolation on session creation** — clicking "New session" creates a session working directly inside its own worktree, keeping the main checkout clean so multiple sessions can truly run in parallel.
 
-- 创建 session 时可选"worktree 隔离"：daemon 自动创建 git worktree，CLI
-  子进程直接以 worktree 路径为 cwd 启动。
-- 同一 workspace 的多个 worktree session 可以真正并行，互不干扰。
-- 主目录保持干净——agent 的所有文件操作发生在 worktree 里。
-- 复用 `GitWorktreeService` 已有能力，不重新实现 worktree 管理。
-- session 列表和 git chip 能区分 worktree session 和普通 session。
-- worktree 生命周期与 session 绑定：session 结束时提示清理或保留。
-- 向后兼容：不传 worktree 参数时行为完全不变。
+## Goals
 
-## 非目标
+- Optional "worktree isolation" when creating a session: the daemon creates a git worktree and initializes the session directly in the validated worktree directory in one step while keeping workspace-anchored state bound to the parent workspace.
+- Multiple worktree sessions in the same workspace run in parallel without interfering with one another.
+- Keep the main checkout clean — all agent file operations occur inside the worktree.
+- Reuse existing `GitWorktreeService` capabilities rather than reimplementing worktree management.
+- Distinguish worktree sessions from plain sessions in the session list and git chip.
+- Bind worktree lifecycle to the session: prompt to clean up or preserve when a session ends.
+- Backward compatibility: behavior is unchanged when `worktree` is omitted, and older ACP child processes fall back to post-spawn `changeSessionCwd`.
 
-- 不做 merge-back UI（worktree 的改动合回主分支）。agent 可以在终端里做
-  `git merge` / `git rebase`，UI 层面的合并工作流属于后续增量。
-- 不做 worktree 之间的文件对比或冲突解决。
-- 不改变 `enter_worktree` / `exit_worktree` 工具的行为——它们继续作为会话内
-  的手动 worktree 管理工具。
-- 不在非 git 仓库下提供 worktree 隔离（worktree 是 git 概念）。
-- 不做 worktree 的远程同步（push/pull）。
+## Non-goals
 
-## 现状链路
+- No merge-back UI (merging worktree changes back to the main branch). Agents can run `git merge` / `git rebase` in the terminal; UI merge workflows are deferred to follow-up work.
+- No cross-worktree file diffing or conflict resolution UI.
+- Do not change `enter_worktree` / `exit_worktree` tool behavior — they remain in-session manual worktree tools.
+- No worktree isolation for non-git workspaces (worktrees are a git concept).
+- No remote worktree sync (push/pull).
 
-### session 创建
+## Current Flow
+
+### Session Creation
 
 ```text
 Web Shell UI (createSession)
   → SDK DaemonClient.createSession({ workspaceCwd, ... })
   → POST /session  (routes/session.ts)
   → resolveRuntimeForSessionCreation(body)
-      → workspaceRegistry 解析 workspace runtime
+      → workspaceRegistry resolves workspace runtime
   → bridge.spawnOrAttach({ workspaceCwd, ... })
   → spawnChannel: spawn(cliEntry, { cwd: workspaceCwd })
-      → CLI 子进程以 workspaceCwd 为 cwd 启动
+      → ACP child process spawns with workspaceCwd as its process cwd
 ```
 
-关键约束：`workspaceCwd` 必须是 `workspaceRegistry` 中已注册的 workspace。
-worktree 路径（如 `<repo>/.qwen/worktrees/my-task/`）不在注册表中，不能
-直接作为 `workspaceCwd` 传入。
+Key constraint: `workspaceCwd` must be a registered workspace in `workspaceRegistry`. A worktree path (such as `<repo>/.qwen/worktrees/my-task/`) is not a registered workspace and must not replace `workspaceCwd` as the channel spawn directory or session storage root.
 
-### worktree 基础设施
+### Worktree Infrastructure
 
-- `GitWorktreeService.createUserWorktree(slug, baseBranch?, opts?)`：
-  创建 worktree + 分支 `worktree-<slug>`，返回 `{ success, worktree: { path, branch } }`。
-- worktree 存放路径：`<repoRoot>/.qwen/worktrees/<slug>/`。
-- `writeWorktreeSessionMarker(path, sessionId)`：写入 `.qwen-session` 标记。
-- `GitWorktreeService.removeWorktree(slug)`：清理 worktree + 分支。
-- `GitWorktreeService.cleanupStaleAgentWorktrees()`：启动时清理孤儿 worktree。
-- `WorktreeSession` sidecar（`worktreeSessionService.ts`）：已有
-  `{ slug, worktreePath, worktreeBranch, originalCwd, originalBranch,
-originalHeadCommit }` 结构，存于 `<chatsDir>/<sessionId>.worktree.json`，
-  用于 `--resume` 恢复上下文。可直接复用。
-- `cleanupStaleAgentWorktrees`（`worktreeCleanup.ts`）：30 天孤儿扫描，
-  但只清理 `agent-{7hex}` slug，用户命名的 worktree 不会被自动清理。
-- `Config.relocateWorkingDirectory(newDir)`：运行时切换 cwd 的方法
-  （ACP 模式跳过 `process.chdir`），可作为备选路径但不如 `initialCwd`
-  直接。
+- `GitWorktreeService.createUserWorktree(slug, baseBranch?, opts?)`: creates the worktree and branch `worktree-<slug>`, returning `{ success, worktree: { path, branch } }`.
+- Default worktree path: `<repoRoot>/.qwen/worktrees/<slug>/` (or custom `worktree.root`).
+- `writeWorktreeSessionMarker(path, sessionId)`: writes the `.qwen-session` ownership marker.
+- `GitWorktreeService.removeWorktree(slug)`: cleans up the worktree and branch.
+- `GitWorktreeService.cleanupStaleAgentWorktrees()`: startup orphan sweep (30-day sweep limited to `agent-{7hex}` slugs; user-named worktrees are not auto-removed).
+- `WorktreeSession` sidecar (`worktreeSessionService.ts`): `{ slug, worktreePath, worktreeBranch, originalCwd, originalBranch, originalHeadCommit }` stored at `<chatsDir>/<sessionId>.worktree.json` for `--resume` / reload recovery.
+- `Config.relocateWorkingDirectory(newDir)`: runtime working-directory relocation (ACP skips `process.chdir` and `skipArtifactMigration: true` keeps `Storage` on the workspace); retained as a fallback for older ACP children.
 
-### git 状态绑定
+### Git State Binding
 
-- `WorkspaceGitState`（daemon）：每个 workspace 一个 entry，用
-  `watchRepoBranch(workspaceCwd)` 监听 branch 变化。
-- Web Shell 的 git chip / `/diff` 绑定的是 **workspace cwd**，不是 session
-  的实际 cwd。agent cd 进 worktree 后，chip 仍显示主目录的状态。
+- `WorkspaceGitState` (daemon): one entry per workspace, watching branch changes via `watchRepoBranch(workspaceCwd)`.
+- Web Shell's git chip and `/diff` previously bound to `workspaceCwd` rather than the session's active cwd, so after entering a worktree they still showed the main checkout's git status.
 
-## 方案
+## Design
 
-### 核心思路
+### Core Approach
 
-在 `POST /session` 增加可选的 `worktree` 参数。daemon 在 spawn 子进程之前
-创建 worktree，然后把子进程的 cwd 设为 worktree 路径（而非 workspace cwd）。
-workspace 注册和 runtime 解析仍走主目录，worktree 只影响子进程的实际工作目录。
+Add an optional `worktree` parameter to `POST /session`. Before spawning the session, the daemon creates the git worktree (overlapping cold workspace-control channel `preheat()` with `createUserWorktree()` when no workspace-control channel is live), computes the canonical allowed worktree roots, and passes `initialCwd: { path, allowedRoots }` on `BridgeSpawnRequest` while keeping the ACP child's OS spawn directory (`spawnChannel`) fixed at `workspaceCwd`.
 
-> **为什么不用 `--worktree` CLI 参数？** CLI 已有 `--worktree` 启动参数
-> （`worktreeStartup.ts`），但它在 ACP 模式下被显式拒绝（`gemini.tsx:623`：
-> "--worktree cannot be combined with --acp"），因为 ACP host 自己管理
-> per-session cwd。错误信息建议"Pass the worktree path as the cwd of the
-> ACP loadSession / newSession request instead"——正是本方案的做法。
+The bridge forwards `initialCwd` to the ACP child inside `session/new` `_meta["qwen.session.initialCwd"]` (`SESSION_INITIAL_CWD_META_KEY`, alongside `WORKTREE_MCP_DEFER_META_KEY` as a fallback hint for older children). The ACP child validates `initialCwd` before initializing the session using the same security checks as `qwen/control/session/cd` (trusted managed parent check, `stat`/`realpath`, `allowedRoots` containment, folder trust, restrictive sandbox, remote execution environment, and shell sandbox policy). When valid, the child constructs `Config` directly with `targetDir = cwd = canonicalWorktreePath` and `storageTargetDir = workspaceCwd`, skipping the deferred-MCP relocation round trip and echoing `_meta["qwen.session.initialCwd"] = canonicalWorktreePath` in the `session/new` response.
+
+Anchoring `storageTargetDir` on `workspaceCwd` keeps workspace-scoped durable state on the admission workspace (`Storage`, transcripts, sidecars, `SessionService`, `plansDir` / `getPlansAnchorTargetDir`, `ExtensionManager` `workspaceDir` activation key, `outputStyleCatalog`, workspace settings, folder-trust admission, and MCP approval ownership), while working-tree state (`targetDir`, `cwd`, `WorkspaceContext`, `FileDiscoveryService`, skills, hooks, and background MCP execution cwd) initializes once in the worktree checkout.
+
+> **Why not the `--worktree` CLI flag?** The CLI `--worktree` startup flag (`worktreeStartup.ts`) is explicitly rejected in ACP mode (`"--worktree cannot be combined with --acp"`) because the ACP host owns per-session working directories and shares one child process across sessions in the workspace. Keeping `spawnChannel` anchored at `workspaceCwd` and passing per-session `initialCwd` via `session/new` `_meta` preserves shared-channel reuse and workspace-level storage anchoring.
 
 ```text
 POST /session { cwd: "/repo", worktree: { slug?: "my-task" } }
   │
-  ├─ resolveRuntimeForSessionCreation  (仍用 /repo 解析 runtime)
+  ├─ resolveRuntimeForSessionCreation  (still resolves runtime via /repo)
   │
-  ├─ 创建 worktree
+  ├─ Cold channel overlap + create worktree
+  │   If workspace-control channel is cold: start bridge.preheat() concurrently
   │   GitWorktreeService("/repo").createUserWorktree("my-task", currentBranch)
-  │   → /repo/.qwen/worktrees/my-task/  (branch: worktree-my-task)
+  │   → /repo/.qwen/worktrees/my-task/  (detached or branch: worktree-my-task)
+  │   (If creation fails before spawnOrAttach, retire unused preheated channel)
   │
   ├─ bridge.spawnOrAttach({
-  │     workspaceCwd: "/repo",          ← workspace 注册 / runtime 解析
-  │     initialCwd: "/repo/.qwen/worktrees/my-task/",  ← 子进程实际 cwd
-  │     worktree: { slug, path, branch }               ← session 元数据
+  │     workspaceCwd: "/repo",          ← workspace registration / channel cwd / storageTargetDir
+  │     worktree: { slug, path, branch },
+  │     initialCwd: {
+  │       path: "/repo/.qwen/worktrees/my-task",
+  │       allowedRoots: ["/repo/.qwen/worktrees"],
+  │     },
+  │     onFailedSpawnTeardown,          ← gates rollback removal on definitive teardown
   │   })
+  │   └─ ACP session/new { cwd: "/repo", _meta: { "qwen.session.initialCwd": { path, allowedRoots }, "qwen.session.deferMcpDiscovery": true } }
   │
-  └─ CLI 子进程以 worktree 路径为 cwd 启动
-      → 所有文件操作、git 命令自然发生在 worktree 里
+  ├─ ACP child (process cwd remains "/repo")
+  │   ├─ Validates initialCwd (trusted parent → stat/realpath → allowedRoots → folderTrust → sandbox)
+  │   ├─ Constructs Config with targetDir/cwd = canonical worktree, storageTargetDir = "/repo"
+  │   ├─ Initializes once in the worktree (background MCP, skills, memory, commands)
+  │   └─ Echoes _meta["qwen.session.initialCwd"] = canonical worktree path
+  │
+  └─ Daemon route verifies receipt
+      ├─ Receipt matches realpath(worktree.path) → skip post-spawn changeSessionCwd
+      └─ Older child omits receipt → fall back to changeSessionCwd(worktree.path, allowedRoots)
 ```
 
-### 数据流变更
+### Data Flow Changes
 
 ```text
 SDK CreateSessionRequest
-  + worktree?: { slug?: string }     [新增]
+  + worktree?: { slug?: string }                         [added]
 
 BridgeSpawnRequest
-  + initialCwd?: string              [新增] 子进程实际 cwd
-  + worktree?: {                     [新增] worktree 元数据
+  + initialCwd?: { path: string; allowedRoots?: string[] } [added] validated initial session cwd
+  + onFailedSpawnTeardown?: (s: Promise<boolean>) => void  [added] failed-spawn teardown observer
+  + worktree?: {                                           [added] worktree metadata
       slug: string;
       path: string;
       branch: string;
+      baseCommit?: string;
+      baseBranch?: string;
     }
+
+ACP session/new _meta (request & response)
+  + "qwen.session.initialCwd" (SESSION_INITIAL_CWD_META_KEY)
+      request:  { path: string; allowedRoots?: string[] }
+      response: string (canonical applied path receipt)
+
+Core ConfigParameters / CLI loadCliConfig hostPolicy
+  + ConfigParameters.storageTargetDir?: string            [added] anchors Storage, plansDir, ExtensionManager
+  + hostPolicy.initialWorkingDir?: string                 [added] sets workingDir while keeping workspace ownership on cwd
 
 BridgeSession
-  + worktree?: { slug, path, branch }  [新增] 返回给调用方
+  + currentCwd?: string                                   [set on one-step receipt]
+  + worktree?: { slug, path, branch, ... }                [returned to caller]
 
 DaemonSessionSummary (SSE / REST)
-  + worktree?: { slug, path, branch }  [新增] session 列表可展示
-
-spawnChannel
-  spawn(cliEntry, { cwd: initialCwd ?? workspaceCwd })  [改动]
+  + worktree?: { slug, path, branch }                     [shown in session list]
 ```
 
-### daemon 侧
+### Daemon Side
 
-#### `POST /session` 路由扩展
+#### `POST /session` and `POST /session/:id/worktree-reset`
 
-```ts
-// routes/session.ts
-app.post('/session', mutate(), async (req, res) => {
-  const body = safeBody(req);
-  const resolvedRuntime = resolveRuntimeForSessionCreation(body, res);
-  if (!resolvedRuntime) return;
-  const { runtime, workspaceCwd } = resolvedRuntime;
+- Validate the git repository, worktree root, slug, runtime generation, and load admission before creating the checkout.
+- When the workspace-control channel (`isWorkspaceControlLive?.() ?? isChannelLive?.()`) is cold, kick off `bridge.preheat()` concurrently with `createUserWorktree()`. If worktree creation fails before reaching `spawnOrAttach`, retire the newly preheated idle channel via `getIdleChannelCandidate()` + `reclaimIdleChannel()` so a failed request does not leave a session-less child resident when `channelIdleTimeoutMs` is `0`.
+- Pass `initialCwd: { path, allowedRoots }` and `onFailedSpawnTeardown` to `bridge.spawnOrAttach(...)` (and `initialCwd` on `worktree-reset` replacement spawns).
+- After `spawnOrAttach` resolves, check whether `session.currentCwd` already landed at `realpathSync(worktree.path)`. If so, skip `changeSessionCwd`; if `currentCwd` is unset or still equals `workspaceCwd` (older ACP child or stub), fall back to `changeSessionCwd`; if `currentCwd` is an unexpected path, fail closed with `500 worktree_relocate_failed`.
+- Enforce one unified rollback ownership rule across all post-spawn and failed-spawn error paths (`session_id_not_honored`, generation close, relocation failure, persistence failure, timed-out / abandoned `newSession`, unregistered-session cleanup, `startup_config_rejected`, `approvalMode` failure): once a child may have entered the worktree, remove the checkout only after a definitive session/channel teardown, and emit a `daemonLog.warn` naming `slug`, `path`, and `branch` whenever teardown is inconclusive and the checkout must be preserved.
 
-  // —— 新增：worktree 创建 ——
-  let worktreeMeta: { slug: string; path: string; branch: string } | undefined;
-  let initialCwd: string | undefined;
+#### ACP Child & Config Anchoring
 
-  if (body['worktree'] && typeof body['worktree'] === 'object') {
-    const wtReq = body['worktree'] as { slug?: string };
-    const service = new GitWorktreeService(workspaceCwd);
+- `spawnChannel` keeps spawning the ACP child with `cwd: workspaceCwd` (unchanged).
+- `resolveInitialSessionWorkingDir` validates `_meta["qwen.session.initialCwd"]` only when `isTrustedManagedParent()` is true; untrusted parents are silently ignored.
+- When `initialWorkingDir` is accepted, `deferMcpDiscovery` is disabled so MCP discovery starts once asynchronously in the background with the worktree as execution cwd while MCP approval lookup and settings stay anchored on `workspaceCwd`.
+- `Config` anchors `Storage`, `plansDir`, `getPlansAnchorTargetDir()`, `ExtensionManager` (`workspaceDir`), and stale-agent-worktree sweep root to `storageTargetDir ?? targetDir`, and `loadCliConfig` keeps `loadOutputStyleCatalog` on the admission `cwd`.
 
-    // 前置检查：必须是 git 仓库
-    if (!(await service.isGitRepository())) {
-      res.status(400).json({
-        error: 'Worktree isolation requires a git repository',
-        code: 'worktree_not_git_repo',
-      });
-      return;
-    }
+#### Worktree Cleanup
 
-    const slug = wtReq.slug ?? GitWorktreeService.generateAutoSlug();
-    const validation = GitWorktreeService.validateUserWorktreeSlug(slug);
-    if (validation) {
-      res
-        .status(400)
-        .json({ error: validation, code: 'worktree_invalid_slug' });
-      return;
-    }
+When a session ends (`session_ended` event or bridge exit callbacks), inspect worktree metadata:
 
-    const baseBranch = await service.getCurrentBranch().catch(() => undefined);
-    const result = await service.createUserWorktree(slug, baseBranch);
-    if (!result.success || !result.worktree) {
-      res.status(500).json({
-        error: result.error ?? 'Failed to create worktree',
-        code: 'worktree_create_failed',
-      });
-      return;
-    }
+- Uncommitted changes present → preserve the worktree, mark `worktree.cleanupNeeded: true` in the session summary, and prompt the user in Web Shell.
+- Clean checkout → clean up automatically (`removeWorktree`).
+- Users can also explicitly retain a worktree (follow-up UI support).
 
-    worktreeMeta = {
-      slug,
-      path: result.worktree.path,
-      branch: result.worktree.branch,
-    };
-    initialCwd = result.worktree.path;
-  }
+Cleanup lives in bridge/lifecycle handlers rather than inline in request routes.
 
-  const session = await runtime.bridge.spawnOrAttach({
-    workspaceCwd,
-    ...(initialCwd ? { initialCwd } : {}),
-    ...(worktreeMeta ? { worktree: worktreeMeta } : {}),
-    // ... 其余参数不变
-  });
-
-  // worktree session 写入 session marker
-  if (worktreeMeta) {
-    await writeWorktreeSessionMarker(
-      worktreeMeta.path,
-      session.sessionId,
-    ).catch(() => {});
-  }
-
-  res.json({ ...session });
-});
-```
-
-#### spawnChannel 改动
-
-```ts
-// acp-bridge/src/spawnChannel.ts
-// 现有：cwd: workspaceCwd
-// 改为：cwd: initialCwd ?? workspaceCwd
-const child = spawn(process.execPath, [...args], {
-  cwd: initialCwd ?? workspaceCwd,
-  stdio: ['pipe', 'pipe', 'pipe'],
-  env: childEnv,
-});
-```
-
-#### worktree 清理
-
-session 结束时（`session_ended` 事件或 bridge 的 `onExit` 回调），检查
-session 是否有 worktree 元数据：
-
-- 有未提交改动 → 保留 worktree，在 session 摘要中标记
-  `worktree.cleanupNeeded: true`，Web Shell 提示用户。
-- 无改动 → 自动清理（`removeWorktree`）。
-- 用户也可以显式保留（后续 UI 支持）。
-
-清理逻辑放在 bridge 的 session 退出回调中，不在路由层。
-
-### SDK 侧
+### SDK Side
 
 ```ts
 // DaemonClient.ts
 export interface CreateSessionRequest {
-  // ... 现有字段
-  /** 创建 worktree 隔离会话。slug 可选，不传则自动生成。 */
+  // ... existing fields
+  /** Create a worktree-isolated session. Slug is optional and auto-generated when omitted. */
   worktree?: { slug?: string };
 }
 
-// DaemonSessionSummary (session 列表 / SSE 事件)
+// DaemonSessionSummary (session list / SSE events)
 export interface DaemonSessionSummary {
-  // ... 现有字段
+  // ... existing fields
   worktree?: {
     slug: string;
     path: string;
     branch: string;
-    /** true 表示 session 已结束但 worktree 有未提交改动，需用户处理。 */
+    /** True when the session ended with uncommitted changes requiring user attention. */
     cleanupNeeded?: boolean;
   };
 }
 ```
 
-### Web Shell 侧
+### Web Shell Side
 
-#### 新建会话 UI
+#### New Session UI
 
-Web Shell 的 session 创建是**懒加载**的：点"新建会话"只清前端状态
-（`clearSession`），daemon session 在第一次提交 prompt 时才创建
-（`ensureSessionForPrompt` → `createAndAttachSessionForPrompt` →
-`sessionActions.createSession`）。worktree 参数需要穿透这条路径：
-`createNewSession` 时记住"下一个 session 要 worktree 隔离"，
-`ensureSessionForPrompt` 时把 `worktree` 参数传给 `createSession`。
+Web Shell creates sessions lazily: clicking "New session" only clears frontend state (`clearSession`), and the daemon session is created on the first submitted prompt (`ensureSessionForPrompt` → `createAndAttachSessionForPrompt` → `sessionActions.createSession`). The worktree option flows through that path: `createNewSession` remembers whether the next session should use worktree isolation, and `ensureSessionForPrompt` passes `worktree` to `createSession`.
 
-在"新建会话"按钮旁增加 worktree 选项。两种形态：
+Add a worktree option next to the "New session" button in two possible forms:
 
-**最小方案（推荐先做）**：新建会话时，如果当前 workspace 是 git 仓库，
-在会话创建请求中自动带 `worktree: {}`（自动 slug）。用户无需额外操作，
-每个新 session 天然隔离。
+**Minimal option (recommended first)**: when the workspace is a git repository, automatically send `worktree: {}` (auto slug) on new session creation so every new session is isolated by default.
 
-**可选方案**：在"新建会话"按钮旁加一个下拉/开关，让用户选择"普通会话"
-或"worktree 隔离会话"。适合不想每次都隔离的用户。
+**Optional toggle**: add a dropdown/toggle next to "New session" letting users choose between a plain session and a worktree-isolated session.
 
-先做最小方案，通过 settings 或 workspace 级开关控制是否默认启用。
+Start with the minimal option, controllable via settings or a workspace-level toggle.
 
-#### session 列表
+#### Session List
 
-worktree session 在会话列表中显示分支标记：
+Worktree sessions display a branch badge in the session list:
 
 ```text
 ┌─────────────────────────────────────────┐
-│ 💬 Fix login bug                        │  ← 普通 session
+│ 💬 Fix login bug                        │  ← plain session
 │    main                                 │
 ├─────────────────────────────────────────┤
 │ 💬 Add dark mode  ⑂ worktree-dark-mode  │  ← worktree session
@@ -305,124 +221,93 @@ worktree session 在会话列表中显示分支标记：
 └─────────────────────────────────────────┘
 ```
 
-#### git chip
+#### Git Chip
 
-worktree session 的 git chip 显示 worktree 分支名，git status 跟随
-session 的实际 cwd（worktree 路径）而非 workspace cwd。
+A worktree session's git chip shows the worktree branch name, and git status follows the session's active cwd (the worktree path) rather than `workspaceCwd`.
 
-实现：`App.tsx` 中 `workspaceGit()` 的调用改为使用 session 的
-`worktree.path`（如果有）作为 cwd 参数。
+Implementation: update `workspaceGit()` calls in `App.tsx` to use the session's `worktree.path` (when present) as the cwd parameter.
 
-> **已有基础**：daemon 已有 `POST /session/:id/cd` 路由和
-> `session_cwd_changed` 事件（`bridge.changeSessionCwd`），但 Web Shell
-> 的 mappers 未消费该事件。worktree session 不需要走 cd 路由（子进程直接
-> 以 worktree 为 cwd 启动），但 git 状态刷新需要知道 session 的实际 cwd。
-> 最简做法：session 创建响应中返回 `worktree.path`，Web Shell 用它替代
-> `connection.workspaceCwd` 来拉取 git 状态。
+> **Existing foundation**: the daemon also exposes `POST /session/:id/cd` and emits `session_cwd_changed` (`bridge.changeSessionCwd`), which Web Shell mappers do not consume. With one-step `initialCwd`, worktree sessions do not need a post-spawn cd event; returning `worktree.path` and `currentCwd` in the session creation response lets Web Shell query git status directly against the worktree path.
 
 #### `/diff`
 
-worktree session 中 `/diff` 显示 worktree 内的 diff，不是主目录的。
-`diffWorkspaceCwd` 改为从 session 的实际 cwd 取值。
+In a worktree session, `/diff` shows diffs inside the worktree rather than the main checkout by resolving `diffWorkspaceCwd` from the session's active cwd.
 
-### 刷新策略
+### Refresh Strategy
 
-worktree session 的 git 状态刷新与普通 session 一致（focus / branch 变化 /
-30s 轮询），只是 cwd 指向 worktree 路径。`watchRepoBranch` 对 worktree
-同样有效（worktree 共享 `.git` 目录，reflog 变化会触发 watch）。
+Git status refresh for worktree sessions matches plain sessions (focus / branch changes / 30s polling), simply targeting the worktree path. `watchRepoBranch` works for worktrees as well because worktrees share the `.git` directory and reflog updates trigger watches.
 
-## 兼容性
+## Compatibility
 
-- **旧 daemon + 新 client**：client 传 `worktree` 参数，旧 daemon 忽略
-  未知字段，创建普通 session。行为退化但不报错。
-- **新 daemon + 旧 client**：不传 `worktree`，行为完全不变。
-- **非 git 仓库**：传 `worktree` 时返回 `400 worktree_not_git_repo`，
-  client 应捕获并提示用户。
-- **worktree 创建失败**（磁盘满、权限、分支冲突）：返回 `500`，session
-  不创建，client 提示错误。
-- **session 异常退出**（daemon 崩溃、kill -9）：worktree 残留在
-  `.qwen/worktrees/` 下。已有的 `cleanupStaleAgentWorktrees` 在 daemon 重启时
-  清理无 session marker 的孤儿 worktree。
+- **Old daemon + new client**: client passes `worktree`, old daemon ignores unknown fields and creates a plain session (graceful degradation without error).
+- **New daemon + old client**: `worktree` is omitted, behavior is unchanged.
+- **New daemon + old ACP child**: old child ignores `SESSION_INITIAL_CWD_META_KEY`, honors `WORKTREE_MCP_DEFER_META_KEY`, omits the receipt, and the daemon falls back to post-spawn `changeSessionCwd`.
+- **Non-git workspace**: passing `worktree` returns `400 worktree_not_git_repo`; client surfaces the error to the user.
+- **Worktree creation failure** (disk full, permissions, branch conflict, merge in progress): returns `400`/`409`/`500`, no session is created, and any cold preheat started for the request is retired.
+- **Abnormal session exit** (daemon crash, `kill -9`): worktree remains under `.qwen/worktrees/`; existing `cleanupStaleAgentWorktrees` sweeps orphan `agent-*` worktrees on startup while user-named worktrees remain diagnosable.
 
-## 关键修改点
+## Key Changes
 
-| 操作 | 文件                                                  | 说明                                                       |
-| ---- | ----------------------------------------------------- | ---------------------------------------------------------- |
-| 修改 | `packages/acp-bridge/src/bridgeTypes.ts`              | `BridgeSpawnRequest` 加 `initialCwd` / `worktree`          |
-| 修改 | `packages/acp-bridge/src/spawnChannel.ts`             | spawn cwd 改为 `initialCwd ?? workspaceCwd`                |
-| 修改 | `packages/cli/src/serve/routes/session.ts`            | `POST /session` 处理 worktree 创建                         |
-| 修改 | `packages/sdk-typescript/src/daemon/DaemonClient.ts`  | `CreateSessionRequest` 加 `worktree`                       |
-| 修改 | `packages/sdk-typescript/src/daemon/types.ts`         | `DaemonSessionSummary` 加 `worktree`                       |
-| 修改 | `packages/web-shell/client/App.tsx`                   | `createSession` 传 worktree 参数；git 状态跟随 session cwd |
-| 修改 | `packages/web-shell/client/components/ChatEditor.tsx` | git chip 使用 session 实际 cwd                             |
-| 修改 | session 列表组件                                      | 显示 worktree 分支标记                                     |
+| Action       | File                                                                      | Description                                                                                                                                                                                                             |
+| ------------ | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Modify       | `packages/core/src/config/config.ts`                                      | Add `storageTargetDir` to anchor `Storage`, `plansDir`, `getPlansAnchorTargetDir`, `ExtensionManager`, and stale-worktree sweep on the workspace while `targetDir`/`cwd` point at the worktree                          |
+| Modify       | `packages/cli/src/config/config.ts`                                       | Add `hostPolicy.initialWorkingDir` to set `workingDir` (`targetDir`, `cwd`, `FileDiscoveryService`) while keeping `storageTargetDir`, `outputStyleCatalog`, settings, trust, and MCP approvals on `cwd`                 |
+| Modify       | `packages/acp-bridge/src/bridgeTypes.ts`                                  | Add `SESSION_INITIAL_CWD_META_KEY`, `BridgeSpawnRequest.initialCwd` (`{ path, allowedRoots? }`), `onFailedSpawnTeardown`, and `worktree`                                                                                |
+| Modify       | `packages/acp-bridge/src/channel-harness.ts` & `session-control-plane.ts` | Forward `initialCwd` in `session/new` `_meta`, parse canonical receipt into `effectiveCwd`/`currentCwd`, keep `spawnChannel` at `workspaceCwd`, and notify `onFailedSpawnTeardown` on async/inconclusive spawn failures |
+| Add / Modify | `packages/cli/src/acp-integration/initial-cwd.ts` & `acpAgent.ts`         | Validate `initialCwd` from trusted managed parents (mirroring `session/cd`), pass `initialWorkingDir` to `loadCliConfig`, skip `deferMcpDiscovery`, and echo canonical receipt in `NewSessionResponse._meta`            |
+| Add / Modify | `packages/cli/src/serve/routes/worktree-initial-cwd.ts` & `session.ts`    | Handle worktree creation/reset with one-step `initialCwd`, `changeSessionCwd` fallback, cold workspace-control `preheat()` overlap + failure retirement, and unified definitive-delete rollback                         |
+| Modify       | `packages/sdk-typescript/src/daemon/DaemonClient.ts`                      | Add `worktree` to `CreateSessionRequest`                                                                                                                                                                                |
+| Modify       | `packages/sdk-typescript/src/daemon/types.ts`                             | Add `worktree` to `DaemonSessionSummary`                                                                                                                                                                                |
+| Modify       | `packages/web-shell/client/App.tsx`                                       | Pass `worktree` in `createSession`; follow session cwd for git status                                                                                                                                                   |
+| Modify       | Session list & git chip components                                        | Display worktree branch badge and follow session active cwd                                                                                                                                                             |
 
-## 测试计划
+## Test Plan
 
-### Unit tests
+### Unit Tests
 
-- `POST /session` + `worktree`：创建成功返回 worktree 元数据；非 git 仓库
-  返回 400；无效 slug 返回 400；创建失败返回 500。
-- `spawnChannel`：`initialCwd` 传入时子进程 cwd 为 worktree 路径；不传时
-  仍为 workspaceCwd。
-- `GitWorktreeService.createUserWorktree`：已有充分测试，不需新增。
-- SDK `createSession({ worktree })`：正确序列化参数。
-- Web Shell `createSession`：worktree 参数透传。
+- Core `Config` & CLI `loadCliConfig`: `storageTargetDir` / `hostPolicy.initialWorkingDir` direct `targetDir`/`cwd`/`WorkspaceContext`/`FileDiscoveryService` to the worktree while anchoring `Storage`, `SessionService`, `plansDir` (including absolute workspace `plansDirectory`), `ExtensionManager` activation overrides, and `outputStyleCatalog` on the admission workspace; `provisionalWorkspace`, `agentHostReadOnly`, and SSH workspaces suppress `initialWorkingDir`.
+- ACP `initial-cwd` & `acpAgent`: validates trusted-parent gating, symlinked `path`/`allowedRoots`, containment (`rel !== '..'` and symlink escape), `directory_not_found`, `folderTrust`, `restrictive_sandbox`, remote execution environments, MCP-defer bypass, and canonical receipt echo.
+- `acp-bridge` (`channel-harness` & `session-control-plane`): sends `SESSION_INITIAL_CWD_META_KEY` alongside `WORKTREE_MCP_DEFER_META_KEY`, records `currentCwd` on receipt, leaves `currentCwd` unset for older children, and reports teardown settlement via `onFailedSpawnTeardown`.
+- `POST /session` & `POST /session/:id/worktree-reset`: one-step spawn skips `changeSessionCwd`, legacy stub falls back to `changeSessionCwd`, cold `isWorkspaceControlLive() === false` overlaps `preheat()` with `createUserWorktree()` and retires on pre-spawn failure, and failed-spawn / generation-close / `session_id_not_honored` rollbacks follow the definitive-delete rule with warning logs when preserved.
+- `GitWorktreeService.createUserWorktree`, SDK `createSession({ worktree })`, and Web Shell `createSession`: existing coverage retained.
 
-### Integration / browser verification
+### Integration / Browser Verification
 
-- 创建 worktree session → agent 在 worktree 里工作 → 主目录无变化。
-- 同时创建两个 worktree session → 各自独立，互不影响。
-- session 结束 → 无改动时 worktree 自动清理；有改动时保留并提示。
-- git chip 显示 worktree 分支名和状态。
-- `/diff` 显示 worktree 内的 diff。
-- 非 git 仓库下创建 worktree session → 友好错误提示。
-- daemon 重启 → 孤儿 worktree 被 sweep 清理。
+- Create a worktree session → initializes once in the worktree (1 `available_commands_update`, 0 `session_cwd_changed`, MCP starts once in worktree cwd) → main checkout stays clean, transcripts/sidecars/plans/extension overrides remain workspace-anchored, and restart `POST /session/:id/load` restores in the worktree.
+- Create two worktree sessions concurrently → isolated from each other.
+- Reset a worktree session (`POST /session/:id/worktree-reset`) → one-step initialization with worktree-only skills reflected immediately.
+- Cold secondary workspace worktree `POST /session` → `preheat()` overlaps `git worktree add`, measurably reducing cold latency.
+- Session exit → clean worktree auto-removed; dirty worktree preserved with user prompt.
+- Git chip and `/diff` reflect worktree branch and diff.
+- Non-git workspace returns a clear `400` error; daemon restart sweeps orphan `agent-*` worktrees.
 
-## 风险和控制
+## Risks and Controls
 
-- **风险**：worktree 创建增加 session 启动延迟（~100-500ms，取决于仓库
-  大小）。**控制**：`git worktree add` 是轻量操作（不复制文件，只创建
-  目录和 `.git` 文件），对大仓库也很快。如果成为瓶颈，可以异步创建并
-  让 session 先启动、后切换。
+- **Risk**: Worktree creation and cold child startup add latency to `POST /session`. **Control**: Initialize directly in the worktree in one step via `SESSION_INITIAL_CWD_META_KEY` (eliminating double initialization and synchronous post-spawn MCP relocation) and overlap cold workspace-control `preheat()` with `createUserWorktree()` (retiring unused preheated channels on pre-spawn failure).
+- **Risk**: Pointing `targetDir` at the worktree during spawn could accidentally shift workspace-anchored state or allow rollback to delete a checkout under a live/abandoned child session. **Control**: Anchor `Storage`, `plansDir`, `ExtensionManager`, `outputStyleCatalog`, settings, trust, and MCP approvals on the admission workspace (`storageTargetDir` / `cwd`), and gate all worktree rollback removals on definitive session/channel teardown (logging a warning when preserved).
+- **Risk**: Leftover worktrees consume disk space. **Control**: Clean worktrees are removed on session exit; abnormal exits rely on `cleanupStaleAgentWorktrees` for `agent-*` slugs and explicit diagnostics/UI for user-named worktrees.
+- **Risk**: Branch collision between the worktree and the main checkout. **Control**: `createUserWorktree` creates a detached checkout or a dedicated `worktree-<slug>` branch rather than checking out an already-checked-out branch.
+- **Risk**: Users cannot tell which worktree holds their changes. **Control**: Session summaries and the session list display worktree branch metadata and path.
+- **Risk**: Under `sessionScope: 'single'`, a second `POST /session` would attach to an existing main-checkout session and ignore `worktree`. **Control**: Worktree sessions force `sessionScope: 'thread'`.
 
-- **风险**：worktree 残留占用磁盘。**控制**：session 正常退出时自动清理；
-  异常退出靠 `cleanupStaleAgentWorktrees` 兜底；Web Shell 可展示残留 worktree
-  列表供手动清理（后续增量）。
+## Phased Rollout
 
-- **风险**：worktree 内的 branch 与主目录 branch 冲突（同一 branch 不能
-  同时被两个 worktree checkout）。**控制**：`createUserWorktree` 总是创建
-  新分支 `worktree-<slug>`，不会 checkout 已有分支。
+### Phase 1: Daemon + SDK (Core Pipeline)
 
-- **风险**：用户在 worktree session 里做的改动"找不到"（不知道在哪个
-  worktree 里）。**控制**：session 列表显示 worktree 分支名和路径；
-  session 摘要包含 worktree 元数据。
+1. Add `storageTargetDir` (`core`), `hostPolicy.initialWorkingDir` (`cli`), `SESSION_INITIAL_CWD_META_KEY` / `BridgeSpawnRequest.initialCwd` / `onFailedSpawnTeardown` (`acp-bridge`), and `initial-cwd` validation (`acp-integration`).
+2. Wire one-step `initialCwd` (with `changeSessionCwd` fallback), cold workspace-control `preheat()` overlap + retirement, and unified rollback in `POST /session` and `POST /session/:id/worktree-reset`.
+3. Add `worktree` to SDK `CreateSessionRequest` and `DaemonSessionSummary`.
+4. Unit and end-to-end tests.
 
-- **风险**：`sessionScope: 'single'` 下同一 workspace 的第二次
-  `POST /session` 会 attach 到已有 session 而非创建新的，worktree 参数
-  被忽略。**控制**：worktree session 强制 `sessionScope: 'thread'`，
-  确保每次调用创建独立 session。
+### Phase 2: Web Shell UI
 
-## 实施分步
+1. Pass `worktree` in `createSession`.
+2. Route git chip and `/diff` to the session's active cwd.
+3. Show worktree branch badges in the session list.
+4. Browser verification.
 
-### Phase 1：daemon + SDK（核心链路）
+### Phase 3: Lifecycle Management (Follow-up)
 
-1. `BridgeSpawnRequest` 加 `initialCwd` / `worktree` 字段。
-2. `spawnChannel` 支持 `initialCwd`。
-3. `POST /session` 处理 worktree 创建。
-4. SDK `CreateSessionRequest` 加 `worktree`。
-5. session 摘要返回 worktree 元数据。
-6. 单测。
-
-### Phase 2：Web Shell UI
-
-1. `createSession` 传 worktree 参数。
-2. git chip / `/diff` 跟随 session 实际 cwd。
-3. session 列表显示 worktree 标记。
-4. 浏览器验收。
-
-### Phase 3：生命周期管理（后续增量）
-
-1. session 结束时 worktree 清理策略。
-2. 残留 worktree 列表和手动清理 UI。
-3. worktree session 的 merge-back 辅助（agent 侧）。
+1. Worktree cleanup policy on session exit.
+2. Leftover worktree listing and manual cleanup UI.
+3. Agent-side merge-back assistance for worktree sessions.

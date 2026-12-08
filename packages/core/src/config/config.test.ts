@@ -10964,21 +10964,48 @@ describe('Server Config (config.ts)', () => {
     expect(config.getProjectMemoryOwner()).toEqual(owner);
   });
 
-  it('anchors storage to storageTargetDir when starting directly in a worktree cwd', () => {
+  it('anchors storage, plansDir, and ExtensionManager to storageTargetDir when starting directly in a worktree cwd', () => {
+    const workspaceRoot = path.resolve('/test/dir');
+    const worktreeRoot = path.join(workspaceRoot, '.qwen', 'worktrees', 'wt-1');
+    const absPlansDir = path.join(workspaceRoot, 'plans');
     const config = makeConfig({
-      targetDir: NEW_DIR,
-      cwd: NEW_DIR,
-      storageTargetDir: '/test/dir',
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: absPlansDir,
     });
 
-    expect(config.getTargetDir()).toBe(NEW_DIR);
-    expect(config.getCwd()).toBe(NEW_DIR);
-    expect(config.getWorkingDir()).toBe(NEW_DIR);
-    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(NEW_DIR);
-    expect(config.storage.getProjectRoot()).toBe(path.resolve('/test/dir'));
-    expect(config.getSessionService().getProjectRoot()).toBe(
-      path.resolve('/test/dir'),
+    expect(config.getTargetDir()).toBe(worktreeRoot);
+    expect(config.getCwd()).toBe(worktreeRoot);
+    expect(config.getWorkingDir()).toBe(worktreeRoot);
+    expect(config.getWorkspaceContext().getDirectories()[0]).toBe(worktreeRoot);
+    expect(config.storage.getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceRoot);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(config.getPlanFilePath()).toContain(absPlansDir);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceRoot);
+
+    const relativePlansConfig = makeConfig({
+      targetDir: worktreeRoot,
+      cwd: worktreeRoot,
+      storageTargetDir: workspaceRoot,
+      plansDirectory: './custom-plans',
+    });
+    expect(relativePlansConfig.getPlansDir()).toBe(
+      path.join(workspaceRoot, 'custom-plans'),
     );
+
+    expect(() =>
+      makeConfig({
+        targetDir: worktreeRoot,
+        cwd: worktreeRoot,
+        storageTargetDir: workspaceRoot,
+        plansDirectory: path.resolve('/outside/plans'),
+      }),
+    ).toThrow('plansDirectory must resolve within the project root');
   });
 
   it('relocateWorkingDirectory should update the session working roots', async () => {

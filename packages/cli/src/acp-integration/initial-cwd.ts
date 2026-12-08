@@ -86,7 +86,9 @@ export async function resolveInitialSessionWorkingDir(options: {
       rawAllowedRoots.length === 0 ||
       !rawAllowedRoots.every(
         (root): root is string =>
-          typeof root === 'string' && root.length > 0 && !root.includes('\0'),
+          typeof root === 'string' &&
+          root.trim().length > 0 &&
+          !root.includes('\0'),
       )
     ) {
       throw RequestError.invalidParams(
@@ -114,7 +116,15 @@ export async function resolveInitialSessionWorkingDir(options: {
     });
   }
 
-  const canonicalPath = await fs.realpath(targetPath);
+  let canonicalPath: string;
+  try {
+    canonicalPath = await fs.realpath(targetPath);
+  } catch {
+    throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
+      errorKind: 'directory_not_found',
+      path: targetPath,
+    });
+  }
 
   if (allowedRoots !== undefined) {
     const canonicalRoots = await Promise.all(

@@ -8758,6 +8758,114 @@ describe('loadCliConfig plansDirectory', () => {
   });
 });
 
+describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
+  const originalArgv = process.argv;
+
+  beforeEach(() => {
+    process.argv = ['node', 'script.js'];
+    sshWorkspaceProbe.mockReturnValue(undefined);
+    vi.mocked(ServerConfig.loadOutputStyleCatalog).mockClear();
+  });
+
+  afterEach(() => {
+    process.argv = originalArgv;
+    sshWorkspaceProbe.mockReturnValue(undefined);
+    vi.restoreAllMocks();
+  });
+
+  it('points targetDir/cwd at initialWorkingDir while keeping storage, plansDir, extensions, and output styles anchored on cwd', async () => {
+    const argv = await parseArguments();
+    const workspaceDir = path.resolve('workspace', 'repo-main');
+    const worktreeDir = path.join(workspaceDir, '.qwen', 'worktrees', 'task-1');
+    const absPlansDir = path.join(workspaceDir, 'plans');
+
+    const config = await loadCliConfig(
+      { plansDirectory: absPlansDir },
+      argv,
+      workspaceDir,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { initialWorkingDir: worktreeDir },
+    );
+
+    expect(config.getTargetDir()).toBe(worktreeDir);
+    expect(config.getCwd()).toBe(worktreeDir);
+    expect(config.storage.getProjectRoot()).toBe(workspaceDir);
+    expect(config.getSessionService().getProjectRoot()).toBe(workspaceDir);
+    expect(config.getPlansDir()).toBe(absPlansDir);
+    expect(
+      (config.getExtensionManager() as unknown as { workspaceDir: string })
+        .workspaceDir,
+    ).toBe(workspaceDir);
+    expect(ServerConfig.loadOutputStyleCatalog).toHaveBeenCalledWith({
+      projectRoot: workspaceDir,
+    });
+    expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetDir: worktreeDir,
+        cwd: worktreeDir,
+        storageTargetDir: workspaceDir,
+      }),
+    );
+  });
+
+  it.each([
+    {
+      label: 'provisionalWorkspace',
+      hostPolicy: {
+        provisionalWorkspace: true as const,
+        initialWorkingDir: path.resolve('workspace', 'wt'),
+      },
+      ssh: undefined,
+    },
+    {
+      label: 'agentHostReadOnly',
+      hostPolicy: {
+        agentHostReadOnly: true as const,
+        initialWorkingDir: path.resolve('workspace', 'wt'),
+      },
+      ssh: undefined,
+    },
+    {
+      label: 'sshWorkspace',
+      hostPolicy: {
+        initialWorkingDir: path.resolve('workspace', 'wt'),
+      },
+      ssh: { host: 'dev.example.com', directory: '/remote/repo' },
+    },
+  ])(
+    'falls back workingDir to admission cwd when $label is active',
+    async ({ hostPolicy, ssh }) => {
+      sshWorkspaceProbe.mockReturnValue(ssh);
+      const argv = await parseArguments();
+      const workspaceDir = path.resolve('workspace', 'repo-main');
+
+      const config = await loadCliConfig(
+        {},
+        argv,
+        workspaceDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        hostPolicy,
+      );
+
+      expect(config.getTargetDir()).toBe(workspaceDir);
+      expect(config.getCwd()).toBe(workspaceDir);
+      expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ storageTargetDir: expect.anything() }),
+      );
+    },
+  );
+});
+
 describe('loadCliConfig skills.directories', () => {
   beforeEach(() => {
     process.argv = ['node', 'script.js'];

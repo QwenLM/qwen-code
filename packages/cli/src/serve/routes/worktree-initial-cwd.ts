@@ -6,6 +6,11 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type {
+  AcpSessionBridge,
+  BridgeSpawnRequest,
+} from '@qwen-code/acp-bridge/bridgeTypes';
+import type { DaemonLogger } from '../daemon-logger.js';
 
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
   'directory_not_found',
@@ -13,6 +18,19 @@ const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
   'restrictive_sandbox',
   'containment_violation',
 ]);
+
+export interface ColdWorktreePreheatHandle {
+  promise: Promise<void>;
+  abortController: AbortController;
+  preExistingIdleChannelId?: string;
+}
+
+export interface WorktreeLogTarget {
+  slug: string;
+  path: string;
+  branch: string;
+  sessionId?: string;
+}
 
 function canonicalizeAllowedRoot(candidate: string): string {
   try {
@@ -53,4 +71,225 @@ export function getWorktreeInitialCwdRejectionKind(
     WORKTREE_INITIAL_CWD_REJECTION_KINDS.has(errorKind)
     ? errorKind
     : undefined;
+}
+
+export function sendWorktreeInitialCwdRejectionResponse(
+  res: { status: (code: number) => { json: (body: unknown) => void } },
+  worktreeMeta: Pick<WorktreeLogTarget, 'slug'>,
+  err: unknown,
+  daemonLog: DaemonLogger | undefined,
+): boolean {
+  const errorKind = getWorktreeInitialCwdRejectionKind(err);
+  if (!errorKind) return false;
+  daemonLog?.warn('worktree initial cwd rejected during spawn', {
+    slug: worktreeMeta.slug,
+    errorKind,
+    error: err instanceof Error ? err.message : String(err),
+  });
+  res.status(500).json({
+    error: 'Failed to relocate session into worktree',
+    code: 'worktree_relocate_failed',
+  });
+  return true;
+}
+
+/**
+ * Starts a best-effort background preheat of the workspace-control (Legacy)
+ * ACP channel so cold child startup overlaps with git worktree creation.
+ */
+export function startColdWorktreePreheat(
+  bridge: Pick<
+    AcpSessionBridge,
+    | 'isWorkspaceControlLive'
+    | 'isChannelLive'
+    | 'preheat'
+    | 'getIdleChannelCandidate'
+  >,
+): ColdWorktreePreheatHandle | undefined {
+  const controlLive =
+    bridge.isWorkspaceControlLive?.() ?? bridge.isChannelLive?.();
+  if (controlLive !== false || typeof bridge.preheat !== 'function') {
+    return undefined;
+  }
+  const preExistingIdleChannelId =
+    bridge.getIdleChannelCandidate?.()?.channelId;
+  const abortController = new AbortController();
+  return {
+    promise: bridge.preheat({ signal: abortController.signal }).catch(() => {}),
+    abortController,
+    preExistingIdleChannelId,
+  };
+}
+
+/**
+ * Retires a channel booted solely by `startColdWorktreePreheat` when worktree
+ * creation exits before reaching `spawnOrAttach`, preventing a session-less
+ * child from staying resident when `channelIdleTimeoutMs` is 0.
+ */
+export function retireUnusedWorktreePreheat(
+  bridge: Pick<
+    AcpSessionBridge,
+    'getIdleChannelCandidate' | 'reclaimIdleChannel'
+  >,
+  handle: ColdWorktreePreheatHandle | undefined,
+): void {
+  if (!handle) {
+    return;
+  }
+  handle.abortController.abort();
+  if (
+    typeof bridge.getIdleChannelCandidate !== 'function' ||
+    typeof bridge.reclaimIdleChannel !== 'function'
+  ) {
+    return;
+  }
+  void handle.promise.then(async () => {
+    const candidate = bridge.getIdleChannelCandidate?.();
+    if (candidate && candidate.channelId !== handle.preExistingIdleChannelId) {
+      await bridge.reclaimIdleChannel?.(candidate).catch(() => {});
+    }
+  });
+}
+
+export function buildWorktreeSpawnFields(
+  worktreeMeta: BridgeSpawnRequest['worktree'],
+  allowedRoots: string[] | undefined,
+  failedSpawnTeardowns: Array<Promise<boolean>>,
+): Pick<
+  BridgeSpawnRequest,
+  'worktree' | 'initialCwd' | 'onFailedSpawnTeardown'
+> {
+  if (!worktreeMeta) return {};
+  return {
+    worktree: worktreeMeta,
+    initialCwd: {
+      path: worktreeMeta.path,
+      allowedRoots,
+    },
+    onFailedSpawnTeardown: (settlement) => {
+      failedSpawnTeardowns.push(settlement);
+    },
+  };
+}
+
+export function didEnterWorktreeDuringSpawn(
+  session: { currentCwd?: string; workspaceCwd?: string },
+  workspaceCwd: string,
+): boolean {
+  return (
+    session.currentCwd !== undefined &&
+    session.currentCwd !== workspaceCwd &&
+    session.currentCwd !== session.workspaceCwd
+  );
+}
+
+/**
+ * Verifies a freshly spawned session landed at `expectedCanonicalPath`, falling
+ * back to post-spawn `changeSessionCwd` for older ACP children or test stubs
+ * that do not honor `initialCwd` during `session/new`.
+ */
+export async function ensureSessionInWorktree(options: {
+  bridge: Pick<AcpSessionBridge, 'changeSessionCwd'>;
+  session: { sessionId: string; currentCwd?: string; workspaceCwd?: string };
+  workspaceCwd: string;
+  targetPath: string;
+  expectedCanonicalPath: string;
+  allowedRoots: string[] | undefined;
+  mismatchMessage: string;
+}): Promise<string> {
+  const {
+    bridge,
+    session,
+    workspaceCwd,
+    targetPath,
+    expectedCanonicalPath,
+    allowedRoots,
+    mismatchMessage,
+  } = options;
+  let landedCwd = session.currentCwd;
+  if (!didEnterWorktreeDuringSpawn(session, workspaceCwd)) {
+    const changed = await bridge.changeSessionCwd(session.sessionId, {
+      path: targetPath,
+      allowedRoots,
+    });
+    landedCwd = changed.newCwd;
+  }
+  if (landedCwd !== expectedCanonicalPath) {
+    throw new Error(mismatchMessage);
+  }
+  return landedCwd;
+}
+
+export function logPreservedWorktreeWarning(
+  daemonLog: DaemonLogger | undefined,
+  message: string,
+  target: WorktreeLogTarget,
+): void {
+  daemonLog?.warn(message, {
+    ...(target.sessionId !== undefined ? { sessionId: target.sessionId } : {}),
+    slug: target.slug,
+    path: target.path,
+    branch: target.branch,
+  });
+}
+
+/**
+ * Applies the unified definitive-delete ownership rule when `POST /session`
+ * fails before `spawnCompleted`. When `spawnOrAttach` carried `initialCwd` and
+ * left asynchronous teardown in flight (timed-out `newSession`, unregistered
+ * session cleanup, empty-channel kill), defers checkout removal until teardown
+ * definitively finishes so a running child never loses its working tree.
+ */
+export async function cleanupWorktreeAfterFailedSpawn(options: {
+  err: unknown;
+  worktreeMeta: WorktreeLogTarget;
+  removeWorktree: () => Promise<unknown>;
+  failedSpawnTeardowns: ReadonlyArray<Promise<boolean>>;
+  startupConfigRemoved: boolean | undefined;
+  daemonLog: DaemonLogger | undefined;
+}): Promise<void> {
+  const {
+    err,
+    worktreeMeta,
+    removeWorktree,
+    failedSpawnTeardowns,
+    startupConfigRemoved,
+    daemonLog,
+  } = options;
+
+  // Agent rejected `initialCwd` before creating or entering any session.
+  if (getWorktreeInitialCwdRejectionKind(err)) {
+    await removeWorktree();
+    return;
+  }
+
+  if (startupConfigRemoved === false) {
+    logPreservedWorktreeWarning(
+      daemonLog,
+      'preserving worktree after startup_config_rejected because session cleanup was inconclusive',
+      worktreeMeta,
+    );
+    return;
+  }
+  if (startupConfigRemoved === true) {
+    await removeWorktree();
+    return;
+  }
+
+  if (failedSpawnTeardowns.length > 0) {
+    void Promise.all(failedSpawnTeardowns).then(async (results) => {
+      if (results.every(Boolean)) {
+        await removeWorktree();
+      } else {
+        logPreservedWorktreeWarning(
+          daemonLog,
+          'preserving worktree after failed spawn because abandoned session teardown was inconclusive',
+          worktreeMeta,
+        );
+      }
+    });
+    return;
+  }
+
+  await removeWorktree();
 }
