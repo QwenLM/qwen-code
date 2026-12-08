@@ -3343,6 +3343,13 @@ describe('PersistedSessionListCache', () => {
         // Row sidecar write invokes onSidecarDirty and bumps sidecarVersion.
         onEvent?.('s-1.artifacts.json');
         expect(onSidecarDirty).toHaveBeenCalledWith(initial, 's-1');
+        const beforeRecency = await cache.peekFreshVersion(SCOPE, tempDir);
+        onEvent?.('s-0.recency.json');
+        expect(onSidecarDirty).toHaveBeenCalledWith(initial, 's-0');
+        const afterRecency = await cache.peekFreshVersion(SCOPE, tempDir);
+        expect(afterRecency?.sidecarVersion).not.toBe(
+          beforeRecency?.sidecarVersion,
+        );
 
         const second = await cache.lookup(SCOPE, loader, {
           watchDir: tempDir,

@@ -8,6 +8,7 @@ import {
   SessionSortMenu,
   readSessionGroupBy,
   readSessionSort,
+  resolveSessionSort,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -302,5 +303,27 @@ describe('SessionSortMenu', () => {
     expect(onWorkspaceChange).toHaveBeenCalledWith('all');
     expect(onChange).toHaveBeenCalledWith('updatedAt');
     expect(onGroupChange).toHaveBeenCalledWith('workspace');
+  });
+});
+
+describe('recency sorting compatibility', () => {
+  it('defaults capable hosts to recency and leaves older hosts on updatedAt', () => {
+    expect(resolveSessionSort('new', ['session_recency_sort'])).toBe(
+      'recencyAt',
+    );
+    expect(resolveSessionSort('old', [])).toBe('updatedAt');
+    writeSessionSort('new', 'updatedAt');
+    expect(resolveSessionSort('new', ['session_recency_sort'])).toBe(
+      'updatedAt',
+    );
+    writeSessionSort('new', 'lastUserPromptAt');
+    expect(
+      resolveSessionSort('new', [
+        'session_recency_sort',
+        'session_last_user_prompt_sort',
+      ]),
+    ).toBe('lastUserPromptAt');
+    writeSessionSort('old', 'recencyAt');
+    expect(resolveSessionSort('old', [])).toBe('updatedAt');
   });
 });

@@ -1,0 +1,206 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  initializeSessionRecency,
+  readSessionRecency,
+  recordSessionRecency,
+  sessionRecencyPath,
+} from './session-recency.js';
+import { SessionService } from './sessionService.js';
+import { Storage } from '../config/storage.js';
+
+const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
+const CREATED = '2026-01-01T00:00:00.000Z';
+const PROMPT = '2026-01-02T00:00:00.000Z';
+
+describe('session recency', () => {
+  let root: string;
+  let file: string;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-recency-'));
+    file = sessionRecencyPath(root, SESSION_ID);
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('initializes once and never overwrites a newer writer stamp', () => {
+    expect(initializeSessionRecency(file, CREATED)).toBe(CREATED);
+    expect(initializeSessionRecency(file, PROMPT)).toBe(CREATED);
+    expect(recordSessionRecency(file, 'turn-1', Date.parse(PROMPT))).toBe(
+      PROMPT,
+    );
+    expect(initializeSessionRecency(file, CREATED)).toBe(PROMPT);
+    expect(fs.readdirSync(root)).toEqual([`${SESSION_ID}.recency.json`]);
+  });
+
+  it('deduplicates the same turn and advances new turns despite a backwards clock', () => {
+    expect(recordSessionRecency(file, 'one', Date.parse(PROMPT))).toBe(PROMPT);
+    expect(recordSessionRecency(file, 'one', Date.parse(PROMPT) + 5000)).toBe(
+      PROMPT,
+    );
+    expect(recordSessionRecency(file, 'two', Date.parse(CREATED))).toBe(
+      '2026-01-02T00:00:00.001Z',
+    );
+  });
+
+  it('never follows a sidecar symlink when reading or writing', () => {
+    const outside = path.join(root, 'outside');
+    fs.writeFileSync(outside, 'untouched');
+    fs.symlinkSync(outside, file);
+    expect(readSessionRecency(file)).toBeUndefined();
+    expect(initializeSessionRecency(file, CREATED)).toBeUndefined();
+    expect(recordSessionRecency(file, 'one', Date.parse(PROMPT))).toBe(PROMPT);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('untouched');
+    expect(fs.lstatSync(file).isSymbolicLink()).toBe(false);
+  });
+
+  it('rejects malformed and oversized sidecars', () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: 'no' }));
+    expect(readSessionRecency(file)).toBeUndefined();
+    fs.writeFileSync(file, ' '.repeat(4097));
+    expect(readSessionRecency(file)).toBeUndefined();
+  });
+
+  function setupTranscript() {
+    const workspace = path.join(root, 'workspace');
+    fs.mkdirSync(workspace);
+    const runtime = path.join(root, 'runtime');
+    const chats = path.join(
+      new Storage(workspace, runtime).getProjectDir(),
+      'chats',
+    );
+    fs.mkdirSync(chats, { recursive: true });
+    const transcript = path.join(chats, `${SESSION_ID}.jsonl`);
+    const record = (
+      uuid: string,
+      timestamp: string,
+      type: string,
+      parentUuid: string | null,
+    ) => ({
+      uuid,
+      timestamp,
+      type,
+      parentUuid,
+      sessionId: SESSION_ID,
+      cwd: workspace,
+      version: 'test',
+      ...(type === 'user'
+        ? {
+            provenance: 'real_user',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }
+        : { subtype: 'session_source', systemPayload: { sourceType: 'cli' } }),
+    });
+    fs.writeFileSync(
+      transcript,
+      [
+        record('source', CREATED, 'system', null),
+        record('user', PROMPT, 'user', 'source'),
+      ]
+        .map((value) => JSON.stringify(value))
+        .join('\n') + '\n',
+    );
+    return {
+      service: new SessionService(workspace, { runtimeBaseDir: runtime }),
+      chats,
+      transcript,
+      record,
+    };
+  }
+
+  it('checkpoints canonical old prompt time and ignores later internal writes across restarts', async () => {
+    const { service, transcript, record } = setupTranscript();
+    expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+    fs.appendFileSync(
+      transcript,
+      JSON.stringify(
+        record('maintenance', '2026-02-01T00:00:00.000Z', 'system', 'user'),
+      ) + '\n',
+    );
+    expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+    expect(service.readSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+  });
+
+  it('does not write checkpoints on read-only requests or for unknown sessions', async () => {
+    const { service, chats } = setupTranscript();
+    expect(
+      await service.getSessionRecencyAt(SESSION_ID, 'active', {
+        allowSidecarWrite: false,
+      }),
+    ).toBe(PROMPT);
+    expect(fs.existsSync(sessionRecencyPath(chats, SESSION_ID))).toBe(false);
+    expect(await service.getSessionRecencyAt('../escape')).toBeUndefined();
+    expect(await service.getSessionRecencyAt('missing')).toBeUndefined();
+  });
+  it('preserves recency across archive/unarchive and deletes its sidecar with the session', async () => {
+    const { service, chats } = setupTranscript();
+    expect(await service.getSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+    expect((await service.archiveSessions([SESSION_ID])).archived).toEqual([
+      SESSION_ID,
+    ]);
+    expect(await service.getSessionRecencyAt(SESSION_ID, 'archived')).toBe(
+      PROMPT,
+    );
+    expect(fs.existsSync(sessionRecencyPath(chats, SESSION_ID))).toBe(false);
+    expect((await service.unarchiveSessions([SESSION_ID])).unarchived).toEqual([
+      SESSION_ID,
+    ]);
+    expect(service.readSessionRecencyAt(SESSION_ID)).toBe(PROMPT);
+    await service.removeSession(SESSION_ID);
+    expect(service.readSessionRecencyAt(SESSION_ID)).toBeUndefined();
+  });
+
+  it('initializes a fork at its own creation instead of copied prompt time', async () => {
+    const { service } = setupTranscript();
+    const forkId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+    const before = Date.now();
+    await service.forkSession(SESSION_ID, forkId);
+    const recency = await service.getSessionRecencyAt(forkId);
+    expect(Date.parse(recency!)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(recency!)).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('refuses path and opaque identifiers before creating any sidecar', () => {
+    const { service, chats } = setupTranscript();
+    for (const sessionId of ['../escaped', 'opaque-id', 'nested/session', '']) {
+      expect(
+        service.initializeSessionRecencyAt(sessionId, CREATED),
+      ).toBeUndefined();
+    }
+    expect(fs.readdirSync(chats)).toEqual([`${SESSION_ID}.jsonl`]);
+    expect(
+      fs.existsSync(path.join(path.dirname(chats), 'escaped.recency.json')),
+    ).toBe(false);
+  });
+
+  it('keeps memory-only session initialization off disk', () => {
+    const { service, chats } = setupTranscript();
+    const emptyId = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+    expect(
+      service.initializeSessionRecencyAt(emptyId, CREATED),
+    ).toBeUndefined();
+    expect(fs.existsSync(sessionRecencyPath(chats, emptyId))).toBe(false);
+    expect(service.initializeSessionRecencyAt(SESSION_ID, CREATED)).toBe(
+      CREATED,
+    );
+  });
+
+  it('does not initialize after an aborted legacy read', async () => {
+    const { service, chats } = setupTranscript();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      service.getSessionRecencyAt(SESSION_ID, 'active', {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+    expect(fs.existsSync(sessionRecencyPath(chats, SESSION_ID))).toBe(false);
+  });
+});

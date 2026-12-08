@@ -61,6 +61,7 @@ const COARSE_FS_CLOCK_TICK_MS = 50;
 const MAX_INCREMENTAL_DIRTY_FILES = 64;
 
 const ROW_SIDECAR_SUFFIXES = [
+  '.recency.json',
   '.pr.json',
   '.artifacts.json',
   '.goal.json',

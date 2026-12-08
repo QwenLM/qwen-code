@@ -1131,6 +1131,10 @@ export class BridgeClient implements Client {
       timestamp: string | undefined,
     ) => Promise<void>,
     private readonly onResolveSubSessionWorkspace?: ResolveSubSessionWorkspaceHandler,
+    private readonly onRecencyRecorded?: (
+      entry: BridgeClientSessionEntry,
+      timestamp: string,
+    ) => void,
   ) {}
 
   async requestPermission(
@@ -3168,6 +3172,23 @@ export class BridgeClient implements Client {
     }
     if (method === 'qwen/notify/session/mode-update') {
       this.handleInSessionModeUpdate(params);
+      return;
+    }
+    if (method === 'qwen/notify/session/recency') {
+      const sessionId = params['sessionId'];
+      const timestamp = params['timestamp'];
+      if (
+        params['v'] !== 1 ||
+        typeof sessionId !== 'string' ||
+        typeof timestamp !== 'string' ||
+        !Number.isFinite(Date.parse(timestamp)) ||
+        new Date(timestamp).toISOString() !== timestamp
+      )
+        return;
+      const entry = this.resolveEntry(sessionId);
+      if (!entry || !this.ownsSession(sessionId)) return;
+      this.onRecencyRecorded?.(entry, timestamp);
+      this.onSessionCatalogChanged?.();
       return;
     }
     if (method === 'qwen/notify/session/last-user-prompt') {

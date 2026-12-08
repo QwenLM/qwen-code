@@ -156,6 +156,42 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('accepts recency sorting and invalidates conditional responses on a new live turn', async () => {
+    await writeTranscript(sessionA, 'older', '2026-06-01T00:01:00.000Z');
+    await writeTranscript(sessionB, 'newer', '2026-06-01T00:02:00.000Z');
+    liveSessions = [
+      {
+        sessionId: sessionA,
+        workspaceCwd,
+        createdAt: '2026-06-01T00:01:00.000Z',
+        updatedAt: '2026-06-01T00:10:00.000Z',
+        recencyAt: '2026-06-01T00:01:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      },
+    ];
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?sortBy=recencyAt&size=20`;
+    const initial = await get(url).expect(200);
+    expect(
+      initial.body.sessions.map((row: BridgeSessionSummary) => row.sessionId),
+    ).toEqual([sessionB, sessionA]);
+    liveSessions[0]!.recencyAt = '2026-06-01T00:20:00.000Z';
+    const updated = await get(url)
+      .set('If-None-Match', initial.headers['etag'])
+      .expect(200);
+    expect(
+      updated.body.sessions.map((row: BridgeSessionSummary) => row.sessionId),
+    ).toEqual([sessionA, sessionB]);
+    expect(updated.body.sessions[0].recencyAt).toBe(liveSessions[0]!.recencyAt);
+    const snapshot = await get(
+      `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions/live-state`,
+    ).expect(200);
+    expect(snapshot.body.sessions[0].recencyAt).toBe(
+      liveSessions[0]!.recencyAt,
+    );
+  });
+
   it('short-circuits 304 without scanning disk, preserves weak ETag under gzip, and invalidates on live, org, sidecar, or file mutations', async () => {
     await writeTranscript(
       sessionA,

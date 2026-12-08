@@ -812,6 +812,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       isWaitingForUserQuestion: boolean;
       hasTurnError?: boolean;
       updatedAt?: string;
+      recencyAt?: string;
     }>();
     expectTypeOf<DaemonWorkspaceSessionLiveState>().toEqualTypeOf<{
       v: 1;

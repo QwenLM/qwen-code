@@ -5,6 +5,12 @@
  */
 
 import {
+  initializeSessionRecency,
+  readSessionRecency,
+  sessionRecencyPath,
+} from './session-recency.js';
+
+import {
   createBorrowedHandleReadStream,
   openRegularTranscriptFileWithStat,
 } from './session-transcript-prefix-hash.js';
@@ -125,6 +131,7 @@ import {
 } from '../utils/message-group-deletion.js';
 import {
   acquireSessionArchiveWriteLock,
+  withSessionArchiveWriteLockSync,
   advanceSessionArchiveGeneration,
   assertSessionArchiveReadIdentity,
   readSessionArchiveReadIdentity,
@@ -2120,6 +2127,14 @@ export class SessionService {
     }
   }
 
+  private removeSessionRecencySidecars(sessionId: string): void {
+    for (const state of ['active', 'archived'] as const) {
+      removeSessionBranchSidecar(
+        sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+      );
+    }
+  }
+
   private removeSessionBranchSidecars(sessionId: string): void {
     for (const state of ['active', 'archived'] as const) {
       removeSessionBranchSidecar(
@@ -2322,6 +2337,10 @@ export class SessionService {
     keptState: SessionArchiveState,
     droppedState: SessionArchiveState,
   ): void {
+    // Recency belongs to the surviving transcript, not the discarded lineage.
+    removeSessionBranchSidecar(
+      sessionRecencyPath(this.getChatsDirForState(droppedState), sessionId),
+    );
     const kept = this.getSessionBranchSidecarPathForState(sessionId, keptState);
     const dropped = this.getSessionBranchSidecarPathForState(
       sessionId,
@@ -2438,6 +2457,18 @@ export class SessionService {
       assertCleanupOwned?.();
       this.warn(
         `${action}Sessions: failed to move title sidecar for ${sessionId}: ${error}`,
+      );
+    }
+    try {
+      assertCleanupOwned?.();
+      moveSessionBranchSidecar(
+        sessionRecencyPath(from.getChatsDirForState(sourceState), sessionId),
+        sessionRecencyPath(to.getChatsDirForState(destinationState), sessionId),
+      );
+    } catch (error) {
+      assertCleanupOwned?.();
+      this.warn(
+        `${action}Sessions: failed to move recency for ${sessionId}: ${error}`,
       );
     }
     try {
@@ -3756,6 +3787,78 @@ export class SessionService {
       hasMore: hasMoreFiles,
       catalogReadFallbacks,
     };
+  }
+
+  initializeSessionRecencyAt(
+    sessionId: string,
+    timestamp: string,
+    state: SessionArchiveState = 'active',
+  ): string | undefined {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    try {
+      return withSessionArchiveWriteLockSync(
+        this.getSessionFilePath(sessionId, 'active'),
+        () => {
+          const transcript = fs.lstatSync(
+            this.getSessionFilePath(sessionId, state),
+            {
+              throwIfNoEntry: false,
+            },
+          );
+          // Memory-only sessions have nothing to own or clean up on disk yet.
+          if (!transcript?.isFile() || transcript.size === 0) return undefined;
+          return initializeSessionRecency(
+            sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+            timestamp,
+          );
+        },
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  readSessionRecencyAt(
+    sessionId: string,
+    state: SessionArchiveState = 'active',
+  ): string | undefined {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    return readSessionRecency(
+      sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+    );
+  }
+
+  async getSessionRecencyAt(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+  ): Promise<string | undefined> {
+    options.signal?.throwIfAborted();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    const existing = this.readSessionRecencyAt(sessionId, archiveState);
+    if (existing !== undefined) return existing;
+    const item = await this.getSessionListItem(sessionId, archiveState);
+    options.signal?.throwIfAborted();
+    if (!item) return undefined;
+    const prompt = await this.getLastUserPromptAt(
+      sessionId,
+      archiveState,
+      options,
+    );
+    options.signal?.throwIfAborted();
+    const created = Date.parse(item.startTime);
+    const lastPrompt = Date.parse(prompt ?? '');
+    const time = Math.max(
+      Number.isFinite(created) ? created : 0,
+      Number.isFinite(lastPrompt) ? lastPrompt : 0,
+    );
+    if (time <= 0) return undefined;
+    const fallback = new Date(time).toISOString();
+    if (options.allowSidecarWrite === false) return fallback;
+    return (
+      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
+      fallback
+    );
   }
 
   async getLastUserPromptAt(
@@ -5308,6 +5411,7 @@ export class SessionService {
     this.removeSessionTitleSidecars(sessionId);
     assertCleanupOwned?.();
     this.removeSessionBranchSidecars(sessionId);
+    this.removeSessionRecencySidecars(sessionId);
     assertCleanupOwned?.();
     this.removeArtifactSummarySidecars(sessionId);
     assertCleanupOwned?.();
@@ -6563,6 +6667,10 @@ export class SessionService {
         await fs.promises.rename(stagedTranscriptPath, targetPath);
       }
       committed = true;
+      initializeSessionRecency(
+        sessionRecencyPath(chatsDir, newSessionId),
+        new Date().toISOString(),
+      );
       if (options.title !== undefined) {
         if (
           !writeSessionTitleSidecar(

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
@@ -7867,6 +7868,16 @@ export function registerSessionRoutes(
           // An unreadable transcript omits the optional field, not the summary.
           summary.lastUserPromptAt = undefined;
         }
+        try {
+          summary.recencyAt = laterActivityTimestamp(
+            summary.recencyAt,
+            await service.getSessionRecencyAt(sessionId, 'active', {
+              allowSidecarWrite: runtime.trusted !== false,
+            }),
+          );
+        } catch {
+          // Keep a live value when persisted metadata cannot be read.
+        }
         runtime.generationGuard?.assertOpen();
         const hasLivePrs = Boolean(summary.prs && summary.prs.length > 0);
         res.status(200).json({
@@ -11952,10 +11963,12 @@ export function registerSessionRoutes(
         if (
           sortBy !== undefined &&
           sortBy !== 'updatedAt' &&
-          sortBy !== 'lastUserPromptAt'
+          sortBy !== 'lastUserPromptAt' &&
+          sortBy !== 'recencyAt'
         ) {
           res.status(400).json({
-            error: '`sortBy` must be "updatedAt" or "lastUserPromptAt"',
+            error:
+              '`sortBy` must be "updatedAt", "lastUserPromptAt", or "recencyAt"',
             code: 'invalid_session_sort',
           });
           return;
@@ -12046,11 +12059,12 @@ export function registerSessionRoutes(
             archiveState === 'archived' ||
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
-            sortBy === 'lastUserPromptAt'
+            sortBy === 'lastUserPromptAt' ||
+            sortBy === 'recencyAt'
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -12358,6 +12372,9 @@ export function registerSessionRoutes(
         // extra: the summary is already in memory.
         ...(session.updatedAt !== undefined
           ? { updatedAt: session.updatedAt }
+          : {}),
+        ...(session.recencyAt !== undefined
+          ? { recencyAt: session.recencyAt }
           : {}),
       }));
     assertRuntimeOpen?.();

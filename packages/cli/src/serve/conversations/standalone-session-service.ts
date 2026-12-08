@@ -267,7 +267,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -530,6 +530,7 @@ function mergeLiveStandaloneSummary(
       ? { displayName: live.displayName }
       : {}),
     updatedAt: laterTimestamp(live.updatedAt, persisted.updatedAt),
+    recencyAt: laterTimestamp(live.recencyAt, persisted.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     ...(live.activeWorkState !== undefined
@@ -3412,7 +3413,12 @@ export class StandaloneSessionService {
       } catch {
         prs = null;
       }
-      return { item, location, source, prs };
+      const recencyAt = await service
+        .getSessionRecencyAt(storageSessionId, location, {
+          allowSidecarWrite: runtime.trusted !== false,
+        })
+        .catch(() => undefined);
+      return { item, location, source, prs, recencyAt };
     });
     if (!durable) {
       throw serviceError('standalone_session_not_found', sessionId);
@@ -3427,6 +3433,7 @@ export class StandaloneSessionService {
       durable.location === 'archived',
       durable.source,
     );
+    summary.recencyAt = durable.recencyAt ?? summary.createdAt;
     return durable.prs
       ? {
           ...summary,

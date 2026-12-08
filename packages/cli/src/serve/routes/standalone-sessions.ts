@@ -204,7 +204,7 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -223,11 +223,12 @@ function parseListOptions(
   if (
     sortBy !== undefined &&
     sortBy !== 'updatedAt' &&
-    sortBy !== 'lastUserPromptAt'
+    sortBy !== 'lastUserPromptAt' &&
+    sortBy !== 'recencyAt'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt` or `lastUserPromptAt`.',
+      '`sortBy` must be `updatedAt`, `lastUserPromptAt`, or `recencyAt`.',
     );
     return undefined;
   }

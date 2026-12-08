@@ -80,6 +80,7 @@ const MAX_SESSION_PAGE_SIZE = 100;
 const MAX_ORGANIZED_SESSIONS = 50_000;
 const PAGE_SIDECAR_CONCURRENCY = 8;
 const PROMPT_TIME_ENRICH_CONCURRENCY = 16;
+const RECENCY_ENRICH_CONCURRENCY = 16;
 // Bounds the emitted-identity list an activity cursor may carry; the cursor
 // travels as a query parameter, so it must stay well under URL/header limits.
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
@@ -152,7 +153,7 @@ const persistedSidecarLoads = new WeakMap<
 >();
 
 export interface ListWorkspaceSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -369,7 +370,7 @@ function parseSessionCursor(cursor: string): number | string | undefined {
 }
 
 interface OrganizedCursor {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   catalogKind?: 'organized';
   paginateMerged?: boolean;
   group: string;
@@ -413,7 +414,7 @@ function parseOrganizedCursor(
     group: string;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
-    sortBy?: 'updatedAt' | 'lastUserPromptAt';
+    sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
     sourceType?: string;
     sourceId?: string;
     conversationKind?: 'standalone-top-level';
@@ -470,7 +471,7 @@ function encodeOrganizedCursor(
   sourceId?: string,
   conversationKind?: 'standalone-top-level',
   emitted: readonly string[] = [],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): string {
   return Buffer.from(
     JSON.stringify({
@@ -520,7 +521,7 @@ function encodeLiveSessionCursor(last: LiveSessionCursorKey): string {
 
 /** Binds an opaque cursor to the metadata filter that produced it. */
 interface SessionMetadataFilter {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
@@ -1109,6 +1110,7 @@ function mergeLiveSessionSummary(
     sourceId:
       existing.sourceType !== undefined ? existing.sourceId : live.sourceId,
     updatedAt: laterActivityTimestamp(live.updatedAt, existing.updatedAt),
+    recencyAt: laterActivityTimestamp(live.recencyAt, existing.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     backgroundTurn: live.backgroundTurn,
@@ -1922,19 +1924,22 @@ async function listAllPersistedSummaries(
 
 function getSummaryActivityTime(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): number {
   if (sortBy === 'lastUserPromptAt') {
     const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
   }
-  const time = Date.parse(session.updatedAt ?? session.createdAt);
+  const time = Date.parse(
+    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
+      session.createdAt,
+  );
   return Number.isFinite(time) ? time : 0;
 }
 
 function getLiveSessionCursorKey(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): LiveSessionCursorKey {
   return {
     activityTime: getSummaryActivityTime(session, sortBy),
@@ -2181,7 +2186,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
           // time yet, so it sorts last and would otherwise be unreachable.
           (isFirstPage ||
             readOptions.paginateMerged ||
-            options.sortBy === 'lastUserPromptAt') &&
+            options.sortBy === 'lastUserPromptAt' ||
+            options.sortBy === 'recencyAt') &&
           // `listAllPersistedSummaries` already scanned every persisted
           // session when the scan wasn't truncated, so a `sessionId` missing
           // from `bySessionId` is definitively new — no disk re-check
@@ -2246,6 +2252,15 @@ async function listOrganizedWorkspaceSessionsForResponse(
         session.sessionId,
         getSummaryActivityTime(session, options.sortBy),
       );
+  }
+  if (options.sortBy === 'recencyAt') {
+    const persistedRecency = await enrichRecencyTimes(
+      filtered,
+      sessionService,
+      archiveState,
+      readOptions,
+    );
+    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
   const activityTimeById = new Map(
     filtered.map((session) => [
@@ -2488,6 +2503,15 @@ async function listWorkspaceSessionsByMetadataForResponse(
         getSummaryActivityTime(session, options.sortBy),
       );
   }
+  if (options.sortBy === 'recencyAt') {
+    const persistedRecency = await enrichRecencyTimes(
+      matches,
+      sessionService,
+      archiveState,
+      readOptions,
+    );
+    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
+  }
   matches.sort((a, b) =>
     compareLiveSessionCursorKeys(
       getLiveSessionCursorKey(a, options.sortBy),
@@ -2648,6 +2672,19 @@ export async function listWorkspaceSessionsForResponse(
       liveSessionIds,
     );
   }
+  if (options?.sortBy !== 'recencyAt') {
+    await enrichRecencyTimes(
+      result.sessions,
+      new SessionService(workspaceCwd, {
+        runtimeBaseDir,
+        ...(readOptions.worktreeRoot !== undefined
+          ? { worktreeRoot: readOptions.worktreeRoot }
+          : {}),
+      }),
+      archiveState,
+      readOptions,
+    );
+  }
   if (
     archiveState === 'active' &&
     readOptions.mergeLive !== false &&
@@ -2667,6 +2704,44 @@ export async function listWorkspaceSessionsForResponse(
     }
   }
   return result;
+}
+
+async function enrichRecencyTimes(
+  sessions: BridgeSessionSummary[],
+  service: SessionService,
+  archiveState: SessionArchiveState,
+  readOptions: Pick<
+    ListWorkspaceSessionsReadOptions,
+    'signal' | 'mergeLive' | 'allowSidecarWrite'
+  >,
+): Promise<Map<string, number>> {
+  const persistedTimes = new Map<string, number>();
+  const allowSidecarWrite =
+    readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  await runWithConcurrency(
+    sessions,
+    RECENCY_ENRICH_CONCURRENCY,
+    async (session) => {
+      let persisted: string | undefined;
+      try {
+        persisted = await service.getSessionRecencyAt(
+          session.sessionId,
+          archiveState,
+          {
+            allowSidecarWrite,
+            ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+          },
+        );
+      } catch {
+        readOptions.signal?.throwIfAborted();
+      }
+      persisted ??= session.createdAt;
+      persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
+      session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+    },
+    { signal: readOptions.signal },
+  );
+  return persistedTimes;
 }
 
 async function enrichPromptTimes(
@@ -2771,6 +2846,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
   if (
     readOptions.paginateMerged ||
     options?.sortBy === 'lastUserPromptAt' ||
+    options?.sortBy === 'recencyAt' ||
     options?.parentSessionId !== undefined ||
     options?.sourceType !== undefined ||
     options?.conversationKind !== undefined
@@ -3129,6 +3205,12 @@ export async function searchWorkspaceSessionsForResponse(
       readOptions.isSessionRetirementFenced,
     );
     readOptions.signal?.throwIfAborted();
+    await enrichRecencyTimes(
+      [...bySessionId.values()],
+      sessionService,
+      'active',
+      readOptions,
+    );
     const results: SearchWorkspaceSessionsResult['results'] = [];
     for (const hit of hits) {
       const session = bySessionId.get(hit.sessionId);
