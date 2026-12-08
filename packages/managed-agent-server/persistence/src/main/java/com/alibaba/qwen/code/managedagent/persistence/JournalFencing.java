@@ -175,7 +175,7 @@ final class JournalFencing {
     // commits use without the tenant guard; taking them before the Session
     // row would close a cycle with those lanes on the same Session.
     void requireSessionStorageOpen(String tenantId, String workspaceId, String sessionId) {
-        WorkspaceMigrationAdmission.requirePhysicalOpen(jdbc, tenantId,
+        WorkspaceMigrationAdmission.requirePhysicalOpenForAdmission(jdbc, tenantId,
                 WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId));
     }
 
@@ -193,6 +193,21 @@ final class JournalFencing {
         if (transactional()) {
             ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
         }
+    }
+
+    // A commit's first statement: the same root lock, taken by a read that also
+    // returns what the commit needs from the row. acquireWriter registers the
+    // root, so the upsert runs only when no writer has done so yet.
+    JdbcHarnessPlacementStore.SessionRoot lockCommitRoot(String tenantId, String sessionId) {
+        if (!transactional()) {
+            return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
+        }
+        var root = namedRootDeadlock(() -> JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId));
+        if (root != null && root.registered()) {
+            return root;
+        }
+        ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
     }
 
     private boolean transactional() {
@@ -241,16 +256,6 @@ final class JournalFencing {
                 .isEmpty();
     }
 
-    boolean lifecycleProtocolFenced(String tenantId, String sessionId) {
-        return !jdbc.queryForList(
-                        "SELECT operation_id FROM ma_session_head WHERE"
-                            + " tenant_id = ? AND harness_session_id = ? AND"
-                            + " operation_id IS NOT NULL FOR UPDATE",
-                        tenantId,
-                        sessionId)
-                .isEmpty();
-    }
-
     // A bound credential is checked before any state lookup so a foreign
     // token never learns whether a Session exists.
     void requireCredential(String tenantId, String workspaceId,
@@ -263,10 +268,10 @@ final class JournalFencing {
         return JdbcHarnessPlacementStore.requireCurrent(jdbc, credentials, tenant, workspace, session, token, writer, newWork);
     }
 
-    JdbcHarnessPlacementStore.Placement requirePlacementReadOnly(String tenant, String workspace,
-            String session, String token, String writer, boolean newWork) {
-        return JdbcHarnessPlacementStore.requireCurrent(
-                jdbc, credentials, tenant, workspace, session, token, writer, newWork, false);
+    JdbcHarnessPlacementStore.Placement requirePlacement(JdbcHarnessPlacementStore.SessionRoot root, String tenant,
+            String workspace, String session, String token, String writer) {
+        return JdbcHarnessPlacementStore.requireCurrent(root == null ? null : root.placement(), credentials,
+                tenant, workspace, session, token, writer, false);
     }
 
     void requireWriter(JournalStoreRows.HeadRow head, String writerId,
@@ -302,6 +307,21 @@ final class JournalFencing {
         return transactional()
                 ? storeRows.requireHeadWithRootLocked(tenantId, sessionId)
                 : storeRows.requireHeadForUpdate(tenantId, sessionId);
+    }
+
+    JournalStoreRows.HeadRow requireCommitHead(JdbcHarnessPlacementStore.SessionRoot root,
+            String tenantId, String sessionId) {
+        if (!transactional()) {
+            return storeRows.requireHeadForUpdate(tenantId, sessionId);
+        }
+        JournalStoreRows.HeadRow head = storeRows.lockHead(tenantId, sessionId);
+        if (root.retired()) {
+            throw ToolPublicationRetentionStore.retired();
+        }
+        if (head == null) {
+            throw JournalStoreRows.sessionNotFound();
+        }
+        return head;
     }
 
     static String tokenHash(String writerToken) {

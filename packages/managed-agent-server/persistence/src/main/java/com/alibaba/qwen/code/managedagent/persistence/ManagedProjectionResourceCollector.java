@@ -54,7 +54,7 @@ final class ManagedProjectionResourceCollector {
     }
 
     private boolean collect(String tenant, String session, String resourceId) {
-        ToolPublicationRetentionStore.lockSessionHead(jdbc, tenant, session);
+        ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
         var rows =
                 jdbc.queryForList(
                         "SELECT resource_id FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND kind"

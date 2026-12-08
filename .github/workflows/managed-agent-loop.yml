@@ -7,6 +7,7 @@ on:
       - 'packages/core/**'
       - 'packages/cli/**'
       - 'packages/acp-bridge/**'
+      - 'packages/serve/**'
       - 'packages/sdk-typescript/**'
       - 'integration-tests/managed-loop/**'
       - 'integration-tests/helpers/hosted-*'
@@ -20,6 +21,12 @@ on:
       - '.github/actions/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
+      - '!**/*.md'
+      - '!packages/**/*.test.*'
+      - '!packages/**/*.spec.*'
+      - '!packages/**/__tests__/**'
+      - '!packages/**/__snapshots__/**'
+      - '!packages/cli/src/ui/**'
   push:
     branches: ['main']
   schedule:

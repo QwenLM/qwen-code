@@ -680,10 +680,8 @@ describe('AgentTool', () => {
 
     it('rejects code mode before starting a container, including when validation is bypassed', async () => {
       config.getCodeModeOnly = () => true;
-      expect(agentTool.validateToolParams(params)).toContain(
-        'tools.codeModeOnly',
-      );
-      await expectRefused('tools.codeModeOnly', true);
+      expect(agentTool.validateToolParams(params)).toContain('tools.mode');
+      await expectRefused('tools.mode', true);
     });
 
     it('rejects nested launch rather than defaulting to host tools', async () => {
@@ -5373,10 +5371,14 @@ describe('AgentTool', () => {
         });
         expect(textOf(result)).toContain('Monitor done');
         expect(childConfig().getApprovalMode()).toBe(expectedMode);
-        const autoOverrideCount =
-          !kind && parentMode !== AUTO && expectedMode === AUTO ? 1 : 0;
+        const autoOverrideCount = !kind && expectedMode === AUTO ? 1 : 0;
         expect(strip).toHaveBeenCalledTimes(autoOverrideCount);
         expect(restore).toHaveBeenCalledTimes(autoOverrideCount);
+        if (autoOverrideCount) {
+          const owner = strip.mock.calls[0][0];
+          expect(owner).toBeDefined();
+          expect(restore).toHaveBeenCalledWith(owner);
+        }
       },
     );
 

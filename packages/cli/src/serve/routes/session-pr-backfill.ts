@@ -5,9 +5,14 @@
  */
 
 import { existsSync } from 'node:fs';
-import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Application, RequestHandler } from 'express';
+import {
+  PR_COMMAND_MAX_LENGTH,
+  extractPrCommandPromptsStreaming,
+  scanPrCommandsWithRust,
+} from '@qwen-code/qwen-code-core/services/pr-command-scanner.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   SESSION_PR_LIST_LIMIT,
   canonicalSessionPrUrl,
@@ -266,14 +271,7 @@ const REPO_FLAG_PATTERN = new RegExp(
 const REPO_VALUE_PATTERN = /--repo(?:[ \t]*=[ \t]*|[ \t]+)["']?[^\s"']+/g;
 const REPO_FORM_PATTERN = /--repo(?:[ \t]*=[ \t]*|[ \t]+)["']?([^\s"']+)/;
 
-/**
- * Longest prompt the grammar scans. The lazy URL alternative in
- * `PR_COMMAND_PATTERN` backtracks quadratically past this size, and the live
- * hook runs the match on the synchronous prefix of every admitted prompt.
- * 16 KiB matches `MID_TURN_MESSAGE_MAX_LENGTH` and leaves room above the
- * 2048-char `SESSION_PR_URL_MAX_LENGTH` for flags.
- */
-const PR_COMMAND_MAX_LENGTH = 16 * 1024;
+const debugLogger = createDebugLogger('SESSION_PR_BACKFILL');
 
 // The URL form names the repo it reviewed; it is repo-gated once gh's page
 // key is known (see backfillWorkspaceSessionPrs) rather than here.
@@ -351,7 +349,7 @@ function parsePrCommand(prompt: string): {
     : {};
 }
 
-/** The single-command shape of {@link collectCommandPrNumbers}. */
+/** The single-command shape of {@link collectCommandPrNumbersFromPrompts}. */
 function liveCommandTargets(prompt: string): {
   mentions: readonly CommandMention[];
   urlForms: ReadonlyArray<{ number: number; url: string }>;
@@ -372,7 +370,7 @@ function liveCommandTargets(prompt: string): {
 // `/review <N>` survives only in the `slash_command` system record's
 // `rawCommand` — read that when present, falling back to the user record's
 // first text part (the daemon-provided prompt path carries no payload).
-function collectCommandPrNumbers(raw: string): {
+function collectCommandPrNumbersFromPrompts(prompts: readonly string[]): {
   mentions: readonly CommandMention[];
   urlForms: ReadonlyArray<{ number: number; url: string }>;
 } {
@@ -418,36 +416,7 @@ function collectCommandPrNumbers(raw: string): {
     mentions.push(mention);
   };
   const urlForms: Array<{ number: number; url: string }> = [];
-  for (const line of raw.split('\n')) {
-    if (!line.includes('/review') && !line.includes('/verify-pr')) continue;
-    let record: {
-      type?: string;
-      subtype?: string;
-      systemPayload?: { phase?: string; rawCommand?: string };
-      message?: {
-        parts?: Array<{ text?: string; functionResponse?: unknown }>;
-      };
-    };
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    let prompt: string | undefined;
-    if (
-      record.type === 'system' &&
-      record.subtype === 'slash_command' &&
-      record.systemPayload?.phase === 'invocation' &&
-      typeof record.systemPayload.rawCommand === 'string'
-    ) {
-      prompt = record.systemPayload.rawCommand;
-    } else if (record.type === 'user') {
-      const firstPart = record.message?.parts?.[0];
-      if (typeof firstPart?.text === 'string' && !firstPart.functionResponse) {
-        prompt = firstPart.text;
-      }
-    }
-    if (prompt === undefined) continue;
+  for (const prompt of prompts) {
     const parsed = parsePrCommand(prompt);
     if (parsed.mention) noteMention(parsed.mention);
     if (parsed.urlForm) urlForms.push(parsed.urlForm);
@@ -524,7 +493,13 @@ export async function backfillWorkspaceSessionPrs(
       /* best-effort binding */
     }
   }
-  const candidates: BackfillCandidate[] = [];
+  const scanEntries: Array<{
+    sessionId: string;
+    archiveState: SessionArchiveState;
+    dir: string;
+    transcriptPath: string;
+    liveCandidate: boolean;
+  }> = [];
   for (const archiveState of ['active', 'archived'] as const) {
     // Tie-safe exhaustive enumeration (see listAllProjectSessionIds): the
     // paged listSessions mtime cursor silently skips sessions tied with a
@@ -548,57 +523,80 @@ export async function backfillWorkspaceSessionPrs(
           archiveState,
         ),
       );
-      let worktree: Awaited<ReturnType<typeof readWorktreeSession>>;
-      try {
-        worktree = await readWorktreeSession(
-          path.join(dir, `${sessionId}.worktree.json`),
-        );
-      } catch {
-        worktree = null;
-      }
-      const liveCandidate = live?.sessionId === sessionId;
-      let transcriptRaw = '';
-      if (!liveCandidate) {
-        try {
-          transcriptRaw = await fs.readFile(
-            path.join(dir, `${sessionId}.jsonl`),
-            'utf8',
-          );
-        } catch {
-          transcriptRaw = '';
-        }
-      }
-      const reviewed =
-        liveCandidate && live
-          ? liveCommandTargets(live.rawCommand)
-          : collectCommandPrNumbers(transcriptRaw);
-      const conventionNumber = worktree
-        ? parsePrNumberFromWorktree(worktree.slug, worktree.worktreeBranch)
-        : undefined;
-      const hasSidecar =
-        aoneRepo !== undefined &&
-        existsSync(
-          sessionService.getPrSessionPathForArchiveState(
-            sessionId,
-            archiveState,
-          ),
-        );
-      if (
-        conventionNumber === undefined &&
-        reviewed.mentions.length === 0 &&
-        !hasSidecar
-      ) {
-        continue;
-      }
-      candidates.push({
+      scanEntries.push({
         sessionId,
         archiveState,
+        dir,
         transcriptPath: path.join(dir, `${sessionId}.jsonl`),
-        conventionNumber,
-        mentions: reviewed.mentions,
-        urlForms: reviewed.urlForms,
+        liveCandidate: live?.sessionId === sessionId,
       });
     }
+  }
+  const transcriptPathsToScan = scanEntries
+    .filter((entry) => !entry.liveCandidate)
+    .map((entry) => entry.transcriptPath);
+  const rustPromptResults =
+    transcriptPathsToScan.length > 0
+      ? await scanPrCommandsWithRust(transcriptPathsToScan)
+      : null;
+
+  const candidates: BackfillCandidate[] = [];
+  for (const entry of scanEntries) {
+    let worktree: Awaited<ReturnType<typeof readWorktreeSession>>;
+    try {
+      worktree = await readWorktreeSession(
+        path.join(entry.dir, `${entry.sessionId}.worktree.json`),
+      );
+    } catch {
+      worktree = null;
+    }
+    let reviewed: {
+      mentions: readonly CommandMention[];
+      urlForms: ReadonlyArray<{ number: number; url: string }>;
+    };
+    if (entry.liveCandidate && live) {
+      reviewed = liveCommandTargets(live.rawCommand);
+    } else {
+      const rustOutcome = rustPromptResults?.get(entry.transcriptPath);
+      let prompts: readonly string[];
+      if (rustOutcome?.status === 'ok') {
+        prompts = rustOutcome.prompts;
+      } else if (rustOutcome?.status === 'skip') {
+        debugLogger.debug(
+          `PR backfill skipped non-regular or unreadable transcript: ${entry.transcriptPath}`,
+        );
+        prompts = [];
+      } else {
+        prompts = await extractPrCommandPromptsStreaming(entry.transcriptPath);
+      }
+      reviewed = collectCommandPrNumbersFromPrompts(prompts);
+    }
+    const conventionNumber = worktree
+      ? parsePrNumberFromWorktree(worktree.slug, worktree.worktreeBranch)
+      : undefined;
+    const hasSidecar =
+      aoneRepo !== undefined &&
+      existsSync(
+        sessionService.getPrSessionPathForArchiveState(
+          entry.sessionId,
+          entry.archiveState,
+        ),
+      );
+    if (
+      conventionNumber === undefined &&
+      reviewed.mentions.length === 0 &&
+      !hasSidecar
+    ) {
+      continue;
+    }
+    candidates.push({
+      sessionId: entry.sessionId,
+      archiveState: entry.archiveState,
+      transcriptPath: entry.transcriptPath,
+      conventionNumber,
+      mentions: reviewed.mentions,
+      urlForms: reviewed.urlForms,
+    });
   }
   if (candidates.length === 0) return result;
 

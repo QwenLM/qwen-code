@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
@@ -65,6 +66,14 @@ class ManagedAgentReadEntries {
 
     public Optional<SessionRecord> findSessionById(String sessionId) {
         return sessionQueries.findSessionById(sessionId);
+    }
+
+    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
+        return sessionQueries.findSessionWorktree(tenantId, sessionId);
+    }
+
+    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
     }
 
     public SessionPage listSessions(String tenantId, String actorId,
@@ -217,5 +226,13 @@ class ManagedAgentReadEntries {
 
     public long databaseNow() {
         return turnExecution.databaseNow();
+    }
+
+    public Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
+        return turnExecution.findLeasedTurn(tenantId, sessionId, turnId);
+    }
+
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
+        return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
     }
 }

@@ -26,7 +26,10 @@ import {
 import { ChevronDown, FileText, LoaderCircle, Plus, X } from 'lucide-react';
 import { useVSCode } from './hooks/useVSCode.js';
 import { QwenOnboarding } from './components/QwenOnboarding.js';
-import { SessionHistoryDropdown } from './components/SessionHistoryDropdown.js';
+import {
+  normalizeTranscriptQuery,
+  SessionHistoryDropdown,
+} from './components/SessionHistoryDropdown.js';
 import {
   createChromeStrings,
   readLanguage,
@@ -360,6 +363,27 @@ function permissionDiffPreview(
   return undefined;
 }
 
+/**
+ * The session-visibility contract the history list and the transcript search
+ * share: drop child sessions, live voice threads, and non-chat catalog sources
+ * so a content-search hit cannot surface a session the list deliberately hides.
+ */
+function isVisibleSession(session: DaemonSessionSummary): boolean {
+  return (
+    !session.parentSessionId &&
+    // Live voice threads are ordinary 'default' sessions carrying a
+    // sourceId built from LIVE_SESSION_SOURCE_PREFIX in packages/cli;
+    // the literal is inlined since the CLI is not a bundle dependency.
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    ) &&
+    !['scheduled_task', 'side_task', 'channel', 'qwen-live'].includes(
+      session.sourceType ?? '',
+    )
+  );
+}
+
 export function EmbeddedApp() {
   const vscode = useVSCode();
   const language = useMemo(readLanguage, []);
@@ -405,6 +429,9 @@ export function EmbeddedApp() {
   const [sessionCursor, setSessionCursor] = useState<string>();
   const [sessionListLoading, setSessionListLoading] = useState(false);
   const [sessionListError, setSessionListError] = useState<string>();
+  const [sessionListNotice, setSessionListNotice] = useState<string>();
+  const [sessionSearchError, setSessionSearchError] = useState<string>();
+  const previousTranscriptQueryRef = useRef('');
   const [switchingSessionId, setSwitchingSessionId] = useState<string>();
   const [creatingSession, setCreatingSession] = useState(false);
   const [editingMessage, setEditingMessage] = useState<EditingMessage>();
@@ -615,6 +642,7 @@ export function EmbeddedApp() {
       const requestId = ++sessionHistoryRequestRef.current;
       setSessionListLoading(true);
       setSessionListError(undefined);
+      setSessionListNotice(undefined);
       try {
         const page = await daemonClient
           .workspaceByCwd(runtime.workspaceCwd)
@@ -627,20 +655,7 @@ export function EmbeddedApp() {
           });
         const pageSessions = (
           Array.isArray(page.sessions) ? page.sessions : []
-        ).filter(
-          (session) =>
-            !session.parentSessionId &&
-            // Live voice threads are ordinary 'default' sessions carrying a
-            // sourceId built from LIVE_SESSION_SOURCE_PREFIX in packages/cli;
-            // the literal is inlined since the CLI is not a bundle dependency.
-            !(
-              session.sourceType === 'default' &&
-              session.sourceId?.startsWith('realtime_voice:')
-            ) &&
-            !['scheduled_task', 'side_task', 'channel', 'qwen-live'].includes(
-              session.sourceType ?? '',
-            ),
-        );
+        ).filter(isVisibleSession);
         if (requestId !== sessionHistoryRequestRef.current) return;
         setSessions((current) => {
           const merged = new Map(
@@ -666,7 +681,7 @@ export function EmbeddedApp() {
           return Array.from(merged.values());
         });
         setSessionCursor(page.nextCursor);
-        setSessionListError(
+        setSessionListNotice(
           page.truncated ? t('session.historyIncomplete') : undefined,
         );
       } catch (error) {
@@ -690,9 +705,56 @@ export function EmbeddedApp() {
     ],
   );
 
+  const searchSessionTranscripts = useCallback(
+    async (query: string, signal: AbortSignal) => {
+      if (!daemonClient || !runtime?.workspaceCwd) {
+        return [];
+      }
+      try {
+        const result = await daemonClient.searchWorkspaceSessions(
+          runtime.workspaceCwd,
+          query,
+          { maxResults: 50, signal },
+        );
+        if (signal.aborted) {
+          // The query changed mid-flight; a superseded success must not clear
+          // the newer search's error.
+          return [];
+        }
+        setSessionSearchError(undefined);
+        return result.results.filter((match) =>
+          isVisibleSession(match.session),
+        );
+      } catch (error) {
+        if (signal.aborted) {
+          // The query changed mid-flight; the abort is not a search failure.
+          return [];
+        }
+        // A daemon too old for the content-search route answers 404 (501 for an
+        // unimplemented route) — a supported legacy configuration, so degrade to
+        // display-name search. Anything else (auth, network, a failing scanner)
+        // is surfaced through the history error slot so a dead search never
+        // masquerades as "no matches".
+        if (
+          error instanceof DaemonHttpError &&
+          (error.status === 404 || error.status === 501)
+        ) {
+          setSessionSearchError(undefined);
+          return [];
+        }
+        console.error('Failed to search session content', error);
+        setSessionSearchError(t('session.searchFailed'));
+        return [];
+      }
+    },
+    [daemonClient, runtime?.workspaceCwd, t],
+  );
+
   const openSessionHistory = useCallback(() => {
     setSessionHistoryOpen(true);
     setSessionSearchQuery('');
+    setSessionSearchError(undefined);
+    previousTranscriptQueryRef.current = '';
     void loadSessionHistory();
   }, [loadSessionHistory]);
 
@@ -945,6 +1007,7 @@ export function EmbeddedApp() {
         setSessionCursor(undefined);
         setSessionListLoading(false);
         setSessionListError(undefined);
+        setSessionListNotice(undefined);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
         const errorData = message.data as {
@@ -1324,9 +1387,21 @@ export function EmbeddedApp() {
           searchQuery={sessionSearchQuery}
           loading={sessionListLoading}
           hasMore={Boolean(sessionCursor)}
-          error={sessionListError}
-          onSearchChange={setSessionSearchQuery}
+          notice={sessionListNotice}
+          error={sessionListError ?? sessionSearchError}
+          onSearchChange={(query) => {
+            setSessionSearchQuery(query);
+            // The transcript scan keys on the normalized query, so a raw edit
+            // that leaves it unchanged (e.g. trailing whitespace) schedules no
+            // new scan and must not invalidate the current search's error.
+            const transcriptQuery = normalizeTranscriptQuery(query);
+            if (transcriptQuery !== previousTranscriptQueryRef.current) {
+              previousTranscriptQueryRef.current = transcriptQuery;
+              setSessionSearchError(undefined);
+            }
+          }}
           onClose={closeSessionHistory}
+          onSearchTranscripts={searchSessionTranscripts}
           onLoadMore={() => void loadSessionHistory(sessionCursor)}
           onSelect={(session) => {
             if (session.sessionId === runtime.sessionId) return;

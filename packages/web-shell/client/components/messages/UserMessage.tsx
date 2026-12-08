@@ -85,6 +85,7 @@ interface UserMessageProps {
   files?: UserMessageFile[];
   inputAnnotations?: readonly DaemonInputAnnotation[];
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   sendFailed?: boolean;
   sendFailedStatus?: 'failed' | 'uncertain';
   onRetrySend?: () => void;
@@ -346,6 +347,7 @@ export const UserMessage = memo(function UserMessage({
   files,
   inputAnnotations,
   isLocateFlashing = false,
+  expandOnSearch = false,
   sendFailed = false,
   sendFailedStatus = 'failed',
   onRetrySend,
@@ -588,6 +590,10 @@ export const UserMessage = memo(function UserMessage({
     automaticTriggerSource,
     measureOverflow,
   ]);
+
+  useLayoutEffect(() => {
+    if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
+  }, [expandOnSearch, automaticTriggerSource]);
 
   useEffect(() => {
     const el = contentRef.current;

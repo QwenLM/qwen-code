@@ -53,6 +53,7 @@ export type ToolFactory = () => Promise<AnyDeclarativeTool>;
 export interface DeferredToolSummary {
   name: string;
   description: string;
+  alwaysListsWhenToUse?: boolean;
   serverName?: string;
 }
 
@@ -1103,7 +1104,11 @@ export class ToolRegistry {
       .sort(ToolRegistry.compareCodeModeTools)
       .map((tool) =>
         tool.name === ToolNames.EXEC
-          ? buildExecDeclaration(tool, plan)
+          ? buildExecDeclaration(
+              tool,
+              plan,
+              !allowedNames && !!this.config.getCodeModeSession?.(),
+            )
           : tool.schema,
       );
   }
@@ -1378,6 +1383,7 @@ export class ToolRegistry {
         summary.push({
           name: tool.name,
           description: tool.description,
+          ...(tool.alwaysListsWhenToUse ? { alwaysListsWhenToUse: true } : {}),
           ...(tool instanceof DiscoveredMCPTool
             ? { serverName: tool.serverName }
             : {}),

@@ -17,6 +17,17 @@
 {{- if or (ne (float64 $replicas) (float64 $rawReplicas)) (lt $replicas 1) (gt $replicas 1000) -}}
 {{- fail "Set harness.replicas to an integer between 1 and 1000." -}}
 {{- end -}}
+{{- $rawMaxSessions := .Values.harness.maxSessions -}}
+{{- $maxSessions := 0 -}}
+{{- if not (or (kindIs "invalid" $rawMaxSessions) (eq (toString $rawMaxSessions) "")) -}}
+{{- if not (or (kindIs "int" $rawMaxSessions) (kindIs "int64" $rawMaxSessions) (kindIs "float64" $rawMaxSessions)) -}}
+{{- fail "Set harness.maxSessions to an integer between 1 and 999999999, or leave it empty." -}}
+{{- end -}}
+{{- $maxSessions = int $rawMaxSessions -}}
+{{- if or (ne (float64 $maxSessions) (float64 $rawMaxSessions)) (lt $maxSessions 1) (gt $maxSessions 999999999) -}}
+{{- fail "Set harness.maxSessions to an integer between 1 and 999999999, or leave it empty." -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -88,6 +99,10 @@ spec:
               value: /home/node/.qwen
             - name: QWEN_RUNTIME_DIR
               value: /home/node/.qwen/runtime
+            {{- if $maxSessions }}
+            - name: QWEN_HOSTED_HARNESS_MAX_SESSIONS
+              value: {{ $maxSessions | quote }}
+            {{- end }}
             {{- if .Values.runtime.enabled }}
             - name: QWEN_MANAGED_RUNTIME_BROKER_URL
               value: {{ $internalOrigin | quote }}
