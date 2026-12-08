@@ -2,7 +2,7 @@
 
 [English](2026-12-08-rust-depth1-keywalk-dedup.md) | [简体中文](2026-12-08-rust-depth1-keywalk-dedup.zh-CN.md)
 
-- **Status:** Implemented (follow-up for item 1 of #19515)
+- **Status:** Implemented (PR #19571, item 1 of #19515)
 - **Related issues:** Part of #19402; item 1 of #19515. Follows the Rust usage scanner in [2026-12-07-rust-usage-scanner.md](2026-12-07-rust-usage-scanner.md).
 
 ## Problem
@@ -47,4 +47,4 @@ Behaviour must stay identical, so the evidence is differential rather than asser
 
 ## Platform binaries
 
-All four vendored helpers must carry the new source digest or `session-scanner.test.ts` reports the committed binary as stale. `x64-linux` and `riscv64-linux` are built locally by `scripts/build_session_scan.mjs`. `arm64-linux` and `arm64-darwin` cannot be cross-linked on this host — the former needs an AArch64-capable linker (`rust-lld` rejects `--fix-cortex-a53-843419` when driven by the x86_64 `cc`), the latter needs the macOS SDK. The `Verify Session Scan helper` lane builds each target on a native runner (`ubuntu-24.04-arm`, `macos-15`) and uploads `qwen-session-scan-<target>` artifacts; those two binaries are synced from that lane.
+All four vendored helpers must carry the new source digest or `session-scanner.test.ts` reports the committed binary as stale. `x64-linux` and `riscv64-linux` are built locally by `scripts/build_session_scan.mjs`. `arm64-linux` and `arm64-darwin` cannot be cross-linked on this host — the former needs an AArch64-capable linker (`rust-lld` rejects `--fix-cortex-a53-843419` when driven by the x86_64 `cc`), the latter needs the macOS SDK. The `Verify Session Scan helper` lane builds each target on a native runner (`ubuntu-24.04-arm`, `macos-15`) and uploads `qwen-session-scan-<target>` artifacts; those two binaries were synced from that lane and are committed here, each verified to carry the new source digest and to differ from the previously committed build.

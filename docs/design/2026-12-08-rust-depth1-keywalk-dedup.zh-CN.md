@@ -2,7 +2,7 @@
 
 [English](2026-12-08-rust-depth1-keywalk-dedup.md) | [简体中文](2026-12-08-rust-depth1-keywalk-dedup.zh-CN.md)
 
-- **状态：** 已实现（#19515 第 1 条的跟进）
+- **状态：** 已实现（PR #19571，#19515 第 1 条）
 - **关联 Issue：** Part of #19402；#19515 第 1 条。承接 [2026-12-07-rust-usage-scanner.zh-CN.md](2026-12-07-rust-usage-scanner.zh-CN.md) 中的 Rust 用量扫描器。
 
 ## 问题
@@ -47,4 +47,4 @@
 
 ## 平台二进制
 
-四份 vendored helper 都必须带上新的源码摘要，否则 `session-scanner.test.ts` 会报已提交二进制过期。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在原生 runner（`ubuntu-24.04-arm`、`macos-15`）上逐目标构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制从该车道同步。
+四份 vendored helper 都必须带上新的源码摘要，否则 `session-scanner.test.ts` 会报已提交二进制过期。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在原生 runner（`ubuntu-24.04-arm`、`macos-15`）上逐目标构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制已从该车道同步并在本次提交中，各自核过携带新源码摘要且与此前已提交的构建不同。
