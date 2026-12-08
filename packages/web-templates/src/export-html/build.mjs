@@ -702,9 +702,9 @@ const documentRendererIntegrity =
   rendererDelegateIntegrity ?? jsAsset.integrity;
 const documentRendererCssIntegrity =
   rendererDelegateCssIntegrity ?? cssAsset.integrity;
-// Delegated builds point at a renderer already published to npm/unpkg, the
-// only hosting that serves every published version while the npm tarball still
-// ships the renderer assets. Local builds publish to OSS and derive
+// Delegated builds point at a renderer already published to npm/unpkg. The
+// delegated identity must name a version published before the renderer left
+// the npm tarball (v0.29.7 or earlier). Local builds publish to OSS and derive
 // content-addressed URLs from their own SRI digests.
 const documentRendererUrl = rendererDelegateIdentity
   ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`
