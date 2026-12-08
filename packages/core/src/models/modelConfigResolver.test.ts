@@ -690,6 +690,41 @@ describe('modelConfigResolver', () => {
     });
   });
 
+  describe('cumulativeStreamingDeltas reaches the resolved config', () => {
+    it('carries a settings generationConfig value onto the resolved config', () => {
+      const result = envOnly('gpt-4o', { cumulativeStreamingDeltas: true });
+
+      expect(result.config.cumulativeStreamingDeltas).toBe(true);
+      expect(result.sources['cumulativeStreamingDeltas'].kind).toBe('settings');
+    });
+
+    it('carries an explicit false from settings so DashScope endpoints can opt out', () => {
+      const result = envOnly('qwen-plus', { cumulativeStreamingDeltas: false });
+
+      expect(result.config.cumulativeStreamingDeltas).toBe(false);
+      expect(result.sources['cumulativeStreamingDeltas'].kind).toBe('settings');
+    });
+
+    it('lets a modelProvider generationConfig win over settings', () => {
+      const result = resolve({
+        settings: { generationConfig: { cumulativeStreamingDeltas: false } },
+        env: PROVIDER_ENV,
+        modelProvider: provider({ cumulativeStreamingDeltas: true }),
+      });
+
+      expect(result.config.cumulativeStreamingDeltas).toBe(true);
+      expect(result.sources['cumulativeStreamingDeltas'].kind).toBe(
+        'modelProviders',
+      );
+    });
+
+    it('stays undefined when unset, preserving the provider-based default', () => {
+      const result = envOnly('gpt-4o');
+
+      expect(result.config.cumulativeStreamingDeltas).toBeUndefined();
+    });
+  });
+
   describe('[Regression] issue-4219 — env-var-only path must call defaultModalities()', () => {
     it('[Regression] env-var-only path: modalities auto-detected for qwen3.6-35b-a3b', () => {
       // REPRODUCES issue-4219: with the model supplied only via OPENAI_MODEL

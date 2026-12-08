@@ -2784,7 +2784,9 @@ describe('OpenAIContentConverter', () => {
     });
 
     it('should preserve repeated short incremental content chunks', () => {
-      expect(streamContent(['ha', 'ha'])).toEqual(['ha', 'ha']);
+      expect(
+        streamContent(['ha', 'ha'], { cumulativeStreamingDeltas: true }),
+      ).toEqual(['ha', 'ha']);
     });
 
     it('should normalize cumulative streaming reasoning_content deltas to suffixes', () => {
@@ -2982,7 +2984,10 @@ describe('OpenAIContentConverter', () => {
       // incremental streams emit duplicate import/boilerplate lines, which the
       // exact-repeat threshold must not silently suppress.
       const importLine = "import { foo } from './module';"; // 31 chars
-      const emitted = streamContent([importLine, importLine, '\nconst x = 1;']);
+      const emitted = streamContent(
+        [importLine, importLine, '\nconst x = 1;'],
+        { cumulativeStreamingDeltas: true },
+      );
 
       expectEach(emitted, [importLine, importLine, '\nconst x = 1;']);
       expect(emitted.join('')).toBe(importLine + importLine + '\nconst x = 1;');
