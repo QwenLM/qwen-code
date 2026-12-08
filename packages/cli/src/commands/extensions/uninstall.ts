@@ -47,16 +47,16 @@ export async function handleUninstall(args: UninstallArgs) {
     if (args.slot !== undefined) {
       const identifier = args.name.toLowerCase();
       const selector = args.slot.toLowerCase();
-      const matches = extensionManager
-        .getAllLoadedExtensions()
-        .filter(
-          (ext) =>
-            (selector === 'primary'
-              ? !ext.versionSlot
-              : ext.versionSlot?.toLowerCase() === selector) &&
-            (ext.name.toLowerCase() === identifier ||
-              ext.installMetadata?.source.toLowerCase() === identifier),
-        );
+      const matches = extensionManager.getAllLoadedExtensions().filter(
+        (ext) =>
+          (selector === 'primary'
+            ? !ext.versionSlot
+            : ext.versionSlot?.toLowerCase() === selector) &&
+          // Extension names match case-insensitively; install sources are
+          // paths/URLs that can differ only by case, so compare them exactly.
+          (ext.name.toLowerCase() === identifier ||
+            ext.installMetadata?.source === args.name),
+      );
       if (matches.length === 0) {
         throw new Error(
           `Extension "${args.name}" matching slot "${args.slot}" not found.`,

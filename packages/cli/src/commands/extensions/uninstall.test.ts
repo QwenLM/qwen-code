@@ -105,6 +105,25 @@ describe('extensions uninstall command', () => {
     expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
   });
 
+  it('treats a source path as case-sensitive when matching --slot', async () => {
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(() => undefined as never);
+    try {
+      await handleUninstall({
+        name: 'https://example.com/DEMO.zip',
+        slot: '2.0.0',
+      });
+      expect(mockUninstallExtensionById).not.toHaveBeenCalled();
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        'Extension "https://example.com/DEMO.zip" matching slot "2.0.0" not found.',
+      );
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+    }
+  });
+
   it('selects the shadowed global primary when --slot primary is passed', async () => {
     const parser = yargs([])
       .strict()
