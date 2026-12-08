@@ -13,10 +13,12 @@ import { join, win32 } from 'node:path';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   HookEventName,
+  HookPhase,
   HookType,
 } from './types.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
   HookInput,
@@ -698,6 +700,14 @@ function createSurvivingHookFile(kind: 'input' | 'invocation', data: unknown) {
   return path;
 }
 
+interface HookExecutionOptions {
+  waitForProcessTree?: true;
+  cgroupRoot?: string;
+  environment?: NodeJS.ProcessEnv;
+  trackHttpRequest?: true;
+  httpRequestSignal?: AbortSignal;
+}
+
 /**
  * Hook runner that executes command, HTTP, function, and prompt hooks
  */
@@ -731,6 +741,13 @@ export class HookRunner {
     this.httpRunner.updateAllowedUrls(allowedUrls);
   }
 
+  hasExecutedOnce(hookConfig: HookConfig, eventName: HookEventName): boolean {
+    return (
+      hookConfig.type === HookType.Http &&
+      this.httpRunner.hasExecutedOnce(hookConfig, eventName)
+    );
+  }
+
   /**
    * Execute a single hook
    * @param hookConfig Hook configuration
@@ -743,13 +760,30 @@ export class HookRunner {
     eventName: HookEventName,
     input: HookInput,
     contextOrSignal?: FunctionHookContext | AbortSignal,
-    options?: {
-      waitForProcessTree?: true;
-      cgroupRoot?: string;
-      environment?: NodeJS.ProcessEnv;
-      trackHttpRequest?: true;
-      httpRequestSignal?: AbortSignal;
-    },
+    options?: HookExecutionOptions,
+  ): Promise<HookExecutionResult> {
+    const phase =
+      'phase' in input && input.phase === HookPhase.PostWrite
+        ? HookPhase.PostWrite
+        : undefined;
+    return blockOnFailure(
+      await this.runHook(
+        hookConfig,
+        eventName,
+        input,
+        contextOrSignal,
+        options,
+      ),
+      phase,
+    );
+  }
+
+  private async runHook(
+    hookConfig: HookConfig,
+    eventName: HookEventName,
+    input: HookInput,
+    contextOrSignal?: FunctionHookContext | AbortSignal,
+    options?: HookExecutionOptions,
   ): Promise<HookExecutionResult> {
     const startTime = Date.now();
 

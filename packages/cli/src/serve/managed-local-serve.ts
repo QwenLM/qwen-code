@@ -6,10 +6,14 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import {
+  HOSTED_HARNESS_HEALTH_FILENAME,
+  HOSTED_HARNESS_HEALTH_FORMAT,
+} from './hosted-harness-health.js';
 import {
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
@@ -25,7 +29,6 @@ import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
-import { createHostedHarnessContract } from './hosted-harness-contract.js';
 
 export interface ManagedLocalServeOptions {
   port: number;
@@ -83,7 +86,6 @@ export function managedLocalJavaEnvironment(
       'workspaces',
     ),
     QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
-    QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${state.harnessPort}`,
     QWEN_MANAGED_AGENT_HARNESS_TOKEN: state.harnessToken,
     QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: state.capabilityDigest,
     QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
@@ -230,6 +232,7 @@ export async function runManagedLocalServe(
     };
     child.once('error', (error) => failed(error.message));
     child.once('exit', (code, signal) => failed(`exited (${signal ?? code})`));
+    return child;
   };
   const waitFor = async (name: string, probe: () => Promise<boolean>) => {
     const deadline = Date.now() + 120_000;
@@ -250,18 +253,20 @@ export async function runManagedLocalServe(
 
   try {
     const { models, defaultModelId } = loadManagedLocalModels();
-    if ([state.javaPort, state.harnessPort].includes(options.port)) {
+    if (state.javaPort === options.port) {
       throw new Error(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
       );
     }
     writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
     const javaUrl = `http://127.0.0.1:${state.javaPort}`;
-    const harnessUrl = `http://127.0.0.1:${state.harnessPort}`;
-    const lifecycleV2Profiles = createHostedHarnessContract(
-      state.capabilityDigest,
-    ).lifecycleV2Profiles;
-    start(
+    const harnessDir = path.join(directory, 'harness');
+    const harnessHealthFile = path.join(
+      harnessDir,
+      HOSTED_HARNESS_HEALTH_FILENAME,
+    );
+    rmSync(harnessHealthFile, { force: true });
+    const harnessChild = start(
       'harness',
       process.execPath,
       [
@@ -269,22 +274,20 @@ export async function runManagedLocalServe(
         'serve',
         '--profile',
         'hosted-harness',
-        '--hostname',
-        '127.0.0.1',
-        '--port',
-        String(state.harnessPort),
         '--require-auth',
         '--no-web',
         '--workspace',
-        path.join(directory, 'harness'),
+        harnessDir,
       ],
       {
         ...process.env,
         QWEN_SERVER_TOKEN: state.harnessToken,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: state.capabilityDigest,
+        QWEN_HOSTED_HARNESS_INSTANCE_ID: 'managed-local',
+        QWEN_MANAGED_HARNESS_WORK_URL: javaUrl,
         QWEN_MANAGED_RUNTIME_BROKER_URL: javaUrl,
         QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
-        QWEN_RUNTIME_DIR: path.join(directory, 'harness'),
+        QWEN_RUNTIME_DIR: harnessDir,
       },
       true,
     );
@@ -295,30 +298,6 @@ export async function runManagedLocalServe(
       managedLocalJavaEnvironment(state, directory, runtime, models),
       false,
     );
-    await waitFor('Hosted Harness', async () => {
-      const response = await fetch(`${harnessUrl}/capabilities`, {
-        headers: { Authorization: `Bearer ${state.harnessToken}` },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return false;
-      }
-      const body: unknown = await response.json();
-      return Boolean(
-        body &&
-          typeof body === 'object' &&
-          'hostedHarness' in body &&
-          body.hostedHarness &&
-          typeof body.hostedHarness === 'object' &&
-          'capabilityDigest' in body.hostedHarness &&
-          body.hostedHarness.capabilityDigest === state.capabilityDigest &&
-          'lifecycleV2Profiles' in body.hostedHarness &&
-          Array.isArray(body.hostedHarness.lifecycleV2Profiles) &&
-          JSON.stringify(body.hostedHarness.lifecycleV2Profiles) ===
-            JSON.stringify(lifecycleV2Profiles),
-      );
-    });
     await waitFor('Java control plane', async () => {
       const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
         signal: AbortSignal.timeout(3000),
@@ -326,6 +305,23 @@ export async function runManagedLocalServe(
       const ok = response.ok;
       await response.body?.cancel();
       return ok;
+    });
+    await waitFor('Hosted Harness', async () => {
+      const body: unknown = JSON.parse(readFileSync(harnessHealthFile, 'utf8'));
+      return Boolean(
+        body &&
+          typeof body === 'object' &&
+          'format' in body &&
+          body.format === HOSTED_HARNESS_HEALTH_FORMAT &&
+          'pid' in body &&
+          body.pid === harnessChild.pid &&
+          'instanceId' in body &&
+          body.instanceId === 'managed-local' &&
+          'state' in body &&
+          body.state === 'ACCEPTING' &&
+          'pollStatus' in body &&
+          body.pollStatus === 'ok',
+      );
     });
     const tenantId = `local-${state.installationId}`;
     const actorId = 'local-user';

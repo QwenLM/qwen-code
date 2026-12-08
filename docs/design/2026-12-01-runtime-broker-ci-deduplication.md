@@ -15,21 +15,37 @@ built the Node producers. [Baseline run](https://github.com/QwenLM/qwen-code/act
 ## Test ownership
 
 Keep the existing Runtime Broker suite in the SDK matrix, including its
-macOS and Windows jobs. Exclude its duplicate Surefire classes from the MySQL
-workflow invocation. Keep `HttpRuntimeTransportTest` and
-`ExternalWorkspaceBootContractTest` there so the native producer cases still
-run. Keep the default exclusion of inner classes.
+macOS and Windows jobs. The Managed Agent unit job uses the CI deduplication
+profile. It excludes the duplicate Broker classes and runs
+`HttpRuntimeTransportTest` and `ExternalWorkspaceBootContractTest` in their
+own Surefire execution after building the Node producers. It keeps the default
+exclusion of inner classes.
 
-The MySQL command activates a CI-only Maven profile. It narrows Surefire's
-default execution and runs the two producer-dependent classes in a separate
-Surefire execution. The local Maven profiles, Failsafe integration selection,
-packaging test, report coverage check, and Hosted jobs retain their coverage.
+## Parallel CI phases
+
+On the [successful baseline](https://github.com/QwenLM/qwen-code/actions/runs/47022279235/job/143966697946),
+default Surefire took 63 minutes and Failsafe took 44 minutes in the same job.
+The full Java workflow runs these phases on two independent matrix runners.
+Both build the Node prerequisites and resolve dependencies in job-local Maven
+repositories. The unit job runs Maven through `test` and needs no MySQL.
+
+The MySQL job activates a CI-only profile that skips the `default-test`
+Surefire execution in the verification module. The profile leaves the separate
+`artifact-packaging` Surefire execution enabled. The MySQL job retains the full
+non-Hosted Failsafe roster, both isolated MySQL instances, the report coverage
+check, Checkstyle, SpotBugs, packaging, and both embedding checks. The default
+Maven invocation and the Hosted profiles retain their original coverage.
+
+The matrix preserves the existing full-tier trigger and cache write-back
+locking. Each failed job publishes its own reports. Both jobs must succeed
+for the full Java workflow to pass. An immutable release ref that predates the
+new profile runs the original combined invocation on the MySQL job.
 
 ## Verification
 
 Check that the Linux Java 21 SDK job still runs the Runtime Broker suite.
-Verify that the MySQL job runs both producer-dependent classes and the
-complete non-Hosted integration roster, with no duplicate Broker unit classes.
-Compare test reports on the same source revision and runners before treating
-the historical 14 minutes as a measured saving. The complete workflow's
-elapsed time can still be limited by the parallel Hosted job.
+Verify that the unit job runs the original unit and H2 cases and both
+producer-dependent classes. Verify that the MySQL job runs the complete
+non-Hosted integration roster and the packaging and embedding checks. Compare
+the combined test and skip identities with the combined suite on the same
+source revision, and record elapsed time, queue time, and runner minutes.

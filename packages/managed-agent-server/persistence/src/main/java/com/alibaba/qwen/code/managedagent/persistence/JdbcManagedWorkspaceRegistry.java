@@ -9,6 +9,8 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.settings.SshSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceRecord;
@@ -470,7 +472,7 @@ public class JdbcManagedWorkspaceRegistry
 
     void lockSelectionForCreation(String tenantId, WorkspaceSelection selection) {
         jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE "
-                + selectionPredicate(selection) + " FOR UPDATE",
+                + selectionPredicate(selection) + JdbcLockClauses.share(jdbc),
                 selectionArguments(tenantId, selection));
     }
 
@@ -501,12 +503,13 @@ public class JdbcManagedWorkspaceRegistry
             throw new ManagedAgentException(403,
                     "actor_scope_mismatch", "Authenticated actor scope is invalid.");
         }
+        String shareLock = JdbcLockClauses.clause(jdbc, lock ? LockMode.SHARE : LockMode.NONE);
         List<RegistryRow> records = jdbc.query(
                 "SELECT workspace_id, workspace_generation, storage_id, display_name,"
                         + " config_ref, policy_ref, state, workspace_kind FROM"
                         + " ma_workspace WHERE "
                         + selectionPredicate(selection)
-                        + (lock ? " FOR UPDATE" : ""),
+                        + shareLock,
                 (result, row) -> new RegistryRow(workspaceRow(tenantId, result.getString("workspace_id"), result),
                         result.getString("workspace_kind")),
                 selectionArguments(tenantId, selection));
@@ -523,7 +526,7 @@ public class JdbcManagedWorkspaceRegistry
                 "SELECT role FROM ma_workspace_access"
                         + " WHERE tenant_id = ? AND workspace_id = ?"
                         + " AND actor_id = ? AND role IN ('READER', 'OPERATOR',"
-                        + " 'OWNER')" + (lock ? " FOR UPDATE" : ""),
+                        + " 'OWNER')" + shareLock,
                 (result, row) -> new AccessRow(WorkspaceAccess.valueOf(
                         result.getString("role"))), tenantId,
                 workspaceId, actorId);

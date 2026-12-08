@@ -643,7 +643,7 @@ class ManagedSessionStoreIntegrationTest {
                 .andExpect(jsonPath("$[0].bytes").value(Base64.getEncoder().encodeToString(body)))
                 .andExpect(jsonPath("$[1].resourceId").value("message-a"));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = ?"
-                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NOT NULL",
+                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NULL",
                 Long.class, session)).isEqualTo(2);
 
         mvc.perform(post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)

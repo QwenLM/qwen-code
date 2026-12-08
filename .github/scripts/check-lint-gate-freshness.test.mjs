@@ -59,6 +59,7 @@ test('pins the gate file list', () => {
     'scripts/lint.js',
     'scripts/lint-scope.js',
     'eslint.config.js',
+    '.oxlintrc.json',
     'eslint.legacy-filenames.mjs',
     'eslint.legacy-core-barrel-imports.mjs',
     '.prettierrc.json',

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   parseManagedDeliveryEntry,
   type ManagedDeliveryEntry,
@@ -33,6 +34,7 @@ import {
 import { resolveManagedRuntimeBrokerBaseUrl } from './managed-runtime-broker-url.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_CAPABILITY_DIGEST,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
@@ -439,6 +441,11 @@ export class HostedWorkspaceBroker {
           MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST &&
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST &&
+        !(
+          (scope['capabilityDigest'] === PRIVATE_ROOT_CAPABILITY_DIGEST ||
+            scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST) &&
+          scope['isolationClass'] === 'session'
+        ) &&
         !(
           scope['capabilityDigest'] === RESIDENT_WORKSPACE_CAPABILITY_DIGEST &&
           scope['isolationClass'] === 'workspace'
@@ -1125,11 +1132,12 @@ export class HostedWorkspaceBroker {
    */
   async status(
     id: string,
-    options: { reconcile?: boolean } = {},
+    options: { reconcile?: boolean; includeResult?: boolean } = {},
   ): Promise<
     | {
         state: HostedBrokerExecutionState;
         executionStatus?: string;
+        settled?: ManagedToolResultPayload;
       }
     | undefined
   > {
@@ -1168,6 +1176,12 @@ export class HostedWorkspaceBroker {
     )
       throw new Error('Runtime execution outcome is unknown.');
     const result = status['result'];
+    if (state === 'settled' && options.includeResult) {
+      const settled = settledResult({
+        result: this.readToolResult(id, result),
+      });
+      return { state, executionStatus: settled.executionStatus, settled };
+    }
     if (
       state === 'settled' &&
       result &&

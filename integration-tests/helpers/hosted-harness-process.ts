@@ -5,7 +5,14 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -87,6 +94,12 @@ export class HostedHarnessProcess {
         )
           env[key] = value;
       }
+      const pullMode =
+        options.env?.['QWEN_MANAGED_HARNESS_WORK_URL'] !== undefined;
+      const runtimeDir = path.join(this.root, 'runtime');
+      const healthFile =
+        options.env?.['QWEN_HOSTED_HARNESS_HEALTH_FILE'] ??
+        path.join(runtimeDir, 'hosted-harness-health.json');
       this.child = spawn(
         process.execPath,
         options.args ?? [
@@ -96,10 +109,14 @@ export class HostedHarnessProcess {
           'hosted-harness',
           '--http-bridge',
           '--no-web',
-          '--hostname',
-          options.hostname ?? '127.0.0.1',
-          '--port',
-          String(options.port ?? 0),
+          ...(pullMode
+            ? []
+            : [
+                '--hostname',
+                options.hostname ?? '127.0.0.1',
+                '--port',
+                String(options.port ?? 0),
+              ]),
           '--token',
           HOSTED_TOKEN,
           '--hosted-harness-capability-digest',
@@ -125,7 +142,7 @@ export class HostedHarnessProcess {
               this.root,
               'system-defaults.json',
             ),
-            QWEN_RUNTIME_DIR: path.join(this.root, 'runtime'),
+            QWEN_RUNTIME_DIR: runtimeDir,
             OPENAI_API_KEY: 'local-fixture-key',
             OPENAI_BASE_URL: modelUrl,
             OPENAI_MODEL: 'hosted-fixture',
@@ -144,26 +161,57 @@ export class HostedHarnessProcess {
       this.child.once('error', (error) => {
         this.spawnError = error;
       });
-      await waitUntil(() => {
-        if (this.spawnError) throw this.spawnError;
-        if (this.child!.exitCode !== null || this.child!.signalCode !== null)
-          throw new Error(`Hosted CLI exited: ${this.output}`);
-        const port = this.output.match(LISTENING_LINE_RE)?.groups?.['port'];
-        if (port) this.baseUrl = `http://127.0.0.1:${port}`;
-        return !!port;
-      }, options.startupTimeout);
-      await waitUntil(async () => {
-        const capabilities = await this.request('/capabilities');
-        const text = await capabilities.text();
-        if (capabilities.status === 503) return false;
-        if (!capabilities.ok)
-          throw new Error(
-            `Capabilities returned ${capabilities.status}: ${text}`,
-          );
-        const body = JSON.parse(text) as { hostedHarness: { bootId: string } };
-        this.bootId = body.hostedHarness.bootId;
-        return true;
-      }, options.startupTimeout);
+      if (pullMode) {
+        this.baseUrl = '';
+        await waitUntil(async () => {
+          if (this.spawnError) throw this.spawnError;
+          if (this.child!.exitCode !== null || this.child!.signalCode !== null)
+            throw new Error(`Hosted CLI exited: ${this.output}`);
+          try {
+            const raw = await readFile(healthFile, 'utf8');
+            const parsed = JSON.parse(raw) as {
+              format?: unknown;
+              pid?: unknown;
+              bootId?: unknown;
+            };
+            if (
+              parsed.format === 'qwen-hosted-harness-health/1' &&
+              parsed.pid === this.child!.pid &&
+              typeof parsed.bootId === 'string' &&
+              parsed.bootId.length > 0
+            ) {
+              this.bootId = parsed.bootId;
+              return true;
+            }
+          } catch {
+            // Health file not written yet.
+          }
+          return false;
+        }, options.startupTimeout);
+      } else {
+        await waitUntil(() => {
+          if (this.spawnError) throw this.spawnError;
+          if (this.child!.exitCode !== null || this.child!.signalCode !== null)
+            throw new Error(`Hosted CLI exited: ${this.output}`);
+          const port = this.output.match(LISTENING_LINE_RE)?.groups?.['port'];
+          if (port) this.baseUrl = `http://127.0.0.1:${port}`;
+          return !!port;
+        }, options.startupTimeout);
+        await waitUntil(async () => {
+          const capabilities = await this.request('/capabilities');
+          const text = await capabilities.text();
+          if (capabilities.status === 503) return false;
+          if (!capabilities.ok)
+            throw new Error(
+              `Capabilities returned ${capabilities.status}: ${text}`,
+            );
+          const body = JSON.parse(text) as {
+            hostedHarness: { bootId: string };
+          };
+          this.bootId = body.hostedHarness.bootId;
+          return true;
+        }, options.startupTimeout);
+      }
     } catch (error) {
       await this.close();
       throw error;

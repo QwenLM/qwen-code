@@ -129,6 +129,7 @@ async function mount(
     currentSessionSchedulingAvailable?: boolean;
     gateAvailable?: boolean;
     deliveryAvailable?: boolean;
+    multiDeliveryAvailable?: boolean;
     observedContactsAvailable?: boolean;
     primaryWorkspaceCwd?: string;
     autofixPrWatchesAvailable?: boolean;
@@ -191,6 +192,7 @@ async function mount(
               }
               gateAvailable={nextOpts.gateAvailable}
               deliveryAvailable={nextOpts.deliveryAvailable}
+              multiDeliveryAvailable={nextOpts.multiDeliveryAvailable}
               observedContactsAvailable={nextOpts.observedContactsAvailable}
               primaryWorkspaceCwd={nextOpts.primaryWorkspaceCwd}
               autofixPrWatchesAvailable={nextOpts.autofixPrWatchesAvailable}
@@ -3471,6 +3473,10 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     kind: 'channel',
     target: { channelName: 'team-bot', type: 'chat', id: 'group-1' },
   };
+  const webhookDelivery: DaemonChannelDelivery = {
+    kind: 'channel',
+    target: { channelName: 'ops-bot', type: 'chat', id: 'default' },
+  };
   const contacts = {
     users: [
       {
@@ -3607,6 +3613,134 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       error: undefined,
     });
   }
+
+  it('creates a per-run task without delivery on a multi-delivery daemon', async () => {
+    await mount([], { ...options, multiDeliveryAvailable: true });
+    await openCreate();
+    expect(findSessionModeSelect()?.value).toBe('per_run');
+    click(findButton('Create'));
+    await flush();
+    const [request] = actions.createScheduledTask.mock.calls[0]!;
+    expect(request).not.toHaveProperty('delivery');
+    expect(request).not.toHaveProperty('deliveries');
+  });
+
+  it('loads contacts once and keeps destinations independent across selected Channels', async () => {
+    const opsContact = {
+      ...contacts.groups[0]!,
+      channelName: 'ops-bot',
+      id: 'ops-group',
+    };
+    actions.listChannelObservedContacts.mockResolvedValue({
+      ...contacts,
+      groups: [...contacts.groups, opsContact],
+    });
+    await mount([], { ...options, multiDeliveryAvailable: true });
+    await openCreate();
+    select(findSessionModeSelect()!, 'dedicated');
+    select(channelSelect(), 'team-bot');
+    await flush();
+    select(channelSelect(), 'ops-bot');
+    await flush();
+    expect(actions.listChannelObservedContacts).toHaveBeenCalledTimes(1);
+
+    const [team, ops] = document.querySelectorAll('fieldset');
+    const teamSuggestions = team?.querySelector<HTMLSelectElement>(
+      'select[id$="-suggestion"]',
+    );
+    const opsSuggestions = ops?.querySelector<HTMLSelectElement>(
+      'select[id$="-suggestion"]',
+    );
+    expect(teamSuggestions?.id).not.toBe(opsSuggestions?.id);
+    expect(teamSuggestions?.textContent).toContain('group-1');
+    expect(teamSuggestions?.textContent).not.toContain('ops-group');
+    expect(opsSuggestions?.textContent).toContain('ops-group');
+    expect(opsSuggestions?.textContent).not.toContain('group-1');
+    select(teamSuggestions!, JSON.stringify(delivery.target));
+    click(findButton('Create'));
+    await flush();
+    expect(actions.createScheduledTask).not.toHaveBeenCalled();
+
+    const opsDelivery = {
+      kind: 'channel',
+      target: { channelName: 'ops-bot', type: 'chat', id: 'ops-group' },
+    };
+    select(opsSuggestions!, JSON.stringify(opsDelivery.target));
+    click(findButton('Create'));
+    await flush();
+    const [request] = actions.createScheduledTask.mock.calls[0]!;
+    expect(request).toHaveProperty('deliveries', [delivery, opsDelivery]);
+    expect(request).not.toHaveProperty('delivery');
+  });
+
+  it('keeps saved targets on unrelated edits and sends a plural update when a target is removed', async () => {
+    useConfiguredWebhook();
+    const sessionId = '10000000-0000-4000-8000-000000000001';
+    await mount(
+      [
+        baseTask({
+          sessionId,
+          delivery,
+          deliveries: [delivery, webhookDelivery],
+        }),
+      ],
+      { ...options, multiDeliveryAvailable: true },
+    );
+    expect(
+      container?.querySelector('[data-testid="scheduled-task-delivery"]')
+        ?.textContent,
+    ).toContain('team-bot · group-1; ops-bot · default');
+    click(document.querySelector('[aria-label="Edit"]'));
+    await flush();
+    expect(channelSelect().disabled).toBe(true);
+    click(findButton('Save'));
+    await flush();
+    const [, unrelatedPatch] = actions.updateScheduledTask.mock.calls[0]!;
+    expect(unrelatedPatch).not.toHaveProperty('delivery');
+    expect(unrelatedPatch).not.toHaveProperty('deliveries');
+
+    click(document.querySelector('[aria-label="Edit"]'));
+    await flush();
+    click(findButton('Remove ops-bot'));
+    expect(channelSelect().disabled).toBe(false);
+    expect(channelSelect().textContent).toContain('ops-bot');
+    expect(channelSelect().textContent).not.toContain('team-bot');
+    click(findButton('Save'));
+    await flush();
+    const [, deliveryPatch, , expectedSessionId] =
+      actions.updateScheduledTask.mock.calls[1]!;
+    expect(deliveryPatch).toHaveProperty('deliveries', [delivery]);
+    expect(deliveryPatch).not.toHaveProperty('delivery');
+    expect(expectedSessionId).toBe(sessionId);
+  });
+
+  it('blocks saving a multi-target draft when the daemon loses plural delivery support', async () => {
+    useConfiguredWebhook();
+    const { rerender } = await mount([], {
+      ...options,
+      multiDeliveryAvailable: true,
+    });
+    await openCreate();
+    select(findSessionModeSelect()!, 'dedicated');
+    select(channelSelect(), 'team-bot');
+    select(channelSelect(), 'ops-bot');
+    await flush();
+    await rerender({ ...options, multiDeliveryAvailable: false });
+    expect(channelSelect().disabled).toBe(true);
+    click(findButton('Create'));
+    await flush();
+    expect(actions.createScheduledTask).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'This daemon does not support Channel delivery changes.',
+    );
+    click(findButton('Discard delivery changes'));
+    expect(channelSelect().disabled).toBe(false);
+    click(findButton('Create'));
+    await flush();
+    const [request] = actions.createScheduledTask.mock.calls[0]!;
+    expect(request).not.toHaveProperty('delivery');
+    expect(request).not.toHaveProperty('deliveries');
+  });
 
   it.each(['dingtalk-webhook', 'feishu-webhook', 'wecom-webhook'])(
     'creates a task with the %s configured destination without contacts or a manual ID',
@@ -4357,7 +4491,10 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     input(targetInput(), 'user-1');
     select(channelSelect(), 'ops-bot');
     await flush();
-    expect(typeSelect.value).toBe('chat');
+    expect(
+      document.querySelector<HTMLSelectElement>('#scheduled-task-delivery-type')
+        ?.value,
+    ).toBe('chat');
     expect(targetInput().value).toBe('');
     expect(suggestionSelect().textContent).toContain('ops-group');
     expect(suggestionSelect().textContent).not.toContain('group-1');

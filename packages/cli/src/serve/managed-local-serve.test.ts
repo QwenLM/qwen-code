@@ -8,7 +8,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import {
+  HOSTED_HARNESS_HEALTH_FILENAME,
+  HOSTED_HARNESS_HEALTH_FORMAT,
+} from './hosted-harness-health.js';
 import {
   managedLocalJavaEnvironment,
   runManagedLocalServe,
@@ -124,6 +129,7 @@ describe('Managed local service environment', () => {
     expect(environment['QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY']).toBe(
       'runtime-key',
     );
+    expect(environment['QWEN_MANAGED_AGENT_HARNESS_BASE_URL']).toBeUndefined();
     expect(environment['QWEN_MANAGED_AGENT_HARNESS_TOKEN']).toBe('harness');
     expect(
       environment['QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY'],
@@ -180,9 +186,10 @@ describe('Managed local startup supervision', () => {
       await mkdir(path.join(directory, 'logs'));
       mocks.stdout.mockClear();
       mocks.openState.mockResolvedValue({ state, directory, release });
-      mocks.spawn.mockImplementation(() => {
+      mocks.spawn.mockImplementation((_command, _args, options) => {
+        const pid = 123_456 + children.length;
         const child = Object.assign(new EventEmitter(), {
-          pid: 123_456 + children.length,
+          pid,
           exitCode: null as number | null,
           signalCode: null as NodeJS.Signals | null,
           kill: vi.fn(() => {
@@ -191,6 +198,28 @@ describe('Managed local startup supervision', () => {
             return true;
           }),
         }) as unknown as ChildProcess;
+        if (children.length === 0) {
+          const runtimeDir = (
+            options as { env?: NodeJS.ProcessEnv } | undefined
+          )?.env?.['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '11111111-1111-4111-8111-111111111111',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
         children.push(child);
         return child;
       });
@@ -198,21 +227,6 @@ describe('Managed local startup supervision', () => {
         'fetch',
         vi
           .fn()
-          .mockResolvedValueOnce(
-            new Response(
-              JSON.stringify({
-                hostedHarness: {
-                  capabilityDigest: state.capabilityDigest,
-                  lifecycleV2Profiles: (
-                    lifecycle ??
-                    'hosted-workspace-files/1,hosted-workspace-shell/1'
-                  )
-                    .split(',')
-                    .filter(Boolean),
-                },
-              }),
-            ),
-          )
           .mockResolvedValueOnce(new Response('ready'))
           .mockResolvedValueOnce(new Response('{}')),
       );
@@ -257,6 +271,14 @@ describe('Managed local startup supervision', () => {
             }),
           }),
         );
+        expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--hostname');
+        expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--port');
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_HOSTED_HARNESS_INSTANCE_ID,
+        ).toBe('managed-local');
+        expect(
+          mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_HARNESS_WORK_URL,
+        ).toBe('http://127.0.0.1:5011');
         expect(
           mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_RUNTIME_BROKER_URL,
         ).toBe('http://127.0.0.1:5011');

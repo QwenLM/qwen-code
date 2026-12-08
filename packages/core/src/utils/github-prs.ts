@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import {
   accessSync,
   constants as fsConstants,
@@ -12,21 +12,367 @@ import {
   statSync,
 } from 'node:fs';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import { findGitRoot } from './gitUtils.js';
 import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
-import type { SessionPrState } from '../services/session-pr-service.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrState,
+} from '../services/session-pr-service.js';
 
-const execFileAsync = promisify(execFile);
 const debugLogger = createDebugLogger('GITHUB_PRS');
 
 const GH_TIMEOUT_MS = 10_000;
+const GH_KILL_GRACE_MS = 1_000;
+const MAX_NODE_TIMEOUT_MS = 2_147_483_647;
 const GH_MAX_BUFFER = 16 * 1024 * 1024;
 // Wire-safety bound for raw gh stderr. The route re-sanitizes workspace paths
 // and re-truncates to GITHUB_PR_ERROR_MESSAGE_MAX, so a path that straddles the
 // display boundary is still whole here and gets redacted before it is cut.
 const GH_ERROR_RAW_MAX = 4096;
+
+interface ActiveGhSubprocess {
+  terminate: (graceMs?: number) => Promise<void>;
+}
+
+const ACTIVE_GH_SUBPROCESSES_KEY = Symbol.for(
+  '@qwen-code/qwen-code-core/active-gh-subprocesses',
+);
+
+function getActiveGhSubprocesses(): Set<ActiveGhSubprocess> {
+  const holder = globalThis as Record<
+    symbol,
+    Set<ActiveGhSubprocess> | undefined
+  >;
+  let set = holder[ACTIVE_GH_SUBPROCESSES_KEY];
+  if (!set) {
+    set = new Set<ActiveGhSubprocess>();
+    holder[ACTIVE_GH_SUBPROCESSES_KEY] = set;
+  }
+  return set;
+}
+
+const activeGhSubprocesses = getActiveGhSubprocesses();
+
+function createAbortError(): ExecFileException {
+  return Object.assign(new Error('The operation was aborted'), {
+    name: 'AbortError',
+    code: 'ABORT_ERR',
+  }) as ExecFileException;
+}
+
+export interface TrackedGhExecOptions {
+  cwd?: string;
+  timeout: number;
+  maxBuffer?: number;
+  env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+  killGraceMs?: number;
+}
+
+export interface TrackedGhExecResult {
+  error: ExecFileException | null;
+  stdout: string;
+  stderr: string;
+  aborted: boolean;
+}
+
+/**
+ * Run a short-lived `gh`/`git` subprocess via `execFile` while tracking its
+ * OS child handle so timeout, `AbortSignal`, and daemon shutdown/re-exec can
+ * escalate SIGTERM → SIGKILL and wait for libuv to reap the child (`exit` /
+ * `error`) before returning.
+ */
+export function execTrackedGhSubprocess(
+  file: string,
+  args: readonly string[],
+  options: TrackedGhExecOptions,
+): Promise<TrackedGhExecResult> {
+  if (options.signal?.aborted) {
+    return Promise.resolve({
+      error: createAbortError(),
+      stdout: '',
+      stderr: '',
+      aborted: true,
+    });
+  }
+  const killGraceMs =
+    options.killGraceMs !== undefined && Number.isFinite(options.killGraceMs)
+      ? Math.min(MAX_NODE_TIMEOUT_MS, Math.max(0, options.killGraceMs))
+      : GH_KILL_GRACE_MS;
+  const execOpts = {
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    timeout: options.timeout,
+    ...(options.maxBuffer !== undefined
+      ? { maxBuffer: options.maxBuffer }
+      : {}),
+    windowsHide: true,
+    encoding: 'utf8' as const,
+    env: options.env,
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let aborted = false;
+    let exited = false;
+    let abortHandler: (() => void) | undefined;
+    let killEscalationTimer: NodeJS.Timeout | undefined;
+    let killEscalationDeadline = Infinity;
+    let timeoutEscalationTimer: NodeJS.Timeout | undefined;
+    let resolveExit!: () => void;
+    const exitPromise = new Promise<void>((res) => {
+      resolveExit = res;
+    });
+
+    const clearKillTimer = (): void => {
+      if (killEscalationTimer !== undefined) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = undefined;
+      }
+      killEscalationDeadline = Infinity;
+    };
+
+    const clearTimeoutTimer = (): void => {
+      if (timeoutEscalationTimer !== undefined) {
+        clearTimeout(timeoutEscalationTimer);
+        timeoutEscalationTimer = undefined;
+      }
+    };
+
+    const finish = (result: TrackedGhExecResult): void => {
+      if (settled) return;
+      settled = true;
+      clearKillTimer();
+      clearTimeoutTimer();
+      if (abortHandler) {
+        options.signal?.removeEventListener('abort', abortHandler);
+        abortHandler = undefined;
+      }
+      resolve(result);
+    };
+
+    let activeEntry: ActiveGhSubprocess | undefined;
+    const markExited = (): void => {
+      if (exited) return;
+      exited = true;
+      clearKillTimer();
+      if (activeEntry) activeGhSubprocesses.delete(activeEntry);
+      resolveExit();
+    };
+
+    let child: ReturnType<typeof execFile>;
+    try {
+      child = execFile(file, args, execOpts, (error, stdout, stderr) => {
+        const out = typeof stdout === 'string' ? stdout : '';
+        const err = typeof stderr === 'string' ? stderr : '';
+        if (aborted) {
+          // Concurrent timeout + abort precedence: once `signal` has aborted
+          // before the callback settles, surface `ABORT_ERR` rather than a
+          // racing timeout's `killed: true` so callers do not classify a
+          // cancellation as a timeout.
+          void exitPromise.then(() => {
+            finish({
+              error: createAbortError(),
+              stdout: '',
+              stderr: '',
+              aborted: true,
+            });
+          });
+          return;
+        }
+        markExited();
+        finish({ error, stdout: out, stderr: err, aborted: false });
+      });
+    } catch (error) {
+      markExited();
+      finish({
+        error: error as ExecFileException,
+        stdout: '',
+        stderr: '',
+        aborted: false,
+      });
+      return;
+    }
+
+    const isRealChild =
+      child !== null &&
+      typeof child === 'object' &&
+      typeof child.once === 'function' &&
+      typeof child.kill === 'function';
+
+    const destroyStdio = (): void => {
+      if (!isRealChild) return;
+      try {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      } catch {
+        // Best-effort pipe teardown after SIGKILL escalation.
+      }
+    };
+
+    const terminate = (graceMs = killGraceMs): Promise<void> => {
+      if (!isRealChild || exited) return exitPromise;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        markExited();
+        return exitPromise;
+      }
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Already gone; exit listener settles exitPromise.
+      }
+      const boundedGraceMs = Number.isFinite(graceMs)
+        ? Math.min(MAX_NODE_TIMEOUT_MS, Math.max(0, graceMs))
+        : GH_KILL_GRACE_MS;
+      const deadline = Date.now() + boundedGraceMs;
+      if (
+        killEscalationTimer === undefined ||
+        deadline < killEscalationDeadline
+      ) {
+        clearKillTimer();
+        killEscalationDeadline = deadline;
+        killEscalationTimer = setTimeout(() => {
+          killEscalationTimer = undefined;
+          killEscalationDeadline = Infinity;
+          if (exited || child.exitCode !== null || child.signalCode !== null) {
+            markExited();
+            return;
+          }
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Process may have exited right as the escalation fired.
+          }
+        }, boundedGraceMs);
+        killEscalationTimer.unref?.();
+      }
+      void exitPromise.then(() => {
+        if (!settled) destroyStdio();
+      });
+      return exitPromise;
+    };
+
+    const onAbort = (): void => {
+      if (aborted) return;
+      aborted = true;
+      if (!isRealChild) {
+        markExited();
+        finish({
+          error: createAbortError(),
+          stdout: '',
+          stderr: '',
+          aborted: true,
+        });
+        return;
+      }
+      void terminate(killGraceMs).then(() => {
+        destroyStdio();
+        finish({
+          error: createAbortError(),
+          stdout: '',
+          stderr: '',
+          aborted: true,
+        });
+      });
+    };
+
+    if (isRealChild) {
+      if (exited || child.exitCode !== null || child.signalCode !== null) {
+        markExited();
+      } else {
+        activeEntry = { terminate };
+        activeGhSubprocesses.add(activeEntry);
+        child.once('exit', markExited);
+        child.once('error', markExited);
+        // Node's execFile timeout sends SIGTERM but never escalates to SIGKILL
+        // when the child ignores SIGTERM, nor closes pipes held by a grandchild.
+        if (Number.isFinite(options.timeout) && options.timeout > 0) {
+          const escalationDelayMs = Math.min(
+            MAX_NODE_TIMEOUT_MS,
+            options.timeout + Math.max(0, killGraceMs),
+          );
+          timeoutEscalationTimer = setTimeout(() => {
+            timeoutEscalationTimer = undefined;
+            if (
+              !exited &&
+              child.exitCode === null &&
+              child.signalCode === null
+            ) {
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // Already exited.
+              }
+            }
+            void exitPromise.then(() => {
+              if (!settled) destroyStdio();
+            });
+          }, escalationDelayMs);
+          timeoutEscalationTimer.unref?.();
+        }
+      }
+    } else if (settled) {
+      markExited();
+    }
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else if (!settled) {
+        abortHandler = onAbort;
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+  });
+}
+
+/**
+ * Bounded best-effort drain (up to 3 passes and a wall-clock cap so D-state
+ * children cannot wedge shutdown) that terminates (`SIGTERM` → `SIGKILL`) and
+ * waits for libuv to reap active `gh`/`git` subprocesses spawned via
+ * `github-prs.ts` / `github-pr-issues.ts`. Run before `process.execve()`
+ * replaces the daemon image, because any child still alive or unreaped across
+ * `execve()` loses its libuv handle and stays a permanent `<defunct>` zombie
+ * under the preserved daemon PID. Logs a diagnostic to stderr if any tracked
+ * subprocess remains unreaped when the drain budget expires.
+ */
+export async function terminateAndReapActiveGhSubprocesses(opts?: {
+  graceMs?: number;
+}): Promise<void> {
+  if (activeGhSubprocesses.size === 0) return;
+  const rawGraceMs = opts?.graceMs ?? GH_KILL_GRACE_MS;
+  const graceMs = Number.isFinite(rawGraceMs)
+    ? Math.min(MAX_NODE_TIMEOUT_MS, Math.max(0, rawGraceMs))
+    : GH_KILL_GRACE_MS;
+  const maxWaitMs = Math.min(
+    MAX_NODE_TIMEOUT_MS,
+    Math.max(5_000, graceMs + 2_000),
+  );
+  const deadline = Date.now() + maxWaitMs;
+  for (let pass = 0; pass < 3 && activeGhSubprocesses.size > 0; pass++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const snapshot = [...activeGhSubprocesses];
+    let capTimer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(snapshot.map((entry) => entry.terminate(graceMs))),
+        new Promise<void>((resolve) => {
+          capTimer = setTimeout(resolve, remainingMs);
+          capTimer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (capTimer !== undefined) clearTimeout(capTimer);
+    }
+  }
+  if (activeGhSubprocesses.size > 0) {
+    process.stderr.write(
+      `[serve] terminateAndReapActiveGhSubprocesses exited with ${activeGhSubprocesses.size} active subprocess(es) still unreaped\n`,
+    );
+  }
+}
 
 // gh shells out to git for remote operations (the push inside
 // `gh pr create`, remote resolution elsewhere), so it needs the
@@ -181,18 +527,34 @@ export type FetchGitHubPullRequestsResult =
       binary?: string;
     };
 
-// A cancelled, timed-out, action-required, startup-failed or stale run counts
-// as failing, not pending: each leaves the head without a passing result.
-// (`gh pr checks` reports cancelled runs in a bucket of their own.)
+// Timed-out, action-required and startup-failed runs count as failing.
+// Cancelled and stale runs are non-decisive: concurrency-group cancellations
+// and superseded attempts are not CI failures of the head (`gh pr checks`
+// reports cancelled runs outside the failing bucket).
 const FAILING_CHECK_RUN_CONCLUSIONS = new Set([
   'FAILURE',
-  'CANCELLED',
   'TIMED_OUT',
   'ACTION_REQUIRED',
   'STARTUP_FAILURE',
+]);
+// Conclusions that count as neither failing nor passing/pending (so a head
+// whose only check was cancelled or marked stale reports `none`). Kept
+// separate from NON_DECISIVE_CHECK_RUN_CONCLUSIONS because `SKIPPED` alone
+// still counts as passing (e.g. docs-only PRs where all CI jobs are skipped).
+const IGNORED_CHECK_RUN_CONCLUSIONS = new Set(['CANCELLED', 'STALE']);
+// Non-decisive attempts never supersede an executed or active run of the same
+// check during deduplication, so a later review-triggered `SKIPPED` or a
+// cancelled rerun cannot mask an earlier failure or success.
+const NON_DECISIVE_CHECK_RUN_CONCLUSIONS = new Set([
+  'SKIPPED',
+  'CANCELLED',
   'STALE',
 ]);
 const FAILING_STATUS_CONTEXT_STATES = new Set(['ERROR', 'FAILURE']);
+// Best-effort ordering hint for same-repo GitHub Actions job URLs; other apps
+// and URL shapes do not match and fall back cleanly to timestamps.
+const ACTIONS_JOB_URL_PATTERN =
+  /^(https?:\/\/[^/]+\/[^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/i;
 
 interface GhCheckRun {
   __typename?: string;
@@ -200,68 +562,286 @@ interface GhCheckRun {
   workflowName?: string;
   status?: string;
   conclusion?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  detailsUrl?: string | null;
 }
 
 interface GhStatusContext {
   __typename?: string;
   context?: string;
   state?: string;
+  startedAt?: string | null;
+  createdAt?: string | null;
 }
 
 /** One `statusCheckRollup` entry as `gh … --json` prints it. */
 export type GitHubCheckRollupEntry = GhCheckRun | GhStatusContext;
 
+function checkRunConclusion(entry: GitHubCheckRollupEntry): string | undefined {
+  if (entry.__typename === 'StatusContext') return undefined;
+  const raw = (entry as GhCheckRun).conclusion;
+  return typeof raw === 'string' && raw !== '' ? raw.toUpperCase() : undefined;
+}
+
+function statusContextState(entry: GitHubCheckRollupEntry): string | undefined {
+  if (entry.__typename !== 'StatusContext') return undefined;
+  const raw = (entry as GhStatusContext).state;
+  return typeof raw === 'string' && raw !== '' ? raw.toUpperCase() : undefined;
+}
+
 function isFailingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
   if (entry.__typename === 'StatusContext') {
-    const state = (entry as GhStatusContext).state?.toUpperCase();
+    const state = statusContextState(entry);
     return state !== undefined && FAILING_STATUS_CONTEXT_STATES.has(state);
   }
-  const conclusion = (entry as GhCheckRun).conclusion?.toUpperCase();
+  const conclusion = checkRunConclusion(entry);
   return (
     conclusion !== undefined && FAILING_CHECK_RUN_CONCLUSIONS.has(conclusion)
   );
 }
 
+function isNonDecisiveRollupEntry(entry: GitHubCheckRollupEntry): boolean {
+  const conclusion = checkRunConclusion(entry);
+  return (
+    conclusion !== undefined &&
+    NON_DECISIVE_CHECK_RUN_CONCLUSIONS.has(conclusion)
+  );
+}
+
+function isPendingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
+  if (entry.__typename === 'StatusContext') {
+    const state = statusContextState(entry);
+    return (
+      state !== 'SUCCESS' &&
+      (state === undefined || !FAILING_STATUS_CONTEXT_STATES.has(state))
+    );
+  }
+  return checkRunConclusion(entry) === undefined;
+}
+
+function extractUrlHost(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value === '') return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return undefined;
+    }
+    return parsed.host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function rollupEntryIdentity(
+  entry: GitHubCheckRollupEntry,
+  index: number,
+): string {
+  if (entry.__typename === 'StatusContext') {
+    const context = (entry as GhStatusContext).context;
+    return typeof context === 'string' && context !== ''
+      ? `status:${context}`
+      : `anon:${index}`;
+  }
+  const { name, workflowName, detailsUrl } = entry as GhCheckRun;
+  if (typeof name !== 'string' || name === '') return `anon:${index}`;
+  const workflow = typeof workflowName === 'string' ? workflowName : '';
+  if (workflow !== '') return `check:${workflow}\0${name}`;
+  // Non-Actions apps omit `workflowName`; use the `detailsUrl` host when
+  // present so two different apps sharing a check name stay distinct while
+  // retries from the same app still collapse.
+  const host = extractUrlHost(detailsUrl);
+  return host !== undefined ? `check-app:${host}\0${name}` : `check:\0${name}`;
+}
+
+function extractActionsJobRef(
+  entry: GitHubCheckRollupEntry,
+): { repoPrefix: string; jobId: bigint } | undefined {
+  if (entry.__typename === 'StatusContext') return undefined;
+  const { workflowName, detailsUrl } = entry as GhCheckRun;
+  // `workflowName` is server-derived for GitHub Actions runs; requiring it
+  // prevents third-party check apps from forging Actions job URLs to win the
+  // job-ID tie-breaker.
+  if (typeof workflowName !== 'string' || workflowName === '') return undefined;
+  if (typeof detailsUrl !== 'string') return undefined;
+  const match = ACTIONS_JOB_URL_PATTERN.exec(detailsUrl);
+  if (!match) return undefined;
+  return { repoPrefix: match[1]!.toLowerCase(), jobId: BigInt(match[2]!) };
+}
+
+function parseRollupTimestamp(value: unknown): number | undefined {
+  if (typeof value !== 'string' || value === '') return undefined;
+  const ms = Date.parse(value);
+  // Go zero-time (`0001-01-01T00:00:00Z`) represents an unset timestamp in gh output.
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+}
+
+function rollupStartTimestamp(
+  entry: GitHubCheckRollupEntry,
+): number | undefined {
+  // `gh` selects `createdAt` for StatusContext in GraphQL and serializes it as
+  // `startedAt` in `--json` output; parse `startedAt` first so empty or Go zero
+  // values still fall back to `createdAt`.
+  const started = parseRollupTimestamp(entry.startedAt);
+  if (started !== undefined || entry.__typename !== 'StatusContext') {
+    return started;
+  }
+  return parseRollupTimestamp((entry as GhStatusContext).createdAt);
+}
+
+function isNewerRollupEntry(
+  candidate: GitHubCheckRollupEntry,
+  current: GitHubCheckRollupEntry,
+): boolean {
+  const candStart = rollupStartTimestamp(candidate);
+  const currStart = rollupStartTimestamp(current);
+
+  // Real execution start timestamps win over job-creation IDs so a job created
+  // earlier but queued and executed later (and failing) is not masked by a
+  // newer-created job that ran and succeeded earlier.
+  if (candStart !== undefined && currStart !== undefined) {
+    if (candStart !== currStart) return candStart > currStart;
+    const candPending = isPendingRollupEntry(candidate);
+    const currPending = isPendingRollupEntry(current);
+    if (candPending !== currPending) return candPending;
+  }
+
+  const candDone =
+    candidate.__typename === 'StatusContext'
+      ? undefined
+      : parseRollupTimestamp((candidate as GhCheckRun).completedAt);
+  const currDone =
+    current.__typename === 'StatusContext'
+      ? undefined
+      : parseRollupTimestamp((current as GhCheckRun).completedAt);
+  if (
+    candDone !== undefined &&
+    currDone !== undefined &&
+    candDone !== currDone
+  ) {
+    return candDone > currDone;
+  }
+
+  // When one entry carries only `startedAt` and the other carries only
+  // `completedAt`, compare those timestamps rather than falling back to array
+  // order. Do not run when both carry `completedAt` (which already tied above).
+  if (
+    (candStart === undefined &&
+      candDone !== undefined &&
+      currStart !== undefined &&
+      currDone === undefined) ||
+    (currStart === undefined &&
+      currDone !== undefined &&
+      candStart !== undefined &&
+      candDone === undefined)
+  ) {
+    const candTime = candStart ?? candDone!;
+    const currTime = currStart ?? currDone!;
+    if (candTime !== currTime) return candTime > currTime;
+  }
+
+  // Same-repo GitHub Actions job ID settles remaining ties — including an
+  // unstarted queued rerun (Go zero-time `startedAt`/`completedAt`) vs a
+  // completed attempt, or two runs with identical/absent timestamps.
+  const candJob = extractActionsJobRef(candidate);
+  const currJob = extractActionsJobRef(current);
+  if (
+    candJob !== undefined &&
+    currJob !== undefined &&
+    candJob.repoPrefix === currJob.repoPrefix &&
+    candJob.jobId !== currJob.jobId
+  ) {
+    return candJob.jobId > currJob.jobId;
+  }
+
+  // Without Actions job-ID evidence, an undated/zero-time pending entry (e.g.
+  // an abandoned queued check from a per-retry non-Actions app) must not
+  // override a completed attempt that carries real timestamps, in either
+  // rollup order.
+  const candHasTime = candStart !== undefined || candDone !== undefined;
+  const currHasTime = currStart !== undefined || currDone !== undefined;
+  if (!candHasTime && currHasTime && isPendingRollupEntry(candidate)) {
+    return false;
+  }
+
+  return true;
+}
+
+function latestRollupEntries(
+  rollup: readonly GitHubCheckRollupEntry[],
+): GitHubCheckRollupEntry[] {
+  const latest = new Map<string, GitHubCheckRollupEntry>();
+  for (let i = 0; i < rollup.length; i += 1) {
+    const entry = rollup[i];
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue;
+    }
+    const key = rollupEntryIdentity(entry, i);
+    const seen = latest.get(key);
+    if (!seen) {
+      latest.set(key, entry);
+      continue;
+    }
+    // Non-decisive runs (`SKIPPED`, `CANCELLED`, `STALE`) never hide an
+    // executed or active attempt of the same check.
+    const seenNonDecisive = isNonDecisiveRollupEntry(seen);
+    const entryNonDecisive = isNonDecisiveRollupEntry(entry);
+    if (
+      (seenNonDecisive && !entryNonDecisive) ||
+      (seenNonDecisive === entryNonDecisive && isNewerRollupEntry(entry, seen))
+    ) {
+      latest.set(key, entry);
+    }
+  }
+  return [...latest.values()];
+}
+
+function aggregateLatestChecks(
+  entries: readonly GitHubCheckRollupEntry[],
+): GitHubPullRequestChecks {
+  if (entries.length === 0) return 'none';
+  let sawPassing = false;
+  let sawPending = false;
+  for (const entry of entries) {
+    if (isFailingRollupEntry(entry)) return 'failing';
+    if (entry.__typename === 'StatusContext') {
+      if (statusContextState(entry) === 'SUCCESS') {
+        sawPassing = true;
+      } else {
+        sawPending = true;
+      }
+      continue;
+    }
+    const conclusion = checkRunConclusion(entry);
+    if (conclusion === undefined) {
+      sawPending = true;
+    } else if (!IGNORED_CHECK_RUN_CONCLUSIONS.has(conclusion)) {
+      sawPassing = true;
+    }
+  }
+  if (sawPending) return 'pending';
+  return sawPassing ? 'passing' : 'none';
+}
+
 /**
- * Reduce a `statusCheckRollup` to one state: any failing entry (a check run
- * concluded as a failure, cancelled, timed out, action-required, startup
- * failure or stale; a status context in error or failure) → `failing`; else
- * any entry without a conclusion or not yet successful → `pending`; else
- * `passing`, or `none` for an empty rollup. One definition for the PR panel
- * and the daemon's PR-state watch.
+ * Reduce a `statusCheckRollup` to one state using the latest decisive or active
+ * run per check: any failing entry (a check run concluded as `FAILURE`,
+ * `TIMED_OUT`, `ACTION_REQUIRED`, or `STARTUP_FAILURE`; a status context in
+ * `ERROR` or `FAILURE`) → `failing`; else any entry still pending → `pending`;
+ * else `passing`, or `none` when no decisive or passing check exists. One
+ * definition for the PR panel and the daemon's PR-state watch.
  *
- * Every entry counts. A rollup lists every run on the head — each trigger of
- * a workflow that runs on several events, each run a review starts, earlier
- * attempts of a re-run job — so a failure a rerun turned green still counts.
- * `gh … --json statusCheckRollup` exports no app, workflow id or event to
- * tell attempts of one check from runs of other triggers. The run id in an
- * Actions check's `detailsUrl` is a URL convention rather than a field, and
- * other apps' checks and status contexts carry nothing like it; a guess from
- * names and times could let a skipped or other-trigger run hide a current
- * failure, so every entry counts.
+ * Multiple runs of the same check (`workflowName` + `name` for check runs,
+ * `context` for status contexts) collapse to the latest run, preferring any
+ * decisive/active run over a non-decisive (`SKIPPED`, `CANCELLED`, `STALE`)
+ * one so a later skipped or cancelled attempt cannot mask an earlier failure
+ * while a rerun that turned green or is in progress supersedes it.
  */
 export function aggregateChecks(
   rollup: readonly GitHubCheckRollupEntry[] | undefined,
 ): GitHubPullRequestChecks {
   if (!Array.isArray(rollup) || rollup.length === 0) return 'none';
-  let sawPassing = false;
-  let sawPending = false;
-  for (const entry of rollup) {
-    if (isFailingRollupEntry(entry)) return 'failing';
-    if (entry.__typename === 'StatusContext') {
-      if ((entry as GhStatusContext).state?.toUpperCase() === 'SUCCESS') {
-        sawPassing = true;
-      } else {
-        sawPending = true;
-      }
-    } else if ((entry as GhCheckRun).conclusion) {
-      sawPassing = true;
-    } else {
-      sawPending = true;
-    }
-  }
-  if (sawPending) return 'pending';
-  return sawPassing ? 'passing' : 'none';
+  return aggregateLatestChecks(latestRollupEntries(rollup));
 }
 
 function mapReviewDecision(
@@ -345,6 +925,102 @@ export interface FetchGitHubPullRequestsOptions {
    * (504); branch-mapping consumers like PR backfill don't need it.
    */
   slim?: boolean;
+  /**
+   * `[HOST/]OWNER/REPO` to list instead of the repository `cwd` resolves.
+   * A workspace that is not a checkout (an ops or docs directory) resolves
+   * no repository at all, so its caller names the one the bindings belong
+   * to. With this set the child runs in `cwd` even when no git root exists.
+   */
+  repo?: string;
+  /** Cancels the in-flight `gh` subprocess and waits for it to be reaped. */
+  signal?: AbortSignal;
+}
+
+/**
+ * `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
+ * A bound PR on an Enterprise host must keep that host: a bare owner/repo
+ * would resolve on github.com (or GH_HOST) and could answer with a foreign
+ * same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
+ * (optionally :port) prefix — never a URL, whitespace, or a leading '-'
+ * (mirroring isSafeLogRange) so a crafted value can never introduce flags.
+ * The host must be dotted or carry a port so `owner/repo/extra` can never
+ * pass as host-qualified. Shared by every wrapper that takes a caller-sent
+ * repository so the argv gate cannot drift between them.
+ */
+export function isSafeGhRepoArg(repo: string): boolean {
+  return (
+    !repo.startsWith('-') &&
+    (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
+      /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
+        repo,
+      ))
+  );
+}
+
+/**
+ * The host a validated `[HOST/]OWNER/REPO` slug names, or `undefined` when the
+ * slug is hostless (gh resolves it against github.com or GH_HOST) or malformed.
+ * A route applies the host trust gate only to a slug that actually names an
+ * endpoint, so a malformed slug still gets the argv gate's own error rather
+ * than a host refusal.
+ *
+ * Returned in the same spelling the trust gate's allowed set uses —
+ * `new URL(...).host`, lowercased with `www.` stripped — so an explicit default
+ * port (`host:443`) compares equal to the bare host instead of being refused,
+ * while a non-default port survives. Canonicalising here keeps any call site
+ * from reintroducing the raw slug token.
+ */
+export function ghRepoArgHost(repo: string): string | undefined {
+  if (!isSafeGhRepoArg(repo)) return undefined;
+  const parts = repo.split('/');
+  if (parts.length !== 3) return undefined;
+  try {
+    return new URL(`https://${parts[0]}`).host
+      .toLowerCase()
+      .replace(/^www\./, '');
+  } catch {
+    // The argv gate accepts shapes `new URL` rejects (an invalid punycode
+    // label, a port above 65535). Such a slug still names a host, so return
+    // the raw token: the trust gate then compares it and refuses. Returning
+    // undefined here would mean "hostless" to the caller and skip the gate,
+    // letting the raw host reach gh with the credential it holds.
+    return parts[0].toLowerCase().replace(/^www\./, '');
+  }
+}
+
+/**
+ * The slug with its host in canonical `URL.host` spelling, or `undefined` for
+ * a hostless or malformed slug (which the caller passes through unchanged).
+ * gh builds its API base from the selector's host verbatim, so an explicit
+ * default port reaches `https://github.com:443/api/graphql` and GitHub answers
+ * 422; the canonical spelling names the same endpoint and works. A non-default
+ * port survives, since it is a different endpoint.
+ */
+export function canonicalGhRepoArg(repo: string): string | undefined {
+  if (ghRepoArgHost(repo) === undefined) return undefined;
+  const parts = repo.split('/');
+  return `${canonicalGhRepoHost(parts[0]!)}/${parts[1]}/${parts[2]}`;
+}
+
+/**
+ * The host as an ENDPOINT, not as a comparison identity: lowercased, default
+ * port elided, and `www.` folded only for github.com. `ghRepoArgHost` folds
+ * `www.` for every host because the trust gate compares spellings; reusing
+ * that spelling here would hand gh `ghe.corp.example` for a caller who named
+ * `www.ghe.corp.example` — a different endpoint, one gh holds no credential
+ * for, and with GH_ENTERPRISE_TOKEN set the token would be presented to a host
+ * nobody named. `www.github.com` is the same site as the apex, so it folds.
+ */
+export function canonicalGhRepoHost(hostToken: string): string {
+  let host: string;
+  try {
+    host = new URL(`https://${hostToken}`).host.toLowerCase();
+  } catch {
+    // Shapes `new URL` rejects still name a host; the trust gate refuses them
+    // separately. Keep the token rather than inventing an endpoint.
+    host = hostToken.toLowerCase();
+  }
+  return host === 'www.github.com' ? 'github.com' : host;
 }
 
 /**
@@ -355,31 +1031,27 @@ export interface FetchGitHubPullRequestsOptions {
  * and ghErrorMessage reports gh's diagnostic from it instead of Node's
  * "Command failed: <argv>" message.
  */
-function runGh(
+async function runGh(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   timeoutMs = GH_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<string> {
   const childEnv = ghEnv(env);
-  return new Promise((resolve, reject) => {
-    execFile(
-      resolveGhBinary(childEnv, cwd),
-      args,
-      {
-        cwd,
-        timeout: timeoutMs,
-        maxBuffer: GH_MAX_BUFFER,
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (error, stdout, stderr) => {
-        if (error) reject(Object.assign(error, { stderr }));
-        else resolve(stdout);
-      },
-    );
-  });
+  const { error, stdout, stderr } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, cwd),
+    args,
+    {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+      signal,
+    },
+  );
+  if (error) throw Object.assign(error, { stderr });
+  return stdout;
 }
 
 function runGhPrList(
@@ -391,20 +1063,18 @@ function runGhPrList(
     Math.max(options.limit ?? GITHUB_PR_LIST_LIMIT, 1),
     1000,
   );
-  return runGh(
-    [
-      'pr',
-      'list',
-      '--state',
-      options.state ?? 'open',
-      '--limit',
-      String(limit),
-      '--json',
-      options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
-    ],
-    gitRoot,
-    env,
-  );
+  const args = [
+    'pr',
+    'list',
+    '--state',
+    options.state ?? 'open',
+    '--limit',
+    String(limit),
+    '--json',
+    options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
+  ];
+  if (options.repo !== undefined) args.push('--repo', options.repo);
+  return runGh(args, gitRoot, env, GH_TIMEOUT_MS, options.signal);
 }
 
 /** Shared by the sibling `gh` wrappers (PR issues); stays thin on purpose. */
@@ -450,14 +1120,27 @@ export function ghErrorMessage(
  * `gh auth` login applies; returns a discriminated union instead of throwing
  * so route layers can map each failure mode to a distinct wire code. The
  * optional `env` supplies workspace credentials (e.g. GH_TOKEN / GH_CONFIG_DIR)
- * while the denylist still strips repository selectors.
+ * while the denylist still strips repository selectors. `options.repo` names
+ * the repository explicitly for callers whose workspace resolves none.
  */
 export async function fetchGitHubPullRequests(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
   options?: FetchGitHubPullRequestsOptions,
 ): Promise<FetchGitHubPullRequestsResult> {
-  const gitRoot = findGitRoot(cwd);
+  const repo = options?.repo;
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  // An explicit repository needs no checkout: gh resolves `--repo` itself, so
+  // a workspace outside any git repository still lists it. Without one the
+  // pre-existing not_a_repo answer stands.
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
 
   let stdout: string;
@@ -485,7 +1168,7 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,state,statusCheckRollup';
+  'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
@@ -504,6 +1187,8 @@ export interface GitHubPullRequestView {
   state: SessionPrState;
   /** Absent for `UNKNOWN` (GitHub still computing) or any unrecognised value. */
   mergeable?: GitHubPullRequestMergeable;
+  /** Absent when GitHub reports no decision or an unrecognised value. */
+  reviewDecision?: GitHubPullRequestReviewDecision;
   checks: GitHubPullRequestChecks;
   /**
    * Names of the failing rollup entries — `<workflow> / <job>` for a check
@@ -516,6 +1201,8 @@ export interface GitHubPullRequestView {
    * as untrusted text.
    */
   failingChecks: string[];
+  /** Total distinct failing rollup entries when greater than `failingChecks.length`. */
+  failingChecksTotal?: number;
 }
 
 /**
@@ -552,6 +1239,7 @@ interface GhPrViewEntry {
   title?: unknown;
   headRefOid?: unknown;
   mergeable?: unknown;
+  reviewDecision?: unknown;
   state?: unknown;
   statusCheckRollup?: unknown;
 }
@@ -613,17 +1301,27 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
         (item) =>
           item !== null &&
           typeof item === 'object' &&
+          !Array.isArray(item) &&
           isOptionalString((item as GhStatusContext).state) &&
           isOptionalString((item as GhCheckRun).conclusion),
       )
     : undefined;
+  const latestRollup = rollup ? latestRollupEntries(rollup) : [];
   const failingChecks: string[] = [];
-  for (const item of rollup ?? []) {
-    if (failingChecks.length >= GITHUB_PR_VIEW_FAILING_CHECKS_MAX) break;
+  const seenFailing = new Set<string>();
+  let failingChecksTotal = 0;
+  for (const item of latestRollup) {
     if (!isFailingRollupEntry(item)) continue;
     const name = rollupEntryLabel(item);
-    if (name !== undefined && !failingChecks.includes(name)) {
-      failingChecks.push(name);
+    if (name !== undefined) {
+      if (seenFailing.has(name)) continue;
+      seenFailing.add(name);
+      failingChecksTotal += 1;
+      if (failingChecks.length < GITHUB_PR_VIEW_FAILING_CHECKS_MAX) {
+        failingChecks.push(name);
+      }
+    } else {
+      failingChecksTotal += 1;
     }
   }
   const view: GitHubPullRequestView = {
@@ -631,8 +1329,11 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     title: typeof entry.title === 'string' ? entry.title : '',
     headSha: entry.headRefOid,
     state,
-    checks: aggregateChecks(rollup),
+    checks: aggregateLatestChecks(latestRollup),
     failingChecks,
+    ...(failingChecksTotal > failingChecks.length
+      ? { failingChecksTotal }
+      : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
   // caller never overwrites a known value with a guess.
@@ -640,6 +1341,8 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
+  const reviewDecision = mapReviewDecision(entry.reviewDecision);
+  if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
 }
 
@@ -720,8 +1423,15 @@ function runGhPrView(
   url: string,
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
+  signal?: AbortSignal,
 ): Promise<string> {
-  return runGh(['pr', 'view', url, '--json', GH_PR_VIEW_FIELDS], cwd, env);
+  return runGh(
+    ['pr', 'view', url, '--json', GH_PR_VIEW_FIELDS],
+    cwd,
+    env,
+    GH_TIMEOUT_MS,
+    signal,
+  );
 }
 
 /**
@@ -744,6 +1454,7 @@ export async function fetchGitHubPullRequestView(
   url: string,
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
 ): Promise<FetchGitHubPullRequestViewResult> {
   const viewUrl = pullRequestViewUrl(url);
   if (viewUrl === undefined) {
@@ -762,7 +1473,7 @@ export async function fetchGitHubPullRequestView(
   }
   let stdout: string;
   try {
-    stdout = await runGhPrView(viewUrl, cwd, env);
+    stdout = await runGhPrView(viewUrl, cwd, env, options?.signal);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { kind: 'cli_unavailable' };
@@ -905,9 +1616,11 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
  * resolved in the repository containing `cwd` (the session's git cwd). A bound
  * PR may belong to a different repository than the session's checkout, so
  * callers pass its `owner/repo` as `repo` to resolve the number there instead
- * of silently reading a same-numbered local PR. Returns a discriminated union
- * mirroring the sibling PR helpers so route layers can map each failure mode to
- * a distinct wire code.
+ * of silently reading a same-numbered local PR. An explicit `repo` needs no
+ * checkout either, exactly as in the sibling list and issues wrappers, so a
+ * workspace that is not a git repository can still read a named repository's
+ * files. Returns a discriminated union mirroring the sibling PR helpers so
+ * route layers can map each failure mode to a distinct wire code.
  */
 export async function fetchGitHubPullRequestFiles(
   cwd: string,
@@ -915,37 +1628,21 @@ export async function fetchGitHubPullRequestFiles(
   env?: Readonly<Record<string, string | undefined>>,
   repo?: string,
 ): Promise<FetchGitHubPullRequestFilesResult> {
-  const gitRoot = findGitRoot(cwd);
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      reason: 'invalid_repo',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
   if (!Number.isInteger(number) || number <= 0) {
     return {
       kind: 'failed',
       message: 'invalid pull request number',
-      gitRoot,
-    };
-  }
-  // `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
-  // A bound PR on an Enterprise host must keep that host: a bare owner/repo
-  // would resolve on github.com (or GH_HOST) and could answer with a foreign
-  // same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
-  // (optionally :port) prefix — never a URL, whitespace, or a leading '-'
-  // (mirroring isSafeLogRange) so a crafted value can never introduce flags.
-  // The host must be dotted or carry a port so `owner/repo/extra` can never
-  // pass as host-qualified.
-  if (
-    repo !== undefined &&
-    (repo.startsWith('-') ||
-      !(
-        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
-        /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
-          repo,
-        )
-      ))
-  ) {
-    return {
-      kind: 'failed',
-      message: 'invalid pull request repository',
-      reason: 'invalid_repo',
       gitRoot,
     };
   }
@@ -975,6 +1672,209 @@ export async function fetchGitHubPullRequestFiles(
       kind: 'failed',
       message: ghErrorMessage(error, 'gh pr view'),
       gitRoot,
+    };
+  }
+}
+
+// ── Latest PR comment activity ─────────────────────────────
+
+// Bounded window: `comments(last: 1)` is the latest conversation comment, and
+// `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
+// and inline comments (~221 max GraphQL nodes instead of 10,100). `body` is
+// checked for emptiness in memory only and is never returned or persisted.
+const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      comments(last: 1) {
+        nodes { id createdAt author { login } }
+      }
+      reviews(last: 20) {
+        nodes {
+          id body state createdAt submittedAt author { login }
+          comments(last: 10) {
+            nodes { id createdAt author { login } }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export interface GitHubPullRequestCommentActivity {
+  latestComment?: SessionPrCommentActivity;
+}
+
+export type FetchGitHubPullRequestCommentActivityResult =
+  | ({ kind: 'ok' } & GitHubPullRequestCommentActivity)
+  | { kind: 'cli_unavailable'; binary?: string }
+  | { kind: 'failed'; message: string; binary?: string };
+
+function hasControlChar(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127;
+  });
+}
+
+function commentCandidate(
+  value: unknown,
+  createdAtField: 'createdAt' | 'submittedAt' = 'createdAt',
+): SessionPrCommentActivity | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const node = value as Record<string, unknown>;
+  const id = node['id'];
+  const createdAt = node[createdAtField] ?? node['createdAt'];
+  if (
+    typeof id !== 'string' ||
+    id.length === 0 ||
+    id.length > 256 ||
+    hasControlChar(id) ||
+    typeof createdAt !== 'string' ||
+    createdAt.length > 64 ||
+    !Number.isFinite(Date.parse(createdAt))
+  ) {
+    return undefined;
+  }
+  const authorNode = node['author'];
+  const author =
+    authorNode !== null && typeof authorNode === 'object'
+      ? (authorNode as Record<string, unknown>)['login']
+      : undefined;
+  const safeAuthor =
+    typeof author === 'string' && author.length > 0 && !hasControlChar(author)
+      ? author.slice(0, 100)
+      : undefined;
+  return {
+    id,
+    createdAt,
+    ...(safeAuthor ? { author: safeAuthor } : {}),
+  };
+}
+
+function commentNodes(value: unknown): unknown[] {
+  if (value === null || typeof value !== 'object') return [];
+  const nodes = (value as Record<string, unknown>)['nodes'];
+  return Array.isArray(nodes) ? nodes : [];
+}
+
+/** Parse the bounded GraphQL comment envelope into one latest visible item. */
+export function parseGhPrCommentActivity(
+  raw: string,
+): GitHubPullRequestCommentActivity {
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
+    throw new Error('gh api graphql returned errors');
+  }
+  const data = envelope['data'];
+  const repository =
+    data !== null && typeof data === 'object'
+      ? (data as Record<string, unknown>)['repository']
+      : undefined;
+  const pr =
+    repository !== null && typeof repository === 'object'
+      ? (repository as Record<string, unknown>)['pullRequest']
+      : undefined;
+  if (pr === null || typeof pr !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const record = pr as Record<string, unknown>;
+  const candidates: SessionPrCommentActivity[] = [];
+  for (const node of commentNodes(record['comments'])) {
+    const candidate = commentCandidate(node);
+    if (candidate) candidates.push(candidate);
+  }
+  for (const review of commentNodes(record['reviews'])) {
+    if (review === null || typeof review !== 'object') continue;
+    const reviewRecord = review as Record<string, unknown>;
+    if (reviewRecord['state'] === 'PENDING') continue;
+    if (
+      typeof reviewRecord['body'] === 'string' &&
+      reviewRecord['body'].trim().length > 0
+    ) {
+      const candidate = commentCandidate(review, 'submittedAt');
+      if (candidate) candidates.push(candidate);
+    }
+    for (const node of commentNodes(reviewRecord['comments'])) {
+      const candidate = commentCandidate(node);
+      if (candidate) candidates.push(candidate);
+    }
+  }
+  candidates.sort(
+    (left, right) =>
+      Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+      left.id.localeCompare(right.id),
+  );
+  const latestComment = candidates.at(-1);
+  return latestComment ? { latestComment } : {};
+}
+
+/**
+ * Reads the latest visible PR comment metadata (conversation comment, non-empty
+ * submitted review, or inline review comment). Review `body` is checked for
+ * emptiness in memory only and never returned or persisted.
+ */
+export async function fetchGitHubPullRequestCommentActivity(
+  url: string,
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
+): Promise<FetchGitHubPullRequestCommentActivityResult> {
+  const canonical = pullRequestViewUrl(url);
+  if (!canonical) {
+    return { kind: 'failed', message: 'Invalid GitHub pull request URL' };
+  }
+  // Like fetchGitHubPullRequestView, this runs from the daemon's private
+  // watch directory (not a git checkout), so only verify cwd is enterable.
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return { kind: 'failed', message: cwdProblem.message };
+  }
+  const parsed = new URL(canonical);
+  const match = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+  // `gh api --hostname` rejects `host:port`, whereas `GH_HOST` accepts it and
+  // survives `ghEnv()`. Use `GH_HOST` for port-bearing URLs and `--hostname`
+  // for bare hostnames.
+  const hasPort = parsed.port.length > 0;
+  const hostArgs = hasPort ? [] : ['--hostname', parsed.hostname];
+  const childEnv = hasPort
+    ? { ...(env ?? process.env), GH_HOST: parsed.host }
+    : env;
+  try {
+    const stdout = await runGh(
+      [
+        'api',
+        'graphql',
+        ...hostArgs,
+        '-f',
+        `query=${GH_PR_COMMENT_ACTIVITY_QUERY}`,
+        '-f',
+        `owner=${match[1]}`,
+        '-f',
+        `repo=${match[2]}`,
+        '-F',
+        `number=${Number(match[3])}`,
+      ],
+      cwd,
+      childEnv,
+      GH_TIMEOUT_MS,
+      options?.signal,
+    );
+    return { kind: 'ok', ...parseGhPrCommentActivity(stdout) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh api graphql'),
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
 }
@@ -1058,28 +1958,23 @@ export async function getDefaultBranch(
 ): Promise<string | null> {
   const gitRoot = findGitRoot(cwd);
   if (!gitRoot) return null;
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['symbolic-ref', 'refs/remotes/origin/HEAD', '--short'],
-      {
-        cwd: gitRoot,
-        timeout: 5_000,
-        encoding: 'utf8',
-        windowsHide: true,
-        env: gitEnv(env),
-      },
-    );
-    const raw = stdout.trim();
-    if (!raw) return null;
-    // Keep the fully-qualified remote ref (e.g. "origin/main"). Callers that
-    // build a log range (`<base>..HEAD`) need the remote-tracking ref so a
-    // stale local default branch doesn't pull other people's commits into the
-    // range; the PR-create path strips the prefix itself for `gh --base`.
-    return raw;
-  } catch {
-    return null;
-  }
+  const { error, stdout } = await execTrackedGhSubprocess(
+    'git',
+    ['symbolic-ref', 'refs/remotes/origin/HEAD', '--short'],
+    {
+      cwd: gitRoot,
+      timeout: 5_000,
+      env: gitEnv(env),
+    },
+  );
+  if (error) return null;
+  const raw = stdout.trim();
+  if (!raw) return null;
+  // Keep the fully-qualified remote ref (e.g. "origin/main"). Callers that
+  // build a log range (`<base>..HEAD`) need the remote-tracking ref so a
+  // stale local default branch doesn't pull other people's commits into the
+  // range; the PR-create path strips the prefix itself for `gh --base`.
+  return raw;
 }
 
 // ── Git remote → repository identity ─────────────────────────────
@@ -1155,28 +2050,22 @@ export function repoKeyFromWebUrl(webUrl: string): string | undefined {
  * the timeout). Async on purpose — callers run inside daemon request
  * handlers/timers that must not block the event loop.
  */
-export function fetchRemoteWebUrl(
+export async function fetchRemoteWebUrl(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<string | undefined> {
   const gitRoot = findGitRoot(cwd);
-  if (!gitRoot) return Promise.resolve(undefined);
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['remote', 'get-url', 'origin'],
-      {
-        cwd: gitRoot,
-        timeout: GIT_REMOTE_TIMEOUT_MS,
-        encoding: 'utf8',
-        windowsHide: true,
-        env: gitEnv(env),
-      },
-      (error, stdout) => {
-        resolve(error ? undefined : normalizeRemoteToWebUrl(stdout));
-      },
-    );
-  });
+  if (!gitRoot) return undefined;
+  const { error, stdout } = await execTrackedGhSubprocess(
+    'git',
+    ['remote', 'get-url', 'origin'],
+    {
+      cwd: gitRoot,
+      timeout: GIT_REMOTE_TIMEOUT_MS,
+      env: gitEnv(env),
+    },
+  );
+  return error ? undefined : normalizeRemoteToWebUrl(stdout);
 }
 
 /**
@@ -1207,7 +2096,7 @@ export type BranchPullRequestSnapshot =
  * lets the caller decline an already-merged/closed PR a retry merely
  * resolved.
  */
-export function fetchCurrentBranchPullRequest(
+export async function fetchCurrentBranchPullRequest(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<BranchPullRequestSnapshot> {
@@ -1215,62 +2104,51 @@ export function fetchCurrentBranchPullRequest(
   // No repo proves nothing about a branch's PR — the command may CREATE
   // the repo (clone into the working dir) — so this is an unproven
   // pre-state, not a proved absence; callers decline on `error`.
-  if (!gitRoot) return Promise.resolve({ status: 'error' });
+  if (!gitRoot) return { status: 'error' };
   const childEnv = ghEnv(env);
-  return new Promise((resolve) => {
-    execFile(
-      resolveGhBinary(childEnv, gitRoot),
-      ['pr', 'view', '--json', 'number,url,state,headRefName'],
-      {
-        cwd: gitRoot,
-        timeout: GH_TIMEOUT_MS,
-        maxBuffer: GH_MAX_BUFFER,
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          // gh exits non-zero both when the branch has no PR and on real
-          // failures (timeout, rate limit, auth); only the no-PR message
-          // is a proved absence — anything else fails closed as `error`.
-          resolve(
-            /no pull requests found/i.test(stderr)
-              ? { status: 'none' }
-              : { status: 'error' },
-          );
-          return;
+  const { error, stdout, stderr } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, gitRoot),
+    ['pr', 'view', '--json', 'number,url,state,headRefName'],
+    {
+      cwd: gitRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+    },
+  );
+  if (error) {
+    // gh exits non-zero both when the branch has no PR and on real
+    // failures (timeout, rate limit, auth); only the no-PR message
+    // is a proved absence — anything else fails closed as `error`.
+    return /no pull requests found/i.test(stderr)
+      ? { status: 'none' }
+      : { status: 'error' };
+  }
+  try {
+    const parsed = JSON.parse(stdout) as {
+      number?: number;
+      url?: string;
+      state?: string;
+      headRefName?: string;
+    };
+    // gh reports OPEN/MERGED/CLOSED; anything else fails closed.
+    const state = parsed.state?.toLowerCase();
+    return typeof parsed.number === 'number' &&
+      typeof parsed.url === 'string' &&
+      (state === 'open' || state === 'merged' || state === 'closed')
+      ? {
+          status: 'pr',
+          number: parsed.number,
+          url: parsed.url,
+          state,
+          ...(typeof parsed.headRefName === 'string'
+            ? { headRefName: parsed.headRefName }
+            : {}),
         }
-        try {
-          const parsed = JSON.parse(stdout) as {
-            number?: number;
-            url?: string;
-            state?: string;
-            headRefName?: string;
-          };
-          // gh reports OPEN/MERGED/CLOSED; anything else fails closed.
-          const state = parsed.state?.toLowerCase();
-          resolve(
-            typeof parsed.number === 'number' &&
-              typeof parsed.url === 'string' &&
-              (state === 'open' || state === 'merged' || state === 'closed')
-              ? {
-                  status: 'pr',
-                  number: parsed.number,
-                  url: parsed.url,
-                  state,
-                  ...(typeof parsed.headRefName === 'string'
-                    ? { headRefName: parsed.headRefName }
-                    : {}),
-                }
-              : { status: 'error' },
-          );
-        } catch {
-          resolve({ status: 'error' });
-        }
-      },
-    );
-  });
+      : { status: 'error' };
+  } catch {
+    return { status: 'error' };
+  }
 }
 
 /**
@@ -1294,7 +2172,7 @@ export type PullRequestReferenceResolution =
  * a caller holding a full URL may still bind that URL without a state and
  * let the refresh sweep resolve it later.
  */
-export function fetchPullRequestByReference(
+export async function fetchPullRequestByReference(
   cwd: string,
   reference: string,
   env?: Readonly<Record<string, string | undefined>>,
@@ -1307,55 +2185,46 @@ export function fetchPullRequestByReference(
   // would resolve up to that repo and run gh in a checkout the session never
   // referenced (a bare number then binds the ancestor repo's PR).
   if (viewWorkingDirectoryProblem(cwd)) {
-    return Promise.resolve({ status: 'error', reason: 'failed' });
+    return { status: 'error', reason: 'failed' };
   }
   // A URL names its own repo, but a bare number needs the checkout's repo
   // context; outside a repo gh still runs (and fails) in the given cwd.
   const runDir = findGitRoot(cwd) ?? cwd;
-  return new Promise((resolve) => {
-    execFile(
-      resolveGhBinary(childEnv, runDir),
-      ['pr', 'view', reference, '--json', 'number,url,state'],
-      {
-        cwd: runDir,
-        timeout: GH_TIMEOUT_MS,
-        maxBuffer: GH_MAX_BUFFER,
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (error, stdout) => {
-        if (error) {
-          const reason =
-            (error as NodeJS.ErrnoException).code === 'ENOENT'
-              ? 'unavailable'
-              : (error as { killed?: unknown }).killed === true
-                ? 'timeout'
-                : 'failed';
-          resolve({ status: 'error', reason });
-          return;
-        }
-        try {
-          const parsed = JSON.parse(stdout) as {
-            number?: number;
-            url?: string;
-            state?: string;
-          };
-          // gh reports OPEN/MERGED/CLOSED; anything else fails closed.
-          const state = parsed.state?.toLowerCase();
-          resolve(
-            typeof parsed.number === 'number' &&
-              typeof parsed.url === 'string' &&
-              (state === 'open' || state === 'merged' || state === 'closed')
-              ? { status: 'pr', number: parsed.number, url: parsed.url, state }
-              : { status: 'error', reason: 'failed' },
-          );
-        } catch {
-          resolve({ status: 'error', reason: 'failed' });
-        }
-      },
-    );
-  });
+  const { error, stdout } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, runDir),
+    ['pr', 'view', reference, '--json', 'number,url,state'],
+    {
+      cwd: runDir,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+    },
+  );
+  if (error) {
+    const reason =
+      (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'unavailable'
+        : (error as { killed?: unknown }).killed === true
+          ? 'timeout'
+          : 'failed';
+    return { status: 'error', reason };
+  }
+  try {
+    const parsed = JSON.parse(stdout) as {
+      number?: number;
+      url?: string;
+      state?: string;
+    };
+    // gh reports OPEN/MERGED/CLOSED; anything else fails closed.
+    const state = parsed.state?.toLowerCase();
+    return typeof parsed.number === 'number' &&
+      typeof parsed.url === 'string' &&
+      (state === 'open' || state === 'merged' || state === 'closed')
+      ? { status: 'pr', number: parsed.number, url: parsed.url, state }
+      : { status: 'error', reason: 'failed' };
+  } catch {
+    return { status: 'error', reason: 'failed' };
+  }
 }
 
 /**
@@ -1366,28 +2235,22 @@ export function fetchPullRequestByReference(
  * branches mid-run would bind the new branch's existing PR as this run's
  * creation.
  */
-export function fetchCurrentBranchName(
+export async function fetchCurrentBranchName(
   cwd: string,
 ): Promise<string | undefined> {
   const gitRoot = findGitRoot(cwd);
-  if (!gitRoot) return Promise.resolve(undefined);
-  return new Promise((resolve) => {
-    execFile(
-      'git',
-      ['branch', '--show-current'],
-      {
-        cwd: gitRoot,
-        timeout: GIT_REMOTE_TIMEOUT_MS,
-        encoding: 'utf8',
-        windowsHide: true,
-        env: gitEnv(),
-      },
-      (error, stdout) => {
-        const name = stdout.trim();
-        resolve(error || name === '' ? undefined : name);
-      },
-    );
-  });
+  if (!gitRoot) return undefined;
+  const { error, stdout } = await execTrackedGhSubprocess(
+    'git',
+    ['branch', '--show-current'],
+    {
+      cwd: gitRoot,
+      timeout: GIT_REMOTE_TIMEOUT_MS,
+      env: gitEnv(),
+    },
+  );
+  const name = stdout.trim();
+  return error || name === '' ? undefined : name;
 }
 
 export interface AttributionRepoKeys {
@@ -1408,52 +2271,43 @@ export interface AttributionRepoKeys {
  * inside the window (`git remote set-url`, `gh repo set-default`) would
  * bind a stranger's pre-existing PR.
  */
-export function fetchAttributionRepoKeys(
+export async function fetchAttributionRepoKeys(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
 ): Promise<AttributionRepoKeys> {
   const gitRoot = findGitRoot(cwd);
-  if (!gitRoot) return Promise.resolve({});
+  if (!gitRoot) return {};
   const childEnv = ghEnv(env);
-  return new Promise((resolve) => {
-    execFile(
-      resolveGhBinary(childEnv, gitRoot),
-      ['repo', 'view', '--json', 'url,parent'],
-      {
-        cwd: gitRoot,
-        timeout: GH_TIMEOUT_MS,
-        maxBuffer: GH_MAX_BUFFER,
-        windowsHide: true,
-        encoding: 'utf8',
-        env: childEnv,
-      },
-      (error, stdout) => {
-        if (error) {
-          resolve({});
-          return;
-        }
-        try {
-          const parsed = JSON.parse(stdout) as {
-            url?: unknown;
-            parent?: { url?: unknown } | null;
-          };
-          const resolved =
-            typeof parsed.url === 'string'
-              ? repoKeyFromWebUrl(parsed.url)
-              : undefined;
-          const parentUrl = parsed.parent?.url;
-          const parent =
-            typeof parentUrl === 'string'
-              ? repoKeyFromWebUrl(parentUrl)
-              : undefined;
-          resolve({
-            ...(resolved ? { resolved } : {}),
-            ...(parent ? { parent } : {}),
-          });
-        } catch {
-          resolve({});
-        }
-      },
-    );
-  });
+  const { error, stdout } = await execTrackedGhSubprocess(
+    resolveGhBinary(childEnv, gitRoot),
+    ['repo', 'view', '--json', 'url,parent'],
+    {
+      cwd: gitRoot,
+      timeout: GH_TIMEOUT_MS,
+      maxBuffer: GH_MAX_BUFFER,
+      env: childEnv,
+      signal: options?.signal,
+    },
+  );
+  if (error) return {};
+  try {
+    const parsed = JSON.parse(stdout) as {
+      url?: unknown;
+      parent?: { url?: unknown } | null;
+    };
+    const resolved =
+      typeof parsed.url === 'string'
+        ? repoKeyFromWebUrl(parsed.url)
+        : undefined;
+    const parentUrl = parsed.parent?.url;
+    const parent =
+      typeof parentUrl === 'string' ? repoKeyFromWebUrl(parentUrl) : undefined;
+    return {
+      ...(resolved ? { resolved } : {}),
+      ...(parent ? { parent } : {}),
+    };
+  } catch {
+    return {};
+  }
 }

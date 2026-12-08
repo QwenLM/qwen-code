@@ -31,11 +31,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -177,6 +179,96 @@ class LinkedPackagePreparationTest {
                         failure -> assertThat(failure.getStatus()).isEqualTo(413));
         assertThat(requests.hasPendingUnaddressed()).isFalse();
         assertThat(queued.get()).isZero();
+        assertThat(objects.keys()).isEmpty();
+    }
+
+    @Test
+    void aCallerDeadlineEndsInFlightPreparationAndClosesTheItem() throws Exception {
+        var itemQueued = new CountDownLatch(1);
+        var delivered = new CountDownLatch(1);
+        var releaseReply = new CountDownLatch(1);
+        var requestId = new AtomicReference<String>();
+        var preparation = new LinkedPackagePreparation(requests, objects, waits, () -> {
+            queued.incrementAndGet();
+            itemQueued.countDown();
+        }, 60_000);
+        Future<Boolean> replied = pollers.submit(() -> {
+            assertThat(itemQueued.await(5, TimeUnit.SECONDS)).isTrue();
+            List<Request> items = tx.execute(status -> requests.deliverUnaddressed("boot-x", 1));
+            assertThat(items).hasSize(1);
+            Request stored = items.getFirst();
+            requestId.set(stored.requestId());
+            delivered.countDown();
+            assertThat(releaseReply.await(5, TimeUnit.SECONDS)).isTrue();
+            Reply reply = new Reply(201, Map.of(), json(Map.of(
+                    "packageDigest", DigestUtils.sha256Hex(ARCHIVE),
+                    "byteLength", ARCHIVE.length, "manifest", Map.of("name", "demo"))));
+            return tx.execute(status -> requests.reply(TENANT, stored.requestId(), "boot-x", reply));
+        });
+
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> preparation.prepare(metadata(), new ByteArrayInputStream(SOURCE),
+                Instant.now().plusMillis(300)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                    assertThat(failure.getStatus()).isEqualTo(504);
+                    assertThat(failure.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(5_000);
+        assertThat(delivered.await(5, TimeUnit.SECONDS)).isTrue();
+        var closed = requests.find(TENANT, requestId.get());
+        assertThat(closed.delivered()).isTrue();
+        assertThat(closed.state()).isEqualTo(State.EXPIRED);
+        releaseReply.countDown();
+        assertThat(replied.get(5, TimeUnit.SECONDS)).isFalse();
+        assertThat(objects.keys()).isEmpty();
+    }
+
+    @Test
+    void anExpiredCallerDeadlineFailsBeforeStagingOrQueueing() {
+        assertThatThrownBy(() -> preparation(60_000).prepare(metadata(), new ByteArrayInputStream(SOURCE),
+                Instant.now().minusSeconds(1)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                    assertThat(failure.getStatus()).isEqualTo(504);
+                    assertThat(failure.getCode()).isEqualTo("extension_import_deadline_exceeded");
+                });
+        assertThat(requests.hasPendingUnaddressed()).isFalse();
+        assertThat(queued.get()).isZero();
+        assertThat(objects.keys()).isEmpty();
+    }
+
+    @Test
+    void anUnclaimedItemShorterThanCallerDeadlineStillFailsAsUnavailable() {
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> preparation(150).prepare(metadata(), new ByteArrayInputStream(SOURCE),
+                Instant.now().plusSeconds(30)))
+                .isInstanceOfSatisfying(ManagedAgentException.class, failure -> {
+                    assertThat(failure.getStatus()).isEqualTo(503);
+                    assertThat(failure.getCode()).isEqualTo("package_preparation_unavailable");
+                });
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)).isLessThan(5_000);
+        assertThat(requests.hasPendingUnaddressed()).isFalse();
+        assertThat(objects.keys()).isEmpty();
+    }
+
+    @Test
+    void aNullCallerDeadlineKeepsDefaultWaitForDelayedReply() throws Exception {
+        Future<JsonNode> received = poller(item -> {
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+            objects.put(body(item).at("/archive/url").asText(), "PUT", ARCHIVE);
+            return new Reply(201, Map.of(), json(Map.of("packageDigest", DigestUtils.sha256Hex(ARCHIVE),
+                    "byteLength", ARCHIVE.length, "manifest", Map.of("name", "demo"))));
+        });
+
+        try (var prepared = preparation(60_000).prepare(metadata(), new ByteArrayInputStream(SOURCE), null)) {
+            assertThat(prepared.descriptor()).containsEntry("packageDigest", DigestUtils.sha256Hex(ARCHIVE));
+            assertThat(prepared.archive().readAllBytes()).isEqualTo(ARCHIVE);
+        }
+        received.get(5, TimeUnit.SECONDS);
         assertThat(objects.keys()).isEmpty();
     }
 

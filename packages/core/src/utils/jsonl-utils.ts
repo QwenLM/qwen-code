@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomicFileWrite.js';
 import readline from 'node:readline';
-import { addAbortSignal } from 'node:stream';
+import { addAbortSignal, type Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { Mutex } from 'async-mutex';
 import {
@@ -44,7 +44,7 @@ type JsonlReadOptions = {
 
 type JsonlReadLinesOptions = {
   signal?: AbortSignal;
-  stream?: fs.ReadStream;
+  stream?: Readable;
 };
 
 interface ParsedJsonlLine<T> {
@@ -200,7 +200,7 @@ export function parseLineTolerant<T>(line: string, filePath: string): T[] {
 
 async function closeLineReader(
   rl: readline.Interface | undefined,
-  fileStream: fs.ReadStream | undefined,
+  fileStream: Readable | undefined,
 ): Promise<void> {
   rl?.close();
   if (!fileStream || fileStream.closed) {

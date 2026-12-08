@@ -104,7 +104,8 @@ final class RuntimeExecutionCancellation {
                 // does; another Harness's Session under the same id stays a
                 // conflict below.
                 CompletableFuture<SessionContext> local = bindingRegistry.session(runtimeSessionId);
-                if (local == null || !local.isDone() || local.isCompletedExceptionally()) {
+                if ((local == null && !RuntimeObservationCoordinator.isExternalRequestBinding(binding))
+                        || (local != null && (!local.isDone() || local.isCompletedExceptionally()))) {
                     throw unavailable("runtime_reconciliation_required",
                             "Runtime Session is not active in this Broker process; "
                                     + "acquire the Session again to confirm the cancellation");

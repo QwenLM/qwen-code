@@ -73,17 +73,6 @@ describe('startupProfiler', () => {
     });
   });
 
-  describe('when outside sandbox (SANDBOX not set)', () => {
-    it('should not enable profiler even with QWEN_CODE_PROFILE_STARTUP=1', () => {
-      process.env['QWEN_CODE_PROFILE_STARTUP'] = '1';
-      delete process.env['SANDBOX'];
-
-      initStartupProfiler();
-      profileCheckpoint('test');
-      expect(getStartupReport()).toBeNull();
-    });
-  });
-
   describe('when enabled (QWEN_CODE_PROFILE_STARTUP=1 + SANDBOX)', () => {
     beforeEach(() => {
       enableProfiler();

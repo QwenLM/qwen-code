@@ -412,6 +412,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -1705,6 +1707,7 @@ function SlashCommandPanel({
   const [viewportMaxHeight, setViewportMaxHeight] = useState<
     number | undefined
   >(undefined);
+  const [mobileOverlap, setMobileOverlap] = useState(0);
   const [hoverDetail, setHoverDetail] = useState<{
     label: string;
     extensionName?: string;
@@ -1772,11 +1775,22 @@ function SlashCommandPanel({
       setViewportMaxHeight(undefined);
       return;
     }
+    // The editing-keys row sits between the composer's top edge and the
+    // textarea and is unreachable while the menu is open (any tap outside
+    // the panel closes it), so the panel covers that row instead of leaving
+    // it as dead space above the input.
+    const textarea = anchor.querySelector<HTMLElement>(
+      'textarea[data-web-shell-composer-editor]',
+    );
+    const overlap = textarea
+      ? Math.max(0, textarea.getBoundingClientRect().top - rect.top - 4)
+      : 0;
+    setMobileOverlap((prev) => (prev === overlap ? prev : overlap));
     // On iOS Safari the virtual keyboard overlays the layout viewport and
     // shifts visualViewport.offsetTop; cap the menu to the visible room
-    // above the composer so the top Skills rows stay on screen.
-    const visibleAbove = rect.top - Math.max(0, vv.offsetTop);
-    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 24));
+    // above its own bottom edge so the top Skills rows stay on screen.
+    const visibleAbove = rect.top + overlap - Math.max(0, vv.offsetTop);
+    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 4));
     setViewportMaxHeight((prev) => (prev === next ? prev : next));
   }, [anchorRef, mobile]);
 
@@ -1859,9 +1873,9 @@ function SlashCommandPanel({
           side="top"
           align="start"
           alignOffset={stacked ? 0 : 16}
-          sideOffset={stacked ? 6 : 8}
+          sideOffset={mobile ? -mobileOverlap : stacked ? 6 : 8}
           avoidCollisions={compact}
-          collisionPadding={stacked ? 8 : 12}
+          collisionPadding={mobile ? 4 : stacked ? 8 : 12}
           collisionBoundary={collisionBoundary ?? undefined}
           className="duration-0 data-open:animate-none data-closed:animate-none"
           role={menu.items.length > 0 ? 'listbox' : undefined}
@@ -2209,6 +2223,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2434,6 +2449,19 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -4046,8 +4074,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}

@@ -77,8 +77,10 @@ final class RuntimeBindingSessionRelease {
             throw new IllegalArgumentException("Release requires the same DataSource");
         }
         return JdbcRepositorySupport.transaction(dataSource, connection -> {
-            lockPlacementDomain(connection, claim.getRequest().getScope().getTenantId()); // binding, then storage rows
             boolean external = WorkspaceExecutionProfile.isExternalWorkspaceRequest(claim.getRequest());
+            if (!external) {
+                lockPlacementDomain(connection, claim.getRequest().getScope().getTenantId()); // binding, then storage rows
+            }
             var externalOwner = external ? JdbcExternalWorkspaceOwnership.lockStoppedRelease(
                     connection, claim, expected.getSession().getHarnessSessionId()) : null;
             RuntimeBindingRecord binding = external
@@ -124,7 +126,8 @@ final class RuntimeBindingSessionRelease {
                     JdbcRepositorySupport.setIdentity(lock, 3, claim.getRequest().getStorageId());
                     try (var rows = lock.executeQuery()) {
                         if (!rows.next() || !physical.equals(com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows.identity(rows, "physical_id"))
-                                || !com.alibaba.qwen.code.managedagent.persistence.StorageOwnerMembership.membersAllowed(connection, physical, true)) {
+                                || !com.alibaba.qwen.code.managedagent.persistence.StorageOwnerMembership.membersAllowed(
+                                        connection, physical, com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode.NONE)) {
                             throw unverifiedWorkspaceHolder();
                         }
                     }
@@ -152,7 +155,7 @@ final class RuntimeBindingSessionRelease {
 
     static void clearStoppedMember(Connection connection, String key, RuntimeSessionRecord session) throws SQLException {
         try (var read = connection.prepareStatement("SELECT execution_storage_id FROM ma_runtime_session"
-                + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ? FOR UPDATE")) {
+                + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ?")) {
             JdbcRepositorySupport.setIdentity(read, 1, session.getBindingId());
             read.setLong(2, session.getRuntimeGeneration());
             JdbcRepositorySupport.setIdentity(read, 3, session.getRuntimeSessionId());

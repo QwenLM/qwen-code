@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   access,
@@ -152,10 +153,15 @@ describe('ImageGenTool', () => {
       }),
     );
 
-    const result = await tool.buildAndExecute(
-      { prompt: 'A poster' },
-      new AbortController().signal,
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      tool.buildAndExecute(
+        { prompt: 'A poster' },
+        new AbortController().signal,
+      ),
     );
+    expect(result.codeModeData).toEqual({
+      fields: { outputFile: result.resultFilePaths?.[0] },
+    });
 
     expect(JSON.stringify(result.llmContent)).not.toContain('inlineData');
     expect(result.resultFilePaths).toHaveLength(1);

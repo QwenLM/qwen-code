@@ -26,7 +26,9 @@ test('skips application tests for Markdown on any path outside src/ and fixtures
   for (const file of [
     '.qwen/skills/example/SKILL.md',
     '.qwen/e2e-tests/web-shell/plan.md',
-    '.github/pull_request_template.md',
+    // Not the pull request template: e2e-workflow.test.js names that path, so
+    // it keeps the full profile (see TEST_READ_MARKDOWN).
+    '.github/workflows/qwen-autofix-round-seed.md',
     'packages/web-shell/README.md',
     'integrations/external-context/GUIDE.MD',
   ]) {

@@ -275,6 +275,36 @@ jobs:
           cd "${CLI_TMP_DIR}"
           tar -xzf qwen-code-qwen-code-*.tgz
 
+          # Download matching per-platform native packages when the CLI splits
+          # vendored binaries into @qwen-code/native-* optionalDependencies and
+          # merge them into package/vendor/ so even older checked-out SDK refs
+          # (whose bundle-cli-from-npm.js only copies package/vendor/) bundle
+          # all native tools.
+          native_deps="$(node -e 'const pkg = require(process.argv[1]); for (const [k, v] of Object.entries(pkg.optionalDependencies || {})) { if (k.startsWith("@qwen-code/native-")) console.log(`${k}\t${v}`); }' "${CLI_TMP_DIR}/package/package.json")"
+          while IFS=$'\t' read -r native_pkg native_ver; do
+            [[ -n "${native_pkg}" ]] || continue
+            native_id="${native_pkg#@qwen-code/native-}"
+            native_dir="${CLI_TMP_DIR}/native/${native_id}"
+            mkdir -p "${native_dir}"
+            echo "Downloading ${native_pkg}@${native_ver}..."
+            native_tgz="$(npm pack "${native_pkg}@${native_ver}" --pack-destination "${native_dir}" | tail -n 1)"
+            tar -xzf "${native_dir}/${native_tgz}" -C "${native_dir}"
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const [srcPkgDir, destVendorDir, expectedName, expectedVer] = process.argv.slice(1);
+              const manifest = JSON.parse(fs.readFileSync(path.join(srcPkgDir, "package.json"), "utf8"));
+              if (manifest.name !== expectedName || manifest.version !== expectedVer) {
+                throw new Error(`Native package mismatch: got ${manifest.name}@${manifest.version}, expected ${expectedName}@${expectedVer}`);
+              }
+              const srcVendor = path.join(srcPkgDir, "vendor");
+              if (!fs.existsSync(srcVendor)) {
+                throw new Error(`Native package ${expectedName}@${expectedVer} is missing vendor/`);
+              }
+              fs.cpSync(srcVendor, destVendorDir, { recursive: true });
+            ' "${native_dir}/package" "${CLI_TMP_DIR}/package/vendor" "${native_pkg}" "${native_ver}"
+          done <<< "${native_deps}"
+
           echo "CLI package extracted to: ${CLI_TMP_DIR}/package"
           echo "CLI package contents:"
           ls -la "${CLI_TMP_DIR}/package/"
@@ -404,6 +434,7 @@ jobs:
         env:
           RELEASE_VERSION: '${{ steps.version.outputs.RELEASE_VERSION }}'
           CLI_VERSION: "${{ steps.cli_source.outputs.mode == 'npm_latest' && steps.cli_version_npm.outputs.CLI_VERSION || steps.cli_build.outputs.CLI_VERSION }}"
+          CLI_PACKAGE_PATH: "${{ steps.cli_source.outputs.mode == 'npm_latest' && format('{0}/package', steps.cli_download.outputs.CLI_TMP_DIR) || '' }}"
         run: 'node "${RUNNER_TEMP}/sdk-release-package.mjs" pack "${RUNNER_TEMP}/sdk-release" "$RELEASE_VERSION" "$CLI_VERSION"'
 
       - name: 'Upload the tested SDK package'

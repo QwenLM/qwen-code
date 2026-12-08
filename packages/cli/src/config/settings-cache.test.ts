@@ -108,6 +108,67 @@ describe('loadSettingsCached', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
+  it.each([
+    [{ mode: 'repl' }, { codeModeOnly: false }, 'direct'],
+    [{ codeModeOnly: true }, { mode: 'repl' }, 'repl'],
+    [{}, { mode: 'direct', codeModeOnly: true }, 'direct'],
+    [{}, { codeModeOnly: true }, 'code_mode'],
+  ] as const)(
+    'resolves tool mode per scope (%j, %j)',
+    (user, workspace, mode) => {
+      writeJson(userSettingsPath(), versioned({ tools: user }));
+      writeJson(workspaceSettingsPath(), versioned({ tools: workspace }));
+      const original = fs.readFileSync(workspaceSettingsPath(), 'utf8');
+
+      const settings = loadSettingsCached(workspaceDir);
+      expect(settings.merged.tools?.mode).toBe(mode);
+      expect(settings.workspace.settings.tools).toEqual({ mode });
+      expect(settings.reloadScopeFromDisk(SettingScope.Workspace)).toBe(true);
+      expect(settings.workspace.settings.tools).toEqual({ mode });
+      expect(fs.readFileSync(workspaceSettingsPath(), 'utf8')).toBe(original);
+    },
+  );
+
+  it.each(['single', 'batch'] as const)(
+    'inherits the user mode after a %s clear of a legacy setting',
+    (method) => {
+      writeJson(
+        userSettingsPath(),
+        versioned({ tools: { mode: 'code_mode' } }),
+      );
+      writeJson(
+        workspaceSettingsPath(),
+        versioned({
+          tools: {
+            mode: 'repl',
+            codeModeOnly: true,
+            freeform: true,
+          },
+        }),
+      );
+      const settings = loadSettingsCached(workspaceDir);
+      expect(settings.merged.tools?.mode).toBe('repl');
+
+      if (method === 'single') {
+        settings.setValue(SettingScope.Workspace, 'tools.mode', undefined);
+      } else {
+        settings.setValues([
+          {
+            scope: SettingScope.Workspace,
+            key: 'tools.mode',
+            value: undefined,
+          },
+        ]);
+      }
+      expect(settings.merged.tools?.mode).toBe('code_mode');
+      expect(settings.reloadScopeFromDisk(SettingScope.Workspace)).toBe(true);
+      expect(settings.merged.tools?.mode).toBe('code_mode');
+      expect(
+        JSON.parse(fs.readFileSync(workspaceSettingsPath(), 'utf8')).tools,
+      ).toEqual({ freeform: true });
+    },
+  );
+
   it('serves the same instance while nothing changed', () => {
     writeJson(userSettingsPath(), versioned({ model: { name: 'cached' } }));
 

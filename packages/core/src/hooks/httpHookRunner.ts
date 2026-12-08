@@ -12,7 +12,7 @@ import { isBlockedAddress, isMetadataAddress } from './ssrfGuard.js';
 import { lookup as dnsLookup } from 'dns';
 import { HookAbortError, HookTimeoutError } from './hook-errors.js';
 import { DEFAULT_HTTP_HOOK_TIMEOUT_SECONDS } from './hook-timeout.js';
-import { isBlockingHookOutput } from './types.js';
+import { isBlockingHookOutput, withOnFailure } from './types.js';
 import type {
   HttpHookConfig,
   HookInput,
@@ -169,8 +169,7 @@ export class HttpHookRunner {
 
     // Check once flag
     if (hookConfig.once) {
-      const onceKey = `${hookConfig.url}:${eventName}`;
-      if (this.executedOnceHooks.has(onceKey)) {
+      if (this.hasExecutedOnce(hookConfig, eventName)) {
         debugLogger.debug(
           `Skipping once hook ${hookId} - already executed for ${eventName}`,
         );
@@ -183,7 +182,7 @@ export class HttpHookRunner {
           output: { continue: true },
         };
       }
-      this.executedOnceHooks.add(onceKey);
+      this.executedOnceHooks.add(this.onceKey(hookConfig, eventName));
     }
 
     try {
@@ -213,6 +212,17 @@ export class HttpHookRunner {
         parsed.hostname,
         this.allowPrivateNetworkHosts,
       );
+      if (signal?.aborted) {
+        return {
+          hookConfig,
+          eventName,
+          success: true,
+          outcome: 'cancelled',
+          error: new HookAbortError('HTTP hook execution aborted'),
+          output: { continue: true },
+          duration: Date.now() - startTime,
+        };
+      }
       if (!hostValidation.ok) {
         return {
           hookConfig,
@@ -294,6 +304,17 @@ export class HttpHookRunner {
           onRequestState && (() => onRequestState('response_received')),
         );
         const duration = Date.now() - startTime;
+        if (output === undefined) {
+          return {
+            hookConfig,
+            eventName,
+            success: true,
+            outcome: 'non_blocking_error',
+            error: new Error('HTTP hook response is not valid JSON'),
+            output: { continue: true },
+            duration,
+          };
+        }
 
         debugLogger.debug(
           `HTTP hook ${hookId} completed successfully in ${duration}ms`,
@@ -315,8 +336,9 @@ export class HttpHookRunner {
         const duration = Date.now() - startTime;
 
         if (
-          fetchError instanceof Error &&
-          (fetchError.name === 'AbortError' || combinedSignal.aborted)
+          combinedSignal.aborted ||
+          (signal?.aborted && Object.is(fetchError, signal.reason)) ||
+          (fetchError instanceof Error && fetchError.name === 'AbortError')
         ) {
           // Timeout or abort is a non-blocking error per Qwen Code spec.
           const cancelled =
@@ -376,37 +398,45 @@ export class HttpHookRunner {
   }
 
   /**
-   * Parse HTTP response into HookOutput
+   * Parse HTTP response into HookOutput; undefined when a JSON body does not
+   * parse.
    */
   private async parseResponse(
     response: Response,
     eventName: HookEventName,
     onBodyReceived?: () => void,
-  ): Promise<HookOutput> {
+  ): Promise<HookOutput | undefined> {
     const contentType = response.headers.get('content-type') || '';
     // Managed receipts require the body, not just headers. Keep transport
     // failures outside the native malformed-JSON fallback.
-    const body = onBodyReceived ? await response.text() : undefined;
+    const body = await response.text();
     onBodyReceived?.();
 
+    if (response.status === 204 || response.status === 205) {
+      return { continue: true };
+    }
+
     // Try to parse as JSON
-    if (contentType.includes('application/json')) {
+    const mediaType = contentType.split(';', 1)[0]?.trim().toLowerCase();
+    if (mediaType === 'application/json') {
+      let json: unknown;
       try {
-        const json =
-          body === undefined ? await response.json() : JSON.parse(body);
-        return this.normalizeOutput(json, eventName);
+        json = JSON.parse(body);
       } catch {
-        debugLogger.warn('Failed to parse JSON response, using empty output');
+        debugLogger.warn('HTTP hook response is not valid JSON');
+        return undefined;
+      }
+      if (json === null || typeof json !== 'object') {
         return { continue: true };
       }
+      return this.normalizeOutput(json as Record<string, unknown>, eventName);
     }
 
     // For plain text responses, add as context (truncated if needed)
-    const text = body ?? (await response.text());
-    if (text.trim()) {
+    if (body.trim()) {
       return {
         continue: true,
-        systemMessage: this.truncateOutput(text.trim()),
+        systemMessage: this.truncateOutput(body.trim()),
       };
     }
 
@@ -486,6 +516,17 @@ export class HttpHookRunner {
     }
 
     return output;
+  }
+
+  hasExecutedOnce(config: HttpHookConfig, eventName: HookEventName): boolean {
+    return (
+      Boolean(config.once) &&
+      this.executedOnceHooks.has(this.onceKey(config, eventName))
+    );
+  }
+
+  private onceKey(config: HttpHookConfig, eventName: HookEventName): string {
+    return withOnFailure(config, `${config.url}:${eventName}`, eventName);
   }
 
   /**

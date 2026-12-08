@@ -585,6 +585,7 @@ export interface WebShellAtItem {
 
 export type WebShellBuiltinAtProviderId =
   | 'files'
+  | 'sessions'
   | 'extensions'
   | 'mcp-resources';
 
