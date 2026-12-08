@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { Semaphore } from 'async-mutex';
 import { Storage } from '../config/storage.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -66,23 +67,9 @@ const REBUILD_CONCURRENCY = 8;
  * candidates and scope keep the exact order of a synchronous scan.
  */
 const DISCOVERY_CONCURRENCY = 16;
-let activeDiscoveryOps = 0;
-const discoveryWaiters: Array<() => void> = [];
-
-async function withDiscoverySlot<T>(fn: () => Promise<T>): Promise<T> {
-  while (activeDiscoveryOps >= DISCOVERY_CONCURRENCY) {
-    await new Promise<void>((resolve) => {
-      discoveryWaiters.push(resolve);
-    });
-  }
-  activeDiscoveryOps++;
-  try {
-    return await fn();
-  } finally {
-    activeDiscoveryOps--;
-    discoveryWaiters.shift()?.();
-  }
-}
+const discoverySlots = new Semaphore(DISCOVERY_CONCURRENCY);
+const withDiscoverySlot = <T>(fn: () => Promise<T>): Promise<T> =>
+  discoverySlots.runExclusive(fn);
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -1531,17 +1518,20 @@ async function rebuildFromSessionJsonl(
   // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
   // flattened stat across all candidate entries) so neither thousands of
   // project dirs nor a single project dir with thousands of transcripts blocks
-  // the event loop or serializes stats. Results land in pre-allocated indexed
-  // slots and selection walks them sequentially, so candidates,
-  // pathsBySessionId and scope keep the exact synchronous directory + readdir
-  // order.
-  type PendingFile = { fileName: string; isRegularEntry: boolean };
-  type ReadDirResult = { entries: PendingFile[] } | { readError: unknown };
-  type DiscoveredFile = PendingFile &
-    ({ ok: true; stats: fs.Stats } | { ok: false; statError: unknown });
+  // the event loop or serializes stats. Each candidate is materialized once
+  // into a pre-allocated slot and populated in place by `statWorker`, then
+  // selection walks them sequentially, keeping exact synchronous directory +
+  // readdir order without copying fields or recomputing paths.
+  type DiscoveredFile = {
+    fileSessionId: string;
+    filePath: string;
+    isRegularEntry: boolean;
+    stats: fs.Stats | undefined;
+    statError: unknown;
+  };
   type DiscoveredDir = { files: DiscoveredFile[] } | { readError: unknown };
 
-  const readDirs: ReadDirResult[] = new Array(chatsDirs.length);
+  const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
   let readdirCursor = 0;
   const readdirWorker = async (): Promise<void> => {
     while (readdirCursor < chatsDirs.length) {
@@ -1564,11 +1554,11 @@ async function rebuildFromSessionJsonl(
               !entry.name.endsWith('.ledger.jsonl'),
           );
         } catch (e) {
-          readDirs[dirIdx] = { readError: e };
+          discovered[dirIdx] = { readError: e };
           continue;
         }
       }
-      const entries: PendingFile[] = [];
+      const files: DiscoveredFile[] = [];
       for (const name of names) {
         const fileName = typeof name === 'string' ? name : name.name;
         const fileSessionId = path.basename(fileName, '.jsonl');
@@ -1577,12 +1567,15 @@ async function rebuildFromSessionJsonl(
           !selectedSessionIds.has(fileSessionId)
         )
           continue;
-        entries.push({
-          fileName,
+        files.push({
+          fileSessionId,
+          filePath: path.join(chatsDir, fileName),
           isRegularEntry: typeof name !== 'string' && name.isFile(),
+          stats: undefined,
+          statError: undefined,
         });
       }
-      readDirs[dirIdx] = { entries };
+      discovered[dirIdx] = { files };
     }
   };
   await Promise.all(
@@ -1592,55 +1585,24 @@ async function rebuildFromSessionJsonl(
     ),
   );
 
-  const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
-  const statTasks: Array<{
-    files: DiscoveredFile[];
-    fileIdx: number;
-    filePath: string;
-    fileName: string;
-    isRegularEntry: boolean;
-  }> = [];
+  const statTasks: DiscoveredFile[] = [];
   for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
-    const dirResult = readDirs[dirIdx]!;
-    if ('readError' in dirResult) {
-      discovered[dirIdx] = { readError: dirResult.readError };
-      continue;
-    }
-    const chatsDir = chatsDirs[dirIdx]!;
-    const files: DiscoveredFile[] = new Array(dirResult.entries.length);
-    discovered[dirIdx] = { files };
-    for (let fileIdx = 0; fileIdx < dirResult.entries.length; fileIdx++) {
-      const { fileName, isRegularEntry } = dirResult.entries[fileIdx]!;
-      statTasks.push({
-        files,
-        fileIdx,
-        filePath: path.join(chatsDir, fileName),
-        fileName,
-        isRegularEntry,
-      });
+    const disc = discovered[dirIdx]!;
+    if ('readError' in disc) continue;
+    for (const file of disc.files) {
+      statTasks.push(file);
     }
   }
   let statCursor = 0;
   const statWorker = async (): Promise<void> => {
     while (statCursor < statTasks.length) {
-      const task = statTasks[statCursor++]!;
+      const file = statTasks[statCursor++]!;
       try {
-        const stats = await withDiscoverySlot(() =>
-          fs.promises.stat(task.filePath),
+        file.stats = await withDiscoverySlot(() =>
+          fs.promises.stat(file.filePath),
         );
-        task.files[task.fileIdx] = {
-          fileName: task.fileName,
-          isRegularEntry: task.isRegularEntry,
-          ok: true,
-          stats,
-        };
       } catch (e) {
-        task.files[task.fileIdx] = {
-          fileName: task.fileName,
-          isRegularEntry: task.isRegularEntry,
-          ok: false,
-          statError: e,
-        };
+        file.statError = e;
       }
     }
   };
@@ -1661,9 +1623,8 @@ async function rebuildFromSessionJsonl(
       continue;
     }
     for (const file of disc.files) {
-      const { fileName, isRegularEntry } = file;
-      const fileSessionId = path.basename(fileName, '.jsonl');
-      const filePath = path.join(chatsDir, fileName);
+      const { fileSessionId, filePath, isRegularEntry, stats, statError } =
+        file;
       const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
       const mightBeCovered =
         (projectKeysBySession.get(fileSessionId)?.size ?? 0) <= 1 &&
@@ -1683,19 +1644,19 @@ async function rebuildFromSessionJsonl(
           authorizedKeys?.size === 1 &&
           cached?.projectKey === [...authorizedKeys][0]
         ) {
-          if (!file.ok) {
+          if (!stats) {
             debugLogger.debug(
-              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${file.statError}`,
+              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
             );
             continue;
           }
-          candidates.push({ filePath, stats: file.stats });
+          candidates.push({ filePath, stats });
           continue;
         }
       }
-      if (!file.ok) {
+      if (!stats) {
         debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${file.statError}`,
+          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
         );
         continue;
       }
@@ -1704,7 +1665,7 @@ async function rebuildFromSessionJsonl(
       // wedging — the scan opens with O_NONBLOCK, so no open can block, and the
       // fd-level isFile() recheck in summarizeTranscriptFile is what refuses a
       // non-regular file swapped in after this enumeration.
-      if (!file.stats.isFile()) {
+      if (!stats.isFile()) {
         debugLogger.debug(
           `rebuildFromSessionJsonl: skipping non-regular entry ${filePath}`,
         );
@@ -1712,7 +1673,7 @@ async function rebuildFromSessionJsonl(
       }
       paths.add(filePath);
       pathsBySessionId.set(fileSessionId, paths);
-      candidates.push({ filePath, stats: file.stats });
+      candidates.push({ filePath, stats });
     }
   }
 

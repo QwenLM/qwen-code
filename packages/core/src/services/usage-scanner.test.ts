@@ -1094,7 +1094,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     // allForkPath is empty (no retained rows). escForkPath has an escaped
     // `"forked\u0046rom"` key: JS retainTranscriptRows gates on the raw
     // `'"forkedFrom"'` substring so it KEEPS the row; Rust falls back so both
-    // arms retain it. Plus the 5 glued-fork / bad-escape / corrupt-nested /
+    // arms retain it. Plus the 6 glued-fork (2) / bad-escape / corrupt-nested /
     // missing-comma / subtype-ts-colon fallback sessions -> 14 records.
     expect(recs).toHaveLength(14);
     const gluedFirstRec = recs.find((r) => r.sessionId === sGluedForkFirst);

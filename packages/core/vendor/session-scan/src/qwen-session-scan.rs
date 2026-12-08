@@ -7675,20 +7675,34 @@ fn scan_one_usage_file(
                 ui_event: None,
             }
         };
-        let row_ts = if parsed.row_ts_differs {
+        // Borrow `parsed.top_timestamp` on the common path so we only clone it
+        // once (into `*last_ts_fallback`) and move the original into
+        // `*last_line_ts`, avoiding an extra per-line allocation. When
+        // `row_ts_differs` is true, move `row_ts_owned` directly into
+        // `*last_ts_fallback` while keeping `*last_line_ts` distinct.
+        let mut row_ts_owned = if parsed.row_ts_differs {
             first_timestamp_field(trimmed)?
         } else {
-            parsed.top_timestamp.clone()
+            None
+        };
+        let row_ts_ref = if parsed.row_ts_differs {
+            row_ts_owned.as_deref()
+        } else {
+            parsed.top_timestamp.as_deref()
         };
 
-        let row_time = match row_ts.as_deref() {
+        let row_time = match row_ts_ref {
             Some(ts) => Some(parse_strict_iso8601_ms(ts).ok_or(())?),
             None => None,
         };
         match row_time {
             Some(t) => {
                 accum.observe_time(t);
-                *last_ts_fallback = row_ts.clone();
+                *last_ts_fallback = if parsed.row_ts_differs {
+                    row_ts_owned.take()
+                } else {
+                    parsed.top_timestamp.clone()
+                };
             }
             None => {
                 accum.has_unreadable_time = true;

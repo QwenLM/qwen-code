@@ -668,9 +668,11 @@ describe('stats cross-session transcript reconstruction', () => {
         expect(data.report.models['qwen-max']?.totalTokens).toBe(1105);
         expect(data.report.sessionCount).toBe(2);
       }
-      expect(directorySpy).not.toHaveBeenCalledWith(
-        path.join(home, 'projects'),
-      );
+      expect(
+        directorySpy.mock.calls.filter(([p]) =>
+          String(p).startsWith(path.join(home, 'projects')),
+        ),
+      ).toEqual([]);
     } finally {
       directorySpy.mockRestore();
     }
