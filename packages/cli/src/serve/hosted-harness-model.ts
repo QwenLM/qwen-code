@@ -155,6 +155,18 @@ export class HostedModelRoundLimitError extends Error {
   }
 }
 
+export function resolveHostedMaxRounds(
+  runtimeMaxRounds: number,
+  maxRounds?: number,
+): number {
+  const bounded =
+    maxRounds !== undefined && Number.isSafeInteger(maxRounds) && maxRounds > 0
+      ? maxRounds
+      : undefined;
+  if (bounded === undefined) return runtimeMaxRounds;
+  return runtimeMaxRounds > 0 ? Math.min(runtimeMaxRounds, bounded) : bounded;
+}
+
 export class HostedImageInputUnsupportedError extends Error {
   constructor() {
     super(
@@ -165,6 +177,8 @@ export class HostedImageInputUnsupportedError extends Error {
 
 export interface HostedHarnessTextDeltas {
   delta(text: string): Promise<void>;
+  /** Commits text that `delta` still buffers. */
+  flush(): Promise<void>;
   /**
    * Retract the current message's published deltas so a restarted attempt
    * replaces them; a no-op when nothing is published (#13319).
@@ -418,6 +432,7 @@ export async function runHostedHarnessTextTurn(input: {
   signal: AbortSignal;
   resumeFromToolResults?: readonly Part[];
   initialRound?: number;
+  maxRounds?: number;
   resumeModel?: HostedModelRequest;
   prepareModel?: (
     prepared: LlmPreparedRequest,
@@ -1211,7 +1226,10 @@ async function runPreparedHostedHarnessTextTurn(
       guidanceRequest = true;
       return true;
     };
-    const maxRounds = config.getMaxSessionTurns();
+    const maxRounds = resolveHostedMaxRounds(
+      config.getMaxSessionTurns(),
+      input.maxRounds,
+    );
     for (
       let round = input.resumeModel?.round ?? input.initialRound ?? 0;
       ;
@@ -1647,6 +1665,9 @@ async function runPreparedHostedHarnessTextTurn(
         }
         throw cause;
       } finally {
+        // takeMessageId reports a failed commit; do not hide the stream's own
+        // error here.
+        await textDeltas?.flush().catch(() => undefined);
         if (!finalOutputHandled) await completeAttempt?.(finished, usage);
       }
       if (pendingToolResults && input.toolTurn) {

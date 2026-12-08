@@ -20,6 +20,7 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
+import { getToolApprovalMode } from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -175,13 +176,18 @@ import type {
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
 import {
+  LEGACY_LOOP_REMOVED,
   resolveAgentLoopSwitch,
   UNIFIED_SURFACE_DEFAULTS,
   EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
   type AgentLoopPath,
 } from './agent-loop-rollout.js';
-import { ApprovalMode } from './approval-mode.js';
+import {
+  ApprovalMode,
+  getTrustedDerivedApprovalMode,
+  type AutoModeSettings,
+} from './approval-mode.js';
 
 // Other modules
 import { ideContextStore } from '../ide/ideContext.js';
@@ -624,6 +630,7 @@ export {
   APPROVAL_MODE_INFO,
   type ApprovalModeInfo,
   type ApprovalModeValue,
+  type AutoModeSettings,
 } from './approval-mode.js';
 
 /**
@@ -665,71 +672,6 @@ interface ManualPlanExitNoticeCursorState {
 export interface ManualPlanExitNotice {
   version: number;
   currentMode: ApprovalMode;
-}
-
-/**
- * Settings for the AUTO approval mode classifier.
- *
- * `hints` and `environment` are natural-language strings injected additively
- * into the classifier's system prompt; they do NOT use rule-matching syntax.
- * Use `permissions.allow / ask / deny` for hard rules.
- */
-export interface AutoModeSettings {
-  classifier?: {
-    timeouts?: {
-      /** Stage-1 fast classifier timeout in milliseconds. */
-      stage1Ms?: number;
-      /** Stage-2 review classifier timeout in milliseconds. */
-      stage2Ms?: number;
-    };
-    thinking?: {
-      /** Whether stage 2 may use provider/API-level thinking. */
-      stage2Enabled?: boolean;
-    };
-  };
-  hints?: {
-    /** Natural-language descriptions of actions the user wants AUTO mode to allow. */
-    allow?: string[];
-    /**
-     * Natural-language descriptions of destructive / irreversible actions the
-     * user wants AUTO mode to soft-block. Soft-block means the classifier
-     * blocks the action unless the user's most recent explicit request
-     * authorised that exact action and scope.
-     */
-    softDeny?: string[];
-    /**
-     * Natural-language descriptions of security-boundary actions the user
-     * wants the AUTO classifier to hard-block. Hard-block applies inside the
-     * classifier even when an autoMode allow hint or recent user request would
-     * normally authorise the action. This does not override
-     * `permissions.allow`; use `permissions.deny` for deterministic hard
-     * permission rules.
-     */
-    hardDeny?: string[];
-    /**
-     * @deprecated Use `softDeny`. Kept as a backward-compatible alias —
-     * entries here are merged into the SOFT BLOCK user section.
-     */
-    deny?: string[];
-  };
-  /** Environment / context lines injected into the classifier's system prompt. */
-  environment?: string[];
-  /**
-   * When true, ALL shell commands are routed through the auto-mode
-   * classifier, including read-only commands that would otherwise be
-   * auto-approved. Default false.
-   */
-  classifyAllShell?: boolean;
-  /** AUTO classifier controls for third-party MCP tools. */
-  mcp?: {
-    /**
-     * Forward MCP tool arguments (bounded and truncated) to the AUTO
-     * classifier so it can judge what the agent is about to send to the
-     * server. Default true. When false the classifier sees only the tool
-     * name, which usually results in a conservative block.
-     */
-    forwardArguments?: boolean;
-  };
 }
 
 export interface AccessibilitySettings {
@@ -2500,6 +2442,8 @@ export interface SubSessionSpawnRequest {
    * absent means the caller's workspace. */
   workspace?: string;
   workspaceGeneration?: string;
+  /** A linked daemon to run it on; `workspace` names a workspace there. */
+  daemon?: string;
   /** The named workspace was selected under YOLO without one-time approval. */
   requiresYolo?: true;
   /** The authorization was automatic under AUTO and requires that mode still. */
@@ -2518,6 +2462,7 @@ export interface SubSessionWorkspaceBinding {
 
 export type SubSessionWorkspaceResolver = (
   workspace: string,
+  daemon?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
 /** Result returned to the `create_sub_session` tool. `result` (the sub-session's
@@ -2624,6 +2569,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getToolRegistry'
     | 'getPermissionManager'
     | 'getApprovalMode'
+    | 'getPlanExecutionMode'
     | 'getShouldAvoidPermissionPrompts'
     | 'getMcpServers'
     | 'getBareMode'
@@ -2687,39 +2633,48 @@ export function deriveApprovalModeConfig(
   const baseApprovalMode = base.getApprovalMode();
   const initialMode = getTrustedDerivedApprovalMode(base, mode);
   let autoOverrideAcquired = false;
+  const autoOverrideOwner = {};
   const acquireAutoOverride = () => {
-    if (autoOverrideAcquired || base.getApprovalMode() === ApprovalMode.AUTO) {
+    if (autoOverrideAcquired) {
       return;
     }
     if (options.hooks) {
       autoOverrideAcquired = options.hooks.acquireAutoApprovalOverride();
       return;
     }
-    base.getPermissionManager?.()?.stripDangerousRulesForAutoMode();
+    base
+      .getPermissionManager?.()
+      ?.stripDangerousRulesForAutoMode(autoOverrideOwner);
     autoOverrideAcquired = true;
   };
   const releaseAutoOverride = () => {
     if (!autoOverrideAcquired) return;
     if (options.hooks) {
       options.hooks.releaseAutoApprovalOverride();
-    } else if (base.getApprovalMode() !== ApprovalMode.AUTO) {
-      base.getPermissionManager?.()?.restoreDangerousRules();
+    } else {
+      base.getPermissionManager?.()?.restoreDangerousRules(autoOverrideOwner);
     }
     autoOverrideAcquired = false;
   };
 
   const derived = deriveConfig(base, {
     getApprovalMode: Config.prototype.getApprovalMode,
+    getPlanExecutionMode: Config.prototype.getPlanExecutionMode,
   });
   const state = derived as unknown as {
     approvalMode: ApprovalMode;
     prePlanMode?: ApprovalMode;
+    planExecutionMode?: ApprovalMode;
     approvalModeRevision: number;
     manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
     autoModeDenialState: AutoModeDenialState;
     permissionManager: PermissionManager | null;
   };
   state.approvalMode = initialMode;
+  state.planExecutionMode =
+    initialMode === ApprovalMode.PLAN
+      ? getToolApprovalMode(base, ToolNames.SHELL)
+      : undefined;
   state.prePlanMode =
     initialMode === ApprovalMode.PLAN
       ? baseApprovalMode === ApprovalMode.PLAN
@@ -2741,7 +2696,7 @@ export function deriveApprovalModeConfig(
       nextMode: ApprovalMode,
       setOptions?: Parameters<Config['setApprovalMode']>[1],
     ): void => {
-      const beforeMode = derived.getApprovalMode();
+      const beforePolicy = getToolApprovalMode(derived, ToolNames.SHELL);
       const hadOwnPermissionManager = Object.hasOwn(
         derived,
         'permissionManager',
@@ -2758,12 +2713,15 @@ export function deriveApprovalModeConfig(
         }
       }
 
-      const afterMode = derived.getApprovalMode();
-      if (beforeMode !== ApprovalMode.AUTO && afterMode === ApprovalMode.AUTO) {
+      const afterPolicy = getToolApprovalMode(derived, ToolNames.SHELL);
+      if (
+        beforePolicy !== ApprovalMode.AUTO &&
+        afterPolicy === ApprovalMode.AUTO
+      ) {
         acquireAutoOverride();
       } else if (
-        beforeMode === ApprovalMode.AUTO &&
-        afterMode !== ApprovalMode.AUTO
+        beforePolicy === ApprovalMode.AUTO &&
+        afterPolicy !== ApprovalMode.AUTO
       ) {
         releaseAutoOverride();
       }
@@ -2773,10 +2731,7 @@ export function deriveApprovalModeConfig(
     enumerable: true,
   });
 
-  if (
-    initialMode === ApprovalMode.AUTO &&
-    base.getApprovalMode() !== ApprovalMode.AUTO
-  ) {
+  if (getToolApprovalMode(derived, ToolNames.SHELL) === ApprovalMode.AUTO) {
     acquireAutoOverride();
   }
 
@@ -2802,6 +2757,7 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     // The in-process agent can dequeue another message as soon as a round ends.
     requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
@@ -2822,24 +2778,6 @@ export function deriveAgentConfig(
     fileService,
     workspaceContext,
   };
-}
-
-/**
- * A subagent of an untrusted folder, or of a session-agents session (which
- * always asks, see `Config.markSessionAgentSession`), gets no privileged mode.
- */
-function getTrustedDerivedApprovalMode(
-  base: Config,
-  requestedMode: ApprovalMode,
-): ApprovalMode {
-  if (
-    (!base.isTrustedFolder() || base.isSessionAgentSession?.() === true) &&
-    requestedMode !== ApprovalMode.DEFAULT &&
-    requestedMode !== ApprovalMode.PLAN
-  ) {
-    return ApprovalMode.DEFAULT;
-  }
-  return requestedMode;
 }
 
 /**
@@ -2867,6 +2805,7 @@ export function deriveWorktreeConfig(
       requiresAgentToolSettlement: () => true,
     }),
     getProjectMemoryOwner: () => memoryOwner,
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -4944,6 +4883,9 @@ export class Config {
 
     this.permissionManager = new PermissionManager(this);
     this.permissionManager.initialize();
+    if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
+      this.permissionManager.stripDangerousRulesForAutoMode();
+    }
     this.debugLogger.debug('Permission manager initialized');
 
     // Load session subagents if they were provided before initialization
@@ -10637,24 +10579,45 @@ export class Config {
     }
     const previousMode = this.approvalMode;
     const previousExecutionMode = this.planExecutionMode;
+    const previousPolicy = previousExecutionMode ?? this.getPrePlanMode();
+    const policyChanged =
+      enabled &&
+      previousMode === ApprovalMode.PLAN &&
+      previousPolicy !== executionMode;
     if (enabled) this.planExecutionMode = executionMode;
     try {
       this.setApprovalMode(enabled ? ApprovalMode.PLAN : executionMode);
+      if (policyChanged) {
+        Config.prototype.updateAutoModePermissionRules.call(
+          this,
+          previousPolicy,
+          executionMode,
+        );
+        this.autoModeDenialState = resetDenialState();
+        this.approvalModeRevision++;
+      }
     } catch (error) {
       this.planExecutionMode = previousExecutionMode;
       throw error;
     }
-    if (
-      enabled &&
-      previousMode === ApprovalMode.PLAN &&
-      previousExecutionMode !== executionMode
-    ) {
+    if (policyChanged) {
       this.notifyApprovalModeChangeListeners();
     }
   }
 
   getApprovalModeRevision(): number {
     return this.approvalModeRevision;
+  }
+
+  private updateAutoModePermissionRules(
+    previous: ApprovalMode,
+    next: ApprovalMode,
+  ): void {
+    if (next === ApprovalMode.AUTO && previous !== ApprovalMode.AUTO) {
+      this.permissionManager?.stripDangerousRulesForAutoMode();
+    } else if (previous === ApprovalMode.AUTO && next !== ApprovalMode.AUTO) {
+      this.permissionManager?.restoreDangerousRules();
+    }
   }
 
   private getManualPlanExitNoticeEventState(): ManualPlanExitNoticeEventState {
@@ -10737,13 +10700,19 @@ export class Config {
     // mode changes (the strip will happen via initialize for AUTO-default
     // sessions).
     const fromMode = this.approvalMode;
-    if (this.permissionManager) {
-      if (mode === ApprovalMode.AUTO && fromMode !== ApprovalMode.AUTO) {
-        this.permissionManager.stripDangerousRulesForAutoMode();
-      } else if (fromMode === ApprovalMode.AUTO && mode !== ApprovalMode.AUTO) {
-        this.permissionManager.restoreDangerousRules();
-      }
-    }
+    const previousPolicy = getToolApprovalMode(this, ToolNames.SHELL);
+    const nextPolicy =
+      mode === ApprovalMode.PLAN
+        ? (this.getPlanExecutionMode?.() ??
+          (fromMode === ApprovalMode.PLAN
+            ? (this.getPrePlanMode?.() ?? ApprovalMode.DEFAULT)
+            : fromMode))
+        : mode;
+    Config.prototype.updateAutoModePermissionRules.call(
+      this,
+      previousPolicy,
+      nextPolicy,
+    );
     // Update all mode bookkeeping only after fallible transition work has
     // succeeded, so callers never observe a partially applied mode change.
     let noticeEvent =
@@ -11420,6 +11389,7 @@ export class Config {
   }
 
   isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
+    if (LEGACY_LOOP_REMOVED.has(surface)) return true;
     return resolveAgentLoopSwitch({
       env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
       setting: this.unifiedAgentLoopEnabled,

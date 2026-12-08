@@ -1291,6 +1291,12 @@ const {
         onError?: (error: unknown, fallback: string) => void;
       } | null,
       autofixCtx: null as {
+        getWatchListForWorkspace?: (workspaceCwd?: string) =>
+          | {
+              available: boolean;
+              watches: Array<{ pr: number; session?: string | null }>;
+            }
+          | undefined;
         startInNewSession?: (request: {
           prompt: string;
           workspaceCwd?: string;

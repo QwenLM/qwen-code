@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import type { Part } from '@google/genai';
 import {
@@ -35,6 +33,7 @@ import {
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { isApiHistoryCompressionCandidate } from './session-api-history.js';
 import type { SessionExecutionEngineAccumulator } from './session-execution-engine.js';
+import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
 import { isResumeTokenCountsCandidate } from './session-resume-token-counts.js';
 import {
   getSessionTurnRecordHint,
@@ -238,7 +237,14 @@ export async function forEachLineInSnapshot(
   const startOffset = options.startOffset ?? 0;
   const signal = options.signal;
   signal?.throwIfAborted();
-  if (snapshotSize <= startOffset) return;
+  const handle = await openRegularTranscriptFile(filePath, signal);
+  if (!handle) {
+    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+  }
+  if (snapshotSize <= startOffset) {
+    await handle.close().catch(() => {});
+    return;
+  }
   const defaultMaxLineBytes = getSessionTranscriptMaxLineBytes();
   const maxLineBytes = Math.min(
     defaultMaxLineBytes,
@@ -249,31 +255,22 @@ export async function forEachLineInSnapshot(
   let pendingLength = 0;
   let pendingOffset = startOffset;
   let streamOffset = startOffset;
+  let bytesReadTotal = 0;
   let stoppedEarly = false;
-  const stream = fs.createReadStream(filePath, {
-    start: startOffset,
-    end: snapshotSize - 1,
-    highWaterMark: READ_CHUNK_SIZE,
-  });
-  const onAbort = () => {
-    stream.destroy(
-      signal?.reason instanceof Error
-        ? signal.reason
-        : new DOMException('Aborted', 'AbortError'),
-    );
-  };
-  if (signal) {
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  }
 
   const makePendingLine = (): Buffer =>
     pending.length === 1 ? pending[0]! : Buffer.concat(pending, pendingLength);
 
   try {
-    for await (const chunk of stream) {
+    while (streamOffset < snapshotSize) {
       signal?.throwIfAborted();
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const toRead = Math.min(READ_CHUNK_SIZE, snapshotSize - streamOffset);
+      const readBuf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(readBuf, 0, toRead, streamOffset);
+      signal?.throwIfAborted();
+      if (bytesRead === 0) break;
+      bytesReadTotal += bytesRead;
+      const buffer = readBuf.subarray(0, bytesRead);
       options.onRawChunk?.(buffer);
       let lineStart = 0;
       while (lineStart < buffer.length) {
@@ -301,7 +298,6 @@ export async function forEachLineInSnapshot(
         const keepGoing = await onLine(line, lineOffset, line.length);
         if (keepGoing === false) {
           stoppedEarly = true;
-          stream.destroy();
           break;
         }
         await scheduler.afterUnit(line.length, signal);
@@ -348,15 +344,12 @@ export async function forEachLineInSnapshot(
     }
     throw error;
   } finally {
-    if (signal) {
-      signal.removeEventListener('abort', onAbort);
-    }
     recordTranscriptReadBytes({
       filePath,
       startOffset,
-      bytesRead: stream.bytesRead,
+      bytesRead: bytesReadTotal,
     });
-    stream.destroy();
+    await handle.close().catch(() => {});
   }
 }
 
@@ -368,9 +361,13 @@ export async function findWindowStart(
   filePath: string,
   snapshotSize: number,
   maxBytes: number,
+  sessionId: string,
   signal?: AbortSignal,
 ): Promise<number> {
-  const handle = await fsp.open(filePath, 'r');
+  const handle = await openRegularTranscriptFile(filePath, signal);
+  if (!handle) {
+    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+  }
   try {
     const buffer = Buffer.allocUnsafe(READ_CHUNK_SIZE);
     // A line starts at the cutoff when the byte before it ends the previous one.
@@ -390,7 +387,7 @@ export async function findWindowStart(
     }
     return snapshotSize;
   } finally {
-    await handle.close();
+    await handle.close().catch(() => {});
   }
 }
 
