@@ -435,6 +435,8 @@ export function isSamePath(
 
 export interface FileWorkspaceEntry {
   cwd: string;
+  trusted?: boolean;
+  ssh?: { directory: string };
 }
 
 function isWindowsAbsolutePath(value: string): boolean {
@@ -466,19 +468,28 @@ export function resolveWorkspaceCwdForPath(
     ? (value: string) => value.toLowerCase()
     : (value: string) => value;
   const target = compare(normalized);
-  let best: string | undefined;
+  const preferredEntry =
+    preferredCwd !== undefined
+      ? workspaces?.find((entry) => entry.cwd === preferredCwd)
+      : undefined;
+  const matchSsh = Boolean(preferredEntry?.ssh);
+  let bestCwd: string | undefined;
+  let bestLength = -1;
   for (const entry of workspaces ?? []) {
-    const cwd = normalizePath(entry.cwd);
-    if (!cwd || !isAbsolutePath(cwd)) continue;
-    const candidate = compare(cwd);
+    if (entry.trusted === false) continue;
+    if (Boolean(entry.ssh) !== matchSsh) continue;
+    const root = normalizePath(matchSsh ? entry.ssh?.directory : entry.cwd);
+    if (!root || !isAbsolutePath(root)) continue;
+    const candidate = compare(root);
     if (
       (target === candidate || target.startsWith(`${candidate}/`)) &&
-      (!best || candidate.length > best.length)
+      candidate.length > bestLength
     ) {
-      best = cwd;
+      bestCwd = entry.cwd;
+      bestLength = candidate.length;
     }
   }
-  return best ?? preferredCwd;
+  return bestCwd ?? preferredCwd;
 }
 
 const ARTIFACT_PREVIEW_CSP =

@@ -185,6 +185,7 @@ export function TurnCallsPanel({
   const { client: daemonClient } = useWorkspace();
   const connection = useConnection();
   const { sessionId } = connection;
+  const effectiveSessionId = ownerSessionId ?? sessionId;
   // The turn belongs to the tab's session, not necessarily the app-level
   // current session: prefer the workspace the tab was opened with so file
   // links in another session's turn are stat'd in that session's workspace.
@@ -198,57 +199,77 @@ export function TurnCallsPanel({
   const idle = usePromptStatus() === 'idle';
   const navigation = useTurnNavigationState();
   const blocks = useTranscriptBlocks();
-  const user = blocks.find(
-    (block) =>
-      block.kind === 'user' &&
-      ((recordId && block.sourceRecordIds?.includes(recordId)) ||
-        (promptId && block.promptId === promptId) ||
-        (!recordId && !promptId && block.id === turnId)),
-  );
-  const indexedTurn = [...navigation.indexPages.values()]
-    .flatMap((page) => page.turns)
-    .find((turn) =>
-      recordId
-        ? turn.turnId === recordId
-        : promptId && turn.promptId === promptId,
-    );
+  const user = ownerMatches
+    ? blocks.find(
+        (block) =>
+          block.kind === 'user' &&
+          ((recordId && block.sourceRecordIds?.includes(recordId)) ||
+            (promptId && block.promptId === promptId) ||
+            (!recordId && !promptId && block.id === turnId)),
+      )
+    : undefined;
+  const indexedTurn = ownerMatches
+    ? [...navigation.indexPages.values()]
+        .flatMap((page) => page.turns)
+        .find((turn) =>
+          recordId
+            ? turn.turnId === recordId
+            : promptId && turn.promptId === promptId,
+        )
+    : undefined;
   const selectedRecordId =
     recordId ?? user?.sourceRecordIds?.[0] ?? indexedTurn?.turnId;
   const selectedPromptId = promptId ?? user?.promptId ?? indexedTurn?.promptId;
   // Sender echoes are suppressed; navigation still tracks their local block.
   const adoptedPromptId =
-    recordId || promptId
+    !ownerMatches || recordId || promptId
       ? undefined
       : navigation.provisionalTurns.find((turn) => turn.blockId === turnId)
           ?.promptId;
   const adoptedRecordId =
-    recordId || promptId || adoptedPromptId
+    !ownerMatches || recordId || promptId || adoptedPromptId
       ? undefined
       : [...navigation.locations.values()].find(
           (location) => location.view === 'live' && location.blockId === turnId,
         )?.turnId;
+  const selectPrompt = useCallback<OpenTurnCalls>(
+    (nextTurnId, nextRecordId, nextPromptId, nextPromptLabel) => {
+      onSelectPrompt?.(
+        nextTurnId,
+        nextRecordId,
+        nextPromptId,
+        nextPromptLabel,
+        { sessionId: effectiveSessionId, workspaceCwd: cwd },
+      );
+    },
+    [onSelectPrompt, effectiveSessionId, cwd],
+  );
   useEffect(() => {
     if (ownerMatches && (adoptedPromptId || adoptedRecordId))
-      onSelectPrompt?.(turnId, adoptedRecordId, adoptedPromptId, promptLabel);
+      selectPrompt(turnId, adoptedRecordId, adoptedPromptId, promptLabel);
   }, [
     ownerMatches,
     adoptedPromptId,
     adoptedRecordId,
-    onSelectPrompt,
+    selectPrompt,
     turnId,
     promptLabel,
   ]);
-  const latestUser = [...blocks].reverse().find(isPromptStart);
-  const latestPromptId =
-    navigation.provisionalTurns.at(-1)?.promptId ??
-    [...blocks]
-      .reverse()
-      .find(
-        (block) =>
-          isPromptStart(block) ||
-          (block.kind === 'tool' && !block.backgroundTurn && block.promptId),
-      )?.promptId;
+  const latestUser = ownerMatches
+    ? [...blocks].reverse().find(isPromptStart)
+    : undefined;
+  const latestPromptId = ownerMatches
+    ? (navigation.provisionalTurns.at(-1)?.promptId ??
+      [...blocks]
+        .reverse()
+        .find(
+          (block) =>
+            isPromptStart(block) ||
+            (block.kind === 'tool' && !block.backgroundTurn && block.promptId),
+        )?.promptId)
+    : undefined;
   const running =
+    ownerMatches &&
     !idle &&
     Boolean(
       (user && user.id === latestUser?.id) ||
@@ -273,16 +294,10 @@ export function TurnCallsPanel({
   const [retry, setRetry] = useState(0);
   const [toolFilter, setToolFilter] = useState('all');
   useEffect(() => {
-    if (
-      !ownerMatches ||
-      running ||
-      !sessionId ||
-      (!selectedRecordId && !promptId)
-    ) {
+    if (running || !effectiveSessionId || (!selectedRecordId && !promptId)) {
       setLoading(false);
       setError(
-        ownerMatches &&
-          sessionId &&
+        effectiveSessionId &&
           !running &&
           !user &&
           !selectedRecordId &&
@@ -303,7 +318,7 @@ export function TurnCallsPanel({
     void (async () => {
       let resolvedRecordId = selectedRecordId;
       if (!resolvedRecordId) {
-        let index = await client.getSessionTurnIndexPage(sessionId, {
+        let index = await client.getSessionTurnIndexPage(effectiveSessionId, {
           limit: WEB_SHELL_TURN_INDEX_PAGE_SIZE,
         });
         for (let page = 0; current && !resolvedRecordId; page += 1) {
@@ -313,7 +328,7 @@ export function TurnCallsPanel({
           if (resolvedRecordId || index.turns.length === 0 || index.start === 0)
             break;
           if (page >= 99) throw new Error('Turn index loading limit exceeded');
-          index = await client.getSessionTurnIndexPage(sessionId, {
+          index = await client.getSessionTurnIndexPage(effectiveSessionId, {
             snapshot: index.snapshot,
             start: Math.max(0, index.start - WEB_SHELL_TURN_INDEX_PAGE_SIZE),
             limit: Math.min(WEB_SHELL_TURN_INDEX_PAGE_SIZE, index.start),
@@ -326,13 +341,13 @@ export function TurnCallsPanel({
         return;
       }
       const calls = await loadTurnCalls(
-        () => client.getSessionToolCalls(sessionId, resolvedRecordId),
+        () => client.getSessionToolCalls(effectiveSessionId, resolvedRecordId),
         resolvedRecordId,
       );
       if (current)
         setSaved({
           recordId: resolvedRecordId,
-          sessionId,
+          sessionId: effectiveSessionId,
           owner: client,
           turnId,
           rows: calls.map((row) => ({
@@ -355,13 +370,12 @@ export function TurnCallsPanel({
     };
   }, [
     client,
-    sessionId,
+    effectiveSessionId,
     turnId,
     selectedRecordId,
     promptId,
     running,
     retry,
-    ownerMatches,
     user,
   ]);
   const rows = useMemo(() => {
@@ -369,30 +383,36 @@ export function TurnCallsPanel({
       saved &&
       saved.turnId === turnId &&
       (!selectedRecordId || saved.recordId === selectedRecordId) &&
-      saved.sessionId === sessionId &&
+      saved.sessionId === effectiveSessionId &&
       saved.owner === client
         ? saved.rows
         : [];
     const merged = new Map(savedRows.map((row) => [row.block.toolCallId, row]));
-    for (const row of collectTurnCallRows(blocks, user?.id, selectedPromptId)) {
-      const saved = merged.get(row.block.toolCallId);
-      if (
-        saved &&
-        isTerminalStatus(saved.recordedStatus ?? saved.block.status)
-      ) {
+    if (ownerMatches) {
+      for (const row of collectTurnCallRows(
+        blocks,
+        user?.id,
+        selectedPromptId,
+      )) {
+        const saved = merged.get(row.block.toolCallId);
+        if (
+          saved &&
+          isTerminalStatus(saved.recordedStatus ?? saved.block.status)
+        ) {
+          merged.set(row.block.toolCallId, {
+            ...saved,
+            startedAt: saved.startedAt ?? row.startedAt,
+            durationMs: saved.durationMs ?? row.durationMs,
+          });
+          continue;
+        }
         merged.set(row.block.toolCallId, {
-          ...saved,
-          startedAt: saved.startedAt ?? row.startedAt,
-          durationMs: saved.durationMs ?? row.durationMs,
+          ...row,
+          durationMs: saved?.durationMs ?? row.durationMs,
+          startedAt: saved?.startedAt ?? row.startedAt,
+          recordedStatus: saved?.recordedStatus,
         });
-        continue;
       }
-      merged.set(row.block.toolCallId, {
-        ...row,
-        durationMs: saved?.durationMs ?? row.durationMs,
-        startedAt: saved?.startedAt ?? row.startedAt,
-        recordedStatus: saved?.recordedStatus,
-      });
     }
     const children = new Map<string, TurnCallRow[]>();
     const roots: TurnCallRow[] = [];
@@ -425,7 +445,8 @@ export function TurnCallsPanel({
     turnId,
     selectedRecordId,
     selectedPromptId,
-    sessionId,
+    effectiveSessionId,
+    ownerMatches,
     client,
   ]);
   const typedRows = useMemo(
@@ -461,15 +482,16 @@ export function TurnCallsPanel({
   );
   const openAgent = useCallback(
     (tool: ACPToolCall) => {
-      if (sessionId) onOpenAgent?.(tool, sessionId, cwd);
+      if (effectiveSessionId) onOpenAgent?.(tool, effectiveSessionId, cwd);
     },
-    [sessionId, onOpenAgent, cwd],
+    [effectiveSessionId, onOpenAgent, cwd],
   );
+  const effectiveIndexError = ownerMatches && indexError;
   const notice =
-    error || indexError ? (
+    error || effectiveIndexError ? (
       <div className={styles.notice} role="alert">
         {error && <span>{t(error)}</span>}
-        {indexError && <span>{t('turnCalls.indexError')}</span>}
+        {effectiveIndexError && <span>{t('turnCalls.indexError')}</span>}
         <Button
           size="sm"
           variant="outline"
@@ -483,22 +505,30 @@ export function TurnCallsPanel({
         {t('turnCalls.loading')}
       </div>
     ) : null;
-  if (!ownerMatches) return null;
   return (
     <section className={styles.panel} aria-label={t('turnCalls.title')}>
       <div className="flex min-w-0 items-center gap-2 pb-2">
-        <TurnCallPromptSelect
-          recordId={selectedRecordId}
-          promptId={promptId}
-          label={
-            indexedTurn?.label ??
-            promptLabel ??
-            (user?.kind === 'user' ? user.text : undefined)
-          }
-          onSelect={onSelectPrompt}
-          refreshKey={retry}
-          onLoadError={setIndexError}
-        />
+        {ownerMatches ? (
+          <TurnCallPromptSelect
+            recordId={selectedRecordId}
+            promptId={promptId}
+            label={
+              indexedTurn?.label ??
+              promptLabel ??
+              (user?.kind === 'user' ? user.text : undefined)
+            }
+            onSelect={onSelectPrompt ? selectPrompt : undefined}
+            refreshKey={retry}
+            onLoadError={setIndexError}
+          />
+        ) : promptLabel ? (
+          <span
+            className="min-w-0 truncate text-sm font-medium text-foreground"
+            title={promptLabel}
+          >
+            {promptLabel}
+          </span>
+        ) : null}
         <Button
           size="sm"
           variant="ghost"
@@ -545,7 +575,9 @@ export function TurnCallsPanel({
             {...row}
             workspaceCwd={cwd}
             onOpenFile={onOpenFile}
-            onOpenAgent={sessionId && onOpenAgent ? openAgent : undefined}
+            onOpenAgent={
+              effectiveSessionId && onOpenAgent ? openAgent : undefined
+            }
           />
         ))}
       </ul>

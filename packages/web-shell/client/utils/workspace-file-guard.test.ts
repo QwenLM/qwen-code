@@ -10,11 +10,12 @@ import type { ArtifactWorkspaceActions } from '../components/artifacts/artifact-
 import type { DaemonFileStat } from '@qwen-code/web-shell/daemon-react-sdk';
 
 type Stat = ArtifactWorkspaceActions['stat'];
+type StatActions = Pick<ArtifactWorkspaceActions, 'stat'>;
 
 const workspacePath = '/workspace/notes.md';
 
-function statActions(stat: Stat) {
-  return { stat } as unknown as ArtifactWorkspaceActions;
+function statActions(stat: Stat): StatActions {
+  return { stat };
 }
 
 function fileStat(type: 'file' | 'directory'): DaemonFileStat {
@@ -34,7 +35,9 @@ function owner(isCurrent = true) {
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function options(overrides: {
-  statActions?: ArtifactWorkspaceActions;
+  statActions?: StatActions;
+  workspacePath?: string;
+  workspaceCwd?: string;
   captureOwner?: () => { isCurrent(): boolean };
   artifactWorkspaceCwd?: string;
   silentUnavailable?: boolean;
@@ -42,7 +45,7 @@ function options(overrides: {
   onFailure?: (message: string) => void;
 }) {
   return {
-    statActions: undefined as ArtifactWorkspaceActions | undefined,
+    statActions: undefined as StatActions | undefined,
     workspacePath,
     workspaceCwd: '/workspace',
     artifactWorkspaceCwd: '/workspace',
@@ -184,5 +187,54 @@ describe('statWorkspaceFile', () => {
     await flush();
     expect(onOpen).not.toHaveBeenCalled();
     expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('guards cross-workspace paths when statActions target the resolved workspace', async () => {
+    const resolvedPath = '/workspace-other/entry';
+    const dirStat = vi.fn<Stat>().mockResolvedValue({
+      ...fileStat('directory'),
+      path: resolvedPath,
+    });
+    const onOpenDir = vi.fn();
+    const onFailureDir = vi.fn();
+
+    statWorkspaceFile(
+      options({
+        statActions: { stat: dirStat },
+        workspacePath: resolvedPath,
+        workspaceCwd: '/workspace-other',
+        artifactWorkspaceCwd: '/workspace-other',
+        onOpen: onOpenDir,
+        onFailure: onFailureDir,
+      }),
+    );
+
+    await flush();
+    expect(dirStat).toHaveBeenCalledWith(resolvedPath);
+    expect(onOpenDir).not.toHaveBeenCalled();
+    expect(onFailureDir).not.toHaveBeenCalled();
+
+    const filePath = '/workspace-other/notes.md';
+    const regularStat = vi.fn<Stat>().mockResolvedValue({
+      ...fileStat('file'),
+      path: filePath,
+    });
+    const onOpenFile = vi.fn();
+    const onFailureFile = vi.fn();
+
+    statWorkspaceFile(
+      options({
+        statActions: { stat: regularStat },
+        workspacePath: filePath,
+        workspaceCwd: '/workspace-other',
+        artifactWorkspaceCwd: '/workspace-other',
+        onOpen: onOpenFile,
+        onFailure: onFailureFile,
+      }),
+    );
+
+    await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledWith(filePath));
+    expect(regularStat).toHaveBeenCalledWith(filePath);
+    expect(onFailureFile).not.toHaveBeenCalled();
   });
 });

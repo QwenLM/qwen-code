@@ -100,6 +100,7 @@ import {
   useWorkspaceActions,
   useWorkspaceEventSignals,
   type DaemonContextMemoryDetail,
+  type DaemonFileStat,
   type DaemonSessionActions,
   type DaemonSessionNotice,
   type DaemonSessionOwnerSnapshot,
@@ -2595,8 +2596,12 @@ function parsePersistedArtifactPanelTab(
         ...common,
         id: 'turn_calls',
         kind: 'turn_calls',
-        sessionId: tab['sessionId'] as string | undefined,
-        workspaceCwd: tab['workspaceCwd'] as string | undefined,
+        ...(typeof tab['sessionId'] === 'string'
+          ? { sessionId: tab['sessionId'] }
+          : {}),
+        ...(typeof tab['workspaceCwd'] === 'string'
+          ? { workspaceCwd: tab['workspaceCwd'] }
+          : {}),
         turnId: tab['turnId'],
         recordId: tab['recordId'] as string | undefined,
         promptId: tab['promptId'] as string | undefined,
@@ -2810,6 +2815,8 @@ function serializeArtifactPanelTabs(
             id: tab.id,
             title,
             kind: tab.kind,
+            ...(tab.sessionId ? { sessionId: tab.sessionId } : {}),
+            ...(tab.workspaceCwd ? { workspaceCwd: tab.workspaceCwd } : {}),
             turnId: tab.turnId,
             recordId: tab.recordId,
             promptId: tab.promptId,
@@ -4905,9 +4912,11 @@ export function App({
   const artifactWorkspaceCwdRef = useRef(artifactWorkspaceCwd);
   const artifactWorkspaceActionsRef = useRef(artifactWorkspaceActions);
   const workspaceCapabilitiesRef = useRef(workspace.capabilities);
+  const workspaceClientRef = useRef(workspace.client);
   artifactWorkspaceCwdRef.current = artifactWorkspaceCwd;
   artifactWorkspaceActionsRef.current = artifactWorkspaceActions;
   workspaceCapabilitiesRef.current = workspace.capabilities;
+  workspaceClientRef.current = workspace.client;
   const workspaceCapabilitiesReady =
     workspace.capabilities !== undefined && workspace.status !== 'error';
   const standaloneSessionsSupported =
@@ -7527,6 +7536,25 @@ export function App({
             workspaceCapabilitiesRef.current?.workspaces,
           )
         : workspaceCwd;
+      const resolvedStatActions = (() => {
+        if (resolvedWorkspaceCwd === artifactWorkspaceCwdRef.current) {
+          return artifactWorkspaceActionsRef.current;
+        }
+        const owner = resolveArtifactWorkspaceOwner(
+          workspaceCapabilitiesRef.current,
+          resolvedWorkspaceCwd,
+        );
+        if (!owner || !resolvedWorkspaceCwd) return undefined;
+        const client = workspaceClientRef.current;
+        return {
+          stat: (filePath: string) =>
+            (owner.primary
+              ? client.fileStat(filePath)
+              : client
+                  .workspaceByCwd(resolvedWorkspaceCwd)
+                  .fileStat(filePath)) as Promise<DaemonFileStat>,
+        };
+      })();
       if (
         onWorkspaceFileOpen &&
         file.workspacePath &&
@@ -7536,10 +7564,10 @@ export function App({
         // The host opens the path blindly; stat-guard it like the in-app
         // preview (#10585 R3-14).
         statWorkspaceFile({
-          statActions: artifactWorkspaceActionsRef.current,
+          statActions: resolvedStatActions,
           workspacePath: file.workspacePath,
           workspaceCwd: resolvedWorkspaceCwd,
-          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          artifactWorkspaceCwd: resolvedWorkspaceCwd,
           captureOwner: () => sessionOwnerGuard.capture(),
           silentUnavailable,
           onOpen: onWorkspaceFileOpen,
@@ -7633,10 +7661,10 @@ export function App({
         file.data === undefined
       ) {
         statWorkspaceFile({
-          statActions: artifactWorkspaceActionsRef.current,
+          statActions: resolvedStatActions,
           workspacePath: file.workspacePath,
           workspaceCwd: resolvedWorkspaceCwd,
-          artifactWorkspaceCwd: artifactWorkspaceCwdRef.current,
+          artifactWorkspaceCwd: resolvedWorkspaceCwd,
           captureOwner: () => sessionOwnerGuard.capture(),
           silentUnavailable,
           onOpen: () => open(file),
@@ -8586,7 +8614,11 @@ export function App({
             async (tab): Promise<ArtifactPanelTab | undefined> => {
               switch (tab.kind) {
                 case 'turn_calls':
-                  return { ...tab, sessionId: connection.sessionId };
+                  return {
+                    ...tab,
+                    sessionId: tab.sessionId ?? connection.sessionId,
+                    workspaceCwd: tab.workspaceCwd ?? connection.workspaceCwd,
+                  };
                 case 'review': {
                   const reviewSessionId =
                     tab.sourceSessionId ?? connection.sessionId;
@@ -9227,9 +9259,15 @@ export function App({
       if (!artifactPanelOpenRef.current) {
         preserveEnvironmentPanelOnArtifactOpenRef.current = true;
       }
-      const user = store
-        .getSnapshot()
-        .blocks.find((block) => block.kind === 'user' && block.id === turnId);
+      const targetSessionId = origin?.sessionId ?? connection.sessionId;
+      const user =
+        targetSessionId === connection.sessionId
+          ? store
+              .getSnapshot()
+              .blocks.find(
+                (block) => block.kind === 'user' && block.id === turnId,
+              )
+          : undefined;
       const tab: ArtifactPanelTab = {
         id: 'turn_calls',
         kind: 'turn_calls',
@@ -9237,7 +9275,7 @@ export function App({
         // necessarily the app-level current session (split view, or a stale
         // current after switching workspaces). The panel resolves the
         // turn's file links in this workspace.
-        sessionId: origin?.sessionId ?? connection.sessionId,
+        sessionId: targetSessionId,
         title: t('turnCalls.title'),
         turnId,
         recordId: recordId ?? user?.sourceRecordIds?.[0],
@@ -29738,6 +29776,9 @@ export function App({
                         onSlashCommand={onSlashCommand}
                         onOpenGoals={openGoals}
                         onRightPanelOpen={handleTurnOutputOpen}
+                        onOpenTurnCalls={
+                          showToolCalls ? openTurnCalls : undefined
+                        }
                         onOpenMonitor={openMonitorPanel}
                         onPaneArtifactsChange={handlePaneArtifactsChange}
                         registerContextUsageControls={registerContextUsageControls}

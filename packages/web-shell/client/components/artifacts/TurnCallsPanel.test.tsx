@@ -1823,6 +1823,7 @@ it('puts prompt selection before the count without All and loads only the select
     'record-2',
     'prompt-2',
     'Second prompt',
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(client.getSessionToolCalls.mock.calls).toEqual([
     ['session', 'record-1'],
@@ -1840,6 +1841,7 @@ it('puts prompt selection before the count without All and loads only the select
     undefined,
     'prompt-live',
     'Running prompt',
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(client.getSessionToolCalls).toHaveBeenCalledTimes(2);
   expect(client.getSessionTranscriptPage).not.toHaveBeenCalled();
@@ -2441,6 +2443,7 @@ it('adopts the sender prompt identity and retains live calls until one settled h
     undefined,
     'sender-prompt',
     undefined,
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
   expect(container!.textContent).toContain('Live sender call');
   expect(client.getSessionToolCalls).not.toHaveBeenCalled();
@@ -2498,6 +2501,7 @@ it('adopts the settled sender record identity from its live navigation location'
     'sender-record',
     undefined,
     undefined,
+    { sessionId: 'session', workspaceCwd: '/workspace' },
   );
 });
 
@@ -2538,6 +2542,43 @@ it.each([false, true])(
     expect(onSelectPrompt).not.toHaveBeenCalled();
   },
 );
+
+it('loads and renders saved tool calls for a foreign owner session', async () => {
+  connection.sessionId = 'session-b';
+  connection.workspaceCwd = '/workspace-b';
+  transcript.blocks = [
+    userBlock('u-b', 1),
+    toolBlock({
+      id: 'live-b',
+      toolCallId: 'live-b',
+      toolName: 'read_file',
+      rawInput: { file_path: 'session-b-only.ts' },
+    }),
+  ];
+  client.getSessionToolCalls.mockResolvedValue(
+    recordedCalls('record-a', 'Foreign session call'),
+  );
+  await act(async () =>
+    render(
+      <TurnCallsPanel
+        turnId="u-a"
+        ownerSessionId="session-a"
+        workspaceCwd="/workspace-a"
+        recordId="record-a"
+        promptLabel="Session A prompt"
+      />,
+    ),
+  );
+  expect(client.workspaceByCwd).toHaveBeenCalledWith('/workspace-a');
+  expect(client.getSessionToolCalls).toHaveBeenCalledWith(
+    'session-a',
+    'record-a',
+  );
+  expect(container?.textContent).toContain('Foreign session call');
+  expect(container?.textContent).toContain('Session A prompt');
+  expect(container?.textContent).not.toContain('session-b-only.ts');
+  expect(container?.querySelector('[aria-label="Prompt"]')).toBeNull();
+});
 
 it('clears an in-flight loading flag when the workspace client disappears', async () => {
   connection.sessionId = 'session';

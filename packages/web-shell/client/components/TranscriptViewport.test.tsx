@@ -287,7 +287,7 @@ describe('TranscriptViewport', () => {
     act(() =>
       root!.render(
         <TurnCallsProvider onOpen={onOpen}>
-          <TranscriptViewport {...props} />
+          <TranscriptViewport {...props} workspaceCwd="/workspace-a" />
         </TurnCallsProvider>,
       ),
     );
@@ -306,7 +306,7 @@ describe('TranscriptViewport', () => {
       'old',
       undefined,
       undefined,
-      { sessionId: 'session', workspaceCwd: undefined },
+      { sessionId: 'session', workspaceCwd: '/workspace-a' },
     );
   });
   it('keeps an open search and its query when the navigation host changes', async () => {

@@ -16,7 +16,7 @@ import { formatError } from './errorDetail.js';
  * stat'd (different cwd or no stat actions), it opens directly (#10585 R3-14).
  */
 export function statWorkspaceFile(options: {
-  statActions: ArtifactWorkspaceActions | undefined;
+  statActions: Pick<ArtifactWorkspaceActions, 'stat'> | undefined;
   workspacePath: string;
   workspaceCwd: string | undefined;
   artifactWorkspaceCwd: string | undefined;

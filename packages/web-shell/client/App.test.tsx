@@ -2462,6 +2462,92 @@ describe('task activity key', () => {
     },
   );
 
+  it('persists and restores a turn calls tab with foreign session and workspace', async () => {
+    mockWorkspace.client.getSessionToolCalls.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-foreign',
+      turnId: 'foreign-record',
+      events: [
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'user_message_chunk',
+            content: { type: 'text', text: 'Foreign prompt' },
+            _meta: { qwenTranscript: { sourceRecordIds: ['foreign-record'] } },
+          },
+        },
+        {
+          v: 1,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'foreign-call',
+            title: 'run_shell_command',
+            status: 'completed',
+            rawInput: { command: 'printf foreign' },
+            rawOutput: 'foreign',
+            _meta: { toolName: 'run_shell_command' },
+          },
+        },
+      ],
+    });
+    const first = renderApp({ showToolCalls: true });
+    await flush();
+    act(() =>
+      testState.openTurnCalls?.(
+        'foreign-user',
+        'foreign-record',
+        undefined,
+        'Foreign prompt',
+        {
+          sessionId: 'session-foreign',
+          workspaceCwd: '/tmp/other-workspace',
+        },
+      ),
+    );
+    await flush();
+    await flush();
+    const persistedTabs = () =>
+      JSON.parse(
+        window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+          '{}',
+      )['/tmp/project\0session-1'].tabs;
+    expect(persistedTabs()).toEqual([
+      expect.objectContaining({
+        kind: 'turn_calls',
+        sessionId: 'session-foreign',
+        workspaceCwd: '/tmp/other-workspace',
+        recordId: 'foreign-record',
+      }),
+    ]);
+    act(() => first.unmount());
+
+    mockWorkspace.client.workspaceByCwd.mockClear();
+    mockWorkspace.client.getSessionToolCalls.mockClear();
+    const restored = renderApp({ showToolCalls: true });
+    await flush();
+    await flush();
+    expect(
+      restored.container.querySelector('button[title="Tool calls"]'),
+    ).not.toBeNull();
+    expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+      '/tmp/other-workspace',
+    );
+    expect(
+      mockWorkspace.client.getSessionToolCalls,
+    ).toHaveBeenCalledExactlyOnceWith('session-foreign', 'foreign-record');
+    expect(restored.container.textContent).toContain('printf foreign');
+    expect(persistedTabs()).toEqual([
+      expect.objectContaining({
+        kind: 'turn_calls',
+        sessionId: 'session-foreign',
+        workspaceCwd: '/tmp/other-workspace',
+        recordId: 'foreign-record',
+      }),
+    ]);
+  });
+
   it('reopens the right panel after a reload connects the session', async () => {
     window.localStorage.setItem(
       'qwen-code-web-shell-right-panel-state',

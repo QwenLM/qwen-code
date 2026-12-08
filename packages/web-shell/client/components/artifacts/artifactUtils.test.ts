@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonHttpError,
   isSessionLevelNotFound,
+  type DaemonCapabilities,
   type DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
+import { resolveArtifactWorkspaceOwner } from './artifact-workspace-target';
 import {
   artifactDisplayName,
   artifactKindLabel,
@@ -379,7 +381,7 @@ describe('artifactUtils', () => {
     ).toBe('/home/user/work');
   });
 
-  it('matches absolute paths on segment boundaries only', () => {
+  it('matches absolute paths on segment boundaries only and preserves registered spelling', () => {
     const workspaces = [{ cwd: '/home/user/work' }];
     // /home/user/workbench is not inside /home/user/work.
     expect(
@@ -389,11 +391,76 @@ describe('artifactUtils', () => {
         workspaces,
       ),
     ).toBe('/tmp');
+    const windowsCapabilities: DaemonCapabilities = {
+      v: 1,
+      mode: 'local',
+      workspaceCwd: 'C:\\Work',
+      features: [],
+      modelServices: [],
+      workspaces: [
+        {
+          id: 'ws-win',
+          cwd: 'C:\\Work',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    };
+    const resolvedWindows = resolveWorkspaceCwdForPath(
+      'C:\\work\\docs\\file.md',
+      'C:\\other',
+      windowsCapabilities.workspaces,
+    );
+    expect(resolvedWindows).toBe('C:\\Work');
     expect(
-      resolveWorkspaceCwdForPath('C:\\work\\docs\\file.md', 'C:\\other', [
-        { cwd: 'C:\\Work' },
-      ]),
-    ).toBe('C:/Work');
+      resolveArtifactWorkspaceOwner(windowsCapabilities, resolvedWindows),
+    ).toEqual({
+      cwd: 'C:\\Work',
+      id: 'ws-win',
+      primary: true,
+    });
+  });
+
+  it('skips untrusted workspaces when resolving an absolute path', () => {
+    const workspaces = [
+      { cwd: '/proj', trusted: true },
+      { cwd: '/proj/vendor', trusted: false },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath('/proj/vendor/lib.ts', '/other', workspaces),
+    ).toBe('/proj');
+  });
+
+  it('keeps SSH and local path namespaces separated', () => {
+    const workspaces = [
+      {
+        cwd: '/shadow',
+        trusted: true,
+        ssh: { directory: '/home/me/repo' },
+      },
+      { cwd: '/home/me/repo', trusted: true },
+    ];
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/note.md',
+        '/shadow',
+        workspaces,
+      ),
+    ).toBe('/shadow');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/home/me/repo/note.md',
+        '/home/me/repo',
+        workspaces,
+      ),
+    ).toBe('/home/me/repo');
+    expect(
+      resolveWorkspaceCwdForPath(
+        '/shadow/note.md',
+        '/home/me/repo',
+        workspaces,
+      ),
+    ).toBe('/home/me/repo');
   });
 
   it('prefers the artifact type from metadata', () => {
