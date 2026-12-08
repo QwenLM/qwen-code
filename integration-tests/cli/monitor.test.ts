@@ -39,7 +39,7 @@ describe('monitor-tool', () => {
     );
 
     validateModelOutput(result, null, 'monitor tool disabled');
-    expect(result.toLowerCase()).toContain('no');
+    expect(result.toLowerCase()).toMatch(/^[*"'`\s]*no\b/);
   });
 
   it('should call monitor tool when asked to watch a command', async () => {
