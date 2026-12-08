@@ -15,6 +15,10 @@ import {
   writeClipboardText,
   warnClipboardWriteFailure,
 } from '../../utils/clipboard';
+import {
+  BTW_MAX_INPUT_LENGTH,
+  formatContextualSelectionQuestion,
+} from '../../utils/contextualSelectionQuestion';
 import { isEditableTarget } from '../../utils/dom';
 import {
   getReplySelectionRange,
@@ -59,6 +63,7 @@ export function SelectionCopyMenu({
   const branchReason =
     typeof branchSelection === 'string' ? branchSelection : undefined;
   const branchReasonId = useId();
+  const explainReasonId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<Selected | null>(null);
   const rect = selected?.rect;
@@ -70,6 +75,11 @@ export function SelectionCopyMenu({
   const isStreamingRef = useRef(isStreaming);
   isStreamingRef.current = isStreaming;
   const selectedText = selected?.text.trim() ? selected.text : undefined;
+  const explainQuoteTooLong =
+    selectedText !== undefined &&
+    onExplainSelection !== undefined &&
+    formatContextualSelectionQuestion(t, selectedText).length >
+      BTW_MAX_INPUT_LENGTH;
   const showActions =
     selectedText !== undefined &&
     Boolean(onExplainSelection || onExplainWithoutContext || branchSelection);
@@ -300,14 +310,28 @@ export function SelectionCopyMenu({
             }}
           >
             {selectedText !== undefined && onExplainSelection && (
-              <Button
-                variant="ghost"
-                className="justify-start font-normal"
-                onClick={() => runAction(onExplainSelection, selectedText)}
-              >
-                <LightbulbIcon strokeWidth={1.5} />
-                {t('assistant.explainSelection')}
-              </Button>
+              <>
+                <Button
+                  variant="ghost"
+                  className="justify-start font-normal"
+                  disabled={explainQuoteTooLong}
+                  aria-describedby={
+                    explainQuoteTooLong ? explainReasonId : undefined
+                  }
+                  onClick={() => runAction(onExplainSelection, selectedText)}
+                >
+                  <LightbulbIcon strokeWidth={1.5} />
+                  {t('assistant.explainSelection')}
+                </Button>
+                {explainQuoteTooLong && (
+                  <p
+                    id={explainReasonId}
+                    className="max-w-56 px-3 pb-1 text-xs text-muted-foreground"
+                  >
+                    {t('assistant.explainSelectionQuoteTooLong')}
+                  </p>
+                )}
+              </>
             )}
             {selectedText !== undefined && onExplainWithoutContext && (
               <Button

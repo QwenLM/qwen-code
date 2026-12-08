@@ -200,6 +200,10 @@ import {
   type ComposerChipTask,
 } from './utils/composerTasks';
 import {
+  BTW_MAX_INPUT_LENGTH,
+  formatContextualSelectionQuestion,
+} from './utils/contextualSelectionQuestion';
+import {
   getScheduledTaskActivityKey,
   getTaskActivityKey,
   hasActiveTaskActivity,
@@ -18795,6 +18799,13 @@ export function App({
   const openExplanationDraft = useCallback(
     (mode: 'contextual' | 'isolated', selection: string) => {
       if (!selection.trim() || explanationBlockedByApproval()) return;
+      if (
+        mode === 'contextual' &&
+        formatContextualSelectionQuestion(t, selection).length >
+          BTW_MAX_INPUT_LENGTH
+      ) {
+        return;
+      }
       const owner = sessionOwnerGuard.capture();
       if (!owner.isCurrent()) return;
       setExplanationDraft({
@@ -18806,7 +18817,7 @@ export function App({
         tooLong: false,
       });
     },
-    [explanationBlockedByApproval, explanationSessionKey, sessionOwnerGuard],
+    [explanationBlockedByApproval, explanationSessionKey, sessionOwnerGuard, t],
   );
   const explanationSendEnabled =
     activeExplanationDraft !== null &&
@@ -18826,21 +18837,20 @@ export function App({
       return;
     }
 
-    const question = draft.question.trim();
     if (draft.mode === 'contextual') {
-      const prompt = t('assistant.explainSelectionQuestion', {
-        hasSupplement: question ? 1 : 0,
-        selection: JSON.stringify({
-          selection: draft.selection,
-          ...(question ? { question } : {}),
-        }),
-      }).trim();
-      if (prompt.length > 4_096) {
+      const prompt = formatContextualSelectionQuestion(
+        t,
+        draft.selection,
+        draft.question,
+      );
+      if (prompt.length > BTW_MAX_INPUT_LENGTH) {
         setExplanationDraft({ ...draft, tooLong: true });
         return;
       }
       if (!runVisibleBtw(prompt, t('assistant.explainSelection'))) return;
-    } else if (!openSelectionExplanation(draft.selection, question)) {
+    } else if (
+      !openSelectionExplanation(draft.selection, draft.question.trim())
+    ) {
       setExplanationDraft({ ...draft, tooLong: true });
       return;
     }
@@ -25397,6 +25407,8 @@ export function App({
           e.key === 'Tab' &&
           e.shiftKey &&
           !live.interactionBlocked &&
+          // The yielding drawer is absent from the event path.
+          !floatingExplainYieldsToApprovalRef.current &&
           !e
             .composedPath()
             .some(

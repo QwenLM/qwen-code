@@ -445,12 +445,12 @@ test('uses legacy JSON BTW without either BTW feature flag', async ({
   page,
 }, testInfo) => {
   const answer = 'Explanation returned by the legacy BTW endpoint.';
+  // The 3,885-unit quote plus the English framing fills the BTW budget.
+  const quote = `${'example '.repeat(485)}short`;
   const scenario = createWebShellDaemonScenario({
     btwAnswer: answer,
     events: [
-      assistantTextEvent(`${oldSurrounding} **${oldSelection}** here.`, {
-        id: 1,
-      }),
+      assistantTextEvent(`**${quote}**`, { id: 1 }),
       turnCompleteEvent('earlier-prompt', { id: 2 }),
     ],
   });
@@ -461,18 +461,15 @@ test('uses legacy JSON BTW without either BTW feature flag', async ({
     baseURL: String(testInfo.project.use.baseURL),
   });
   const explanationRequests = recordExplanationRequests(page);
+  await page.setViewportSize({ width: 1440, height: 2000 });
   await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
   await completeReplay(daemon, scenario.sessionId, scenario.events.length);
 
   const transcript = page.locator('[data-web-shell-message-list]');
-  await dragSelection(
-    page,
-    transcript.locator('strong').filter({ hasText: oldSelection }),
-    oldSelection,
-  );
+  await dragSelection(page, transcript.locator('strong'), quote);
   await selectionActions(page).explain.click();
   const { dialog, input, send } = selectionDraft(page, contextual);
-  await expect(dialog.getByText(oldSelection, { exact: true })).toBeVisible();
+  await expect(dialog.getByText(quote, { exact: true })).toBeVisible();
   expect(explanationRequests).toEqual([]);
   expect(daemon.promptRequests()).toHaveLength(0);
   await input.fill('   ');
@@ -489,11 +486,54 @@ test('uses legacy JSON BTW without either BTW feature flag', async ({
   );
   expect(request?.body).toEqual({ question: expect.any(String) });
   const { question } = request?.body as { question: string };
+  expect(question).toHaveLength(4_096);
   expect(JSON.parse(question.split('\n').at(-1)!)).toEqual({
-    selection: oldSelection,
+    selection: quote,
   });
   await expect(transcript).not.toContainText(answer);
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('disables only contextual Explain when the selected quote cannot fit in BTW', async ({
+  page,
+}, testInfo) => {
+  const quote = 'example '.repeat(500).trimEnd();
+  const reason =
+    'Select a shorter passage to explain with conversation context.';
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      assistantTextEvent(`**${quote}**`, { id: 1, branchRecordId: checkpoint }),
+      turnCompleteEvent('earlier-prompt', { id: 2 }),
+    ],
+  });
+  scenario.capabilities.features.push('session_generation');
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const explanationRequests = recordExplanationRequests(page);
+  await page.setViewportSize({ width: 1440, height: 2000 });
+  await page.goto(`/session/${scenario.sessionId}?theme=light&lang=en`);
+  await completeReplay(daemon, scenario.sessionId, scenario.events.length);
+
+  await dragSelection(
+    page,
+    page.locator('[data-web-shell-message-list] strong'),
+    quote,
+  );
+  const { explain, explainWithoutContext, branch } = selectionActions(page);
+  await expect(explain).toBeDisabled();
+  await expect(explain).toHaveAccessibleDescription(reason);
+  await expect(page.getByText(reason, { exact: true })).toBeVisible();
+  await expect(branch).toBeEnabled();
+  for (const name of ['Copy plain text', 'Copy Markdown']) {
+    await expect(page.getByRole('button', { name, exact: true })).toBeEnabled();
+  }
+  await expect(selectionDraft(page, contextual).dialog).toHaveCount(0);
+  await explainWithoutContext.click();
+  await expect(selectionDraft(page, independent).dialog).toBeVisible();
+  expect(explanationRequests).toEqual([]);
+  expect(daemon.promptRequests()).toHaveLength(0);
+  expect(daemon.branchRequests()).toHaveLength(0);
 });
 
 for (const { title, repetitions, error } of [
@@ -901,6 +941,26 @@ test('explains only the live selection without conversation context', async ({
     // An approval must not retarget a key still meant for the dismissed editor.
     await expect(permission.locator(':focus')).toHaveCount(0);
     await page.keyboard.press('Space');
+    await page.keyboard.down('Shift');
+    await page.evaluate(() => {
+      const dataset = document.documentElement.dataset;
+      delete dataset['e2eReverseTabPrevented'];
+      window.addEventListener(
+        'keydown',
+        (event) => {
+          window.setTimeout(() => {
+            dataset['e2eReverseTabPrevented'] = String(event.defaultPrevented);
+          }, 0);
+        },
+        { capture: true, once: true },
+      );
+    });
+    await page.keyboard.press('Tab');
+    await page.keyboard.up('Shift');
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-e2e-reverse-tab-prevented',
+      'false',
+    );
     expect(daemon.permissionRequests()).toHaveLength(previous);
     await allowOnce.focus();
     await expect(allowOnce).toBeFocused();
@@ -927,6 +987,7 @@ test('explains only the live selection without conversation context', async ({
     name: 'Ask a follow-up',
   });
   await drawerInput.fill('Keep this unsent follow-up.');
+  await expect(drawerInput).toBeFocused();
   await approve('approval-over-open-drawer', 13);
   await expect(drawerInput).toHaveValue('Keep this unsent follow-up.');
   await expect(

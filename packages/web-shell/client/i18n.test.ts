@@ -607,6 +607,35 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
+  it.each([
+    'explain.title',
+    'explain.contextOff',
+    'explain.ask',
+    'explain.send',
+    'explain.stop',
+    'explain.retry',
+    'explain.failed',
+    'explain.loading',
+    'explain.tooLong',
+    'assistant.selectionActions',
+    'assistant.branchSelection',
+    'assistant.branchSelectionBusy',
+    'assistant.branchSelectionPending',
+    'assistant.branchSelectionNoCheckpoint',
+    'assistant.branchSelectionUnavailable',
+    'assistant.explainSelectionQuoteTooLong',
+  ])('localizes selection action key %s in both Chinese catalogs', (key) => {
+    const english = getTranslator('en')(key);
+    expect(english.trim()).not.toBe('');
+    expect(english).not.toBe(key);
+    for (const language of ['zh-CN', 'zh-TW'] as const) {
+      const text = getTranslator(language)(key);
+      expect(text.trim()).not.toBe('');
+      expect(text).not.toBe(key);
+      expect(text).not.toBe(english);
+    }
+  });
+
   it('localizes the sidebar continuation badge in Arabic', () => {
     // The badge arrived from main after the Arabic catalog was split; a
     // missing entry falls back to EN inside an otherwise RTL label.

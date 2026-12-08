@@ -170,6 +170,60 @@ describe('SelectionCopyMenu', () => {
     expect(menuButtons()).toHaveLength(0);
   });
 
+  it.each([
+    ['en', false, 'x'.repeat(3_885)],
+    ['en', true, 'x'.repeat(3_884) + '"'],
+    ['zh-CN', false, 'x'.repeat(3_884) + '"'],
+  ] as const)(
+    'checks the framed BTW budget in %s (disabled: %s)',
+    async (language, disabled, quote) => {
+      const explain = vi.fn();
+      const explainWithoutContext = vi.fn();
+      const branch = vi.fn();
+      mountBody(
+        (content) => (
+          <SelectionCopyMenu
+            className="reply-body"
+            content={content}
+            enabled
+            onExplainSelection={explain}
+            onExplainWithoutContext={explainWithoutContext}
+            branchSelection={branch}
+          >
+            <strong>{content}</strong>
+          </SelectionCopyMenu>
+        ),
+        quote,
+        language,
+      );
+      const text = container.querySelector('strong')!;
+      await pointer('pointerdown', text);
+      select(text.firstChild!, 0, quote.length);
+      await pointer('pointerup', text);
+      const buttons = menuButtons();
+      expect(buttons).toHaveLength(5);
+      const [contextual, independent, branchButton, plain, markdown] = buttons;
+      expect(contextual.disabled).toBe(disabled);
+      for (const button of [independent, branchButton, plain, markdown]) {
+        expect(button.disabled).toBe(false);
+      }
+      if (disabled) {
+        const reasonId = contextual.getAttribute('aria-describedby');
+        expect(document.getElementById(reasonId ?? '')?.textContent).toBe(
+          'Select a shorter passage to explain with conversation context.',
+        );
+        await act(async () => contextual.click());
+        expect(explain).not.toHaveBeenCalled();
+        await act(async () => independent.click());
+        expect(explainWithoutContext).toHaveBeenCalledExactlyOnceWith(quote);
+      } else {
+        expect(contextual.hasAttribute('aria-describedby')).toBe(false);
+        await act(async () => contextual.click());
+        expect(explain).toHaveBeenCalledExactlyOnceWith(quote);
+      }
+    },
+  );
+
   it('dismisses the live snapshot only after an unhandled keyboard gesture moves the selection', async () => {
     const explain = vi.fn();
     mountBody(
