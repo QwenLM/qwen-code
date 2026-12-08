@@ -240,6 +240,10 @@ function mockExtensionManager(
   ]);
   vi.spyOn(
     ExtensionManager.prototype,
+    'getAllLoadedExtensions',
+  ).mockReturnValue([extension]);
+  vi.spyOn(
+    ExtensionManager.prototype,
     'getExtensionStoreSnapshot',
   ).mockResolvedValue(snapshot);
   vi.spyOn(
