@@ -212,11 +212,11 @@ sleep 30
         timeout: 300,
         env: process.env,
         signal: controller.signal,
-        killGraceMs: 350,
+        killGraceMs: 1_500,
       });
       const pid = Number(await waitForFile(marker));
       // Wait just past the 300ms Node timeout (which sends SIGTERM to the
-      // trap-ignoring script) and abort before the 650ms SIGKILL escalation.
+      // trap-ignoring script) and abort well before the 1800ms SIGKILL escalation.
       await new Promise((r) => setTimeout(r, 380));
       controller.abort();
       const result = await pending;

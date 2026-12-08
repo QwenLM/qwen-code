@@ -328,11 +328,14 @@ export function execTrackedGhSubprocess(
 }
 
 /**
- * Terminate (`SIGTERM` → `SIGKILL`) and wait for libuv to reap every active
- * `gh`/`git` subprocess spawned via `github-prs.ts` / `github-pr-issues.ts`.
- * Must run before `process.execve()` replaces the daemon image, because any
- * child still alive or unreaped across `execve()` loses its libuv handle and
- * stays a permanent `<defunct>` zombie under the preserved daemon PID.
+ * Bounded best-effort drain (up to 3 passes and a wall-clock cap so D-state
+ * children cannot wedge shutdown) that terminates (`SIGTERM` → `SIGKILL`) and
+ * waits for libuv to reap active `gh`/`git` subprocesses spawned via
+ * `github-prs.ts` / `github-pr-issues.ts`. Run before `process.execve()`
+ * replaces the daemon image, because any child still alive or unreaped across
+ * `execve()` loses its libuv handle and stays a permanent `<defunct>` zombie
+ * under the preserved daemon PID. Logs a diagnostic to stderr if any tracked
+ * subprocess remains unreaped when the drain budget expires.
  */
 export async function terminateAndReapActiveGhSubprocesses(opts?: {
   graceMs?: number;
@@ -363,6 +366,11 @@ export async function terminateAndReapActiveGhSubprocesses(opts?: {
     } finally {
       if (capTimer !== undefined) clearTimeout(capTimer);
     }
+  }
+  if (activeGhSubprocesses.size > 0) {
+    process.stderr.write(
+      `[serve] terminateAndReapActiveGhSubprocesses exited with ${activeGhSubprocesses.size} active subprocess(es) still unreaped\n`,
+    );
   }
 }
 

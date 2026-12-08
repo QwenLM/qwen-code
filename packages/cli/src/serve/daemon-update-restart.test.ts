@@ -329,10 +329,13 @@ setTimeout(() => {
   } catch {
     psForGh = '';
   }
-  const defunctChildren = execFileSync('ps', ['-o', 'pid=,stat=,comm=', '--ppid', String(process.pid)], { encoding: 'utf8' })
+  const defunctChildren = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,stat=,comm='], { encoding: 'utf8' })
     .split('\\n')
     .map((line) => line.trim())
-    .filter((line) => /\\bZ/.test(line));
+    .filter((line) => {
+      const m = line.match(/^(\\d+)\\s+(\\d+)\\s+(\\S+)/);
+      return m !== null && Number(m[2]) === process.pid && /^Z/.test(m[3]);
+    });
   console.log(JSON.stringify({ ghPid, psForGh, defunctChildren }));
   process.exit(0);
 }, 200);
