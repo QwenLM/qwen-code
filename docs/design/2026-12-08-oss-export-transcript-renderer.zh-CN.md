@@ -42,7 +42,7 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 2. **解耦导出渲染器托管与 npm/unpkg**：在 `release.yml` 创建 GitHub Release 之前，将 `export-transcript-document.{js,css}` 直接上传至阿里云 OSS 并完成就绪校验。
 3. **采用基于 `sha384` 的内容寻址不可变 URL**：URL 与 SRI 摘要一一绑定，未变更的资产（特别是 CSS）跨版本自动去重并永久命中浏览器缓存。
 4. **保持安全模型与兼容性零退化**：保留严格 CSP、`sha384` SRI、`crossorigin="anonymous"`、本地 `file://` 打开（`Origin: null` CORS）、委托构建机制，以及历史已导出 HTML 的正常打开。
-5. **过渡期保留 npm 包内原有资产**：不立即从 `@qwen-code/qwen-code` npm 包中移除 `export-transcript-document.{js,css}`，确保现有脚本和外部消费者平滑过渡。
+5. **过渡期保留 npm 包内原有资产**：不立即从 `@qwen-code/qwen-code` npm 包中移除 `export-transcript-document.{js,css}`，确保现有脚本和外部消费者平滑过渡。*（已落地：`v0.29.7` 是最后一个同时携带两个资产的 npm 版本，其后由 PR #19568 移除。）*
 
 ## 范围边界
 
@@ -57,7 +57,7 @@ https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,
 ### 非本次范围（后续工作）
 
 - 为 `qwen-code-assets` 接入自定义全球 CDN 域名。更换域名时须同步修改 URL 生成、发布器、预览校验和 Web Shell CSP。
-- 从 `@qwen-code/qwen-code` npm tarball 中移除 `export-transcript-document.{js,css}`（可瘦身约 4.1 MB，留待过渡期结束后单独清理，本次落地时需创建独立的跟踪 GitHub Issue）。
+- 从 `@qwen-code/qwen-code` npm tarball 中移除 `export-transcript-document.{js,css}`（可瘦身约 4.1 MB）。*（已在 `v0.29.7` 之后由 PR #19568 落地；委托构建必须固定到同时发布两个资产的版本——0.23.3 至 `v0.29.7`。）*
 - 修改 `EXPORT_TRANSCRIPT_RENDERER_VERSION` 格式（`<semver>+<16-hex-build-id>`）或 V1/V2 会话导出信封 schema。
 - 修改 `integration-tests/chat-transcript-document.test.ts` 中钉死的 `0.28.3` 历史版本兼容性测试（该用例专门用于验证历史 V1 渲染器，继续沿用 unpkg/npm 路径）。
 
@@ -157,7 +157,7 @@ npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-c
 | 发布域名                             | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | 构建、发布、预览和 CSP 使用相同的固定域名。                                                                                                               |
 | 上传时机                             | `release.yml` 的 `publish` job 内、npm 发布之前                         | npm 安装和 GitHub Release 都不会早于渲染器就绪。                                                                                                          |
 | 校验位置                             | 留在 `release-vscode-companion.yml` 的 `prepare`                        | 无传播等待后仅需约 2 秒，留在 `prepare` 可在拉起 5 平台编译前快速失败。                                                                                   |
-| npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`                    | 零破坏性变更，兼容既有脚本、镜像与历史用例；待稳定运行后可在后续 PR 中移除瘦身。                                                                          |
+| npm 包内资产                         | 过渡期继续保留 `export-transcript-document.{js,css}`，已由 PR #19568 移除                    | 零破坏性变更，兼容既有脚本、镜像与历史用例；`v0.29.7` 是最后一个同时携带两个资产的 npm 版本。                                                                          |
 | `EXPORT_TRANSCRIPT_RENDERER_VERSION` | 保持 `<semver>+<16-hex-build-id>` 不变                                  | 兼容现有信封 schema、`document-main.tsx` 版本守卫及 `export-artifact-contract.test.ts`，避免无谓改动。                                                    |
 
 ## 约束与风险
@@ -193,7 +193,7 @@ npm 用户能安装新版本前，以及 GitHub Release 触发 `release-vscode-c
 - [ ] `build.mjs` 在产物目录同步输出 `export-transcript-renderer-manifest.json`。
 - [ ] `release.yml` 在 npm 发布之前完成阿里云 OSS 上传与公网校验（HTTP 200 + `Access-Control-Allow-Origin: *` + `sha384`）。
 - [ ] `release-vscode-companion.yml` 对迁移后版本在共享的 60 秒内校验 OSS URL；仅旧 ref 使用 unpkg。
-- [ ] 过渡期内 `@qwen-code/qwen-code` npm 包继续保留 `export-transcript-document.{js,css}`，并记录一个后续跟踪 GitHub Issue 用于过渡期结束后从 npm 包中移除。
+- [x] 过渡期内 `@qwen-code/qwen-code` npm 包继续保留 `export-transcript-document.{js,css}`（直至 `v0.29.7`）；过渡期结束后由 PR #19568 将其从 npm 包中移除。
 - [ ] 导出的 HTML 文件在 Chromium 中通过 `file://` 打开无任何 CSP 或 CORS 报错。
 - [ ] 所有受影响的单元测试、契约测试与 workflow 元测试通过。
 

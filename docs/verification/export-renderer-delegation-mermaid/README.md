@@ -101,8 +101,8 @@ closed on. That was observed, not predicted: `web-shell E2E Smoke` failed with
 kept passing.
 
 The recorded `0.23.1-preview.0` target predates the stylesheet split, so its old
-two-variable recipe no longer works. Use a version published before the renderer
-left the npm tarball (v0.29.7 or earlier) and set all three values:
+two-variable recipe no longer works. Use a version that publishes both assets
+and predates their removal (0.23.3 through v0.29.7); then set all three values:
 
 ```bash
 QWEN_EXPORT_RENDERER_IDENTITY='<version>+<build-id>' \
