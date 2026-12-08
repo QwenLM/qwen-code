@@ -2405,6 +2405,14 @@ describe('ShellTool', () => {
       expect(overCapError).not.toContain('Monitor');
     });
 
+    it('should suggest Monitor when Monitor is available', async () => {
+      expect(validate('sleep 30')).toContain('use the Monitor tool');
+
+      expect(
+        validate('sleep 601s # intentional-sleep: wait for MCP rate limit reset'),
+      ).toContain('or Monitor');
+    });
+
     it('should allow sleep with a valid intentional sleep comment', async () => {
       expect(
         validate('sleep 5 # intentional-sleep: wait for MCP rate limit reset'),

@@ -5603,6 +5603,9 @@ describe('Approval mode tool exclusion logic', () => {
       // a Monitor command, so a bare deny would refuse it at every fire.
       expect(config.getDisabledTools()).toEqual(new Set([ToolNames.MONITOR]));
       expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.SHELL);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.EDIT);
+      expect(config.getPermissionsDeny()).not.toContain(ToolNames.WRITE_FILE);
     },
   );
 
@@ -5615,6 +5618,32 @@ describe('Approval mode tool exclusion logic', () => {
       undefined,
       [],
     );
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should keep Monitor for ACP one-shot YOLO runs', async () => {
+    process.argv = ['node', 'script.js', '--acp', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
+  it('should keep Monitor with --allowed-tools monitor in one-shot YOLO', async () => {
+    process.argv = [
+      'node',
+      'script.js',
+      '--yolo',
+      '-p',
+      'test',
+      '--allowed-tools',
+      'monitor',
+    ];
+    const argv = await parseArguments();
+    const config = await loadCliConfig({}, argv, undefined, []);
 
     expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(false);
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
