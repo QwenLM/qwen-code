@@ -451,6 +451,7 @@ describe('QwenAgent loadSession — Phase C worktree context restore', () => {
       // session through a config this suite does not stage. The suite is
       // about worktree restore, so it turns the switch off.
       merged: { mcpServers: {}, agents: { crossSessionMessaging: false } },
+      user: { path: '/home/test/.qwen/settings.json' },
       getSystemHooks: vi.fn().mockReturnValue(undefined),
       getUserHooks: vi.fn().mockReturnValue({}),
       getProjectHooks: vi.fn().mockReturnValue({}),

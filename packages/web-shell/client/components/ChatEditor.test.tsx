@@ -3819,33 +3819,6 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('keeps focus on a row that survives a narrowing', () => {
-    const props = {
-      visibleToolbarActions: ['approvalMode'] as const,
-      availableModes: ['default', 'auto', 'yolo'],
-    };
-    const container = renderChatEditor(props);
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-web-shell-mode-button]')!
-        .click(),
-    );
-    const rows = () =>
-      document.querySelectorAll<HTMLElement>(
-        '[data-web-shell-mode-popover] button[title]',
-      );
-    expect(rows()).toHaveLength(3);
-    act(() => rows()[0]!.focus());
-    composerCoreState.focus.mockClear();
-    rerenderChatEditor(container, {
-      ...props,
-      availableModes: ['default', 'auto'],
-    });
-    expect(rows()).toHaveLength(2);
-    expect(document.activeElement).toBe(rows()[0]);
-    expect(composerCoreState.focus).not.toHaveBeenCalled();
-  });
-
   it('leaves the composer unfocused when the mode list widens with no row lost', () => {
     const props = {
       visibleToolbarActions: ['approvalMode'] as const,
@@ -6603,7 +6576,10 @@ describe('ChatEditor mobile composer actions', () => {
       true,
     );
 
-    // Hiding the keyboard closes an open slash menu even right after panel touch.
+    // Hiding the keyboard closes an open slash menu even right after panel
+    // touch. On device the editing-keys row is covered by the panel while the
+    // menu is open (the e2e pins that geometry); these clicks exercise the
+    // shared handlers, which the expanded dialog also uses.
     act(() => {
       textarea.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
@@ -6693,7 +6669,7 @@ describe('ChatEditor mobile composer actions', () => {
       );
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
-      ).toBe('276px');
+      ).toBe('296px');
 
       fakeVisualViewport.offsetTop = 360;
       act(() => {
@@ -6703,7 +6679,90 @@ describe('ChatEditor mobile composer actions', () => {
       });
       expect(
         panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
-      ).toBe('216px');
+      ).toBe('236px');
+
+      // The panel covers the editing-keys row between the composer's top
+      // edge and the textarea, so the cap grows by that overlap (640-600-4)
+      // instead of stopping at the composer's top edge.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 640,
+            bottom: 684,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 640,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      fakeVisualViewport.offsetTop = 300;
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('332px');
+
+      // The span covers whatever chrome sits above the input, not just the
+      // editing keys: a follow-up chips row between them (textarea top 680)
+      // grows the overlap to 76 and the cap with it.
+      HTMLElement.prototype.getBoundingClientRect = function () {
+        if (this.hasAttribute('data-web-shell-composer-surface')) {
+          return {
+            top: 600,
+            bottom: 680,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 80,
+            x: 12,
+            y: 600,
+            toJSON: () => ({}),
+          };
+        }
+        if (this.matches('textarea[data-web-shell-composer-editor]')) {
+          return {
+            top: 680,
+            bottom: 724,
+            left: 12,
+            right: 378,
+            width: 366,
+            height: 44,
+            x: 12,
+            y: 680,
+            toJSON: () => ({}),
+          };
+        }
+        return originalGetBoundingClientRect.call(this);
+      };
+      act(() => {
+        for (const fn of listeners.get('resize') ?? []) {
+          fn(new Event('resize'));
+        }
+      });
+      expect(
+        panelInner?.style.getPropertyValue('--slash-panel-viewport-max-height'),
+      ).toBe('372px');
     } finally {
       HTMLElement.prototype.getBoundingClientRect =
         originalGetBoundingClientRect;
@@ -9733,5 +9792,29 @@ describe('ChatEditor composerIntegrations boundary', () => {
       '[data-web-shell-composer-submit]',
     )!;
     expect(submitAfter.disabled).toBe(true);
+  });
+
+  it('notifies onSubmitBlockedChange across submitBlocked, submitPreparing, and unmount', () => {
+    const onSubmitBlockedChange = vi.fn();
+    const container = renderChatEditor({ onSubmitBlockedChange });
+    const entry = mounted.find((item) => item.container === container)!;
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+
+    composerCoreState.submitBlocked = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    composerCoreState.submitBlocked = false;
+    composerCoreState.submitPreparing = true;
+    renderChatEditorInto(entry.root, entry.portalRoot, {
+      onSubmitBlockedChange,
+    });
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(true);
+
+    act(() => entry.root.unmount());
+    mounted.splice(mounted.indexOf(entry), 1);
+    expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
   });
 });

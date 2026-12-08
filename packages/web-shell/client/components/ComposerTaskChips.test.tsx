@@ -191,6 +191,38 @@ describe('ComposerTaskChips', () => {
     expect(chips()[0]!.hasAttribute('data-waiting')).toBe(true);
   });
 
+  it.each([true, false])(
+    'opens one waiting target for a send and a first-turn follow-up (send waiting: %s)',
+    (sendWaiting) => {
+      const target = sent('kid-1');
+      const { onSelectTask } = render([
+        { ...target, waitingForInput: sendWaiting },
+        {
+          ...target,
+          id: 'kid-1:follow-up',
+          byPerson: false,
+          waitingForInput: true,
+        },
+      ]);
+
+      expect(chips()[0]!.textContent).toBe('1 session needs your answer');
+      act(() => chips()[0]!.click());
+      expect(onSelectTask).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: 'kid-1', waitingForInput: true }),
+        true,
+      );
+      expect(
+        container.querySelector('[data-testid="composer-task-list"]'),
+      ).toBeNull();
+    },
+  );
+
+  it('counts the same session ID in different workspaces separately', () => {
+    const target = { ...sent('kid-1'), waitingForInput: true };
+    render([target, { ...target, workspaceCwd: '/work/c' }]);
+    expect(chips()[0]!.textContent).toBe('2 sessions need your answer');
+  });
+
   it('keeps the selected remote row focused as local sends finish and remote approval arrives', () => {
     const remote: SessionAgentRunFrame = {
       type: 'run',
@@ -361,6 +393,18 @@ describe('ComposerTaskChips', () => {
       expect.stringContaining('look at kid-2'),
     ]);
     expect(list.querySelector('svg')).toBeNull();
+  });
+
+  it('names the linked daemon a session runs on', () => {
+    render([sent('kid-1'), { ...sent('kid-2'), daemonLink: 'devbox' }]);
+    act(() => chips()[0]!.click());
+    const rows = Array.from(
+      container.querySelectorAll('[data-testid="composer-task-list"] button'),
+    );
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('look at kid-1'),
+      expect.stringContaining('devbox · look at kid-2'),
+    ]);
   });
 
   it('closes the list on a click outside the chips', () => {

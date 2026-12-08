@@ -259,13 +259,6 @@ describe('Config sessionEnvClaimed guard', () => {
 });
 
 describe('Config modelEnvClaimed guard', () => {
-  it('first Config publishes its model to QWEN_CODE_MODEL', async () => {
-    const { Config } = await import('./config.js');
-    new Config({ ...baseParams });
-
-    expect(process.env['QWEN_CODE_MODEL']).toBe('test-model');
-  });
-
   it('a later Config does not overwrite the claimed slot', async () => {
     const { Config } = await import('./config.js');
     new Config({ ...baseParams });

@@ -370,10 +370,10 @@ public class ManagedAgentPropertiesTest {
         }
         // The walk must not pass vacuously: extracting a group out of
         // the properties class empties it and the millisecond
-        // exceptions would go unchecked. 41 is the current field
+        // exceptions would go unchecked. 42 is the current field
         // inventory — update it in the same change that adds or
         // removes a Duration field.
-        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(41);
+        assertThat(visited).containsAll(MILLIS_BINDINGS).hasSize(42);
     }
 
     @Test
@@ -413,6 +413,42 @@ public class ManagedAgentPropertiesTest {
                     assertThat(started.getBean(ManagedAgentProperties.class)
                             .getEvents().getBatchInterval())
                             .isEqualTo(java.time.Duration.ofMillis(150));
+                });
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    public void retiredRetentionEnabledKeyWarnsWithoutFailingStartup(
+            CapturedOutput output) {
+        new ApplicationContextRunner()
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output)
+                            .doesNotContain("qwen.managed-agent.runtime-broker.retention.enabled")
+                            .doesNotContain("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED");
+                });
+        int beforeProperty = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeProperty))
+                            .contains("qwen.managed-agent.runtime-broker.retention.enabled=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
+                });
+        int beforeEnv = output.getAll().length();
+        new ApplicationContextRunner()
+                .withPropertyValues("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                .withUserConfiguration(PropertiesConfiguration.class)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(output.getAll().substring(beforeEnv))
+                            .contains("QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED=false")
+                            .contains("qwen.managed-agent.runtime-broker.enabled")
+                            .contains("qwen.managed-agent.runtime-broker.retention.max-age");
                 });
     }
 

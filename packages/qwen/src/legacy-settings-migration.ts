@@ -550,8 +550,9 @@ function resolveProviderEnvApiKeysInMemory(
 /**
  * 0.28 authenticated from OPENAI_API_KEY + OPENAI_MODEL (or QWEN_MODEL) +
  * OPENAI_BASE_URL alone. Declares that as an `openai` provider when the user
- * settings declare none. The model follows 0.28's precedence: settings
- * `model.name` over the environment.
+ * settings declare none. Each variable comes from `env`, then the settings
+ * `env` block, the same order step 12 resolves the apiKey placeholder in. The
+ * model follows 0.28's precedence: settings `model.name` over the environment.
  */
 function addEnvOpenAIProvider(
   target: Record<string | symbol, unknown>,
@@ -564,9 +565,12 @@ function addEnvOpenAIProvider(
   ) {
     return false;
   }
-  const apiKey = env['OPENAI_API_KEY']?.trim();
-  const baseUrl = env['OPENAI_BASE_URL']?.trim();
-  const envModel = env['OPENAI_MODEL']?.trim() || env['QWEN_MODEL']?.trim();
+  const settingsEnv = isRecord(target['env']) ? target['env'] : {};
+  const lookup = (name: string): string | undefined =>
+    [env[name], settingsEnv[name]].find(isNonEmptyString)?.trim();
+  const apiKey = lookup('OPENAI_API_KEY');
+  const baseUrl = lookup('OPENAI_BASE_URL');
+  const envModel = lookup('OPENAI_MODEL') ?? lookup('QWEN_MODEL');
   if (!apiKey || !baseUrl || !envModel) {
     return false;
   }
@@ -581,7 +585,9 @@ function addEnvOpenAIProvider(
       models: [{ model }],
     } satisfies CustomProviderSetting,
   };
-  if (!configuredModel) {
+  // The kernel reads model.name up to its first `/` as the provider, while
+  // 0.28 sent ids such as OpenRouter's `openai/gpt-4o` as is.
+  if (!configuredModel || configuredModel.includes('/')) {
     ensureObject(target, 'model')['name'] = `openai/${model}`;
   }
   return true;

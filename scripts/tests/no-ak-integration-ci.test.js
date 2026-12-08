@@ -238,6 +238,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/mods-prompt-submit.test.ts',
       './cli/mods-claude-332.test.ts',
       './cli/mods-env-settings-telemetry.test.ts',
+      './cli/mods-session-messages.test.ts',
       './cli/mods-acp.test.ts',
       './cli/qwen-serve-conversations-root.test.ts',
       './cli/qwen-serve-routes.test.ts',
@@ -274,6 +275,7 @@ describe('no-AK integration CI wiring', () => {
       './sdk-typescript/tool-control.test.ts',
       './sdk-typescript/workflow-intent.test.ts',
       './sdk-typescript/workflow-mode.test.ts',
+      './sdk-typescript/session-id.test.ts',
     ];
     expect(packageJson.scripts[NO_AK_SCRIPT]).toBe(
       [
@@ -408,6 +410,7 @@ describe('no-AK integration CI wiring', () => {
       'interactive/submitted-prompt-provenance.test.ts': 'Runtime budget',
       'interactive/tui-checkpoint-restore.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-clipboard-source.test.ts': 'Dedicated TUI parity gate',
+      'interactive/tui-dialog-bounds.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-extension-acquisition.test.ts':
         'Dedicated TUI parity gate',
       'interactive/tui-foreground-shell.test.ts': 'Dedicated TUI parity gate',
@@ -421,7 +424,6 @@ describe('no-AK integration CI wiring', () => {
       'sdk-typescript/mcp-server.test.ts': 'Real model required',
       'sdk-typescript/message-event-pairing.test.ts': 'Real model required',
       'sdk-typescript/multi-turn.test.ts': 'Real model required',
-      'sdk-typescript/session-id.test.ts': 'Real model required',
       'sdk-typescript/single-turn.test.ts': 'Real model required',
     };
     for (const [file, reason] of Object.entries(exemptions)) {

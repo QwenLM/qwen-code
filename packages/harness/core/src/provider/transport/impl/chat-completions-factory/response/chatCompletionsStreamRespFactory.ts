@@ -247,7 +247,7 @@ function throwIfErrorChunk(chunk: ChatCompletionChunk): void {
     ? error.message
     : JSON.stringify(error);
   const code = (error as Record<string, unknown>)['code'];
-  throw new ClientError(`Chat Completions 流内错误：${message}`, {
+  throw new ClientError(`Chat Completions stream error: ${message}`, {
     code:
       typeof code === 'string' || typeof code === 'number'
         ? String(code)
@@ -267,7 +267,7 @@ function throwIfErrorFinish(chunk: ChatCompletionChunk, received: string): void 
   if ((choice?.finish_reason as string | undefined) !== 'error_finish') return;
   const message =
     choice?.delta?.content?.trim() || received.trim() || 'Unknown stream error';
-  throw new ClientError(`Chat Completions 流内错误：${message}`, {
+  throw new ClientError(`Chat Completions stream error: ${message}`, {
     responseBody: JSON.stringify({ error: { message } }),
   });
 }

@@ -36,9 +36,13 @@ public class ManagedSideQueryService {
     private record Execution(String tenant, String actor, String session, String query,
             SideQueryTarget target, Claim claim, AtomicBoolean submitted, long deadlineAt) {
         Map<String, Object> wireClaim() {
-            return Map.of("instanceId", claim.instanceId(), "bootId", claim.bootId(),
-                    "generation", claim.generation(), "token", claim.token());
+            return ManagedSideQueryService.wireClaim(claim);
         }
+    }
+
+    private static Map<String, Object> wireClaim(Claim claim) {
+        return Map.of("instanceId", claim.instanceId(), "bootId", claim.bootId(),
+                "generation", claim.generation(), "token", claim.token());
     }
 
     public ManagedSideQueryService(ManagedSideQueries queries, ManagedAgentSettings settings,
@@ -138,13 +142,19 @@ public class ManagedSideQueryService {
         Query cancelled = queries.cancel(tenant, actor, session, query);
         var execution = executions.get(query);
         if (execution != null) {
-            try {
-                executor.execute(() -> abort(execution));
-            } catch (RejectedExecutionException shuttingDown) {
-                abort(execution);
-            }
+            dispatchAbort(() -> abort(execution));
+        } else if ("cancelled".equals(cancelled.status())) {
+            dispatchAbort(() -> abortRemote(tenant, session, query));
         }
         return cancelled;
+    }
+
+    private void dispatchAbort(Runnable action) {
+        try {
+            executor.execute(action);
+        } catch (RejectedExecutionException shuttingDown) {
+            action.run();
+        }
     }
 
     private static void abort(Execution execution) {
@@ -152,6 +162,18 @@ public class ManagedSideQueryService {
             execution.target().cancel(execution.query(), execution.wireClaim());
         } catch (RuntimeException unavailable) {
             // SQL fencing remains authoritative when the process cannot be reached.
+        }
+    }
+
+    private void abortRemote(String tenant, String session, String query) {
+        try {
+            Claim claim = queries.claimOf(tenant, session, query);
+            if (claim != null) {
+                harness.cancelSideQuery(tenant, session, query,
+                        claim.instanceId(), claim.bootId(), wireClaim(claim));
+            }
+        } catch (RuntimeException unavailable) {
+            // SQL fencing remains authoritative when the claim or process cannot be reached.
         }
     }
 

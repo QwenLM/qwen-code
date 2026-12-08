@@ -34,7 +34,7 @@ describe('findLegacyToolNamesInSettings', () => {
             { matcher: 'Bash' },
             { matcher: '^run_shell_command$|Read' },
           ],
-          PostToolUse: [{ matcher: 'Edit | write_file' }],
+          PostToolUse: [{ matcher: 'Edit|write_file' }],
           // Not a tool event: its matcher is not a tool name.
           SessionStart: [{ matcher: 'Shell' }],
         },
@@ -43,6 +43,44 @@ describe('findLegacyToolNamesInSettings', () => {
       'hooks.PreToolUse[1].matcher: `run_shell_command` is a 0.28 tool name; use `Bash` instead.',
       'hooks.PostToolUse[0].matcher: `write_file` is a 0.28 tool name; use `Write` instead.',
     ]);
+  });
+
+  it('reads a hook matcher as the kernel does, as an unanchored regex', () => {
+    const matched = (matcher: string) =>
+      findLegacyToolNamesInSettings({ hooks: { PreToolUse: [{ matcher }] } });
+
+    expect(matched('^(run_shell_command|write_file)$')).toEqual([
+      'hooks.PreToolUse[0].matcher: `run_shell_command` is a 0.28 tool name; use `Bash` instead.',
+      'hooks.PreToolUse[0].matcher: `write_file` is a 0.28 tool name; use `Write` instead.',
+    ]);
+    expect(matched('run_shell_command.*')).toHaveLength(1);
+    expect(matched('(read_file)|Bash')).toHaveLength(1);
+    // Not a regex: the kernel compares the whole matcher by name.
+    expect(matched('read_file(')).toHaveLength(1);
+
+    // Still fires on the new tool, so nothing is lost.
+    expect(matched('^(run_shell_command|Bash)$')).toEqual([]);
+    expect(matched('[Ee]dit|Write')).toEqual([]);
+    expect(matched('.*')).toEqual([]);
+    // MCP tools: only part of `grep_search` / `save_memory` matches.
+    expect(matched('search')).toEqual([]);
+    expect(matched('mcp__.*__memory')).toEqual([]);
+  });
+
+  it('rejects `Task` and `Shell`, naming the current tools they match', () => {
+    const matched = (matcher: string) =>
+      findLegacyToolNamesInSettings({ hooks: { PreToolUse: [{ matcher }] } });
+
+    expect(matched('Task')).toEqual([
+      expect.stringMatching(
+        /^hooks\.PreToolUse\[0\]\.matcher: `Task` is a 0\.28 tool name; use `Agent` instead\. To match .*`TaskCreate`.*, name them instead\.$/,
+      ),
+    ]);
+    expect(matched('Shell')).toEqual([
+      expect.stringContaining('use `Bash` instead. To match `PowerShell`'),
+    ]);
+    // `Goal` still matches its replacement `GetGoal`.
+    expect(matched('Goal')).toEqual([]);
   });
 
   it('accepts current names and unexpected shapes', () => {

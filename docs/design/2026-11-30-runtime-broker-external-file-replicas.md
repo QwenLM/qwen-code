@@ -40,3 +40,28 @@ polling, and release across replicas. Check that file work uses the original
 Worker with one execution receipt and that foreign, released, or unverified
 Sessions cannot reach it. In the Hangzhou acceptance run, verify exact file
 bytes, the original Turn's terminal event, and Session cleanup.
+
+## Revision 2: All external placements and remaining post-acquire routes
+
+Routine cold adoption now applies to every admitted external placement rather
+than only the external-files capability digest:
+
+- `external-workspace` bindings admitted by
+  `WorkspaceExecutionProfile.isExternalWorkspaceRequest` (`CAPABILITY_DIGEST`,
+  `EXTERNAL_SHELL_CAPABILITY_DIGEST` with session isolation, and
+  `DEVELOPER_CAPABILITY_DIGEST`);
+- `external-scratch` bindings with session isolation and no managed context.
+
+Local, SSH, static, and non-admitted workspace placements remain local-only on
+routine requests and continue returning `404 runtime_session_not_found` on a
+cold replica.
+
+The remaining post-acquire routes that previously looked up only the local
+registry now route through the same cold-adoption lookup:
+
+- deferred `startExecution` without inline `payloadJson`;
+- `acknowledgeExecution` (both local Tool v3 receipts and publication v3
+  receipts);
+- `installPublisher` when `writerGeneration` is omitted;
+- prepared provider cancellation confirmation retries on a cold external
+  replica.

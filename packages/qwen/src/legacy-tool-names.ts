@@ -168,6 +168,11 @@ const LEGACY_TOOL_NAMES: ReadonlyMap<string, string | undefined> = new Map([
   ['RecallMediaMemory', undefined],
 ]);
 
+/** Each 0.28 name with its new name, if any. */
+export const LEGACY_TOOL_ENTRIES: ReadonlyArray<
+  readonly [string, string | undefined]
+> = [...LEGACY_TOOL_NAMES];
+
 /**
  * Explains why a tool rule names a 0.28 tool, or returns undefined when it
  * does not. A rule is `Name` or `Name(specifier)`.

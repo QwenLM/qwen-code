@@ -593,10 +593,13 @@ async function appRpc(
 }
 
 async function openNavigationPage(page: Page, name: string) {
-  await page
-    .locator('[data-web-shell-navigation-rail]')
-    .getByRole('button', { name: 'More', exact: true })
-    .click();
+  const rail = page.locator('[data-web-shell-navigation-rail]');
+  const direct = rail.getByRole('button', { name, exact: true });
+  if ((await direct.count()) > 0) {
+    await direct.click();
+    return;
+  }
+  await rail.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .locator('[data-web-shell-sidebar-more]')
     .getByRole('button', { name, exact: true })

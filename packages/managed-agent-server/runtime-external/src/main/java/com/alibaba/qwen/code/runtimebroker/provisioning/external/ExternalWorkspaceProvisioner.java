@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -67,12 +68,18 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
 
     public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout) {
-        this(client, registry, providerId, startupTimeout, null);
+        this(client, registry, providerId, startupTimeout, null, null);
     }
 
     public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout, String extensionCacheDirectory) {
-        super(client, providerId, startupTimeout);
+        this(client, registry, providerId, startupTimeout, extensionCacheDirectory, null);
+    }
+
+    public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
+            String providerId, Duration startupTimeout, String extensionCacheDirectory,
+            RuntimeBindingRepository bindings) {
+        super(client, providerId, startupTimeout, bindings);
         this.registry = Objects.requireNonNull(registry, "registry");
         this.client = client;
         this.provider = providerId;
@@ -249,9 +256,13 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             // The attested Worker confirms drained only after retiring its extension lifecycle.
             String mode = extensions
                     ? ManagedExtensionExecutionProfile.mode(binding.getRequest().getScope().getCapabilityDigest()) : null;
-            var receipt = stop.thenApply(ignored -> new RuntimeDrainReceipt(binding.getBindingId(),
-                    binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
-                    binding.getResourceHandle(), Instant.now(), mode, extensions ? "process_group" : null));
+            var receipt = stop.thenApply(ignored -> {
+                RuntimeDrainReceipt value = new RuntimeDrainReceipt(binding.getBindingId(),
+                        binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
+                        binding.getResourceHandle(), Instant.now(), mode, extensions ? "process_group" : null);
+                forgetPlacement(binding.getRequest(), binding.getProvisionSeed());
+                return value;
+            });
             receipt.whenComplete((ignored, error) -> {
                 if (receipt.isCancelled()) {
                     stop.cancel(true);

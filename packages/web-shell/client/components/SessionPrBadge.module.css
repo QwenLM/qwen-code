@@ -50,7 +50,7 @@
 .watchDot {
   width: 6px;
   height: 6px;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   border-radius: 999px;
   flex-shrink: 0;
 }
@@ -82,4 +82,181 @@
   .watchDotFixing {
     animation: none;
   }
+}
+
+.attentionGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  overflow: visible;
+  gap: 3px;
+  margin-inline-start: 2px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--muted-foreground, #6b7280) 24%, transparent);
+}
+
+.attentionItem {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  overflow: visible;
+  gap: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.attentionGroup .attentionItem svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  color: currentColor;
+}
+
+.sessionPrBadgeCompact .attentionGroup {
+  gap: 2px;
+  margin-inline-start: 1px;
+  padding-inline-start: 3px;
+}
+
+.sessionPrBadgeCompact .attentionGroup .attentionItem svg {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+}
+
+.attentionDanger {
+  color: var(--destructive, #ef4444);
+}
+
+.attentionSuccess {
+  color: var(--success-color, #22c55e);
+}
+
+.attentionWarning {
+  color: var(--warning-color, #f59e0b);
+}
+
+.attentionInfo {
+  color: var(--color-accent-fg, #3b82f6);
+}
+
+.attentionMuted {
+  color: var(--muted-foreground, #6b7280);
+}
+
+.prTooltipContent {
+  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  max-height: min(360px, var(--radix-tooltip-content-available-height, 360px));
+}
+
+.prTooltipBody {
+  min-width: 180px;
+  max-width: 280px;
+  min-height: 0;
+  max-height: min(360px, var(--radix-tooltip-content-available-height, 360px));
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: start;
+}
+
+.prTooltipBody > * {
+  flex-shrink: 0;
+}
+
+.prTooltipHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--popover-foreground);
+}
+
+.prTooltipHeader svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+}
+
+.prTooltipTitle {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.prTooltipUrl {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.prTooltipDivider {
+  height: 1px;
+  background: color-mix(in srgb, var(--border, currentColor) 60%, transparent);
+}
+
+.attentionDetailList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.attentionDetailRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--popover-foreground);
+}
+
+.attentionDetailIcon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  margin-top: 2px;
+}
+
+.attentionDetailText {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.attentionDetailLabel {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.attentionDetailSub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.attentionMetaList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+
+.attentionMetaLine {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
 }

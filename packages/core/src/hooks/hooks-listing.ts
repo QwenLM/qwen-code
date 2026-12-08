@@ -359,7 +359,9 @@ function settingsRows(
     definition: Record<string, unknown>,
   ): boolean => {
     const parts = [
-      keyPart(hookRegistryIdentity(raw as HookConfig)),
+      keyPart(
+        hookRegistryIdentity(raw as HookConfig, eventName as HookEventName),
+      ),
       keyPart(definition['matcher']),
       keyPart(definition['sequential']),
     ];

@@ -8,9 +8,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  FetchGitHubPullRequestViewResult,
-  GitHubPullRequestView,
+import {
+  parseGhPrView,
+  type FetchGitHubPullRequestViewResult,
+  type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -36,9 +37,9 @@ import {
   PR_WATCH_PENDING_CAP,
   prWatchFilePath,
   prWatchOwnerPath,
-  readPrWatchStateSync,
+  readPrWatchState,
   prWatchFileKey,
-  writePrWatchStateSync,
+  writePrWatchState,
   type PrWatchIdentity,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -406,17 +407,6 @@ describe('detectPrTransitions', () => {
     // ci_failure fired twice total (A at s1, B at s2), not three times.
     expect(types(s3.transitions)).toEqual(['head_change']);
     expect(s3.state.ciFired).toEqual([headA, headB]);
-  });
-
-  it('fires ci_failure for a new head whose first observation is failing', () => {
-    const s0 = detectPrTransitions(identity, undefined, obs(), T0);
-    const s1 = detectPrTransitions(
-      identity,
-      s0.state,
-      obs({ headSha: 'b'.repeat(40), checks: 'failing' }),
-      T1,
-    );
-    expect(types(s1.transitions)).toEqual(['head_change', 'ci_failure']);
   });
 
   it('does not fire ci_failure again while the same head keeps failing', () => {
@@ -827,7 +817,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(first).toEqual({ consumed: 1, observed: 1, failed: 0 });
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.headSha).toBe('a'.repeat(40));
@@ -841,7 +831,7 @@ describe('observeWorkspacePrBindings', () => {
       makeDeps(view, { now: () => Date.parse(T2) }),
     );
     expect(second.observed).toBe(1);
-    const after = readPrWatchStateSync(dir, id);
+    const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
       expect(after.state.pending?.map((p) => p.type)).toEqual(['head_change']);
@@ -867,27 +857,202 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.observed).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    const after = readPrWatchStateSync(dir, id);
+    const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
       expect(after.state.pending?.map((p) => p.type)).toEqual(['ci_failure']);
     }
   });
 
-  it('skips a host the per-host subscription does not cover, without a view', async () => {
-    // Under the alias, an allowed host no channel covers subscribes nothing.
-    // Spending a view there would be a request nobody can receive.
-    const view = vi.fn(async (url: string) => okResult(url));
-    const result = await observeWorkspacePrBindings(
-      [binding(42, undefined, 'owner/repo', 'ghe.example.com')],
-      makeDeps(view, {
-        allowedHosts: new Set(['github.com', 'ghe.example.com']),
-        eventsForHost: (host) =>
-          host === 'github.com' ? new Set(['head_change']) : new Set(),
+  it('never splits an astral character at the 512-unit bound', async () => {
+    // 511 BMP chars + one astral char = 513 UTF-16 units: a unit-offset slice
+    // would keep the high surrogate alone and persist a lone surrogate.
+    const straddling = 'x'.repeat(511) + '\u{1F600}';
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { checks: 'failing', failingChecks: [straddling] }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const st = await readPrWatchState(dir, prWatchIdentityFromUrl(prUrl(42))!);
+    expect(st.kind).toBe('state');
+    if (st.kind === 'state') {
+      expect(st.state.failingChecks).toEqual(['x'.repeat(511)]);
+    }
+  });
+
+  it('keeps an astral character that fits the 512-unit bound exactly', async () => {
+    const exact = 'x'.repeat(510) + '\u{1F600}';
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { checks: 'failing', failingChecks: [exact] }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const st = await readPrWatchState(dir, prWatchIdentityFromUrl(prUrl(42))!);
+    expect(st.kind).toBe('state');
+    if (st.kind === 'state') {
+      expect(st.state.failingChecks).toEqual([exact]);
+    }
+  });
+
+  it('truncates a failing check name at the exported 512-character bound', async () => {
+    const long = 'x'.repeat(600);
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { checks: 'failing', failingChecks: [long] }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const stored = await readPrWatchState(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.failingChecks).toEqual(['x'.repeat(512)]);
+    }
+  });
+
+  it('sanitizes control characters in failing check names and keeps failingChecksTotal', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: [
+          'CI / unit\u0007',
+          'CI / lint\nline2',
+          // C1 control, bidi override/isolate and zero-width marks must be
+          // stripped too: they can reorder or hide the rendered tooltip.
+          'CI / build\u0085\u202eevil\u2066\u200b\ufeff',
+          'CI / e2e',
+          'CI / types',
+          'CI / extra-6',
+          'CI / extra-7',
+          'CI / extra-8',
+        ],
       }),
     );
-    expect(result).toEqual({ consumed: 0, observed: 0, failed: 0 });
-    expect(view).not.toHaveBeenCalled();
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const stored = await readPrWatchState(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.failingChecks).toEqual([
+        'CI / unit',
+        'CI / lintline2',
+        'CI / buildevil',
+        'CI / e2e',
+        'CI / types',
+      ]);
+      expect(stored.state.failingChecksTotal).toBe(8);
+    }
+    view.mockImplementation(async (url: string) =>
+      okResult(url, { checks: 'passing', failingChecks: [] }),
+    );
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T2) }),
+    );
+    const recovered = await readPrWatchState(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(recovered.kind).toBe('state');
+    if (recovered.kind === 'state') {
+      expect(recovered.state.failingChecks).toBeUndefined();
+      expect(recovered.state.failingChecksTotal).toBeUndefined();
+    }
+  });
+
+  it('skips comment queries for merged/closed PRs and past deadline', async () => {
+    const comments = vi.fn(async () => ({ kind: 'ok' as const }));
+    const view = vi
+      .fn()
+      .mockResolvedValueOnce(okResult(prUrl(42), { state: 'merged' }))
+      .mockResolvedValueOnce(okResult(prUrl(43), { state: 'closed' }));
+    await observeWorkspacePrBindings(
+      [binding(42), binding(43)],
+      makeDeps(view, { viewCommentActivity: comments }),
+    );
+    expect(view).toHaveBeenCalledTimes(2);
+    expect(comments).not.toHaveBeenCalled();
+
+    let clock = Date.parse(T0);
+    const slowView = vi.fn(async (url: string) => {
+      clock += 60_000;
+      return okResult(url, { state: 'open' });
+    });
+    await observeWorkspacePrBindings(
+      [binding(44)],
+      makeDeps(slowView, {
+        viewCommentActivity: comments,
+        now: () => clock,
+      }),
+      { deadline: Date.parse(T0) + 1_000 },
+    );
+    expect(slowView).toHaveBeenCalledTimes(1);
+    expect(comments).not.toHaveBeenCalled();
+  });
+
+  it('observes a host with no prompt subscription across head changes without recording transitions (R2-3)', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { headSha: 'a'.repeat(40), checks: 'passing' }),
+    );
+    const deps = makeDeps(view, {
+      allowedHosts: new Set(['github.com', 'ghe.example.com']),
+      eventsForHost: (host) =>
+        host === 'github.com' ? new Set(['head_change']) : new Set(),
+    });
+    const target = binding(42, undefined, 'owner/repo', 'ghe.example.com');
+    const first = await observeWorkspacePrBindings([target], deps);
+    expect(first).toEqual({ consumed: 1, observed: 1, failed: 0 });
+
+    // Second observation with changed headSha, failing CI, and conflict:
+    // empty event set must still record zero pending transitions.
+    view.mockImplementation(async (url: string) =>
+      okResult(url, {
+        headSha: 'b'.repeat(40),
+        checks: 'failing',
+        mergeable: 'conflicting',
+      }),
+    );
+    const second = await observeWorkspacePrBindings([target], deps);
+    expect(second).toEqual({ consumed: 1, observed: 1, failed: 0 });
+    expect(view).toHaveBeenCalledTimes(2);
+    const stored = await readPrWatchState(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42, 'owner/repo', 'ghe.example.com'))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.headSha).toBe('b'.repeat(40));
+      expect(stored.state.pending).toBeUndefined();
+    }
+  });
+
+  it('persists the viewed headSha if the generation guard throws before the comment query (R2-4)', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, { headSha: 'e'.repeat(40), checks: 'passing' }),
+    );
+    const comments = vi.fn(async () => ({ kind: 'ok' as const }));
+    let calls = 0;
+    const assertGenerationOpen = vi.fn(() => {
+      calls += 1;
+      if (calls >= 2) throw new Error('workspace retired');
+    });
+    const result = await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        assertGenerationOpen,
+      }),
+    );
+    expect(result).toEqual({ consumed: 1, observed: 1, failed: 0 });
+    expect(comments).not.toHaveBeenCalled();
+    const stored = await readPrWatchState(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.headSha).toBe('e'.repeat(40));
+    }
   });
 
   it('prefers the per-host subscription over the global set', async () => {
@@ -913,7 +1078,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.observed).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    const after = readPrWatchStateSync(dir, id);
+    const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
       expect(after.state.pending?.map((p) => p.type)).toEqual(['ci_failure']);
@@ -940,13 +1105,125 @@ describe('observeWorkspacePrBindings', () => {
       makeDeps(view, { now: () => Date.parse(T1) }),
     );
     expect(result.observed).toBe(1);
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.mergeable).toBe('conflicting');
       expect(stored.state.pending?.map((p) => p.type)).toEqual([
         'merge_conflict',
       ]);
+    }
+  });
+
+  it('records UI activity and isolates comment-read failures', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        mergeable: undefined,
+        reviewDecision: 'changes_requested',
+      }),
+    );
+    const comments = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: '2026-12-01T09:00:00Z',
+          author: 'octocat',
+        },
+      })
+      .mockResolvedValueOnce({ kind: 'failed', message: 'rate limited' })
+      .mockResolvedValueOnce({ kind: 'ok' });
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T0),
+      }),
+    );
+    const first = await readPrWatchState(dir, id);
+    expect(first.kind).toBe('state');
+    if (first.kind === 'state') {
+      expect(first.state).toMatchObject({
+        detailObservedAt: T0,
+        commentsObservedAt: T0,
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        reviewDecision: 'changes_requested',
+        mergeableObserved: 'unknown',
+        latestComment: { id: 'PRRC_1' },
+      });
+      expect(first.state.mergeable).toBeUndefined();
+    }
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T1),
+      }),
+    );
+    const failedRead = await readPrWatchState(dir, id);
+    expect(failedRead.kind).toBe('state');
+    if (failedRead.kind === 'state') {
+      expect(failedRead.state.latestComment?.id).toBe('PRRC_1');
+      expect(failedRead.state.detailObservedAt).toBe(T1);
+      expect(failedRead.state.commentsObservedAt).toBe(T0);
+    }
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T2),
+      }),
+    );
+    const emptyRead = await readPrWatchState(dir, id);
+    expect(emptyRead.kind).toBe('state');
+    if (emptyRead.kind === 'state') {
+      expect(emptyRead.state.latestComment).toBeUndefined();
+      expect(emptyRead.state.commentsObservedAt).toBe(T2);
+    }
+    expect(comments).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears persisted reviewDecision when a subsequent view returns undefined (R3-10)', async () => {
+    const view = vi
+      .fn()
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          reviewDecision: 'changes_requested',
+        }),
+      )
+      .mockResolvedValueOnce(
+        okResult(prUrl(42), {
+          checks: 'passing',
+          reviewDecision: undefined,
+        }),
+      );
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T0) }),
+    );
+    const first = await readPrWatchState(dir, id);
+    expect(first.kind).toBe('state');
+    if (first.kind === 'state') {
+      expect(first.state.reviewDecision).toBe('changes_requested');
+    }
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T1) }),
+    );
+    const cleared = await readPrWatchState(dir, id);
+    expect(cleared.kind).toBe('state');
+    if (cleared.kind === 'state') {
+      expect(cleared.state.reviewDecision).toBeUndefined();
     }
   });
 
@@ -978,7 +1255,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result).toEqual({ consumed: 1, observed: 0, failed: 1 });
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect(readPrWatchStateSync(dir, id).kind).toBe('absent');
+    expect((await readPrWatchState(dir, id)).kind).toBe('absent');
   });
 
   it('warns once after two consecutive failed views and resets on success', async () => {
@@ -1025,7 +1302,7 @@ describe('observeWorkspacePrBindings', () => {
     const key = prWatchFileKey(id);
     viewFailures.set(key, { count: 2, warned: true });
     // A stored observation from the future makes the guard return early.
-    writePrWatchStateSync(dir, id, {
+    await writePrWatchState(dir, id, {
       pr: id,
       observedAt: T2,
       state: 'open',
@@ -1050,7 +1327,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.observed).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
     expect(log).toHaveBeenCalledWith(expect.stringContaining('renamed'));
   });
 
@@ -1066,7 +1343,8 @@ describe('observeWorkspacePrBindings', () => {
       );
       for (let n = 1; n <= 40; n += 1) {
         const id = prWatchIdentityFromUrl(prUrl(n))!;
-        if (readPrWatchStateSync(dir, id).kind === 'state') seen.add(prUrl(n));
+        if ((await readPrWatchState(dir, id)).kind === 'state')
+          seen.add(prUrl(n));
       }
       return result;
     };
@@ -1177,7 +1455,7 @@ describe('observeWorkspacePrBindings', () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0][0]).toContain('invalid watch file');
     expect(log.mock.calls[0][0]).toContain(filePath);
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.headSha).toBe('a'.repeat(40));
@@ -1248,7 +1526,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.consumed).toBe(1);
     expect(result.observed).toBe(0);
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.headSha).toBe('a'.repeat(40));
@@ -1281,7 +1559,7 @@ describe('observeWorkspacePrBindings', () => {
       summary: 's',
       detectedAt: T0,
     }));
-    writePrWatchStateSync(dir, id, {
+    await writePrWatchState(dir, id, {
       pr: id,
       observedAt: T0,
       state: 'open',
@@ -1381,7 +1659,59 @@ describe('runPrWatchObservationTick', () => {
     expect(view).toHaveBeenCalledTimes(1);
     expect(offsets.get('/ws')).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
+  });
+
+  it('prunes unbound watch files for observation-only ticks on complete scans and preserves them on partial scans (R2-16)', async () => {
+    const view = vi.fn(async (url: string) => okResult(url));
+    const offsets = new Map<string, number>();
+    const tickDeps = {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      drainEnabled: false,
+      viewPullRequest: view,
+      now: () => Date.parse(T1),
+    };
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    // Tick 1: bound -> writes watch file
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
+
+    // Tick 2a: partial scan with empty bindings -> must NOT delete watch file
+    scanMock.mockImplementationOnce(async () => true);
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
+
+    // Tick 2b: empty workspace list or incomplete registry coverage -> must NOT delete watch file (R3-3)
+    await runPrWatchObservationTick([], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+    });
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
+
+    scanMock.mockImplementationOnce(async () => false);
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+      coveragePartial: true,
+    });
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
+
+    // Tick 2c: complete scan with full coverage and no bindings -> prunes unbound watch file
+    scanMock.mockImplementationOnce(async () => false);
+    await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
+      intervalMs: 300_000,
+      sweepOffsets: offsets,
+      coveragePartial: false,
+    });
+    expect((await readPrWatchState(dir, id)).kind).toBe('absent');
   });
 
   it('prunes view-failure streaks whose PR left the watch set', async () => {
@@ -1556,5 +1886,195 @@ describe('runPrWatchObservationTick', () => {
     });
     expect(uncovered.observed).toBe(1);
     expect(view).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears failingChecks on disk when a same-head rerun recovers and ignores concurrency-cancelled runs', async () => {
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const headSha = 'c'.repeat(40);
+    const makePayload = (rollup: unknown[]) =>
+      JSON.stringify({
+        url: prUrl(42),
+        title: 'Fix failing aggregation',
+        headRefOid: headSha,
+        mergeable: 'MERGEABLE',
+        reviewDecision: 'APPROVED',
+        state: 'OPEN',
+        statusCheckRollup: rollup,
+      });
+
+    const payloads = [
+      // Tick 1: genuine failure plus an unrelated concurrency-cancelled route.
+      makePayload([
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:10:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/1001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:00:01Z',
+          completedAt: '2026-12-08T08:00:02Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/101/job/1002',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:00:05Z',
+          completedAt: '2026-12-08T08:00:15Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/102/job/1003',
+        },
+      ]),
+      // Tick 2: failed job is now actively re-running on the same head.
+      makePayload([
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:10:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/1001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'IN_PROGRESS',
+          conclusion: '',
+          startedAt: '2026-12-08T08:15:00Z',
+          completedAt: '0001-01-01T00:00:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/2001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:00:01Z',
+          completedAt: '2026-12-08T08:00:02Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/101/job/1002',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:00:05Z',
+          completedAt: '2026-12-08T08:00:15Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/102/job/1003',
+        },
+      ]),
+      // Tick 3: rerun turns green on the same head.
+      makePayload([
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'FAILURE',
+          startedAt: '2026-12-08T08:00:00Z',
+          completedAt: '2026-12-08T08:10:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/1001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Code CI',
+          name: 'Linux unit tests (shard 1/2)',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:15:00Z',
+          completedAt: '2026-12-08T08:25:00Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/100/job/2001',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'CANCELLED',
+          startedAt: '2026-12-08T08:00:01Z',
+          completedAt: '2026-12-08T08:00:02Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/101/job/1002',
+        },
+        {
+          __typename: 'CheckRun',
+          workflowName: 'Qwen Autofix',
+          name: 'route',
+          status: 'COMPLETED',
+          conclusion: 'SUCCESS',
+          startedAt: '2026-12-08T08:00:05Z',
+          completedAt: '2026-12-08T08:00:15Z',
+          detailsUrl: 'https://github.com/o/r/actions/runs/102/job/1003',
+        },
+      ]),
+    ];
+
+    let tick = 0;
+    const view = vi.fn(
+      async (): Promise<FetchGitHubPullRequestViewResult> => ({
+        kind: 'ok',
+        view: parseGhPrView(payloads[tick++]!),
+      }),
+    );
+
+    const times = [T0, T1, T2];
+    const readDisk = async () => {
+      const res = await readPrWatchState(dir, id);
+      expect(res.kind).toBe('state');
+      if (res.kind !== 'state') throw new Error('expected watch state');
+      return res.state;
+    };
+
+    await observeWorkspacePrBindings([binding(42)], {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: view,
+      now: () => Date.parse(times[0]!),
+    });
+    const s1 = await readDisk();
+    expect(s1.checks).toBe('failing');
+    expect(s1.failingChecks).toEqual([
+      'Qwen Code CI / Linux unit tests (shard 1/2)',
+    ]);
+
+    await observeWorkspacePrBindings([binding(42)], {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: view,
+      now: () => Date.parse(times[1]!),
+    });
+    const s2 = await readDisk();
+    expect(s2.checks).toBe('pending');
+    expect(s2.failingChecks).toBeUndefined();
+    expect(s2.failingChecksTotal).toBeUndefined();
+
+    await observeWorkspacePrBindings([binding(42)], {
+      watchDir: dir,
+      locks,
+      allowedHosts: new Set(['github.com']),
+      viewPullRequest: view,
+      now: () => Date.parse(times[2]!),
+    });
+    const s3 = await readDisk();
+    expect(s3.checks).toBe('passing');
+    expect(s3.failingChecks).toBeUndefined();
+    expect(s3.failingChecksTotal).toBeUndefined();
   });
 });

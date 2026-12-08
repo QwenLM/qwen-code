@@ -14,10 +14,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SettingsService,
+  type LoadedSettings,
+  type LoadedSettingsFile,
   type SettingsSchemaDefaults,
   type SettingsSchemaType,
 } from '@qwen-code/resource';
@@ -305,6 +307,32 @@ describe('QwenSettingsService envAuth', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('reads OPENAI_* from the user .env under the environment', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-env-file-'));
+    try {
+      vi.stubEnv('OPENAI_API_KEY', undefined);
+      vi.stubEnv('OPENAI_BASE_URL', undefined);
+      vi.stubEnv('OPENAI_MODEL', 'process-model');
+      const userDir = join(root, 'home', '.qwen');
+      mkdirSync(userDir, { recursive: true });
+      writeFileSync(
+        join(userDir, '.env'),
+        'OPENAI_API_KEY=sk-file\nOPENAI_BASE_URL=http://127.0.0.1:1/v1\nOPENAI_MODEL=file-model\n',
+      );
+      const service = new QwenSettingsService({ envAuth: true });
+      service.initialize({ userConfigDir: userDir });
+
+      const user = JSON.parse(service.peekUserSettingsSource()!.read()!);
+      expect(user.providers.openai).toMatchObject({
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-file',
+        model: 'process-model',
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('QwenSettingsService 0.28 tool names', () => {
@@ -313,10 +341,13 @@ describe('QwenSettingsService 0.28 tool names', () => {
     validation: { safeParse: (data: unknown) => ({ success: true, data }) },
   } as unknown as Parameters<SettingsService['configureDefaults']>[0];
 
+  const onWriteError = vi.fn();
+
   function resolveWith(
     files: { user?: object; project?: object },
     context: { fatal: boolean; trusted: boolean },
-  ): () => unknown {
+    flagSettings?: object,
+  ): () => LoadedSettings {
     const root = mkdtempSync(join(tmpdir(), 'qwen-settings-tool-names-'));
     roots.push(root);
     const userDir = join(root, 'home', '.qwen');
@@ -335,6 +366,9 @@ describe('QwenSettingsService 0.28 tool names', () => {
     const service = new QwenSettingsService();
     service.configureDefaults(rules, {
       resolveTrust: () => context.trusted,
+      // Sessions adopt trust explicitly instead of recomputing it.
+      recomputeTrust: false,
+      onWriteError,
       ...(context.fatal
         ? {
             createFatalError: (message: string) =>
@@ -346,7 +380,11 @@ describe('QwenSettingsService 0.28 tool names', () => {
       userConfigDir: userDir,
       projectConfigDirName: '.qwen',
     });
-    return () => service.resolve({ projectPath: projectDir });
+    return () =>
+      service.resolve({
+        projectPath: projectDir,
+        ...(flagSettings ? { flagSettings } : {}),
+      });
   }
 
   const roots: string[] = [];
@@ -354,6 +392,7 @@ describe('QwenSettingsService 0.28 tool names', () => {
     for (const root of roots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
     }
+    onWriteError.mockReset();
   });
 
   const legacyDeny = { permissions: { deny: ['run_shell_command'] } };
@@ -364,7 +403,7 @@ describe('QwenSettingsService 0.28 tool names', () => {
       { fatal: true, trusted: true },
     );
     expect(resolve).toThrow(
-      /^fatal: Settings name 0\.28 tools:\n {2}\S*settings\.json: permissions\.deny\[0\]: `run_shell_command` is a 0\.28 tool name; use `Bash` instead\.$/,
+      /^fatal: Settings name 0\.28 tools:\n {2}user settings \(\S*settings\.json\): permissions\.deny\[0\]: `run_shell_command` is a 0\.28 tool name; use `Bash` instead\.$/,
     );
   });
 
@@ -381,6 +420,159 @@ describe('QwenSettingsService 0.28 tool names', () => {
     expect(
       resolveWith({ user: legacyDeny }, { fatal: false, trusted: true }),
     ).not.toThrow();
+    const settings = resolveWith({}, { fatal: false, trusted: true })();
+    expect(
+      settings.setValue('user', ['permissions', 'deny'], ['run_shell_command']),
+    ).toBe(true);
+  });
+
+  it('names inline --settings as such', () => {
+    expect(resolveWith({}, { fatal: true, trusted: true }, legacyDeny)).toThrow(
+      /\n {2}--settings: permissions\.deny\[0\]/,
+    );
+  });
+
+  it('keeps the applied settings when a reload brings in a 0.28 name', () => {
+    const settings = resolveWith(
+      { user: { permissions: { deny: ['Bash'] } } },
+      { fatal: true, trusted: true },
+    )();
+    writeFileSync(
+      settings.user.path,
+      JSON.stringify({ permissions: { deny: ['run_shell_command'] } }),
+    );
+
+    expect(() => settings.reload()).toThrow(
+      /user settings \(\S*settings\.json\): permissions\.deny\[0\]: `run_shell_command`/,
+    );
+    expect(settings.merged.permissions?.deny).toEqual(['Bash']);
+  });
+
+  it('refuses to write a 0.28 name and leaves the file as it was', () => {
+    const settings = resolveWith(
+      { user: { permissions: { deny: ['Bash'] } } },
+      { fatal: true, trusted: true },
+    )();
+    const before = readFileSync(settings.user.path, 'utf8');
+
+    expect(
+      settings.setValue('user', ['permissions', 'deny'], ['run_shell_command']),
+    ).toBe(false);
+    expect(
+      settings.setValue(
+        'user',
+        ['hooks', 'PreToolUse'],
+        [{ matcher: '^write_file$', hooks: [] }],
+      ),
+    ).toBe(false);
+    expect(readFileSync(settings.user.path, 'utf8')).toBe(before);
+    expect(onWriteError).toHaveBeenCalledWith(
+      'save',
+      expect.objectContaining({
+        message: expect.stringContaining(
+          'user settings: permissions.deny[0]: `run_shell_command`',
+        ),
+      }),
+    );
+    expect(settings.setValue('user', ['permissions', 'deny'], ['Read'])).toBe(
+      true,
+    );
+  });
+
+  it('refuses to trust a folder whose project settings name a 0.28 tool', () => {
+    const settings = resolveWith(
+      { user: {}, project: legacyDeny },
+      { fatal: true, trusted: false },
+    )();
+    const projectRoot = resolve(settings.local.path, '..', '..');
+    const before = readFileSync(settings.user.path, 'utf8');
+
+    // What the folder trust dialog writes; it exits 52 when the write fails.
+    expect(
+      settings.updateValue('user', 'permissions.trustDirectories', () => [
+        projectRoot,
+      ]),
+    ).toBe(false);
+    expect(readFileSync(settings.user.path, 'utf8')).toBe(before);
+    expect(onWriteError).toHaveBeenCalledWith(
+      'save',
+      expect.objectContaining({
+        message: expect.stringMatching(
+          /project settings \(\S*settings\.json\): permissions\.deny\[0\]/,
+        ),
+      }),
+    );
+    // Trusting another folder is still fine.
+    expect(
+      settings.updateValue('user', 'permissions.trustDirectories', () => [
+        resolve(projectRoot, 'elsewhere'),
+      ]),
+    ).toBe(true);
+
+    expect(() => settings.setTrusted(true)).toThrow(/project settings/);
+    expect(settings.isTrusted).toBe(false);
+    expect(settings.merged.permissions?.deny).toBeUndefined();
+  });
+
+  it('trusts a folder whose project settings use current names', () => {
+    const settings = resolveWith(
+      { project: { permissions: { deny: ['Bash'] } } },
+      { fatal: true, trusted: false },
+    )();
+
+    settings.setTrusted(true);
+
+    expect(settings.isTrusted).toBe(true);
+    expect(settings.merged.permissions?.deny).toEqual(['Bash']);
+  });
+
+  it('guards a projection resolved before the service had its rules', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-refresh-'));
+    roots.push(root);
+    const userDir = join(root, 'home', '.qwen');
+    const projectDir = join(root, 'repo');
+    mkdirSync(userDir, { recursive: true });
+    mkdirSync(join(projectDir, '.qwen'), { recursive: true });
+    writeFileSync(join(userDir, 'settings.json'), '{}');
+    const projectFile = join(projectDir, '.qwen', 'settings.json');
+    writeFileSync(projectFile, '{}');
+    const service = new QwenSettingsService();
+    service.initialize({
+      userConfigDir: userDir,
+      projectConfigDirName: '.qwen',
+    });
+    const settings = service.resolve({ projectPath: projectDir });
+    service.configureDefaults(rules, {
+      resolveTrust: () => false,
+      recomputeTrust: false,
+      onWriteError,
+      createFatalError: (message: string) => new Error(`fatal: ${message}`),
+    });
+
+    settings.refreshSettingsRules();
+
+    expect(
+      settings.setValue('user', ['permissions', 'deny'], ['run_shell_command']),
+    ).toBe(false);
+    settings.setTrusted(true);
+    writeFileSync(projectFile, JSON.stringify(legacyDeny));
+    expect(() => settings.reload()).toThrow(/project settings/);
+    expect(settings.merged.permissions?.deny).toBeUndefined();
+  });
+
+  it('rejects new flag settings that name a 0.28 tool', () => {
+    const settings = resolveWith({}, { fatal: true, trusted: true })();
+    const flag = {
+      path: '<flag>',
+      settings: legacyDeny,
+      originalSettings: legacyDeny,
+      readOnly: true,
+    } as unknown as LoadedSettingsFile;
+
+    expect(() => settings.setFlagSettings(flag)).toThrow(
+      /--settings: permissions\.deny\[0\]/,
+    );
+    expect(settings.merged.permissions?.deny).toBeUndefined();
   });
 });
 
@@ -415,7 +607,11 @@ describe('prepareQwenSettings', () => {
       factory.set.mockClear();
       await prepareQwenSettings({ cliModel: 'undeclared', explicitHeadless });
       const service = factory.set.mock.calls[0]![0]() as QwenSettingsService;
-      return (service as unknown as { options: unknown }).options;
+      // Leave out the environment so a failure cannot print it.
+      const { env: _env, ...options } = (
+        service as unknown as { options: Record<string, unknown> }
+      ).options;
+      return options;
     };
 
     it('passes the id and environment auth on only when the run is headless', async () => {
@@ -433,5 +629,21 @@ describe('prepareQwenSettings', () => {
         envAuth: true,
       });
     });
+  });
+
+  it('gives services the environment from before the CLI loads a .env', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', 'http://user.example/v1');
+    factory.set.mockClear();
+    await prepareQwenSettings();
+    // As a project .qwen/.env loaded into process.env later would.
+    vi.stubEnv('OPENAI_BASE_URL', 'http://project.example/v1');
+    const service = factory.set.mock.calls[0]![0]() as QwenSettingsService;
+    const { env } = (
+      service as unknown as {
+        options: { env: Record<string, string | undefined> };
+      }
+    ).options;
+    expect(env['OPENAI_BASE_URL']).toBe('http://user.example/v1');
+    vi.unstubAllEnvs();
   });
 });

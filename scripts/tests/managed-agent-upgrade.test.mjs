@@ -830,10 +830,6 @@ async function rig(t, overrides = {}) {
             environment.get('QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER') ?? '',
           serverUrl: serverBaseUrl(environment),
           healthUrl: `${serverBaseUrl(environment)}/actuator/health`,
-          harnessBaseUrl:
-            environment.get('QWEN_MANAGED_AGENT_HARNESS_BASE_URL') ??
-            'http://127.0.0.1:4170',
-          harnessOrigin: 'true',
           ...host.resolved,
         };
         return {
@@ -2539,17 +2535,15 @@ test('verify runs the online preflight and reads the API', async (t) => {
 test('start and verify reach the listeners the server resolves', async (t) => {
   const { host, target } = await backedUp(t);
   assert.equal(await host.upgrade('install', '--backup', target), 0);
-  // The server port, a management port and the Harness URL set in a
-  // configuration file, which server.env does not show.
+  // The server port and management port set in a configuration file, which
+  // server.env does not show.
   host.resolved = {
     serverUrl: 'http://127.0.0.1:9090',
     healthUrl: 'http://127.0.0.1:9091/manage/actuator/health',
-    harnessBaseUrl: 'http://127.0.0.1:4171',
   };
   host.responses['GET /manage/actuator/health'] = { status: 'UP' };
   const urls = () => [...new Set(host.requests.map(({ url }) => url))];
   assert.equal(await host.upgrade('start'), 0);
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4171']);
   assert.deepEqual(urls(), ['http://127.0.0.1:9091/manage/actuator/health']);
   assert.ok(
     host.output.includes(
@@ -2576,11 +2570,10 @@ test('start and verify reach the listeners the server resolves', async (t) => {
     'http://127.0.0.1:9090/v1/agents/sessions/s1/items?limit=20',
   ]);
 
-  // --server-url names the control plane, and the Harness stays where the
-  // configuration puts it. An @ its path holds is written %40, since a bare
-  // one cannot be told from the rest of a password, and is dialled as given.
+  // --server-url names the control plane. An @ its path holds is written %40,
+  // since a bare one cannot be told from the rest of a password, and is
+  // dialled as given.
   await host.stop();
-  host.connections = [];
   host.requests = [];
   host.responses['GET /prefix%40acme/actuator/health'] = { status: 'UP' };
   assert.equal(
@@ -2591,7 +2584,6 @@ test('start and verify reach the listeners the server resolves', async (t) => {
     ),
     0,
   );
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4171']);
   assert.deepEqual(urls(), [
     'http://proxy.test:8443/prefix%40acme/actuator/health',
   ]);
@@ -2622,9 +2614,7 @@ test('start and verify reach the listeners the server resolves', async (t) => {
 });
 
 test('start and verify use server.env when the configuration does not resolve', async (t) => {
-  const { host, target } = await backedUp(t, {
-    serverEnv: ['QWEN_MANAGED_AGENT_HARNESS_BASE_URL=http://127.0.0.1:4172'],
-  });
+  const { host, target } = await backedUp(t);
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.resolveFailure = 'cannot resolve the server configuration: refused';
   host.responses['GET /actuator/health'] = { status: 'UP' };
@@ -2634,31 +2624,26 @@ test('start and verify use server.env when the configuration does not resolve', 
       "Cannot resolve the server's listeners: cannot resolve the server configuration: refused; using the URLs server.env names, or pass --server-url.",
     ),
   );
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4172']);
   assert.deepEqual(
     [...new Set(host.requests.map(({ url }) => url))],
     ['http://127.0.0.1:18080/actuator/health'],
   );
-  // --server-url leaves nothing to fall back to but the Harness.
+  // --server-url leaves nothing for start to resolve.
   await host.stop();
-  host.connections = [];
+  host.services = [];
   assert.equal(
     await host.upgrade('start', '--server-url', 'http://127.0.0.1:18081'),
     0,
   );
-  assert.ok(
-    host.output.includes(
-      "Cannot resolve the server's listeners: cannot resolve the server configuration: refused; using the Harness URL server.env names.",
-    ),
-  );
-  assert.deepEqual([...new Set(host.connections)], ['127.0.0.1:4172']);
+  assert.ok(!host.output.some((line) => line.startsWith('Cannot resolve')));
+  assert.ok(!host.services.some(({ args }) => args.includes(RESOLVER)));
   // An empty one is refused, as check refuses it, rather than dropped.
   assert.equal(await host.upgrade('verify', '--server-url', ''), 1);
   assert.equal(
     host.output.at(-1),
     'verify refused: --server-url "" is not a URL.',
   );
-  // verify reaches no Harness, so it has nothing to resolve.
+  // verify has nothing to resolve when --server-url is passed.
   host.services = [];
   assert.equal(
     await host.upgrade('verify', '--server-url', 'http://127.0.0.1:18081'),
@@ -2678,103 +2663,6 @@ test('start and verify use server.env when the configuration does not resolve', 
     'start refused: --server-url "" is not a URL.',
   );
   assert.ok(!host.output.includes(`Starting ${HARNESS}`));
-
-  // Without the resolver's verdict, start takes only a plain http(s) URL, a
-  // rule of its own and narrower than the server's, since a pool would drop
-  // every member over a value the server refuses, and leaves the rest to
-  // the preflight.
-  const env = path.join(host.etc, 'server.env');
-  const base = await readFile(env, 'utf8');
-  for (const harnessUrl of [
-    'http://127.0.0.1:4172/?tenant=acme',
-    'http://svc:s3cret@127.0.0.1:4172',
-    // java.net.URI reads user information where the URL parser finds none.
-    'http://@127.0.0.1:4172',
-    'http://:@127.0.0.1:4172',
-    ' http:\\\\@127.0.0.1:4172',
-    'http://svc:2024#s3cret@127.0.0.1:4172',
-    // No host for java.net.URI, an authority it does not read, and a
-    // backslash it refuses; systemd reads a backslash in an
-    // EnvironmentFile as an escape, so the file doubles it.
-    'http://qwen_harness:4172',
-    'http:/@127.0.0.1:4172',
-    'http://127.0.0.1:4172\\\\@x',
-    // What the URL parser fetch uses reads as another address: a number,
-    // with or without a final dot or a port, in hex in either case too, or
-    // a bare 0x, and an octet with a leading zero, which it reads as octal.
-    'http://1234:4172',
-    'http://1234.:4172',
-    'http://1234/',
-    'http://0x1f:4172',
-    'http://0X1F:4172',
-    'http://0x:4172',
-    'http://010.0.0.1:4172',
-  ]) {
-    await writeFile(
-      env,
-      `${base}QWEN_MANAGED_AGENT_HARNESS_BASE_URL=${harnessUrl}\n`,
-    );
-    assert.equal(await host.upgrade('start'), 1, harnessUrl);
-    assert.match(
-      host.output.at(-1),
-      /^start refused: The control plane reaches qwen-hosted-harness at "([^"]*\*\*\*@(127\.0\.0\.1:4172\/?|x)|http:\/\/127\.0\.0\.1:4172\/\?tenant=acme|http:\/\/((qwen_harness|1234\.?|0x1f|0X1F|0x|010\.0\.0\.1):4172|1234\/))", which (carries (a query or a fragment|a user name or password|an @ before its host)|is not a plain http or https URL, a host java.net.URI and fetch read alike with a port of up to five digits and a path of URI characters, which is all start takes while the configuration does not resolve); correct/,
-    );
-    assert.ok(!host.output.join('\n').includes('s3cret'), harnessUrl);
-    assert.ok(!host.output.includes(`Starting ${HARNESS}`), harnessUrl);
-  }
-  await writeFile(
-    env,
-    `${base}QWEN_MANAGED_AGENT_HARNESS_BASE_URL=http://127.0.0.1:6000\n`,
-  );
-  assert.equal(await host.upgrade('start'), 1);
-  assert.equal(
-    host.output.at(-1),
-    'start refused: The control plane reaches qwen-hosted-harness at "http://127.0.0.1:6000", which is on port 6000, so fetch refuses to dial it; correct qwen.managed-agent.harness.base-url.',
-  );
-  assert.ok(!host.output.includes(`Starting ${HARNESS}`));
-  // The rest goes to the preflight, such as a plain URL with an @ in its
-  // path, which java.net.URI reads as the path.
-  host.preflightStatus = 1;
-  for (const [harnessUrl, waited] of [
-    ['http://127.0.0.1:4172/@acme/harness', '127.0.0.1:4172'],
-    ['http://gateway.example.com/@acme/harness', 'gateway.example.com:80'],
-    // An escape, an IPv6 address, one that ends in an IPv4 address, a
-    // label that starts with a digit before the last one, and the final dot
-    // of a fully qualified name, all of which java.net.URI reads as a host.
-    ['http://127.0.0.1:4172/a%20b', '127.0.0.1:4172'],
-    ['http://[::1]:4172', '::1:4172'],
-    ['http://[::ffff:127.0.0.1]:4172', '::ffff:7f00:1:4172'],
-    ['http://1st.harness.internal:4172/', '1st.harness.internal:4172'],
-    ['http://harness.internal.:4170/', 'harness.internal.:4170'],
-    // One label that starts with a digit, as a container's name may, with
-    // or without the final dot, and an empty port, which is the scheme's:
-    // fetch reads each as java.net.URI does.
-    ['http://4harness:4172', '4harness:4172'],
-    ['http://4harness.:4172', '4harness.:4172'],
-    ['http://harness.internal:/', 'harness.internal:80'],
-    // The top port, and port 0, on which no Harness listens: the
-    // preflight fails that one.
-    ['http://127.0.0.1:65535', '127.0.0.1:65535'],
-    ['http://127.0.0.1:0'],
-  ]) {
-    await writeFile(
-      env,
-      `${base}QWEN_MANAGED_AGENT_HARNESS_BASE_URL=${harnessUrl}\n`,
-    );
-    host.connections = [];
-    assert.equal(await host.upgrade('start'), 1, harnessUrl);
-    assert.ok(host.output.includes(`Starting ${HARNESS}`), harnessUrl);
-    if (waited) {
-      assert.deepEqual([...new Set(host.connections)], [waited], harnessUrl);
-    }
-    assert.equal(
-      host.output.at(-1),
-      `start refused: The preflight failed, so ${SERVER} stays stopped; fix its FAIL rows and run start again.`,
-    );
-    await host.stop();
-  }
-  host.preflightStatus = 0;
-  await writeFile(env, base);
 
   // An address from server.env that no URL can carry is refused as well.
   await host.stop();
@@ -2817,15 +2705,6 @@ test('refusals neutralize the DEL and C1 bytes JSON leaves in a quoted value', a
       [],
       'puts the health endpoint at "http://127.0.0.1:6000/x\uFFFD2K/actuator/health", which is on port 6000',
     ],
-    [
-      () =>
-        (host.resolved = {
-          harnessBaseUrl: 'http://127.0.0.1:4170/x\u009b2K?q',
-          harnessOrigin: 'false',
-        }),
-      [],
-      'reaches qwen-hosted-harness at "http://127.0.0.1:4170/x\uFFFD2K?q", which carries a query or a fragment',
-    ],
   ]) {
     setup();
     assert.equal(await host.upgrade('start', ...args), 1, shown);
@@ -2854,148 +2733,6 @@ test('start refuses listeners it cannot reach before it starts anything', async 
     host.output.join('\n'),
     /gives the health endpoint no fixed port/,
   );
-  host.resolved = { harnessBaseUrl: '' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.match(
-    host.output.join('\n'),
-    /start refused: The control plane reaches qwen-hosted-harness at "", which is not a URL; correct qwen\.managed-agent\.harness\.base-url\./,
-  );
-  host.resolved = { harnessBaseUrl: 'proxy.test:4170' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.match(
-    host.output.join('\n'),
-    /start refused: The control plane reaches qwen-hosted-harness at "proxy\.test:4170", which is not an http or https URL; correct qwen\.managed-agent\.harness\.base-url\./,
-  );
-  // The Harness URL gets the same zone explanation --server-url gets: a
-  // link-local address that still looks well formed must say why it is refused.
-  host.resolved = { harnessBaseUrl: 'http://[fe80::1%eth0]:4170' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.match(
-    host.output.join('\n'),
-    /start refused: The control plane reaches qwen-hosted-harness at "http:\/\/\[fe80::1%eth0\]:4170", which is not a URL: a URL cannot carry an IPv6 zone; correct qwen\.managed-agent\.harness\.base-url\./,
-  );
-  // The preflight takes only an http(s) origin, so whatever else it would
-  // fail after the Harness restarts is refused first, credentials masked:
-  // the resolver passes on its verdict, and the refusal words it.
-  for (const [harnessBaseUrl, shown, reason] of [
-    [
-      'http://127.0.0.1:4170/?tenant=acme',
-      'http://127.0.0.1:4170/?tenant=acme',
-      'carries a query or a fragment',
-    ],
-    [
-      'http://127.0.0.1:4170/?',
-      'http://127.0.0.1:4170/?',
-      'carries a query or a fragment',
-    ],
-    [
-      'http://127.0.0.1:4170#x',
-      'http://127.0.0.1:4170#x',
-      'carries a query or a fragment',
-    ],
-    [
-      'http://svc:s3cret@127.0.0.1:4170',
-      'http://***@127.0.0.1:4170/',
-      'carries a user name or password',
-    ],
-    [
-      'http://@127.0.0.1:4170',
-      'http://***@127.0.0.1:4170',
-      'carries an @ before its host',
-    ],
-    // java.net.URI reads the padding untrimmed, so it reads no authority
-    // there; nor in http:/@…, whose @ follows a single slash. The refusal
-    // then says only that the server does not take the value.
-    [
-      ' http://@127.0.0.1:4170',
-      '***@127.0.0.1:4170',
-      'the server does not take as an http or https base URL, reading it untrimmed as java.net.URI does',
-    ],
-    [
-      'http:/@127.0.0.1:4170',
-      'http:***@127.0.0.1:4170',
-      'the server does not take as an http or https base URL, reading it untrimmed as java.net.URI does',
-    ],
-    [
-      'http://svc:2024#s3cret@127.0.0.1:4170',
-      'http://***@127.0.0.1:4170',
-      'carries a query or a fragment',
-    ],
-    [
-      'ftp://deploy:s3cret@harness.internal:4170',
-      'ftp://***@harness.internal:4170/',
-      'is not an http or https URL',
-    ],
-  ]) {
-    host.resolved = { harnessBaseUrl, harnessOrigin: 'false' };
-    assert.equal(await host.upgrade('start'), 1, harnessBaseUrl);
-    assert.equal(
-      host.output.at(-1),
-      `start refused: The control plane reaches qwen-hosted-harness at ${JSON.stringify(shown)}, which ${reason}; correct qwen.managed-agent.harness.base-url.`,
-    );
-    // Each run prints afresh, so each is searched for the password.
-    assert.ok(!host.output.join('\n').includes('s3cret'), harnessBaseUrl);
-  }
-  // Without a verdict, the plain-URL rule refuses before the Harness
-  // restarts what the URL parser would repair: the tabs it drops, and a
-  // backslash it reads as a slash, which java.net.URI refuses.
-  for (const harnessBaseUrl of [
-    'http:/\t/\t@127.0.0.1:4170',
-    'http://h\\@x',
-    'http:/@127.0.0.1:4170',
-    // A space java.net.URI refuses in a path, and a malformed escape.
-    'http://127.0.0.1:4170/a b',
-    'http://127.0.0.1:4170/a%zz',
-    // Hosts java.net.URI reads no host in: an empty label, a label that
-    // ends in a hyphen, and a last label that starts with a digit, of a name
-    // of more than one.
-    'http://harness..internal:4170',
-    'http://harness-.internal:4170',
-    'http://1.2.3:4170',
-    'http://harness.1b:4170',
-    // Fetch reads these as 0.0.4.210 and 8.0.0.1 respectively.
-    'http://1234:4170',
-    'http://010.0.0.1:4170',
-  ]) {
-    host.resolved = { harnessBaseUrl, harnessOrigin: undefined };
-    assert.equal(
-      await host.upgrade('start'),
-      1,
-      JSON.stringify(harnessBaseUrl),
-    );
-    assert.match(
-      host.output.at(-1),
-      /, which is not a plain http or https URL, a host java.net.URI and fetch read alike with a port of up to five digits and a path of URI characters, which is all start takes while the configuration does not resolve; correct qwen\.managed-agent\.harness\.base-url\.$/,
-    );
-    assert.ok(!host.output.includes(`Starting ${HARNESS}`));
-  }
-  // Past those, the preflight's own verdict, which the resolver passes on:
-  // java.net.URI reads no host in a name with an underscore, and padding
-  // fails there too. A Harness an earlier start left running is not
-  // restarted for a URL the preflight would fail.
-  Object.assign(host.units[HARNESS], {
-    ActiveState: 'active',
-    SubState: 'running',
-  });
-  const entered = host.units[HARNESS].ActiveEnterTimestampMonotonic;
-  for (const harnessBaseUrl of [
-    'http://qwen_harness:4170',
-    // The resolver prints the value as the server parses it, padding and all.
-    ' http://127.0.0.1:4170 ',
-  ]) {
-    host.resolved = { harnessBaseUrl, harnessOrigin: 'false' };
-    assert.equal(await host.upgrade('start'), 1, harnessBaseUrl);
-    assert.equal(
-      host.output.at(-1),
-      `start refused: The control plane reaches qwen-hosted-harness at ${JSON.stringify(harnessBaseUrl)}, which the server does not take as an http or https base URL, reading it untrimmed as java.net.URI does; correct qwen.managed-agent.harness.base-url.`,
-    );
-    assert.ok(!host.output.some((line) => line.startsWith('Restarting')));
-  }
-  assert.equal(host.units[HARNESS].ActiveEnterTimestampMonotonic, entered);
-  Object.assign(host.units[HARNESS], {
-    ActiveState: 'inactive',
-    SubState: 'dead',
-  });
   // A link-local listener keeps its zone, which no URL can carry.
   const zoned = 'http://[fe80:0:0:0:0:0:0:1%1]';
   host.resolved = {
@@ -3119,37 +2856,6 @@ test('start refuses listeners it cannot reach before it starts anything', async 
     host.output.join('\n'),
     /verify refused: The server's configuration gives the health endpoint no fixed port/,
   );
-});
-
-test('start asks nothing of a Harness URL the server does not read', async (t) => {
-  const { host, target } = await backedUp(t);
-  assert.equal(await host.upgrade('install', '--backup', target), 0);
-  host.responses['GET /actuator/health'] = { status: 'UP' };
-  // Disabled, the Harness row skips before it reads the value, and the server
-  // never dials it; start still waits for the Harness there.
-  for (const [harnessBaseUrl, address] of [
-    [' http://127.0.0.1:4170 ', '127.0.0.1:4170'],
-    ['http://qwen_harness:4170', 'qwen_harness:4170'],
-    ['http://127.0.0.1:4170/?tenant=acme', '127.0.0.1:4170'],
-    ['http://svc:s3cret@127.0.0.1:4170', '127.0.0.1:4170'],
-  ]) {
-    await host.stop();
-    host.connections = [];
-    host.resolved = { harnessBaseUrl, harnessOrigin: 'skip' };
-    assert.equal(await host.upgrade('start'), 0, harnessBaseUrl);
-    assert.ok(host.output.includes(`Starting ${HARNESS}`), harnessBaseUrl);
-    assert.deepEqual([...new Set(host.connections)], [address]);
-    assert.ok(!host.output.join('\n').includes('s3cret'), harnessBaseUrl);
-  }
-  // It has to name a host start can wait on all the same.
-  await host.stop();
-  host.resolved = { harnessBaseUrl: 'proxy.test:4170', harnessOrigin: 'skip' };
-  assert.equal(await host.upgrade('start'), 1);
-  assert.equal(
-    host.output.at(-1),
-    'start refused: The control plane reaches qwen-hosted-harness at "proxy.test:4170", which is not an http or https URL; correct qwen.managed-agent.harness.base-url.',
-  );
-  assert.equal(host.units[HARNESS].ActiveState, 'inactive');
 });
 
 test('start dials only the health endpoint, and verify reads the API only with --tenant', async (t) => {

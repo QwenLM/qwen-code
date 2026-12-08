@@ -1031,7 +1031,7 @@ describe('DaemonClient', () => {
 
       expect(res).toEqual(body);
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
       );
       expect(calls[0]?.method).toBe('GET');
     });
@@ -1048,7 +1048,7 @@ describe('DaemonClient', () => {
       });
 
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
       );
       // The client composes the caller signal with its timeout signal.
       const seen = calls[0]?.signal;
@@ -1141,6 +1141,9 @@ describe('DaemonClient', () => {
         v: 1,
         mode: 'http-bridge',
         features: ['health', 'capabilities', 'multi_workspace_sessions'],
+        policy: {
+          permission: 'consensus',
+        },
         limits: {
           maxPendingPromptsPerSession: 5,
           maxSessionsPerWorkspace: 20,
@@ -6280,6 +6283,30 @@ describe('DaemonClient', () => {
     });
 
     it.each(['load', 'resume'] as const)(
+      'sends the expected workspace generation over %s',
+      async (action) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, {
+            sessionId: 's-1',
+            workspaceCwd: '/w',
+            attached: false,
+            state: {},
+          }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const req = { workspaceCwd: '/w', workspaceGeneration: 'gen-b' };
+        await (action === 'load'
+          ? client.loadSession('s-1', req)
+          : client.resumeSession('s-1', req));
+
+        expect(JSON.parse(calls[0]!.body!)).toEqual({
+          cwd: '/w',
+          workspaceGeneration: 'gen-b',
+        });
+      },
+    );
+
+    it.each(['load', 'resume'] as const)(
       'omits restore source metadata over %s when the daemon lacks the capability',
       async (action) => {
         const { fetch, calls } = recordingFetch((request) =>
@@ -6999,6 +7026,13 @@ describe('DaemonClient', () => {
       expect(calls[0]?.url).toBe(
         'http://daemon/session/main-1/tasks?includeSubSessions=true',
       );
+      await client.sessionTasks('main-1', undefined, {
+        includeSubSessions: true,
+        includeRemoteSubSessions: true,
+      });
+      expect(calls[1]?.url).toBe(
+        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeRemoteSubSessions=true',
+      );
     });
   });
 
@@ -7247,6 +7281,23 @@ describe('DaemonClient', () => {
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       await client.deleteSessionsData(['s-1'], 'client-1');
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+    });
+
+    it('sends requireIdle option with optional client identity', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { removed: ['s-1'], notFound: [], errors: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.deleteSessionsData(
+        ['s-1'],
+        { requireIdle: true },
+        'client-2',
+      );
+      expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-2');
+      expect(JSON.parse(calls[0]!.body!)).toEqual({
+        sessionIds: ['s-1'],
+        requireIdle: true,
+      });
     });
 
     it('sends Content-Type application/json', async () => {
@@ -13072,6 +13123,13 @@ describe('DaemonClient', () => {
         workspace.deleteSessionsData(['s-1'], 'client-1'),
       ).resolves.toEqual(replies['/sessions/delete']);
       await expect(
+        workspace.deleteSessionsData(
+          ['s-1'],
+          { requireIdle: true },
+          'client-4',
+        ),
+      ).resolves.toEqual(replies['/sessions/delete']);
+      await expect(
         workspace.archiveSessionsData(
           ['s-1'],
           { resolveConflicts: true, requireIdle: true },
@@ -13084,16 +13142,19 @@ describe('DaemonClient', () => {
 
       expect(calls.map((c) => [c.method, c.url])).toEqual([
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
+        ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/archive'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/unarchive'],
       ]);
       expect(calls.map((c) => c.headers['x-qwen-client-id'])).toEqual([
         'client-1',
+        'client-4',
         'client-2',
         'client-3',
       ]);
       expect(calls.map((call) => JSON.parse(call.body!))).toEqual([
         { sessionIds: ['s-1'] },
+        { sessionIds: ['s-1'], requireIdle: true },
         {
           sessionIds: ['s-1'],
           resolveConflicts: true,

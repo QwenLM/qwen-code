@@ -558,6 +558,31 @@ describe('OPENAI_* environment auth', () => {
     ).toEqual({ name: 'openai/env-model' });
   });
 
+  it('reads variables the settings env block sets, after the environment', () => {
+    const target = migrate(
+      { env: { ...env, OPENAI_MODEL: 'settings-env-model' } },
+      { env: { OPENAI_MODEL: 'process-model' } },
+    );
+    expect(target['providers']).toMatchObject({
+      openai: {
+        baseUrl: 'http://127.0.0.1:1/v1',
+        apiKey: 'sk-env',
+        model: 'process-model',
+      },
+    });
+  });
+
+  it('sends a model.name with a slash as is, as 0.28 did', () => {
+    // OpenRouter-style ids, including ones that start with `openai/`.
+    for (const id of ['qwen/qwen3-coder', 'openai/gpt-4o']) {
+      const target = migrate({ model: { name: id } });
+      expect(target['model']).toEqual({ name: `openai/${id}` });
+      expect(target['providers']).toMatchObject({
+        openai: { model: id, models: [{ model: id }] },
+      });
+    }
+  });
+
   it.each(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL'])(
     'needs %s, as 0.28 did',
     (name) => {

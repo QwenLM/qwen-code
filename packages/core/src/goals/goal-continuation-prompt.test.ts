@@ -67,7 +67,7 @@ describe('renderGoalContinuationPrompt', () => {
     ).not.toContain('tool_search');
     const codeOnly = renderGoalContinuationPrompt(
       input,
-      registryWith(ToolNames.TOOL_SEARCH, ToolNames.EXEC),
+      registryWith(ToolNames.EXEC),
     );
     expect(codeOnly).toContain('In Code Mode, discover missing Goal tools');
     expect(codeOnly).not.toContain('In Direct mode:');
@@ -78,11 +78,11 @@ describe('renderGoalContinuationPrompt', () => {
       registryWith(ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL, ToolNames.EXEC),
     );
     expect(codeModeRegistry).toContain(
-      'In Code Mode, discover missing Goal tools with tool_search and invoke them through exec using the returned JavaScript name.',
+      'In Code Mode, discover missing Goal tools by inspecting ALL_TOOLS inside exec. Emit the matching signatures with text(), then call the returned JavaScript name.',
     );
     expect(codeModeRegistry).not.toContain('In Direct mode:');
     // The registry's own mode wins over the exec proxy, and the Code Mode
-    // route needs tool_search as well as exec: without exec it is withheld.
+    // route needs exec: without exec it is withheld.
     const modeOnly = renderGoalContinuationPrompt(input, {
       getAllToolNames: () => [ToolNames.TOOL_SEARCH, ToolNames.TOOL_CALL],
       isCodeModeOnly: () => true,

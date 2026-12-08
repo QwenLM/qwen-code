@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
+import { DaemonHttpError } from '@qwen-code/sdk/daemon';
 import type {
   SessionCatalogSnapshot,
   SessionCatalogQuery,
@@ -13,6 +14,7 @@ import {
   activityPreview,
   useActivityCatalog,
 } from './use-activity-catalog';
+import { ActivityPreviewTooLargeError } from './activity-preview';
 
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
@@ -178,6 +180,38 @@ describe('activity controller', () => {
       session: { sessionId: 'one', workspaceCwd: '/work', updatedAt: stamp },
     });
   });
+
+  it('classifies a capped transcript preview as non-retryable', async () => {
+    const page = vi.fn();
+    const settle = (promise: Promise<string | undefined>) =>
+      promise.catch((error: unknown) => error);
+    const preview = () =>
+      settle(controller.loadPreview(controller.entries[0]!));
+    // clearAllMocks() keeps implementations and restoreAllMocks() only undoes
+    // spyOn spies, so restore the describe-scoped mock before leaving.
+    const workspaceByCwd = client.workspaceByCwd;
+    client.workspaceByCwd = vi.fn(() => ({
+      updateSessionOrganization: organizationWrite,
+      archiveSessionsData: archived,
+      unarchiveSessionsData: vi.fn(),
+      getSessionTranscriptPage: page,
+    })) as unknown as typeof client.workspaceByCwd;
+    try {
+      await render();
+      page.mockRejectedValueOnce(
+        new DaemonHttpError(413, { code: 'transcript_too_large' }, 'too large'),
+      );
+      expect(await preview()).toBeInstanceOf(ActivityPreviewTooLargeError);
+      const offline = new DaemonHttpError(503, {}, 'offline');
+      page.mockRejectedValueOnce(offline);
+      // Pin the identity: a swallowed failure that resolves undefined must not
+      // pass the old not-instance assertion and silently lose the retry path.
+      expect(await preview()).toBe(offline);
+    } finally {
+      client.workspaceByCwd = workspaceByCwd;
+    }
+  });
+
   it('replaces obsolete cursor chains and releases extra pages on close', async () => {
     fixtures.byCursor = new Map([
       [

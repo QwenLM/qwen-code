@@ -19,6 +19,7 @@ export type {
   DaemonGoal,
   DaemonGoalList,
   DaemonAutofixPrWatch,
+  DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
   DaemonScheduledTask,
   DaemonScheduledTaskGateStatus,

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # RUN_ID/REPO/PR_NUMBER/HEAD_SHA/COVERAGE/EVENT_NAME/REVIEW_STATE/BASE_REF/REVIEW_AUTHOR_ASSOCIATION are injected by the 'Choose the tier' step env in managed-agent-gate.yml; GITHUB_OUTPUT is runner-provided.
 # Choose the Managed Agent tier and print it to GITHUB_OUTPUT.
 set -euo pipefail
 
@@ -33,7 +34,7 @@ tier=none
 if [[ "${COVERAGE}" != 'none' ]]; then
   case "${EVENT_NAME}" in
     pull_request | push | merge_group)
-      if [[ "${COVERAGE}" != 'background' ]]; then
+      if [[ "${COVERAGE}" == 'java' || "${COVERAGE}" == 'both' ]]; then
         tier=fast
       fi
       ;;

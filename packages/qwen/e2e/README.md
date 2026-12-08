@@ -16,4 +16,5 @@ Each run gets its own temporary HOME, project and git config, an OpenAI-compatib
 - A compatibility item we decided not to do is written with `it.skip`, with the reason in a comment above it. The skipped case keeps the full contract so it can come back if the decision changes.
 - A missing `dist/main.js` stops the whole run, so a broken build cannot make pending cases look as expected.
 - 0.28 tool names (`run_shell_command`, `read_file`, ...) are not supported; naming one must be rejected at startup, and those cases live in `rejected.e2e.test.ts`.
+- `fixtures/sessions/` holds sessions recorded with Qwen Code 0.29.2 (text, a tool call, two turns, a compressed history); `sandbox.seedLegacySession` places one where 0.x keeps sessions for the sandbox's project. Regenerate them with `npx tsx e2e/fixtures/generate.ts` rather than editing them by hand.
 - Accepted differences (exit code numbers, extra stream-json frames, hook payload fields, and so on) belong in the release note, not here.

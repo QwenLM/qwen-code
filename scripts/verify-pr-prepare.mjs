@@ -70,7 +70,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
-import { checkBoundary } from './verify-pr-check.mjs';
+import { checkBoundary, MAX_HOST_CONTEXT_BYTES } from './verify-pr-check.mjs';
 import {
   inFlightRegistration,
   readState as readWatchState,
@@ -80,7 +80,7 @@ import {
 
 const OID = /^[0-9a-f]{40}$/;
 const REPO = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
-const EXECUTION_MODES = ['container', 'microvm', 'vm', 'host'];
+const EXECUTION_MODES = ['container', 'bwrap', 'microvm', 'vm', 'host'];
 const PERMISSIONS = ['admin', 'maintain', 'write'];
 const APPROVAL_PERMALINK =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/(\d+)#issuecomment-(\d+)$/;
@@ -98,7 +98,7 @@ const FIELDS = [
 ].join(',');
 
 const HELP = `Usage: node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> [--execution container] [--context-out <path>] [--local-owner] [--sponsored]
-       node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution microvm --context-out <path> [--local-owner] [--sponsored]
+       node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution bwrap|microvm --context-out <path> [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution vm|host --round <n> --reason <text> --context-out <path> (--trust-pr-head | --approval <permalink> --state-root <trusted-dir>) [--attestation <text>] [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs --require-isolation [--artifact-dir <round-dir>]
 
@@ -210,9 +210,40 @@ const ESCALATION_RULES = [
     test: (p) =>
       /^scripts\/(?:verify-pr-|sandbox|lib\/)/i.test(p) ||
       /^\.husky\//i.test(p) ||
-      /(?:^|\/)(?:\.gitmodules|\.gitattributes|Dockerfile(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?\.ya?ml|Makefile|esbuild\.config\.[cm]?js|eslint\.config\.[cm]?js|vitest\.config\.[cm]?[jt]s)$/i.test(
+      /(?:^|\/)(?:\.gitmodules|\.gitattributes|Dockerfile(?:\.[^/]+)?|docker-compose(?:\.[^/]+)?\.ya?ml|Makefile|esbuild\.config\.[cm]?js|eslint\.config\.[cm]?js|\.oxlintrc\.json|vitest\.config\.[cm]?[jt]s)$/i.test(
         p,
       ),
+  },
+  {
+    reason: 'build-or-install-script',
+    test: (p) => {
+      if (
+        /(?:^|\/)(?:__tests__|tests?|fixtures)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?$)/i.test(
+          p,
+        )
+      ) {
+        return false;
+      }
+      if (
+        /(?:^|\/)(?:[^/]+\.config\.[cm]?[jt]sx?|\.[^/]+rc\.[cm]?[jt]s|esbuild(?:\.[^/]+)?\.[cm]?js|build\.mjs|build\.rs)$/i.test(
+          p,
+        )
+      ) {
+        return true;
+      }
+      if (/(?:^|\/)src\//i.test(p)) {
+        return false;
+      }
+      if (
+        /^(?:scripts|(?:packages|integrations)\/.+\/scripts)\//i.test(p) &&
+        /\.(?:[cm]?[jt]sx?|py)$/i.test(p)
+      ) {
+        return true;
+      }
+      return /^(?:packages|integrations)\/(?:[^/]+|[^/]+\/[^/]+)\/(?:build|install|postinstall|preinstall|prepare)\.(?:[cm]?[jt]s|py)$/i.test(
+        p,
+      );
+    },
   },
   {
     reason: 'agent-control-config',
@@ -224,6 +255,45 @@ const ESCALATION_RULES = [
       /\.(?:node|wasm|so|dylib|dll|exe|bin|sh|bash|zsh|ps1|bat|cmd)$/i.test(p),
   },
 ];
+
+function isProvablyInertPath(p) {
+  if (
+    /^(?:docs|docs-site)\//i.test(p) &&
+    (/\.(?:md|mdx|txt|rst|json|ya?ml|svg|png|jpe?g|gif|webp|ico|css|scss|less|html|xml|csv)$/i.test(
+      p,
+    ) ||
+      /(?:^|\/)_meta\.[cm]?[jt]s$/i.test(p))
+  ) {
+    return true;
+  }
+  if (
+    /\.(?:md|mdx|txt|rst|svg|png|jpe?g|gif|webp|ico|css|scss|less|csv|snap)$/i.test(
+      p,
+    ) ||
+    /^(?:LICENSE|CHANGELOG|README|CONTRIBUTING|SECURITY|NOTICE|AUTHORS)(?:\.[^/]+)?$/i.test(
+      p,
+    )
+  ) {
+    return true;
+  }
+  if (/(?:^|\/)(?:fixtures|test-fixtures|compat-fixtures)\//i.test(p)) {
+    return true;
+  }
+  if (
+    !/(?:^|\/)(?:[^/]+\.config\.[cm]?[jt]sx?|\.[^/]+rc\.[cm]?[jt]s)$/i.test(
+      p,
+    ) &&
+    (/(?:^|\/)(?:__tests__|tests?|e2e)\//i.test(p) ||
+      /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p) ||
+      /^integration-tests\//i.test(p))
+  ) {
+    return true;
+  }
+  if (/^(?:packages|integrations)\/.+\/(?:src|client|server)\//i.test(p)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Parses `git diff --raw --no-renames -z` output into changed paths plus
@@ -354,6 +424,12 @@ export function detectMandatoryEscalations(
       hits.push({ path: normalized, reason: 'symlink-or-submodule' });
     } else if (!matched && execSet.has(normalized)) {
       hits.push({ path: normalized, reason: 'executable-or-binary' });
+    } else if (!matched && !isProvablyInertPath(normalized)) {
+      // Fail closed on any path outside provably-inert source, test, and doc
+      // trees so host-evaluated build scripts or configs (e.g. Cargo.toml,
+      // binding.gyp, eslint-rules/*, exceljs-build.ts, future tooling) cannot
+      // bypass escalation merely by not appearing on a name list above.
+      hits.push({ path: normalized, reason: 'non-inert-path' });
     }
   }
   return hits;
@@ -432,7 +508,7 @@ export function classifyPrTrust({
  */
 export const CREDENTIAL_FREE_ATTESTATION = 'QWEN_VERIFY_CREDENTIAL_FREE';
 
-const CREDENTIAL_ENV = [
+export const CREDENTIAL_ENV = Object.freeze([
   'GOOGLE_APPLICATION_CREDENTIALS',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
@@ -447,9 +523,9 @@ const CREDENTIAL_ENV = [
   'KUBECONFIG',
   // An arbitrary mount list can carry anything, so it cannot be attested to.
   'SANDBOX_MOUNTS',
-];
+]);
 
-const CREDENTIAL_PATHS = [
+export const CREDENTIAL_PATHS = Object.freeze([
   ['.config/gcloud', '~/.config/gcloud'],
   ['.aws', '~/.aws'],
   ['.azure', '~/.azure'],
@@ -461,7 +537,7 @@ const CREDENTIAL_PATHS = [
   // The persistent form of GH_TOKEN/GITHUB_TOKEN and a registry token.
   ['.config/gh', '~/.config/gh'],
   ['.npmrc', '~/.npmrc'],
-];
+]);
 
 /**
  * Known credential signals. An empty list is not proof of a clean boundary —
@@ -766,7 +842,9 @@ export function parseArgs(argv) {
   }
   options.execution ??= 'container';
   if (!EXECUTION_MODES.includes(options.execution)) {
-    return { error: '--execution must be container | microvm | vm | host' };
+    return {
+      error: '--execution must be container | bwrap | microvm | vm | host',
+    };
   }
   const approvalOptions =
     options.trustPrHead ||
@@ -780,6 +858,16 @@ export function parseArgs(argv) {
       return {
         error: '--execution container does not take approval options',
       };
+    }
+  } else if (options.execution === 'bwrap') {
+    if (approvalOptions) {
+      return {
+        error:
+          '--execution bwrap does not take approval options (host-launched bwrap rounds are certified by host execution-record.json, not waivers)',
+      };
+    }
+    if (!options.contextOut) {
+      return { error: '--execution bwrap needs --context-out' };
     }
   } else if (options.execution === 'microvm') {
     if (approvalOptions) {
@@ -836,10 +924,21 @@ export const GIT_SAFE_ENV_OVERRIDES = Object.freeze({
   GIT_NO_REPLACE_OBJECTS: '1',
 });
 
+export function buildSafeGitEnv(baseEnv = process.env) {
+  const env = { ...baseEnv, ...GIT_SAFE_ENV_OVERRIDES };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_COMMON_DIR;
+  delete env.GIT_INDEX_FILE;
+  delete env.GIT_OBJECT_DIRECTORY;
+  delete env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  return env;
+}
+
 function run(command, args, options = {}) {
   const env =
     command === 'git'
-      ? { ...(options.env ?? process.env), ...GIT_SAFE_ENV_OVERRIDES }
+      ? buildSafeGitEnv(options.env ?? process.env)
       : options.env;
   return spawnSync(command, args, {
     encoding: 'utf8',
@@ -950,6 +1049,23 @@ export const GIT_HARDENING = [
   'credential.helper=',
   '-c',
   'core.excludesFile=/dev/null',
+  // Prevent a PR-writable .git/config from injecting external gitattributes
+  // (e.g. `* ident` or `/dev/zero`) via core.attributesFile while keeping
+  // tracked in-repo .gitattributes intact.
+  '-c',
+  'core.attributesFile=/dev/null',
+  // Prevent a PR-writable .git/config from rewriting line endings during clean
+  // conversions; tracked in-repo `.gitattributes` rules still take precedence.
+  '-c',
+  'core.autocrlf=false',
+  '-c',
+  'core.eol=lf',
+  // A PR-writable .git/config can otherwise hide an in-place, same-size,
+  // mtime-restored edit from both halves of the launch clean-tree gate.
+  '-c',
+  'core.trustctime=true',
+  '-c',
+  'core.checkStat=default',
 ];
 
 const FILTER_NAME = /^filter\..*\.(clean|smudge|process)$/s;
@@ -1003,7 +1119,10 @@ function readLocalAndWorktreeConfigKeys(root) {
   const spawnOpts = {
     encoding: 'buffer',
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, ...GIT_SAFE_ENV_OVERRIDES },
+    // Scrub inherited GIT_DIR/GIT_WORK_TREE/GIT_COMMON_DIR/GIT_INDEX_FILE so a
+    // caller shell exporting them cannot steer filter enumeration to a decoy
+    // repo while the subsequent git status inspects the real clone.
+    env: buildSafeGitEnv(),
   };
   const scoped = spawnSync(
     'git',
@@ -1256,14 +1375,7 @@ function singleLineOutput(result) {
   return trimmed;
 }
 
-/**
- * Inspects git's info/exclude for active patterns and returns `{ path, hostile }`.
- * A fresh clone has only the commented default there; active patterns hide
- * untracked files from the clean-tree check, and unlike core.excludesFile no
- * `-c` can neutralize this file, so the gate refuses it instead of reading a
- * steered status.
- */
-export function inspectInfoExclude(root) {
+function inspectGitInfoFile(root, fileName) {
   const resolved = runGit(
     ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
     root,
@@ -1281,13 +1393,13 @@ export function inspectInfoExclude(root) {
     if (!raw) {
       throw new Error(
         (fallback.stderr || resolved.stderr || '').trim() ||
-          'could not resolve git common dir for info/exclude',
+          `could not resolve git common dir for info/${fileName}`,
       );
     }
     commonDir = isAbsolute(raw) ? raw : resolve(root, raw);
   }
   const infoDir = join(commonDir, 'info');
-  const path = join(infoDir, 'exclude');
+  const path = join(infoDir, fileName);
   try {
     const dirStat = lstatSync(infoDir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
@@ -1315,16 +1427,42 @@ export function inspectInfoExclude(root) {
     .some((rawLine) => {
       const line = rawLine.replace(/\r$/, '');
       if (line.startsWith('#')) return false;
-      // gitignore(5) treats only empty / trailing-ASCII-space-only lines as
-      // blank and '#' only at column 0 as a comment; leading spaces, tabs or
-      // non-ASCII whitespace before '#' (or a lone tab) are active patterns.
+      // gitignore(5) / gitattributes(5) treat only blank lines and column-0 '#'
+      // comments as inactive; leading spaces, tabs, or non-ASCII whitespace
+      // before '#' are treated as active rules (fail-closed).
       return line.replace(/ +$/, '') !== '';
     });
   return { path, hostile };
 }
 
+/**
+ * Inspects git's info/exclude for active patterns and returns `{ path, hostile }`.
+ * A fresh clone has only the commented default there; active patterns hide
+ * untracked files from the clean-tree check, and unlike core.excludesFile no
+ * `-c` can neutralize this file, so the gate refuses it instead of reading a
+ * steered status.
+ */
+export function inspectInfoExclude(root) {
+  return inspectGitInfoFile(root, 'exclude');
+}
+
 export function hasHostileInfoExclude(root) {
   return inspectInfoExclude(root).hostile;
+}
+
+/**
+ * Inspects git's info/attributes for active rules and returns `{ path, hostile }`.
+ * Unlike core.attributesFile, no `-c` can neutralize `.git/info/attributes`; an
+ * attacker with write access to `/work` could otherwise inject `text` or
+ * `working-tree-encoding` rules that make `update-index --refresh` accept
+ * altered worktree bytes.
+ */
+export function inspectInfoAttributes(root) {
+  return inspectGitInfoFile(root, 'attributes');
+}
+
+export function hasHostileInfoAttributes(root) {
+  return inspectInfoAttributes(root).hostile;
 }
 
 const HUSKY_V9_HOOK_SHIMS = new Set([
@@ -1424,7 +1562,7 @@ function isBenignHuskyV9IgnoreDir(root) {
  * allowing directories ignored by tracked `.gitignore` files (e.g. `node_modules/`,
  * `dist/`, `tmp/`) and Husky v9's exact generated `.husky/_/` shim directory.
  */
-export function untrackedIgnoreSourceError(root) {
+export function untrackedIgnoreSourceError(root, { excludeRel = null } = {}) {
   const ignoredStatus = runGit(
     [
       '-C',
@@ -1435,6 +1573,8 @@ export function untrackedIgnoreSourceError(root) {
       '--untracked-files=normal',
       '--ignore-submodules=dirty',
       '-z',
+      // A launcher reusing this gate must not refuse its own round output.
+      ...(excludeRel ? ['--', `:(exclude,literal)${excludeRel}`] : []),
     ],
     root,
     { encoding: null },
@@ -1874,7 +2014,15 @@ function singleLinkFileError(path, label) {
   return null;
 }
 
-function captureWriteRecord(path, label, next, expectedParent = null) {
+const MAX_SNAPSHOT_WRITE_BYTES = 16 * 1024 * 1024;
+
+function captureWriteRecord(
+  path,
+  label,
+  next,
+  expectedParent = null,
+  maxBytes = MAX_SNAPSHOT_WRITE_BYTES,
+) {
   const record = {
     path,
     label,
@@ -1883,6 +2031,11 @@ function captureWriteRecord(path, label, next, expectedParent = null) {
     previous: null,
     touched: false,
   };
+  if (next !== null && Buffer.byteLength(next, 'utf8') > maxBytes) {
+    return {
+      error: `${label} exceeds maximum size (${maxBytes} bytes): ${path}`,
+    };
+  }
   const leafError = singleLinkFileError(path, label);
   if (leafError) return { error: leafError };
   try {
@@ -1901,9 +2054,9 @@ function captureWriteRecord(path, label, next, expectedParent = null) {
   }
   try {
     const existing = lstatSync(path);
-    if (existing.size > 16 * 1024 * 1024) {
+    if (existing.size > maxBytes) {
       return {
-        error: `could not preserve the ${label} at ${path}: file exceeds 16 MiB`,
+        error: `could not preserve the ${label} at ${path}: file exceeds ${maxBytes} bytes`,
       };
     }
     record.previous = readFileSync(path);
@@ -2294,6 +2447,34 @@ function main(argv) {
     ...(authorPerm.error ? { permissionError: authorPerm.error } : {}),
   };
 
+  if (
+    options.execution === 'bwrap' &&
+    trust.executionClass !== 'trusted-shared-kernel'
+  ) {
+    const reasons =
+      trust.escalationReasons.length > 0
+        ? ` (${trust.escalationReasons.slice(0, 3).join(', ')}${trust.escalationReasons.length > 3 ? ', …' : ''})`
+        : '';
+    return fail(
+      3,
+      `--execution bwrap requires executionClass=trusted-shared-kernel, but this PR classified as ${trust.prTrust} -> ${trust.executionClass}${reasons}; refusing downgrade — use --execution microvm (or a provider-vm / maintainer waiver)`,
+    );
+  }
+
+  // Network access never happens under the registration lock. The write
+  // stage below rechecks the registration after these calls complete.
+  const reviewPath = join(contextDir, `pr${context.pr}-review-threads.json`);
+  const review = fetchReviewState(owner, name, context.pr);
+  const reviewBytes = review.state
+    ? `${JSON.stringify(review.state, null, 2)}\n`
+    : null;
+  // For `--execution bwrap --context-out`, embed the review snapshot directly
+  // inside the digest-bound host context (`reviewState`) rather than writing a
+  // second sibling file beside `--context-out`, so one `prepare` can never
+  // overwrite, delete, or collide with another round's primary snapshot.
+  const includeEmbeddedReviewState =
+    options.execution === 'bwrap' && Boolean(options.contextOut);
+
   // The host-held snapshot carries the slug too: the checker compares a
   // waiver's approval permalink against these coordinates, and gh's field
   // selector has no repo member, so it is added where the snapshot is
@@ -2304,15 +2485,13 @@ function main(argv) {
       repo: slug,
       trustClassification,
       ...(executionApproval ? { executionApproval } : {}),
+      ...(includeEmbeddedReviewState
+        ? { reviewState: review.state ?? null }
+        : {}),
     },
     null,
     2,
   )}\n`;
-
-  // Network access never happens under the registration lock. The write
-  // stage below rechecks the registration after these calls complete.
-  const reviewPath = join(contextDir, `pr${context.pr}-review-threads.json`);
-  const review = fetchReviewState(owner, name, context.pr);
 
   const writeRound = () => {
     if (executionApproval?.source === 'comment') {
@@ -2494,6 +2673,7 @@ function main(argv) {
         label: 'host snapshot',
         expectedParent: contextDirCanonical,
         next: contextBytes,
+        maxBytes: MAX_HOST_CONTEXT_BYTES,
       },
       {
         path: artifactContextPath,
@@ -2524,9 +2704,7 @@ function main(argv) {
         path: reviewPath,
         label: 'review snapshot',
         expectedParent: contextDirCanonical,
-        next: review.state
-          ? `${JSON.stringify(review.state, null, 2)}\n`
-          : null,
+        next: reviewBytes,
       },
     ];
     if (outPath) {
@@ -2535,6 +2713,7 @@ function main(argv) {
         label: 'host snapshot',
         expectedParent: outParentCanonical,
         next: contextBytes,
+        maxBytes: MAX_HOST_CONTEXT_BYTES,
       });
     }
     const records = [];
@@ -2544,6 +2723,7 @@ function main(argv) {
         item.label,
         item.next,
         item.expectedParent,
+        item.maxBytes,
       );
       if (error) return fail(3, error);
       records.push(record);
@@ -2624,6 +2804,17 @@ function main(argv) {
       'Never hand-write a host/VM declaration after the battery. The container',
       'gate writes boundary-gate.json into the artifact directory; the checker',
       'requires that record alongside the container declaration.',
+    ]);
+  } else if (options.execution === 'bwrap') {
+    report([
+      '',
+      'Next: launch the trusted-shared-kernel bwrap round from the trusted checkout',
+      'using the host snapshot above (no --require-isolation gate and no waiver):',
+      '',
+      `  node <trusted-clone>/scripts/verify-pr-bwrap-host.mjs run --context "${reportedContextPath}" --context-sha256 "${contextSha256}" --launcher-dir <host-launcher-dir> --artifact-dir "${artifacts}" --pr-clone "${root}" [--toolchain <prefix>:<name>] [--model-upstream <base-url> --model-key-file <host-key-file>] -- <cmd> [args...]`,
+      '',
+      'The host launcher writes execution-record.json and boundary.json',
+      '(mode:"bwrap") only after sandbox teardown and can invoke verify-pr-check.mjs.',
     ]);
   } else if (options.execution === 'microvm') {
     report([

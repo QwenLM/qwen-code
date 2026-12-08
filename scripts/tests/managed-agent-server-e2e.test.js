@@ -12,11 +12,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import {
   createSourceFile,
@@ -350,6 +354,84 @@ const mintedIdWiring = (text) => {
 };
 
 describe('managed-agent-server e2e runner', () => {
+  it.skipIf(process.platform === 'win32').each([
+    ['setup', '1'],
+    ['runtime', '1'],
+    ['runtime', '0'],
+  ])('cleans up a %s failure with KEEP_TMP=%s', (phase, keep) => {
+    const fixture = mkdtempSync(join(tmpdir(), 'managed-retention-'));
+    try {
+      const scratch = join(fixture, 'tmp');
+      const bin = join(fixture, 'bin');
+      const spring = join(fixture, 'packages', 'managed-agent-server');
+      const target = join(spring, 'server', 'target');
+      for (const dir of [scratch, bin, target, join(fixture, 'dist')]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      writeFileSync(join(fixture, 'dist', 'cli.js'), '');
+      writeFileSync(join(target, 'qwen-managed-agent-server-1-exec.jar'), '');
+      writeFileSync(
+        join(spring, 'pom.xml'),
+        '<artifactId>qwen-managed-agent-parent</artifactId><version>1</version>',
+      );
+      for (const name of ['java', 'mysql', 'mysqld', 'mysqladmin']) {
+        writeFileSync(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+      }
+      const settings = join(fixture, 'source-settings.json');
+      const source = JSON.stringify({
+        modelProviders: { fixture: [{ id: 'fixture', envKey: 'FIXTURE_ENV' }] },
+        env: phase === 'setup' ? {} : { FIXTURE_ENV: 'synthetic' },
+      });
+      writeFileSync(settings, source);
+      const runner = fileURLToPath(
+        new URL('../run-managed-agent-server-e2e.ts', import.meta.url),
+      );
+      const run = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          createRequire(import.meta.url).resolve('tsx'),
+          runner,
+          '--model',
+          'fixture',
+          '--settings',
+          settings,
+        ],
+        {
+          cwd: fixture,
+          encoding: 'utf8',
+          env: {
+            HOME: fixture,
+            TMPDIR: scratch,
+            PATH: `${bin}:/usr/bin:/bin`,
+            QWEN_MANAGED_E2E_KEEP_TMP: keep,
+          },
+        },
+      );
+      expect(run.status, run.stderr).toBe(1);
+      expect(run.stderr).toContain(
+        phase === 'setup'
+          ? 'Model credential is missing for fixture'
+          : 'MySQL initialization failed',
+      );
+      const roots = readdirSync(scratch).filter((name) =>
+        name.startsWith('managed-agent-server-e2e-'),
+      );
+      expect(roots).toHaveLength(keep === '1' ? 1 : 0);
+      if (keep === '1') {
+        const kept = realpathSync(join(scratch, roots[0]));
+        expect(run.stderr).toContain(`Keeping temporary directory: ${kept}`);
+        expect(existsSync(join(kept, 'workspace'))).toBe(true);
+        expect(existsSync(join(kept, 'harness-home/.qwen/settings.json'))).toBe(
+          false,
+        );
+      }
+      expect(readFileSync(settings, 'utf8')).toBe(source);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('queries tables from the shared fresh-database baseline', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     const baseline = read(
@@ -2929,29 +3011,18 @@ describe('managed-agent-server e2e runner', () => {
     );
   });
 
-  // The frozen control-plane arm proves #12952 Q2's binding half only if the
-  // woken former Spring really tried its stale claim: without the general-log
-  // witness every unchanged row would hold just as well after a wake that
-  // never reached a store call. A failed run must also wake the stopped JVM
-  // before teardown, or stopChild's SIGTERM stays pending on it.
+  // The Harness owns the Turn by the first model prefix. The wake check
+  // requires the old Harness to hit the writer fence while both processes
+  // are alive, then compares durable state with the pre-wake snapshot.
   it('keeps the frozen control-plane wake non-vacuous and woken at teardown', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
-    expect(source).toContain("SET GLOBAL general_log = 'ON'");
-    expect(source).toMatch(
-      /LOCATE\(\$\{sqlString\(formerDispatchOwner\)\}, CONVERT\(argument USING utf8mb4\)\)/,
-    );
-    // Only statements sent after the wake may count, or the frozen owner's
-    // pre-freeze renewals would satisfy the witness on their own.
-    expect(source).toMatch(
-      /FROM mysql\.general_log WHERE event_time >= \$\{sqlString\(wokeAt\)\}/,
+    expect(source).toContain(
+      'formerDispatchOwner !== `harness:${firstBootId}`',
     );
     const quiet = source.indexOf("'Replacement quiet before the wake'");
     const wake = source.indexOf(
       "signalProcessTree(child.child, 'SIGCONT');",
       quiet,
-    );
-    const witness = source.indexOf(
-      '(remainingMs) => staleClaimUpdates(remainingMs) > 0',
     );
     const compare = source.indexOf('const afterWake = fencedState();');
     expect(quiet).toBeGreaterThan(-1);
@@ -2959,16 +3030,10 @@ describe('managed-agent-server e2e runner', () => {
       wake,
       'the before-wake snapshot must settle before the former pair resumes',
     ).toBeGreaterThan(quiet);
-    expect(witness).toBeGreaterThan(wake);
-    expect(
-      compare,
-      'the fenced-state comparison must wait for the stale-claim witness',
-    ).toBeGreaterThan(witness);
     // The waits are awaited: a floating one would let the comparison run
     // before anything it waits for was observed.
     for (const label of [
       'Replacement quiet before the wake',
-      'Woken control plane exercises its stale claim',
       'Woken Harness meets the writer fence',
     ]) {
       expect(source).toMatch(new RegExp(`await waitUntil\\(\\s*'${label}'`));
@@ -2981,7 +3046,6 @@ describe('managed-agent-server e2e runner', () => {
     for (const label of [
       'Replacement quiet before the wake',
       'Former control plane wake',
-      'Woken control plane exercises its stale claim',
       'Woken Harness meets the writer fence',
     ]) {
       const at = source.indexOf(`'${label}'`);
@@ -3017,11 +3081,11 @@ describe('managed-agent-server e2e runner', () => {
     expect(home).toBeLessThan(wake);
     // The writer axis: no refusal before the wake, one after it, and the
     // comparison waits for it. The refusal text is the store's own.
-    const refusal = 'The Managed Session writer grant is stale or unavailable';
+    const refusal = 'The writer credential is not valid for this Session';
     expect(source).toContain(`'${refusal}'`);
     expect(
       read(
-        'packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/managedagent/persistence/JournalFencing.java',
+        'packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/security/WriterCredentialPolicy.java',
       ),
     ).toContain(`"${refusal}."`);
     const writerBefore = source.indexOf(
@@ -3036,7 +3100,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(writerBefore).toBeLessThan(wake);
     expect(writerWitness).toBeGreaterThan(wake);
     expect(compare).toBeGreaterThan(writerWitness);
-    const teardown = source.lastIndexOf('} finally {');
+    const teardown = source.indexOf('async function stopResources()');
     const teardownWake = source.indexOf(
       'for (const child of frozenChildren.splice(0))',
       teardown,
@@ -3044,6 +3108,11 @@ describe('managed-agent-server e2e runner', () => {
     const stop = source.indexOf('await stopChild(child.child);', teardown);
     expect(teardownWake).toBeGreaterThan(teardown);
     expect(stop).toBeGreaterThan(teardownWake);
+    // The call, not just the helper, must stay awaited inside the teardown
+    // finally before the temporary directory is reclaimed.
+    expect(source).toMatch(
+      /} finally \{\s*try \{\s*await stopResources\(\);\s*\} catch \(error\) \{\s*failure = error;\s*\}\s*cleanTemporaryDirectory\(/,
+    );
   });
 
   // Every mode now runs through the G0 public Workspace admission, and the
@@ -3153,8 +3222,7 @@ describe('managed-agent-server e2e runner', () => {
     // of stranding the README's spelling.
     const readme = read('packages/managed-agent-server/README.md');
     const fencedBlocks = fencedShellBlocks(readme);
-    const command =
-      'qwen serve --profile hosted-harness --port 4171 --hostname 127.0.0.1 --no-web';
+    const command = 'qwen serve --profile hosted-harness --no-web';
     const launchBlocks = fencedBlocks.filter((block) =>
       block.includes(command),
     );
@@ -3166,15 +3234,11 @@ describe('managed-agent-server e2e runner', () => {
       [
         `${QWEN_SERVER_TOKEN_ENV}="$QWEN_MANAGED_AGENT_HARNESS_TOKEN" \\`,
         `${HOSTED_HARNESS_CAPABILITY_DIGEST_ENV}="$QWEN_MANAGED_AGENT_CAPABILITY_DIGEST" \\`,
+        `QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness' \\`,
+        `QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080' \\`,
         command,
       ].join('\n') + '\n',
     );
-    // A `$VAR` reference defers to a name the reader was told to export in
-    // the Prerequisites section; a renamed or dropped export there expands
-    // to empty in the reader's shell and the launch dies at startup, so
-    // every name the launch block references must be assigned inside that
-    // section — an assignment in a fence anywhere else in the README never
-    // reaches the reader's shell.
     const prereqStart = readme.indexOf('## Prerequisites');
     const prereqEnd = readme.indexOf('## Public Session lifecycle');
     expect(prereqStart).toBeGreaterThan(-1);
@@ -3197,24 +3261,36 @@ describe('managed-agent-server e2e runner', () => {
         `the launch block references $${match[1]}, which the Prerequisites section does not assign`,
       ).toBe(true);
     }
-    // The validator's input is parsed from the pinned block so the fixture
-    // cannot drift from the documented launch: an edit that drops --no-web
-    // or widens --hostname must redden this oracle, not only the exact-text
-    // pin above. mode stays the constant serve.ts hardcodes — the launch
-    // carries no flag for it — and the deferred `$VAR` credentials stand in
-    // as conforming values so the validator judges the launch's shape rather
-    // than the placeholder spelling.
-    expect(() =>
-      validateHostedHarnessProfile({
-        profile: 'hosted-harness',
-        hostname: /--hostname\s+(\S+)/.exec(launchBlocks[0])[1],
-        port: Number(/--port\s+(\d+)/.exec(launchBlocks[0])[1]),
-        mode: 'http-bridge',
-        token: 'documented-value',
-        serveWebShell: !launchBlocks[0].includes('--no-web'),
-        hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
-      }),
-    ).not.toThrow();
+    expect(launchBlocks[0]).not.toContain('--hostname');
+    expect(launchBlocks[0]).not.toContain('--port');
+    const previousWorkUrl = process.env['QWEN_MANAGED_HARNESS_WORK_URL'];
+    const previousInstanceId = process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'];
+    process.env['QWEN_MANAGED_HARNESS_WORK_URL'] = 'http://127.0.0.1:8080';
+    process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] = 'local-harness';
+    try {
+      expect(() =>
+        validateHostedHarnessProfile({
+          profile: 'hosted-harness',
+          hostname: '127.0.0.1',
+          port: 0,
+          mode: 'http-bridge',
+          token: 'documented-value',
+          serveWebShell: !launchBlocks[0].includes('--no-web'),
+          hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+        }),
+      ).not.toThrow();
+    } finally {
+      if (previousWorkUrl === undefined) {
+        delete process.env['QWEN_MANAGED_HARNESS_WORK_URL'];
+      } else {
+        process.env['QWEN_MANAGED_HARNESS_WORK_URL'] = previousWorkUrl;
+      }
+      if (previousInstanceId === undefined) {
+        delete process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'];
+      } else {
+        process.env['QWEN_HOSTED_HARNESS_INSTANCE_ID'] = previousInstanceId;
+      }
+    }
   });
 
   it('pairs the 4171 base-url export with a startup-order note in the dual-path entry', () => {
@@ -3230,10 +3306,6 @@ describe('managed-agent-server e2e runner', () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const slice = readme.slice(start, end);
-    // The export must point at the port the documented launch binds, not at
-    // a second copy of the number: a launch-block port bump mirrored into
-    // the launch pin above would otherwise leave this assertion green while
-    // Spring keeps calling the old port and every Managed Turn fails.
     const launchBlocks = fencedShellBlocks(readme).filter((fenced) =>
       fenced.includes('qwen serve --profile hosted-harness'),
     );
@@ -3241,19 +3313,18 @@ describe('managed-agent-server e2e runner', () => {
       launchBlocks,
       'the README must fence exactly one hosted-harness launch block',
     ).toHaveLength(1);
-    const port = /--port\s+(\d+)/.exec(launchBlocks[0])[1];
+    expect(
+      launchBlocks[0],
+      'the hosted-harness launch block must configure Pull work-poll wiring',
+    ).toContain("QWEN_HOSTED_HARNESS_INSTANCE_ID='local-harness'");
+    expect(
+      launchBlocks[0],
+      'the hosted-harness launch block must point the work poll at Spring',
+    ).toContain("QWEN_MANAGED_HARNESS_WORK_URL='http://127.0.0.1:8080'");
     expect(
       slice,
-      'the Spring base URL must point at the port the launch block binds',
-    ).toContain(
-      `QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:${port}'`,
-    );
-    // The caveat sentence is hard-wrapped in the README, so match across the
-    // line break; the fallback is the restart clause, not the bare word
-    // `restart` that any unrelated sentence in the slice could supply.
-    expect(slice.replace(/\s+/g, ' ')).toMatch(
-      /read once at JVM startup|restart it with the override/i,
-    );
+      'the README must no longer ask for a removed Spring Harness base URL',
+    ).not.toContain('QWEN_MANAGED_AGENT_HARNESS_BASE_URL');
     // The by-hand recipe re-anchors Spring to the Prerequisites environment.
     // Without a store descriptor the Harness answers every attach with
     // 400 invalid_managed_session_store, so the store must come on with the
@@ -3275,23 +3346,6 @@ describe('managed-agent-server e2e runner', () => {
       prerequisites,
       'Prerequisites must export the workspace ID that scopes the store',
     ).toMatch(/^export QWEN_MANAGED_AGENT_WORKSPACE_ID='[^']+'$/m);
-    // The base URL is read once at JVM startup: exported below the restart
-    // cue it never reaches the reader's JVM, and every Turn fails while the
-    // recipe reads complete. The cue is hard-wrapped, so compare on the
-    // collapsed slice, and require both positions so neither can pass as -1.
-    const flat = slice.replace(/\s+/g, ' ');
-    const cue = flat.indexOf('restart it with the override');
-    const baseUrlExport = flat.indexOf(
-      `QWEN_MANAGED_AGENT_HARNESS_BASE_URL='http://127.0.0.1:${port}'`,
-    );
-    expect(cue, 'the slice must keep the Spring restart cue').toBeGreaterThan(
-      -1,
-    );
-    expect(baseUrlExport).toBeGreaterThan(-1);
-    expect(
-      baseUrlExport,
-      'the Harness base-url export must precede the Spring restart cue',
-    ).toBeLessThan(cue);
   });
 
   it('keeps the review-corrections merge gates behind the CI-gated Hosted proofs', () => {
@@ -3730,8 +3784,8 @@ describe('managed-agent-server e2e runner', () => {
     // An interrupted run is a non-pass: the finally's keep decision must
     // still honor the keep switch, or a stopped run deletes its own
     // evidence before the signal throw below reports it.
-    expect(source).toMatch(
-      /\(failure \|\| receivedSignal\) &&\s*process\.env\['QWEN_MANAGED_E2E_KEEP_TMP'\]/,
+    expect(source).toContain(
+      'cleanTemporaryDirectory(Boolean(failure || receivedSignal))',
     );
     const failureThrow = source.indexOf('if (failure) throw failure;');
     const signalThrow = source.indexOf(

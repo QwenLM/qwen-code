@@ -70,7 +70,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
@@ -1606,6 +1605,7 @@ class HarnessCoordinatorTest {
             coordinator.close();
         }
         verify(harness).pullHolderBoot("tenant", "session");
+        verify(harness).supportsEventIngest();
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
         verifyNoMoreInteractions(harness);
         if ("terminal".equals(mode)) {
@@ -3651,29 +3651,37 @@ class HarnessCoordinatorTest {
                 .thenReturn(Optional.of(running));
         when(store.findTurn("tenant", "session", "turn"))
                 .thenAnswer(invocation -> Optional.of(current.get()));
+        CountDownLatch streaming = new CountDownLatch(1);
+        CountDownLatch renewals = new CountDownLatch(3);
         when(store.renewTurn(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), any(Duration.class)))
-                .thenReturn(!"lease-lost".equals(mode));
+                .thenAnswer(invocation -> {
+                    streaming.await();
+                    renewals.countDown();
+                    return !"lease-lost".equals(mode);
+                });
         HarnessConnector harness = mock(HarnessConnector.class);
         when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
         when(store.bindHarness(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), eq("boot"))).thenReturn(true);
         when(harness.recoverManagedRuntime("tenant", "session", false))
                 .thenReturn(new Attachment("boot"));
-        CountDownLatch streaming = new CountDownLatch(1);
-        CountDownLatch cancelled = new CountDownLatch(1);
         SourceStream stream = mock(SourceStream.class);
         when(stream.eventEpoch()).thenReturn("epoch");
         when(stream.next()).thenAnswer(invocation -> {
-            cancelled.await();
+            // Another API replica changes the Turn after streaming has started.
+            current.set(turn("tenant", "session", "turn", "prompt", "epoch", 1,
+                    "completed".equals(mode) ? "COMPLETED" : "CANCELLING"));
+            streaming.countDown();
+            // The direct executor runs cancellation inline on the single renewal
+            // thread, so renewal three proves the first two checks returned.
+            // Keep the stream open until then; ten seconds is only a hang guard.
+            assertTrue(renewals.await(10, TimeUnit.SECONDS));
             return new SourceEvent(2L, "turn_complete",
                     Map.of("stopReason", "cancelled"), "prompt", Map.of());
         }).thenReturn(null);
         when(harness.stream("tenant", "session", 1, "epoch"))
-                .thenAnswer(invocation -> {
-                    streaming.countDown();
-                    return stream;
-                });
+                .thenReturn(stream);
         AtomicBoolean loseDelivery = new AtomicBoolean("retry".equals(mode));
         doAnswer(invocation -> {
             if (loseDelivery.getAndSet(false)) {
@@ -3681,40 +3689,27 @@ class HarnessCoordinatorTest {
             }
             current.set(turn("tenant", "session", "turn", "prompt",
                     "epoch", 2, "CANCELLED"));
-            cancelled.countDown();
             return null;
         }).when(harness).cancelOriginalTurn("tenant", "session", "prompt");
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getDispatch().setLeaseRenewInterval(Duration.ofMillis(20));
-        ExecutorService executor = Executors.newCachedThreadPool();
         HarnessCoordinator coordinator = new HarnessCoordinator(store, harness,
                 new HarnessEventProjector(), mock(RuntimeWarmer.class),
-                executor, Clock.systemUTC(), properties);
+                directExecutor(), Clock.systemUTC(), properties);
         try {
             coordinator.dispatch("tenant", "session", "turn");
-            assertTrue(streaming.await(2, TimeUnit.SECONDS));
-            // Another API replica persists this state without calling the
-            // running owner's coordinator directly.
-            current.set(turn("tenant", "session", "turn", "prompt",
-                    "epoch", 1, "completed".equals(mode)
-                            ? "COMPLETED" : "CANCELLING"));
-            verify(store, timeout(2_000).atLeastOnce()).renewTurn(eq("tenant"),
-                    eq("session"), eq("turn"), anyString(),
-                    any(Duration.class));
+            assertThat(renewals.getCount()).isZero();
             if ("accepted".equals(mode) || "retry".equals(mode)) {
-                assertTrue(cancelled.await(2, TimeUnit.SECONDS));
-                verify(harness, timeout(2_000).times(
-                        "retry".equals(mode) ? 2 : 1))
+                verify(harness, times("retry".equals(mode) ? 2 : 1))
                         .cancelOriginalTurn("tenant", "session", "prompt");
             } else {
-                verify(harness, after(200).never()).cancelOriginalTurn(anyString(),
+                verify(harness, never()).cancelOriginalTurn(anyString(),
                         anyString(), anyString());
             }
             verify(harness, never()).cancel(anyString(), anyString());
         } finally {
-            cancelled.countDown();
+            streaming.countDown();
             coordinator.close();
-            executor.shutdownNow();
         }
     }
 

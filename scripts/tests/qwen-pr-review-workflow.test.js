@@ -130,33 +130,408 @@ function checkAndReapPidFile(pidFile) {
 }
 
 describe('qwen pr review runner routing', () => {
+  it('requires a classified head and gives the review job a read-only token', () => {
+    const jobs = parse(workflow).jobs;
+    const review = jobs['review-pr'];
+    expect(review.needs).toContain('review-trust');
+    expect(review.if).toMatch(
+      /needs\.review-trust\.result == 'success' &&\s+\(needs\.review-trust\.outputs\.untrusted == 'false' \|\| needs\.review-trust\.outputs\.untrusted == 'true'\) &&\s+needs\.review-trust\.outputs\.head_sha != '' &&/,
+    );
+    expect(review.permissions).toEqual({
+      contents: 'read',
+      'pull-requests': 'read',
+    });
+    expect(review.defaults.run.shell).toBe(
+      '/bin/bash --noprofile --norc -e -o pipefail {0}',
+    );
+    for (const name of ['review-trust', 'publish-review']) {
+      const checkout = jobs[name].steps.find((step) =>
+        step.uses?.startsWith('actions/checkout@'),
+      );
+      expect(checkout.with.ref).toBe(
+        "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}",
+      );
+    }
+  });
+
+  it('resolves trust only for triggers that can request a review', () => {
+    // The trust job checks out the DEFAULT branch, while a
+    // `pull_request_review` event runs this workflow file from the PR branch.
+    // Resolving on every review verdict (the bot's own included) therefore
+    // fails MODULE_NOT_FOUND for any PR that introduces a trust script and
+    // turns two checks red per review. Pin the request-shaped gate so the
+    // unconditional form cannot come back.
+    const trustIf = String(parse(workflow).jobs['review-trust'].if);
+    for (const event of [
+      'workflow_dispatch',
+      'pull_request_target',
+      'issue_comment',
+      'pull_request_review_comment',
+      'pull_request_review',
+    ]) {
+      expect(trustIf).toContain(`github.event_name == '${event}'`);
+    }
+    expect(trustIf).toContain(
+      "startsWith(github.event.review.body, '@qwen-code /review')",
+    );
+    expect(trustIf).not.toContain("github.event_name != 'issue_comment'");
+  });
+
   it('isolates the long-running review job on the schedule-sized review pool', () => {
     // Review and autofix use separate runner pools.
     const runsOn = String(parse(workflow).jobs['review-pr']['runs-on']);
 
     expect(runsOn).toBe(
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository || needs.authorize.outputs.verified_write_permission == 'true')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-review\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\' && needs.review-trust.outputs.untrusted != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\') || fromJSON(\'["ubuntu-latest"]\') }}',
     );
-    expect(runsOn).not.toContain('ecs-qwen');
-    expect(runsOn).not.toContain('ecs-agent');
-    expect(runsOn).not.toContain('author_association');
-    // Untrusted fork pull_request_target payloads never reach the persistent
-    // pool; fork PRs whose author has API-verified write+ permission
-    // (needs.authorize.outputs.verified_write_permission) share the same trust
-    // level as same-repo branches and stay on ecs-review.
-    expect(runsOn).toContain(
-      "github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository || needs.authorize.outputs.verified_write_permission == 'true'",
-    );
-    expect(runsOn).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
-    expect(runsOn).toContain('fromJSON(\'["ubuntu-latest"]\')');
-    // The hosted toolchain setup must fire on every shape the routing sends
-    // to ubuntu-latest, and stay in sync with the verified_write_permission clause.
     const setupNode = parse(workflow).jobs['review-pr'].steps.find(
       (s) => s.name === 'Setup Node.js for hosted review',
     );
     expect(setupNode.if).toContain(
-      "(github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && needs.authorize.outputs.verified_write_permission != 'true')",
+      "needs.review-trust.outputs.untrusted == 'false'",
     );
+  });
+
+  it('publishes the review identity without publishing the credential', () => {
+    const jobs = parse(workflow).jobs;
+    // `GET /user` answers 403 to the read-only job token, so the fork lane can
+    // never name the account that posts its review. The trusted authorize job
+    // already holds CI_BOT_PAT in its permission step — it checks out nothing
+    // and reads no PR content — so the login is resolved there and published
+    // alone; the credential stays where it already was.
+    const authorize = jobs['authorize'];
+    expect(authorize.outputs.review_login).toBe(
+      '${{ steps.principal_permission.outputs.review_login }}',
+    );
+    // A new step would be a new credential surface, and the step list is
+    // pinned by the routing test; the lookup rides the existing one.
+    expect(authorize.steps.map((step) => step.name)).toEqual([
+      'Check principal write permission',
+    ]);
+    const permission = authorize.steps[0];
+    expect(permission.run).toContain(
+      'review_login="$(gh api user --jq \'.login\' 2>/dev/null || true)"',
+    );
+    // Shape-checked before it is published, and empty is allowed: the lane
+    // falls back to its own credential.
+    expect(permission.run).toContain("''|*[!A-Za-z0-9-]*) review_login=''");
+    expect(permission.run).toContain(
+      'echo "review_login=${review_login}" >> "$GITHUB_OUTPUT"',
+    );
+    // The resolution runs before the automatic-arm early exit, or the fork
+    // lane's ordinary pull_request_target run would publish nothing.
+    expect(permission.run.indexOf('review_login="$(gh api user')).toBeLessThan(
+      permission.run.indexOf('should_review=true'),
+    );
+
+    const review = jobs['review-pr'].steps.find((step) => step.id === 'review');
+    expect(review.env.REVIEW_IDENTITY_LOGIN).toBe(
+      '${{ needs.authorize.outputs.review_login }}',
+    );
+    // The fork allowlist is an explicit `env -i` list: an entry missing here
+    // means the fork lane reviews anonymously and the ledger split, the
+    // critical-marker re-check and the supersede witness all diverge.
+    const start = review.run.indexOf('AGENT_ENV=(');
+    const end = review.run.indexOf('set +e', start);
+    const agentLaunch = review.run.slice(start, end);
+    expect(agentLaunch).toContain(
+      '"REVIEW_IDENTITY_LOGIN=${REVIEW_IDENTITY_LOGIN:-}"',
+    );
+    // …and the credential itself still never reaches the agent.
+    expect(agentLaunch).not.toContain('CI_BOT_PAT');
+
+    // The witness must read the resolved login BEFORE shelling out to
+    // `gh api user`: the fork lane's call fails, and an unreadable identity
+    // keeps the red failure instead of ceding.
+    const witnessStart = review.run.indexOf('supersede_reverted_during_run()');
+    expect(witnessStart).toBeGreaterThan(-1);
+    const witness = review.run.slice(
+      witnessStart,
+      review.run.indexOf('\n\n', witnessStart),
+    );
+    const envAt = witness.indexOf('bot_login="${REVIEW_IDENTITY_LOGIN:-}"');
+    const ghAt = witness.indexOf('api user --jq');
+    expect(envAt).toBeGreaterThan(-1);
+    expect(ghAt).toBeGreaterThan(envAt);
+  });
+
+  it('keeps privileged credentials away from the review agent', () => {
+    const review = parse(workflow).jobs['review-pr'].steps.find(
+      (step) => step.id === 'review',
+    );
+    // The token expression must invert the condition so the fork lane
+    // resolves to the empty string (R1-2): `cond && '' || PAT` falls through
+    // to the PAT because '' is falsy in GitHub expressions.
+    expect(review.env.SECURITY_GITHUB_TOKEN).toContain(
+      "!= 'true' && secrets.CI_BOT_PAT || ''",
+    );
+    expect(review.env.SECURITY_GITHUB_TOKEN).toContain('secrets.CI_BOT_PAT');
+    expect(review.env.SECURITY_GITHUB_TOKEN).toContain(
+      'needs.review-trust.outputs.untrusted',
+    );
+    expect(review.run).toContain('GH_TOKEN="$JOB_GH_TOKEN"');
+    expect(review.env.JOB_GH_TOKEN).toBe('${{ github.token }}');
+    expect(review.run).toContain(
+      'git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"',
+    );
+    expect(review.run).toContain(
+      'chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"',
+    );
+    expect(review.run).toContain(
+      'runuser -u review-agent -- test -w "$protected_path"',
+    );
+    expect(review.env.OPENAI_API_KEY).toBe(
+      "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}",
+    );
+    expect(review.env.REVIEW_API_KEY_CANARY).toContain(
+      "needs.review-trust.outputs.untrusted != 'true'",
+    );
+    expect(review.env.GITHUB_TOKEN).toContain(
+      "!= 'true' && secrets.CI_BOT_PAT || ''",
+    );
+    expect(String(parse(workflow).jobs['review-pr'].container)).toContain(
+      '--init --user root',
+    );
+    // The container that runs contributor code is pinned by digest, like
+    // every `uses:` in this file: a retag of `22-bookworm` would otherwise
+    // choose the bytes handling the fork lane's credentials (R4-26).
+    expect(String(parse(workflow).jobs['review-pr'].container)).toMatch(
+      /image":"node:22-bookworm@sha256:[0-9a-f]{64}"/,
+    );
+    expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
+    expect(review.run).toContain(
+      'AGENT_LAUNCH=(runuser -u review-agent -- env -i',
+    );
+    const start = review.run.indexOf('AGENT_ENV=(');
+    const end = review.run.indexOf('set +e', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const agentLaunch = review.run.slice(start, end);
+    expect(agentLaunch).toContain('"GH_TOKEN=$GH_TOKEN"');
+    for (const secret of [
+      'OPENAI_PROXY_CONTAINER',
+      'OPENAI_PROXY_PORT',
+      'PROXY_TOKEN',
+      'FORK_OPENAI_API_KEY',
+      'UPSTREAM_API_KEY',
+      'SECURITY_GITHUB_TOKEN',
+      'GITHUB_TOKEN',
+      'GITHUB_EVENT_PATH',
+      'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+      'ACTIONS_RUNTIME_TOKEN',
+    ]) {
+      expect(agentLaunch).not.toContain(secret);
+    }
+    expect(review.run).toContain('OPENAI_API_KEY="${PROXY_TOKEN}"');
+    expect(review.run).toContain('-u ACTIONS_ID_TOKEN_REQUEST_TOKEN');
+    expect(review.run).not.toContain('UPSTREAM_API_KEY="$');
+    expect(review.run).not.toContain('/usr/bin/docker run --detach');
+    expect(review.run).not.toContain('docker inspect');
+    expect(review.run).toContain('-u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN');
+    expect(review.run).toContain('if [ "$FORK_LIFECYCLE_REVIEW" = \'true\' ]');
+    expect(agentLaunch).toContain(
+      'QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}',
+    );
+
+    // The fork allowlist is an explicit `env -i` list, so every operator
+    // decision the agent reads must be named there too. Two independent
+    // sources of the same requirement: keys this step's `env:` declares (the
+    // docs-nav profile rides QWEN_REVIEW_AUTOMATIC here) and names the run
+    // sets or exports for itself (`export QWEN_REVIEW_SALVAGE_POST=1`); one
+    // fork lane omits silently changes the plan and nothing in CI shows it.
+    const stepEnv = Object.keys(review.env);
+    // Shell names the run itself sets (plain assignment or export) — the
+    // salvage pin, the proxy key and the deadlines are born this way, not
+    // in the step's `env:` block.
+    const shellNames = [
+      ...review.run.matchAll(/^\s*(?:export )?([A-Z0-9_]+)=/gm),
+    ].map((m) => m[1]);
+    expect(shellNames.length).toBeGreaterThan(0);
+    // `-u NAME` is two tokens, and only the names matter here.
+    const launchBlock =
+      review.run.match(/AGENT_LAUNCH=(\(env([\s\S]*?)\n\s*\))/)?.[2] ?? '';
+    expect(launchBlock.length).toBeGreaterThan(0);
+    const trustedUnsetNames = [...launchBlock.matchAll(/-u ([A-Z0-9_]+)/g)].map(
+      (m) => m[1],
+    );
+    // Membership, not length: an equal-size swap of two names kept this list
+    // green while the swapped-in credential was forwarded to the agent.
+    expect([...trustedUnsetNames].sort()).toEqual([
+      'ACTIONS_CACHE_URL',
+      'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+      'ACTIONS_ID_TOKEN_REQUEST_URL',
+      'ACTIONS_RUNTIME_TOKEN',
+      'ACTIONS_RUNTIME_URL',
+      'GITHUB_TOKEN',
+      'REVIEW_API_KEY_CANARY',
+      'REVIEW_BASE_URL_CANARY',
+      'SECURITY_GITHUB_TOKEN',
+    ]);
+    // Only the AGENT_ENV array entries — the launch line's own `env -i` and
+    // the step-level exports above it are not the allowlist.
+    const forkEnvBlock = agentLaunch.match(/AGENT_ENV=\(([\s\S]*?)\n\s*\)/);
+    expect(forkEnvBlock).not.toBeNull();
+    const forkEnvNames = [...forkEnvBlock[1].matchAll(/"([A-Z0-9_]+)=/g)]
+      .map((m) => m[1])
+      .filter((name) => !name.startsWith('QWEN_CI_REAL_'));
+    // Every entry the fork allowlist forwards must forward a SOURCE that
+    // exists upstream in ONE of the two places — otherwise it forwards an
+    // empty string and the agent silently loses the decision. The source is
+    // the `${SOURCE:-}` group, not the TARGET name: asserting the target
+    // against the list it was parsed from can never fail (R4-20), which is
+    // how the bare `$VAR` entry R3-2 cited went unchecked.
+    expect(stepEnv).toContain('QWEN_REVIEW_AUTOMATIC');
+    expect(stepEnv).toContain('QWEN_STREAM_IDLE_TIMEOUT_MS');
+    expect(shellNames).toContain('QWEN_CI_REVIEW_SALVAGE_OK_FILE');
+    expect(shellNames).toContain('QWEN_REVIEW_SALVAGE_POST');
+    let forwardedEntries = 0;
+    for (const [, , source] of forkEnvBlock[1].matchAll(
+      /"([A-Z0-9_]+)=\$\{([A-Z0-9_]+):?-\}"/g,
+    )) {
+      if (source.startsWith('QWEN_CI_REAL_')) continue;
+      forwardedEntries++;
+      expect([...stepEnv, ...shellNames]).toContain(source);
+    }
+    expect(forwardedEntries).toBeGreaterThan(0);
+    for (const key of [
+      'QWEN_REVIEW_AUTOMATIC',
+      'QWEN_CI_REVIEW_SALVAGE_OK_FILE',
+      'QWEN_REVIEW_SALVAGE_POST',
+      'QWEN_STREAM_IDLE_TIMEOUT_MS',
+    ]) {
+      expect(forkEnvNames).toContain(key);
+    }
+    // And nothing the trusted lane deliberately withholds may reach the fork
+    // allowlist: an unset secret re-added there is the whole bug class.
+    for (const name of trustedUnsetNames) {
+      expect(forkEnvNames).not.toContain(name);
+    }
+
+    // The supersede signals are root-owned 0700; handing the directory to the
+    // unprivileged agent would let it forge the cede marker (R3-2). It gets
+    // READ access instead, on the fork lane only — the trusted lanes share
+    // this job and have no review-agent user.
+    expect(review.run).not.toContain(
+      'runuser -u review-agent -- test -w "$SALVAGE_DIR"',
+    );
+    expect(review.run).not.toContain('chown review-agent "$SALVAGE_DIR"');
+    expect(review.run).toContain('chgrp review-agent "$SALVAGE_DIR"');
+    expect(review.run).toContain('chmod 0750 "$SALVAGE_DIR"');
+
+    // Every step in this job that hands out the bot PAT must refuse the fork
+    // lane, whichever step a later round adds. Enumerating names asserted the
+    // FILTER's length, not the document (R3-20): a fourth guarded step shipped
+    // unpinned because the list was hand-maintained. Two shapes are valid and
+    // each is checked in the place it lives: a literal `secrets.CI_BOT_PAT`
+    // env needs the step-`if` guard, and the review step's inline
+    // `cond && PAT || ''` needs the same condition inside the expression.
+    const patSteps = parse(workflow).jobs['review-pr'].steps.filter(
+      (step) =>
+        typeof step === 'object' &&
+        JSON.stringify(step).includes('secrets.CI_BOT_PAT'),
+    );
+    expect(patSteps.length).toBeGreaterThan(0);
+    const inlineGuard = new RegExp(
+      "^\\$\\{\\{\\s*needs\\.review-trust\\.outputs\\.untrusted != 'true'\\s*&&\\s*secrets\\.CI_BOT_PAT",
+    );
+    for (const step of patSteps) {
+      // Judge every place the PAT rides, not `env` alone: a `with:` input
+      // selected the step but escaped the sweep, because `step.env` yielded
+      // nothing to iterate. Two shapes are valid: a literal PAT env needs
+      // the step-`if` guard, and the review step's inline `cond && PAT || ''`
+      // needs the same condition inside the expression (R4-12).
+      const occurrences = [];
+      const collect = (node, path) => {
+        if (typeof node === 'string') {
+          if (node.includes('secrets.CI_BOT_PAT'))
+            occurrences.push([path, node]);
+        } else if (node && typeof node === 'object') {
+          for (const [key, value] of Object.entries(node)) {
+            collect(value, [...path, key]);
+          }
+        }
+      };
+      collect(step, []);
+      // The selection matched the step, so the sweep must have found the hit
+      // it selected it for — an assertion vacuous over an empty set is what
+      // let the `with:` shape through (R4-12).
+      expect(occurrences.length).toBeGreaterThan(0);
+      for (const [path, value] of occurrences) {
+        if (path[0] === 'env' && inlineGuard.test(value)) continue;
+        expect(step.if).toContain(
+          "needs.review-trust.outputs.untrusted != 'true'",
+        );
+      }
+    }
+    // Named once, because this is the step R3-20 cited: it carries a bare
+    // `GH_TOKEN: secrets.CI_BOT_PAT` and must be in the guarded set above.
+    expect(
+      patSteps
+        .filter((step) =>
+          Object.values(step.env ?? {}).some(
+            (v) =>
+              String(v).trim() === '${{ secrets.CI_BOT_PAT }}' ||
+              String(v).trim() === 'secrets.CI_BOT_PAT',
+          ),
+        )
+        .map((step) => step.name),
+    ).toContain('Report salvaged historical-head review');
+    expect(review.run).toContain(
+      '[ "$CURRENT_HEAD_SHA" != "$TRUSTED_HEAD_SHA" ]',
+    );
+
+    const publisher = parse(workflow).jobs['publish-review'];
+    expect(publisher.uses).toBeUndefined();
+    expect(publisher['runs-on']).toBe('ubuntu-latest');
+    expect(publisher['timeout-minutes']).toBe(30);
+    expect(String(publisher.if)).not.toContain('review_result');
+    // The needs key list is load-bearing: a context a job never declared
+    // does not exist, so the expression referencing it fails, and every
+    // publication this job owns — the draft, the salvage note, the typed
+    // failure body — silently stops. A meta-assertion over the `if` text
+    // keeps that true for any key a later edit references (R3-13).
+    const referenced = [
+      ...String(publisher.if).matchAll(/needs\.([a-z0-9-]+)\./g),
+    ].map((m) => m[1]);
+    expect(referenced.length).toBeGreaterThan(0);
+    for (const job of referenced) expect(publisher.needs).toContain(job);
+    expect(publisher.needs).toEqual(
+      expect.arrayContaining(['review-trust', 'review-pr']),
+    );
+    expect(publisher.if).toContain('always()');
+    expect(String(publisher.if)).toContain(
+      "needs.review-trust.outputs.untrusted == 'true'",
+    );
+    expect(String(publisher.if)).toContain(
+      "needs.review-pr.outputs.review_mode == 'comment'",
+    );
+    expect(String(publisher.if)).toContain(
+      "needs.review-pr.outputs.review_failed == 'true'",
+    );
+    expect(publisher.permissions).toEqual({
+      contents: 'read',
+      'pull-requests': 'write',
+      issues: 'write',
+    });
+    const publish = publisher.steps.find(
+      (s) => s.name === 'Validate and publish COMMENT only',
+    );
+    expect(publish.env.ALLOW_STALE).toContain(
+      'needs.review-pr.outputs.salvage_post',
+    );
+    expect(publish.env.MOVED_TO).toContain('salvage_moved_to');
+    expect(publish.env.DOCS_ONLY_FAILED).toBe(
+      '${{ needs.review-pr.outputs.docs_only_failed }}',
+    );
+    expect(publish.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(publish.run).toContain('review-publish-comment.mjs');
+    const download = publisher.steps.find((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+    expect(download.with.name).toContain(
+      'needs.review-pr.outputs.agent_run_attempt',
+    );
+    expect(download.with.name).not.toContain('github.run_attempt');
   });
 
   it('routes the command gate, review triggers, and write-access fork PRs to ECS, keeps the untrusted fork guard', () => {
@@ -288,6 +663,7 @@ describe('qwen pr review runner routing', () => {
           `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}
 case "$2" in
+  user) printf 'qwen-code-review-bot\\n'; exit 0 ;;
 ${cases}
   *) printf 'HTTP 404: Not Found\\n' >&2; exit 1 ;;
 esac
@@ -350,6 +726,7 @@ esac
     expect(reqExternal.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'false',
+      review_login: 'qwen-code-review-bot',
     });
 
     // 2. Maintainer comments /review on their own fork PR (review / review_comment / issue_comment):
@@ -369,8 +746,20 @@ esac
       expect(ownFork.outputs, eventName).toEqual({
         should_review: 'true',
         verified_write_permission: 'true',
+        review_login: 'qwen-code-review-bot',
       });
-      expect(ownFork.calls, eventName).toHaveLength(1);
+      // One permission lookup for the principal — the author, here — plus the
+      // single identity read every branch owes the fork lane. Counting them
+      // apart keeps the "reused lookup" intent from hiding behind the extra
+      // call, and pins that the identity is resolved once, not per branch.
+      expect(
+        ownFork.calls.filter((call) => call.includes('/collaborators/')),
+        eventName,
+      ).toHaveLength(1);
+      expect(
+        ownFork.calls.filter((call) => call === 'api user --jq .login'),
+        eventName,
+      ).toHaveLength(1);
     }
 
     // 3. Maintainer comments /review on an external or read-only collaborator's fork PR:
@@ -389,8 +778,12 @@ esac
       expect(extFork.outputs, author).toEqual({
         should_review: 'true',
         verified_write_permission: 'false',
+        review_login: 'qwen-code-review-bot',
       });
-      expect(extFork.calls, author).toHaveLength(2);
+      expect(
+        extFork.calls.filter((call) => call.includes('/collaborators/')),
+        author,
+      ).toHaveLength(2);
     }
 
     // 4. Maintainer comments /review on another maintainer's fork PR:
@@ -405,8 +798,11 @@ esac
     expect(peerFork.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'true',
+      review_login: 'qwen-code-review-bot',
     });
-    expect(peerFork.calls).toHaveLength(2);
+    expect(
+      peerFork.calls.filter((call) => call.includes('/collaborators/')),
+    ).toHaveLength(2);
 
     // 5. workflow_dispatch carries no PR author context: verified_write_permission=false.
     const dispatch = runAuth({
@@ -418,6 +814,7 @@ esac
     expect(dispatch.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'false',
+      review_login: 'qwen-code-review-bot',
     });
   });
 });
@@ -839,6 +1236,7 @@ function runScenario(
           // (R28-1); the pins below re-establish the ones this replay
           // needs to point somewhere specific.
           ...neutralizedRealPins(),
+          UNTRUSTED_PR: 'false',
           // The review lane exports QWEN_CI_REAL_GH; inherited, it would
           // bypass the PATH gh stub every replay decides through. Empty
           // restores the stub — the production :-gh fallback treats it as
@@ -2201,34 +2599,93 @@ describe('docs-only medium gate', () => {
     return run.slice(start, end);
   }
 
-  function buildPrompt({ docsOnlyMedium, reviewMode }) {
+  function buildPrompt({ docsOnlyMedium, reviewMode, untrustedPr = 'false' }) {
     const script = [
       'set -euo pipefail',
       'REVIEW_URL="https://x/pull/1"',
+      'TMPDIR=/tmp/review-scratch',
       `DOCS_ONLY_MEDIUM=${docsOnlyMedium}`,
       `REVIEW_MODE=${reviewMode}`,
+      `UNTRUSTED_PR=${untrustedPr}`,
       promptBranchSource(),
-      'printf "%s" "$PROMPT"',
+      // Both halves: the untrusted branch states nothing in PROMPT and
+      // everything in FORK_DRAFT_PROMPT, so a test reading only the former
+      // cannot see the draft contract at all (R3-21).
+      'printf "%s\\n--FORK--\\n%s" "$PROMPT" "${FORK_DRAFT_PROMPT:-}"',
     ].join('\n');
     return execFileSync('bash', ['-c', script], { encoding: 'utf8' });
   }
 
+  /**
+   * The append site the agent actually receives: FORK_DRAFT_PROMPT rides the
+   * system prompt, so a branch that sets the variable but never appends it
+   * (or vice versa) leaves the fork agent with no draft instruction.
+   */
+  function appendedDraftPrompt(forkDraftPrompt) {
+    const anchor = '--append-system-prompt "Store all temporary verification';
+    const start = run.indexOf(anchor);
+    expect(start).toBeGreaterThan(-1);
+    const end = run.indexOf('--prompt "$attempt_prompt"', start);
+    expect(end).toBeGreaterThan(start);
+    const template = run.slice(start, end);
+    expect(template).toContain('${FORK_DRAFT_PROMPT:-}');
+    return template.replace('${FORK_DRAFT_PROMPT:-}', forkDraftPrompt);
+  }
+
+  /** Split buildPrompt's output into the prompt and the draft contract. */
+  function splitPrompt(out) {
+    const [prompt, forkDraftPrompt] = out.split('\n--FORK--\n');
+    return { prompt, forkDraftPrompt };
+  }
+
   it('emits --effort medium INSTEAD OF --comment on the docs-only path', () => {
-    const prompt = buildPrompt({
-      docsOnlyMedium: 'true',
-      reviewMode: 'comment',
-    });
+    const { prompt, forkDraftPrompt } = splitPrompt(
+      buildPrompt({
+        docsOnlyMedium: 'true',
+        reviewMode: 'comment',
+      }),
+    );
     expect(prompt).toContain('--effort medium');
     expect(prompt).not.toContain('--comment');
+    // The docs-only path writes no draft: the trusted publisher is not
+    // involved, so naming one would invite the agent to leave a stray file.
+    expect(forkDraftPrompt).toBe('');
   });
 
   it('keeps --comment on the non-docs comment path', () => {
-    const prompt = buildPrompt({
-      docsOnlyMedium: 'false',
-      reviewMode: 'comment',
-    });
+    const { prompt, forkDraftPrompt } = splitPrompt(
+      buildPrompt({
+        docsOnlyMedium: 'false',
+        reviewMode: 'comment',
+      }),
+    );
     expect(prompt).toContain('--comment');
     expect(prompt).not.toContain('--effort');
+    expect(forkDraftPrompt).toBe('');
+  });
+
+  it('drops --comment on the untrusted fork path (the publisher owns fork writes)', () => {
+    const { prompt, forkDraftPrompt } = splitPrompt(
+      buildPrompt({
+        docsOnlyMedium: 'false',
+        reviewMode: 'comment',
+        untrustedPr: 'true',
+      }),
+    );
+    expect(prompt).not.toContain('--comment');
+    expect(prompt).not.toContain('--effort');
+    // The draft contract is the ONLY thing this branch adds. Pinning the
+    // negative half alone left an emptied FORK_DRAFT_PROMPT green while
+    // every untrusted review shipped without a draft (R3-21).
+    expect(forkDraftPrompt).toContain('Omit the event and body fields.');
+    expect(forkDraftPrompt).toContain('set side and start_side to RIGHT');
+    expect(forkDraftPrompt).toContain('/tmp/review-scratch/review.json');
+    expect(forkDraftPrompt).toContain('save a JSON draft at');
+    // And it must reach the agent: the branch's variable is appended to the
+    // system prompt, not merely assigned.
+    const appended = appendedDraftPrompt(forkDraftPrompt);
+    expect(appended).toContain('Omit the event and body fields.');
+    expect(appended).toContain('/tmp/review-scratch/review.json');
   });
 
   function floorSource() {
@@ -2415,6 +2872,343 @@ describe('docs-only medium gate', () => {
     expect(ci).not.toContain(
       "--jq '.[] | {filename, status, previous_filename}'",
     );
+  });
+});
+
+describe('publisher install retry, executed', () => {
+  // The publisher exists to post a review that already cost a full agent
+  // budget. Its runner is cold and `pnpm install` is the step most likely to
+  // die on a registry blip, so a bare install discards that work and reports
+  // the review as unfinished. Replay the step body with a stubbed corepack.
+  const prepareStep = parse(workflow).jobs['publish-review'].steps.find(
+    (s) => s.name === 'Prepare the PR CLI',
+  );
+  expect(
+    prepareStep,
+    'publish-review must keep its Prepare the PR CLI step',
+  ).toBeTruthy();
+
+  function replayInstall({ failures }) {
+    // Inside the repo, not tmpdir(): the macOS dev seatbelt denies executing
+    // a freshly written script under the per-user temp dir, and CI runs the
+    // whole suite from the checkout anyway.
+    const root = join(process.cwd(), 'scripts', 'tests', '.publisher-prepare');
+    mkdirSync(root, { recursive: true });
+    // Realpath: the stub bodies embed this path, and /var -> /private/var on
+    // macOS would make the child write somewhere the readback never looks.
+    const dir = realpathSync(mkdtempSync(join(root, 'run-')));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const stub = (name, body) => {
+        writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`);
+        chmodSync(join(bin, name), 0o755);
+      };
+      // Fail the first `failures` installs, recording each call.
+      stub(
+        'corepack',
+        `echo attempt >> "${join(dir, 'calls')}"\n` +
+          `count=$(wc -l < "${join(dir, 'calls')}")\n` +
+          `if [ "$count" -le ${failures} ]; then exit 1; fi\nexit 0`,
+      );
+      stub('npm', `echo generate >> "${join(dir, 'generated')}"`);
+      // The loop sleeps between attempts; recording it keeps the replay at
+      // less than a second without changing what the step does.
+      stub('sleep', `echo "$1" >> "${join(dir, 'slept')}"`);
+      let status = 0;
+      try {
+        execFileSync('bash', ['-e', '-o', 'pipefail', '-c', prepareStep.run], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          stdio: 'pipe',
+        });
+      } catch (e) {
+        status = e.status;
+      }
+      const read = (name) =>
+        existsSync(join(dir, name))
+          ? readFileSync(join(dir, name), 'utf8').trim().split('\n')
+          : [];
+      return {
+        status,
+        installs: read('calls').length,
+        generated: read('generated').length,
+        slept: read('slept'),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      // The container is shared by both cases; leave the tree as it was.
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('retries a transient install failure and still generates', () => {
+    const r = replayInstall({ failures: 2 });
+    expect(r.status).toBe(0);
+    expect(r.installs).toBe(3);
+    expect(r.generated).toBe(1);
+    // Backoff is part of the loop: a recovered attempt must not busy-spin.
+    expect(r.slept).toEqual(['15', '30']);
+  });
+
+  it('gives up after three attempts and never generates', () => {
+    const r = replayInstall({ failures: 3 });
+    expect(r.status).toBe(1);
+    expect(r.installs).toBe(3);
+    expect(r.generated).toBe(0);
+  });
+});
+
+describe('fork agent launch environment, executed', () => {
+  // Text pins on AGENT_ENV cannot tell an allowlist from a scrubber: a
+  // `+ "SECURITY_GITHUB_TOKEN=$SECURITY_GITHUB_TOKEN"` inside the array leaves
+  // every substring assertion above green. Execute the real fork branch of
+  // the assignment and let `env -i` print what the child actually inherits.
+  const doc = parse(workflow);
+  const reviewStep = doc.jobs['review-pr'].steps.find((s) => s.id === 'review');
+  // Cut the array at its own closing paren: the step has other `)` lines
+  // (nested command substitutions) between `AGENT_ENV=(` and that paren, so
+  // walk the text with quote state instead of searching for a fixed marker.
+  const open = reviewStep.run.indexOf('AGENT_ENV=(');
+  let depth = 0;
+  let quote = null;
+  let close = -1;
+  const first = open + 'AGENT_ENV=('.length - 1;
+  for (let i = first; i < reviewStep.run.length; i++) {
+    const ch = reviewStep.run[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) {
+      close = i + 1;
+      break;
+    }
+  }
+  const forkEnvAssignment = reviewStep.run.slice(open, close);
+  const secrets = [
+    'SECURITY_GITHUB_TOKEN',
+    'GITHUB_TOKEN',
+    'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+    'REVIEW_API_KEY_CANARY',
+    'FORK_OPENAI_API_KEY',
+    'PROXY_TOKEN',
+  ];
+
+  /**
+   * Plant every secret in the parent, then publish only AGENT_ENV.
+   *
+   * The child is `env -i … bash -c` rather than an executable file on PATH:
+   * macOS denies executing a script under the per-user temp dir, and a stub
+   * named after a real binary (`node`) is exactly the shadowing this suite
+   * avoids elsewhere. runuser is a function that drops its three arguments and
+   * runs the rest, so AGENT_LAUNCH reaches the same `env -i` launch. Both
+   * shells inherit PATH, so the `env -i` side still decides what survives.
+   */
+  function childEnvironment({ untrustedPr }) {
+    const script = [
+      'set -euo pipefail',
+      // The block ends with `AGENT_LAUNCH=(runuser …)`, a command
+      // substitution, so the stub has to exist before the block runs.
+      'runuser() { shift 3; "$@"; }',
+      'GH_TOKEN=gh-token',
+      'GITHUB_WORKSPACE=/workspace',
+      'AGENT_WORKSPACE=/agent-workspace',
+      'GITHUB_REPOSITORY=org/repo',
+      'GITHUB_SERVER_URL=https://github.com',
+      'GITHUB_API_URL=https://api.github.com',
+      'GITHUB_RUN_ID=1',
+      'OPENAI_API_KEY=proxy-token',
+      'OPENAI_BASE_URL=http://127.0.0.1:9/v1',
+      'QWEN_HOME=/qwen-home',
+      'TMPDIR=/scratch',
+      'QWEN_CI_REAL_DATE=/bin/date',
+      'QWEN_CI_REAL_RM=/bin/rm',
+      'QWEN_CI_REAL_TEE=/usr/bin/tee',
+      'QWEN_CI_REAL_SLEEP=/bin/sleep',
+      'QWEN_CI_REAL_TIMEOUT=/usr/bin/timeout',
+      'QWEN_CI_REAL_HEAD=/usr/bin/head',
+      'QWEN_CI_REAL_NODE=/usr/bin/node',
+      'QWEN_CI_REAL_MKTEMP=/usr/bin/mktemp',
+      'QWEN_CI_REAL_MV=/bin/mv',
+      'QWEN_CI_REVIEW_REPO=org/repo',
+      'QWEN_CI_REVIEW_PR_NUMBER=17',
+      'QWEN_CI_REVIEW_EXPECTED_HEAD_SHA=HEAD',
+      'QWEN_CI_REVIEW_SALVAGE_OK_FILE=/scratch/ok',
+      'QWEN_REVIEW_AUTOMATIC=true',
+      'QWEN_REVIEW_DEADLINE_EPOCH=1',
+      'QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=600',
+      `UNTRUSTED_PR=${untrustedPr}`,
+      'shift 2',
+      forkEnvAssignment,
+      'env -i "${AGENT_ENV[@]}" bash -c \'exec /usr/bin/env\'',
+    ].join('\n');
+    const out = execFileSync('bash', ['-c', script, 'harness', 'x', 'x'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...Object.fromEntries(secrets.map((name) => [name, `secret-${name}`])),
+      },
+    });
+    return new Set(
+      out
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => line.slice(0, line.indexOf('='))),
+    );
+  }
+
+  it('hands the fork agent the allowlist and none of the planted secrets', () => {
+    const seen = childEnvironment({ untrustedPr: 'true' });
+    // Evidence the real branch ran: its entries are what the child sees.
+    expect(seen.has('OPENAI_API_KEY')).toBe(true);
+    expect(seen.has('OPENAI_BASE_URL')).toBe(true);
+    for (const name of secrets) {
+      expect(seen.has(name)).toBe(false);
+    }
+    expect(seen.has('GITHUB_EVENT_PATH')).toBe(false);
+  });
+
+  it('never even names a secret in the fork allowlist', () => {
+    for (const name of secrets) {
+      expect(forkEnvAssignment).not.toMatch(
+        new RegExp(`"${name}=\\$?\\{?${name}`),
+      );
+    }
+  });
+});
+
+describe('failure markers and trust gates, executed', () => {
+  // The marker steps are the PRODUCER side of the publisher's contract
+  // (review-publish-comment.mjs reads REVIEW_FAILED/DOCS_ONLY_FAILED), and
+  // the trust step is the only gate between a fork head and the privileged
+  // jobs. Both were asserted only from the consumer side, so dropping
+  // `failure()` or inverting `docs_only_failed` left the suite green while a
+  // failed fork review reached the publisher as review_failed=false (R3-17),
+  // and an unknown needs key silently disabled the publisher (R3-13).
+  const doc = parse(workflow);
+  const reviewStep = doc.jobs['review-pr'].steps.find((s) => s.id === 'review');
+  const failedStep = doc.jobs['review-pr'].steps.find(
+    (s) => s.id === 'marker_failed',
+  );
+  const okStep = doc.jobs['review-pr'].steps.find((s) => s.id === 'marker_ok');
+
+  /** Replay both marker steps with the docs kind the review resolved. */
+  function runMarkerSteps({ reviewFailed, docsOnlyMedium }) {
+    const dir = mkdtempSync(join(tmpdir(), 'review-markers-'));
+    try {
+      const out = join(dir, 'output');
+      writeFileSync(out, '');
+      // `steps.marker_failed.conclusion != 'success'` is how the success
+      // step sees that the failure step did not run.
+      const failedRan = reviewFailed;
+      const serve = (script) =>
+        execFileSync('bash', ['-c', script], {
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: out,
+            REVIEW_DOCS_ONLY_MEDIUM: docsOnlyMedium,
+          },
+          encoding: 'utf8',
+        });
+      if (failedRan) serve(failedStep.run);
+      if (!failedRan) serve(okStep.run);
+      return Object.fromEntries(
+        readFileSync(out, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.split('=')),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('writes review_failed and carries the docs-only kind through', () => {
+    // R3-17: the publisher's typed quota/timeout body keys on review_failed,
+    // and the stale-badge supersede keys on docs_only_failed. Neither was
+    // pinned on the producer side, so inverting either echo left the suite
+    // green.
+    expect(
+      runMarkerSteps({ reviewFailed: true, docsOnlyMedium: 'true' }),
+    ).toEqual({ review_failed: 'true', docs_only_failed: 'true' });
+    expect(
+      runMarkerSteps({ reviewFailed: true, docsOnlyMedium: 'false' }),
+    ).toEqual({ review_failed: 'true', docs_only_failed: 'false' });
+    expect(runMarkerSteps({ reviewFailed: false, docsOnlyMedium: '' })).toEqual(
+      { review_failed: 'false', docs_only_failed: 'false' },
+    );
+    // The guards themselves: failure() is what separates a failed review
+    // from one that was skipped, and the success step must not clear a
+    // genuine failure.
+    expect(failedStep.if).toContain('always()');
+    expect(failedStep.if).toContain('failure()');
+    expect(failedStep.if).toContain(
+      "steps.context.outputs.should_run == 'true'",
+    );
+    expect(okStep.if).toContain("steps.marker_failed.conclusion != 'success'");
+    expect(failedStep.run).toContain(
+      'docs_only_failed=${REVIEW_DOCS_ONLY_MEDIUM}',
+    );
+  });
+
+  it('never skips a requested review on a moved head without saying so', () => {
+    // R3-15: the trust-resolution compare used to exit 0 for every lane, so
+    // a push landing between trust and the review turned an explicit
+    // @qwen-code /review into an all-green run that reviewed nothing.
+    const anchor = reviewStep.run.indexOf(
+      'The pull request moved after trust resolution',
+    );
+    expect(anchor).toBeGreaterThan(-1);
+    const start = reviewStep.run.indexOf(
+      'if [ "$CURRENT_HEAD_SHA" != "$TRUSTED_HEAD_SHA" ]; then',
+    );
+    // The block's own `fi` closes at the same indent it opened with.
+    const end = reviewStep.run.indexOf('\nfi', anchor) + 3;
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(anchor);
+    const block = reviewStep.run.slice(start, end);
+    const serve = (eventName, autoReview) => {
+      const status = spawnSync(
+        'bash',
+        [
+          '-c',
+          [
+            'set -uo pipefail',
+            'fail() { echo "$1"; echo "failure_reason=$1" >> "$GITHUB_OUTPUT"; exit "${2:-1}"; }',
+            `EVENT_NAME=${eventName}`,
+            `AUTO_REVIEW=${autoReview}`,
+            `TRUSTED_HEAD_SHA=${'a'.repeat(40)}`,
+            `CURRENT_HEAD_SHA=${'b'.repeat(40)}`,
+            'PR_NUMBER=17',
+            block,
+            'echo continued',
+          ].join('\n'),
+        ],
+        {
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: '/dev/null',
+            GITHUB_STEP_SUMMARY: '/dev/null',
+          },
+          encoding: 'utf8',
+        },
+      );
+      return { status: status.status, stdout: status.stdout };
+    };
+    // The automatic lane keeps its silent skip; the explicit lane reports —
+    // including `review_requested`, which shares the event name with the
+    // automatic review and is still an explicit ask (R4-21).
+    expect(serve('pull_request_target', 'true').status).toBe(0);
+    expect(serve('pull_request_target', 'false').status).not.toBe(0);
+    expect(serve('issue_comment', 'false').status).not.toBe(0);
+    expect(serve('issue_comment', 'false').stdout).toContain(
+      'before the requested review started',
+    );
+    expect(serve('workflow_dispatch', 'false').status).not.toBe(0);
   });
 });
 
@@ -2749,6 +3543,7 @@ describe('docs-only gate and relay, executed', () => {
     );
     expect(normalizedIf(relay)).toBe(
       "steps.context.outputs.should_run == 'true' && " +
+        "needs.review-trust.outputs.untrusted != 'true' && " +
         "steps.review.outcome == 'success' && " +
         "steps.review.outputs.review_completed == 'true' && " +
         "steps.review.outputs.docs_only_medium == 'true' && " +
@@ -2763,6 +3558,7 @@ describe('docs-only gate and relay, executed', () => {
     );
     expect(normalizedIf(supersede)).toBe(
       '!cancelled() && ' +
+        "needs.review-trust.outputs.untrusted != 'true' && " +
         "steps.context.outputs.should_run == 'true' && " +
         "steps.context.outputs.pr_number != '' && " +
         "( steps.review.outputs.docs_only_medium == 'false' || " +
@@ -4293,7 +5089,10 @@ describe('qwen pr review concurrency routing', () => {
   // way. Every review_requested run therefore gets a per-run group; an
   // authorized bot request still reviews immediately, it just can no longer
   // supersede the lifecycle run for the same head.
-  const group = parse(workflow).concurrency.group;
+  const triage = parse(
+    readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+  );
+  const group = triage.jobs['pr-lifecycle-review'].concurrency.group;
 
   it('keeps every review_requested run out of the shared PR group', () => {
     // Verbatim, like the cancel-in-progress pin in the resolve suite: the
@@ -4456,7 +5255,7 @@ describe('checkout self-heal', () => {
       'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10',
     );
     expect(first.with.ref).toBe(
-      '${{ github.event.repository.default_branch }}',
+      "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}",
     );
     expect(first.with['fetch-depth']).toBe(0);
   });
@@ -4707,7 +5506,9 @@ describe('checkout self-heal', () => {
     }
     expect(wipe.shell).toBeUndefined();
     expect(doc.defaults?.run?.shell).toBeUndefined();
-    expect(doc.jobs['review-pr'].defaults?.run?.shell).toBeUndefined();
+    expect(doc.jobs['review-pr'].defaults?.run?.shell).toBe(
+      '/bin/bash --noprofile --norc -e -o pipefail {0}',
+    );
     for (const step of steps.slice(0, nameIndex(WIPE))) {
       if (step.uses !== undefined) {
         expect(step.uses).toBe(
@@ -4754,13 +5555,29 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     expect(
       inJobStep.run.match(/See \[workflow logs\]\(\$\{RUN_URL\}\)\./g),
     ).toHaveLength(4);
-    // Same invariant for the fallback job's THREE bodies (queue-expiry,
-    // cancelled and failure): the cross-job dedup matches
-    // `actions/runs/<id>)`, anchored on the markdown link's closing paren — a
-    // body that rendered the URL differently would escape it.
+    // Same invariant for the fallback job's FIVE bodies (queue-expiry,
+    // cancelled, failure, the pre-start trust lookup, and the not-published
+    // arm a skipped publication reaches): the cross-job
+    // dedup matches `actions/runs/<id>)`, anchored on the markdown link's
+    // closing paren — a body that rendered the URL differently would escape
+    // it.
     expect(
       step.run.match(/See \[workflow logs\]\(\$\{RUN_URL\}\)\./g),
-    ).toHaveLength(3);
+    ).toHaveLength(5);
+    // A failed trust lookup never fills the review's reason/kind, so its
+    // body is selected by its own arm, not by the never-started one. That
+    // arm lives in the fallback job, after the dedup and PR-state guards
+    // every body shares — posted above them it duplicated on a re-run and
+    // landed on a closed PR (R4-10).
+    expect(
+      step.run.indexOf('**Qwen Code review could not start.**'),
+    ).toBeGreaterThan(step.run.indexOf('pr_state="$(gh pr view'));
+    expect(step.env.REVIEW_TRUST_RESULT).toBe(
+      '${{ needs.review-trust.result }}',
+    );
+    expect(String(doc.jobs['fallback-comment'].if)).toContain(
+      "needs.review-trust.result == 'failure'",
+    );
     expect(inJobStep.run).toContain(
       `body="$(printf '%s\\n\\n%s' "$FALLBACK_MARKER" "$body")"`,
     );
@@ -4822,7 +5639,18 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       'authorize',
       'delay-automatic-review',
       'review-pr',
+      'review-trust',
+      'publish-review',
     ]);
+    expect(job.if).toContain(
+      "(needs.publish-review.result != 'success' ||\n" +
+        " needs.publish-review.outputs.published == 'false') &&",
+    );
+    expect(job.if).toContain("needs.publish-review.result == 'failure' ||");
+    expect(job.if).toContain(
+      "needs.publish-review.outputs.published == 'false' ||",
+    );
+    expect(job.if).not.toContain('needs.review-pr.outputs.review_failed');
     // Failure-keyed, not != 'success': resolve dispatch runs skip review-pr
     // BY DESIGN and would otherwise mint false-alarm fallbacks.
     expect(job.if).toContain("needs.review-pr.result == 'failure'");
@@ -4856,7 +5684,9 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       "needs.delay-automatic-review.result == 'failure'",
     );
     expect(job.if).toContain("needs.precheck-pr.result == 'failure'");
-    expect(job.if).not.toContain("!= 'success'");
+    expect(job.if.match(/needs\.[\w-]+\.result != 'success'/g)).toEqual([
+      "needs.publish-review.result != 'success'",
+    ]);
     expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
     // On pull_request_target and issue_comment events review_mode is null,
     // so collapsing this disjunction would skip the job exactly where dead
@@ -5048,7 +5878,10 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       runCreated = '',
       runStartedAttempt = '',
       reviewPrResult = 'failure',
+      reviewedHead = '',
       jobs = '',
+      trustResult = '',
+      publisherPublished = '',
     } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), 'fallback-comment-'));
@@ -5188,6 +6021,12 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
               RUN_CREATED: runCreated,
               RUN_STARTED_ATTEMPT: runStartedAttempt,
               REVIEW_PR_RESULT: reviewPrResult,
+              REVIEW_TRUST_RESULT: trustResult,
+              PUBLISHER_PUBLISHED: publisherPublished,
+              // The reviewed head, as the workflow passes review-pr's output:
+              // the in-job steps receive it today, and the fallback step reads
+              // it only on its not-published arm.
+              REVIEWED_HEAD: reviewedHead,
               JOBS_JSON: jobs,
             },
           },
@@ -5221,12 +6060,29 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     // upstream chain finished (run 32875478404) — and for neither is
     // "pipeline failed / retried automatically" true. Silence would regress
     // the timeout flavor, so the cancelled case gets its own body.
+    const startedJobs = hasJq
+      ? JSON.stringify({
+          total_count: 1,
+          jobs: [
+            {
+              name: 'review-pr',
+              runner_name: 'ubuntu-latest',
+              steps: [{ name: 'Run review' }],
+            },
+          ],
+        })
+      : '';
     const cancelled = runFallbackStep('default', {
       reviewPrResult: 'cancelled',
+      trustResult: 'success',
+      jobs: startedJobs,
     });
     expect(cancelled.status).toBe(0);
     expect(cancelled.posted.startsWith(`${marker}\n\n`)).toBe(true);
-    expect(cancelled.posted).toContain('cancelled');
+    expect(cancelled.posted).toContain(
+      'was cancelled before a review could be posted',
+    );
+    expect(cancelled.posted).not.toContain('was not published');
     // The claims the issue calls out must not ride a cancellation...
     expect(cancelled.posted).not.toContain('did not complete successfully');
     expect(cancelled.posted).not.toContain('The review pipeline failed');
@@ -5240,6 +6096,40 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     // The failure path keeps the original body.
     const failed = runFallbackStep('default', { reviewPrResult: 'failure' });
     expect(failed.posted).toContain('did not complete successfully');
+  });
+
+  it('names a skipped publication instead of calling it a failure, while a publisher failure stays a failure', () => {
+    // A publisher that skips concludes success and writes published=false
+    // (head moved, PR closed), so the gate opens on that output and selects
+    // the not-published body (doudouOUC must-fix 2, R8-1).
+    const skipped = runFallbackStep('default', {
+      reviewPrResult: 'success',
+      trustResult: 'success',
+      publisherPublished: 'false',
+      reviewedHead: 'a'.repeat(40),
+      prHead: 'b'.repeat(40),
+    });
+    expect(skipped.status).toBe(0);
+    expect(skipped.posted.startsWith(`${marker}\n\n`)).toBe(true);
+    expect(skipped.posted).toContain('was not published');
+    // The reviewed head is named, so the reader knows which revision the
+    // missing review belongs to.
+    expect(skipped.posted).toContain(`\`${'a'.repeat(40)}\``);
+    expect(skipped.posted).not.toContain('did not complete successfully');
+    expect(skipped.posted).not.toContain('The review pipeline failed');
+    expect(skipped.posted).toContain('actions/runs/12345)');
+
+    // A publisher crash (result == failure, published unset) must NOT claim
+    // the PR moved or closed — it must land on the generic failure body (R8-1).
+    const publisherFailed = runFallbackStep('default', {
+      reviewPrResult: 'success',
+      trustResult: 'success',
+      publisherPublished: '',
+      reviewedHead: 'a'.repeat(40),
+    });
+    expect(publisherFailed.status).toBe(0);
+    expect(publisherFailed.posted).toContain('did not complete successfully');
+    expect(publisherFailed.posted).not.toContain('was not published');
   });
 
   it.skipIf(!hasJq)(
@@ -5432,6 +6322,38 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
 
   it('skips a non-OPEN PR with exit 0', () => {
     const r = runFallbackStep('pr_closed');
+    expect(r.status).toBe(0);
+    expect(r.posted).toBe('');
+    expect(r.summary).toContain('MERGED');
+  });
+
+  it('posts the typed trust body once the guards pass', () => {
+    const r = runFallbackStep('trust', { trustResult: 'failure' });
+    expect(r.status).toBe(0);
+    expect(r.posted.startsWith(`${marker}\n\n`)).toBe(true);
+    expect(r.posted).toContain('could not start');
+    expect(r.posted).toContain('actions/runs/12345)');
+    // review-pr never ran, so nothing is asked of its job list.
+    expect(r.calls).not.toContain('/jobs');
+  });
+
+  it('skips the typed trust body when this run already posted it', () => {
+    // A re-run keeps the run id; the typed body carries the same marker+URL
+    // the dedup matches, so it must pass the dedup before posting (R4-10).
+    const r = runFallbackStep('trust_posted', {
+      trustResult: 'failure',
+      comments: `${marker}\n\n**Qwen Code review could not start.** See [workflow logs](https://github.com/QwenLM/qwen-code/actions/runs/12345).`,
+    });
+    expect(r.status).toBe(0);
+    expect(r.posted).toBe('');
+    expect(r.summary).toContain('already exists');
+  });
+
+  it('skips the typed trust body on a PR that closed', () => {
+    // A trust failure is not exempt from the PR-state guard: the typed body
+    // used to post above it, so a PR closed since the failure still got it
+    // (R4-10).
+    const r = runFallbackStep('pr_closed', { trustResult: 'failure' });
     expect(r.status).toBe(0);
     expect(r.posted).toBe('');
     expect(r.summary).toContain('MERGED');
@@ -5775,12 +6697,77 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
 
   it('carries no cross-job head wiring to drift', () => {
     // An earlier revision published review-pr's reviewed head as a job output
-    // and read it here. The guard no longer keys on the head at all, so the
-    // wiring is gone rather than left as an untested chain whose silent
-    // breakage would restore the fresh-head comparison.
-    expect(doc.jobs['review-pr'].outputs).toBeUndefined();
-    expect(step.env.REVIEWED_HEAD_SHA).toBeUndefined();
-    expect(step.run).not.toContain('REVIEWED_HEAD_SHA');
+    // and read it here. The fallback guard no longer keys on the head at all,
+    // so no review-pr output the trusted publish-review relay consumes may
+    // reintroduce a head comparison into THIS job (#9342).
+    //
+    // The assertion must be exhaustive, not a single-key spot check: a later
+    // round re-adding `RELAY_HEAD: needs.review-pr.outputs.expected_head_sha`
+    // plus a comparison in `run` is exactly the regression this pins (R3-22),
+    // Every `needs.<job>.outputs.*` reference in the fallback job — the job's
+    // own `env`, its `if`, and every step's run — is inspected, from any job,
+    // with NO name filter: a head-valued output need not have `head` in its
+    // name (`salvage_moved_to` is a commit SHA), so a name filter would miss
+    // exactly the case this pins (R4-13). No reference is correct today; a
+    // re-added one must be classified here rather than slipping past (R3-22).
+    const fallbackJob = doc.jobs['fallback-comment'];
+    expect(typeof fallbackJob.outputs).not.toBe('object');
+    const references = (text) =>
+      [
+        ...String(text ?? '').matchAll(
+          /needs\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/g,
+        ),
+      ].map((m) => m[1]);
+    const wired = references(JSON.stringify(fallbackJob.env));
+    for (const s of fallbackJob.steps ?? []) {
+      wired.push(...references(JSON.stringify(s)));
+    }
+    // The job's own `if` carries the clause that reads those outputs, so it
+    // is the first place a re-added head comparison lands — the env and step
+    // scans above never see it.
+    wired.push(...references(fallbackJob.if));
+    // Two non-comparison outputs are classified here deliberately rather than
+    // filtered out by name: `expected_head_sha` is read to DESCRIBE a skip
+    // after the fact (the not-published body names the reviewed head), and
+    // `published` is the publisher's boolean skip outcome (R8-1) — neither
+    // compares a reviewed head. Any other reference re-opens the head-scoped
+    // guard #9342 closed.
+    expect(wired).toEqual([
+      'published',
+      'expected_head_sha',
+      'published',
+      'published',
+    ]);
+    expect(references(fallbackJob.if)).toEqual(['published', 'published']);
+    // The single use is interpolation into that body — not a test of it.
+    expect(step.run.match(/\$\{REVIEWED_HEAD\}/g)).toHaveLength(1);
+    expect(step.run).not.toMatch(/\$\{REVIEWED_HEAD\}["']?\s*[!=]=/);
+    // And the reviewed-head comparison itself: neither the fallback job's gate
+    // nor any of its step bodies may compare against a reviewed head. YAML
+    // comments are stripped first — one here explains the trust clause — so
+    // this stays an assertion about the expression, not about prose. The
+    // post-step's own `headRefOid` read is the drift check, not a review
+    // head, so the A-* names are the precise alternative the R4-13
+    // case-insensitive `head` reading would also have called a regression.
+    const withoutComments = (text) =>
+      String(text ?? '')
+        .split('\n')
+        .filter((line) => !/^\s*#/.test(line))
+        .join('\n');
+    const reviewedHead = /reviewed_head|expected_head|relay_head|head_sha\b/i;
+    expect(withoutComments(fallbackJob.if)).not.toMatch(reviewedHead);
+    for (const s of fallbackJob.steps ?? []) {
+      if (s.name === 'Post fallback comment') continue;
+      expect(withoutComments(s.run)).not.toMatch(reviewedHead);
+    }
+    // The post step's one allowed read: the not-published body names the head
+    // the publisher skipped. Scoped to that line so a head comparison
+    // anywhere else in the step still fails.
+    const postWithoutSkipNote = withoutComments(step.run)
+      .split('\n')
+      .filter((line) => !/\$\{REVIEWED_HEAD\}/i.test(line))
+      .join('\n');
+    expect(postWithoutSkipNote).not.toMatch(reviewedHead);
     expect(inJobStep.run).not.toContain('commit_id ==');
     expect(step.run).not.toContain('commit_id ==');
   });
@@ -6715,6 +7702,68 @@ describe('review supersede salvage (#10110)', () => {
     expect(headPlant.marker).toBe('head-a');
     expect(headPlant.superseded).toBeNull();
   });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'group-reads the fork lane markers and leaves the trusted lane alone (replayed write_signal)',
+    () => {
+      // The agent re-anchors by READING this marker (guarded_pr_write), and
+      // the root-umask temp is 0600. Only this branch's chgrp/chmod makes it
+      // readable, so the branch itself is the subject — the string pins
+      // beside SALVAGE_DIR's own chmod pin a different pair of lines.
+      const script = writeSignalSource();
+      const writeSignal = (untrusted) => {
+        const dir = mkdtempSync(join(tmpdir(), 'review-signal-'));
+        try {
+          const canary = join(dir, 'chgrp-ran');
+          const bin = join(dir, 'bin');
+          mkdirSync(bin);
+          // This host has no review-agent group, so a real chgrp fails
+          // either way and would pin nothing about whether the branch ran.
+          // The stub records the call instead; the caller asserts it per lane.
+          writeFileSync(
+            join(bin, 'chgrp'),
+            `#!/bin/bash\ntouch "${canary}"\nexit 1\n`,
+          );
+          chmodSync(join(bin, 'chgrp'), 0o755);
+          const target = join(dir, 'signal');
+          const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+          if (untrusted === null) delete env.UNTRUSTED_PR;
+          else env.UNTRUSTED_PR = untrusted;
+          execFileSync(
+            'bash',
+            [
+              '-c',
+              `set -euo pipefail\nSALVAGE_DIR="${dir}"\n${script}\nwrite_signal "${target}" head-a`,
+            ],
+            { env, stdio: 'ignore' },
+          );
+          return {
+            mode: existsSync(target)
+              ? (statSync(target).mode & 0o777).toString(8)
+              : null,
+            chgrpRan: existsSync(canary),
+          };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      // The marker the agent reads is 0640, not the 0600 the root umask
+      // leaves — the chmod runs after the (failing) chgrp, so a reorder or a
+      // dropped line reddens here.
+      expect(writeSignal('true')).toEqual({ mode: '640', chgrpRan: true });
+
+      // The trusted lanes share the job and have no review-agent user: the
+      // same write must not touch the marker's group at all ("false" and a
+      // deleted UNTRUSTED_PR both mean trusted).
+      for (const lane of ['false', null]) {
+        expect(writeSignal(lane), `${lane}`).toEqual({
+          mode: '600',
+          chgrpRan: false,
+        });
+      }
+    },
+  );
 
   it('cleans a failed signal write through the captured rm pin (replayed watcher)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'review-rm-pin-'));
@@ -7793,7 +8842,13 @@ describe('review supersede salvage (#10110)', () => {
     // renames, this cross-pin fails instead of the signal silently dying
     // (the elapsed threshold would still salvage, but later than intended).
     expect(run).toContain(
-      'COMPOSED_ARTIFACT="${GITHUB_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"',
+      'COMPOSED_ARTIFACT="${AGENT_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"',
+    );
+    expect(run).toContain(
+      'composed_reader=(/usr/sbin/runuser -u review-agent -- "${composed_reader[@]}")',
+    );
+    expect(run).toContain(
+      '/usr/sbin/runuser -u review-agent -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"',
     );
     const cli = readFileSync('packages/cli/src/commands/review/run.ts', 'utf8');
     expect(cli).toContain('`qwen-review-pr-${cls.number}-composed.json`');
@@ -8539,11 +9594,13 @@ describe('review model canary routing', () => {
     expect(step.env.REVIEW_MODEL_DEFAULT).toBe(
       '${{ vars.QWEN_PR_REVIEW_MODEL }}',
     );
+    // Fork lanes must not route to the canary: hosted runners cannot reach
+    // the internal canary endpoint, so the split is trusted-lane only.
     expect(step.env.REVIEW_MODEL_CANARY).toBe(
-      '${{ vars.QWEN_PR_REVIEW_MODEL_CANARY }}',
+      "${{ needs.review-trust.outputs.untrusted == 'false' && vars.QWEN_PR_REVIEW_MODEL_CANARY || '' }}",
     );
     expect(step.env.REVIEW_MODEL_CANARY_PERCENT).toBe(
-      '${{ vars.QWEN_PR_REVIEW_MODEL_CANARY_PERCENT }}',
+      "${{ needs.review-trust.outputs.untrusted == 'true' && '0' || vars.QWEN_PR_REVIEW_MODEL_CANARY_PERCENT }}",
     );
     // The canary cohort's optional endpoint pair: the URL is a variable,
     // the key is a secret, and neither is pinned into the script.
@@ -8551,7 +9608,7 @@ describe('review model canary routing', () => {
       '${{ vars.QWEN_PR_REVIEW_BASE_URL_CANARY }}',
     );
     expect(step.env.REVIEW_API_KEY_CANARY).toBe(
-      '${{ secrets.REVIEW_OPENAI_API_KEY_CANARY }}',
+      "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY_CANARY || '' }}",
     );
     // The runner class is wired from the runner context (not pinned), so the
     // endpoint override can gate itself to the self-hosted pool.
@@ -8651,17 +9708,29 @@ describe('review model canary routing', () => {
   // arguments inverts the rollout, and swapping PR_NUMBER for a per-run value
   // loses the bucket entirely — both with every row above still green. Slice
   // the real block (helper, router, trim, call site, endpoint override,
-  // notice, MODEL_ARGS) and execute it with the values the step's `env:`
-  // supplies.
+  // endpoint-host capture) and execute it with the values the step's `env:`
+  // supplies. The slice ends before the fork-lane model proxy (it needs a
+  // Docker daemon); the notice and MODEL_ARGS are replayed verbatim from the
+  // workflow below, pinned by string containment so an edit on either side
+  // turns red here.
   it('routes and reports at the real call site, not a paraphrase of it', () => {
+    // The slice ends at the endpoint-host capture: the fork-lane model proxy
+    // between it and the notice needs a Docker daemon, which this suite must
+    // not require. The notice and MODEL_ARGS below consume only
+    // OPENAI_MODEL/OPENAI_BASE_URL/OPENAI_API_KEY, whose routing (incl. the
+    // canary endpoint swap) the slice executes for real.
     const start = run.indexOf('canary_percent_effective() {');
     const notice = run.indexOf('echo "::notice title=Review model::');
-    const args = run.indexOf('MODEL_ARGS=()', notice);
-    const end = run.indexOf('\nfi', args) + '\nfi'.length;
+    const hostCapture = run.indexOf(
+      'REVIEW_ENDPOINT_HOST="$(openai_base_host)"',
+    );
+    expect(hostCapture).toBeGreaterThan(-1);
+    expect(hostCapture).toBeLessThan(notice);
+    const end =
+      run.indexOf('\n', hostCapture + 'REVIEW_ENDPOINT_HOST='.length) + 1;
     expect(start).toBeGreaterThan(-1);
     expect(notice).toBeGreaterThan(start);
-    expect(args).toBeGreaterThan(notice);
-    expect(end).toBeGreaterThan(args);
+    expect(end).toBeGreaterThan(hostCapture);
     // The step logs the pre-override host under its own label; reverting that
     // rename would report a same-named value the notice no longer means.
     expect(run).toContain('echo "initial_openai_host=${openai_host}"');
@@ -8672,7 +9741,25 @@ describe('review model canary routing', () => {
     const helperStart = run.indexOf('openai_base_host() {');
     expect(helperStart).toBeGreaterThan(-1);
     const helperEnd = run.indexOf('\n}', helperStart) + '\n}'.length;
-    const block = `${run.slice(helperStart, helperEnd)}\n${run.slice(start, end)}`;
+    // The notice line and the MODEL_ARGS block are quoted verbatim from the
+    // workflow (the slice stops at the proxy); asserting their exact text
+    // keeps this a replay of the real call site, not a paraphrase.
+    const noticeLine =
+      'echo "::notice title=Review model::${OPENAI_MODEL:-<CLI default>} (PR #${PR_NUMBER:-?}, canary ${CANARY_PERCENT_EFFECTIVE}%, bucket ${REVIEW_BUCKET}/${REVIEW_BUCKET_COUNT}, cohort ${REVIEW_COHORT}, endpoint ${REVIEW_ENDPOINT_HOST})"';
+    const modelArgsBlock =
+      'MODEL_ARGS=()\nif [ -n "${OPENAI_MODEL:-}" ]; then\n  MODEL_ARGS=(--model "$OPENAI_MODEL")\nfi';
+    expect(run).toContain(noticeLine);
+    expect(run).toContain(modelArgsBlock);
+    // Where MODEL_ARGS sits is the contract, not that it exists: the block
+    // must follow the endpoint override that sets OPENAI_MODEL, or the real
+    // workflow passes `--model canary-model` while the notice announces the
+    // default — the mismatch the whole fallback exists to prevent (R3-23).
+    const modelArgsAt = run.indexOf(modelArgsBlock);
+    expect(modelArgsAt).toBeGreaterThan(end);
+    expect(modelArgsAt).toBeLessThan(
+      run.indexOf('"${MODEL_ARGS[@]}"', modelArgsAt),
+    );
+    const block = `${run.slice(helperStart, helperEnd)}\n${run.slice(start, end)}\n${noticeLine}\n${modelArgsBlock}`;
 
     // GITHUB_RUN_ID is pinned so the fourth argument cannot be swapped for a
     // per-run value unnoticed: 9999999 % 10 = 9 is outside every percent a
@@ -8757,12 +9844,20 @@ describe('review model canary routing', () => {
   it('moves the endpoint only for the canary cohort, and only with its own key', () => {
     const start = run.indexOf('canary_percent_effective() {');
     const notice = run.indexOf('echo "::notice title=Review model::');
-    const args = run.indexOf('MODEL_ARGS=()', notice);
-    const end = run.indexOf('\nfi', args) + '\nfi'.length;
+    const hostCapture = run.indexOf(
+      'REVIEW_ENDPOINT_HOST="$(openai_base_host)"',
+    );
+    expect(hostCapture).toBeGreaterThan(-1);
+    expect(hostCapture).toBeLessThan(notice);
+    const end =
+      run.indexOf('\n', hostCapture + 'REVIEW_ENDPOINT_HOST='.length) + 1;
     const helperStart = run.indexOf('openai_base_host() {');
     expect(helperStart).toBeGreaterThan(-1);
     const helperEnd = run.indexOf('\n}', helperStart) + '\n}'.length;
-    const block = `${run.slice(helperStart, helperEnd)}\n${run.slice(start, end)}`;
+    const noticeLine =
+      'echo "::notice title=Review model::${OPENAI_MODEL:-<CLI default>} (PR #${PR_NUMBER:-?}, canary ${CANARY_PERCENT_EFFECTIVE}%, bucket ${REVIEW_BUCKET}/${REVIEW_BUCKET_COUNT}, cohort ${REVIEW_COHORT}, endpoint ${REVIEW_ENDPOINT_HOST})"';
+    expect(run).toContain(noticeLine);
+    const block = `${run.slice(helperStart, helperEnd)}\n${run.slice(start, end)}\n${noticeLine}`;
 
     const serve = (
       canary,
@@ -9750,7 +10845,11 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     );
     expect(res.bwrapLines[1]).toMatch(
       new RegExp(
-        `^--dev-bind / / --bind ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} /tmp --chdir ${res.workDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --setenv TMPDIR ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} -- .*timeout --kill-after=10s \\d+s qwen `,
+        // The inner timeout leads the agent launch (`AGENT_LAUNCH`: `env -u …`
+        // or `runuser -u review-agent -- env -i …`), which execs qwen — the
+        // fork credential isolation wraps the same invocation the isolation
+        // timeout bounds.
+        `^--dev-bind / / --bind ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} /tmp --chdir ${res.workDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --setenv TMPDIR ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} -- .*timeout --kill-after=10s \\d+s (?:env|runuser) .*qwen `,
       ),
     );
     // Outer timeout carries +30s headroom over the inner attempt_timeout so the
@@ -10089,6 +11188,9 @@ child.on("exit", (c) => process.exit(c ?? 1));
             ? isAlive(grandchildPid)
             : stillAliveAfterKill(grandchildPid),
           decoyAlive: isAlive(decoyPid),
+          // The reaper logs what its walk collected; carry it into the
+          // assertion so a missed hop names its own depth in the failure.
+          stderr: res.stderr,
         };
       } finally {
         for (const pid of [grandchildPid, innerPid, decoyPid]) {
@@ -10105,8 +11207,8 @@ child.on("exit", (c) => process.exit(c ?? 1));
     };
 
     const fixed = runCedeCase();
-    expect(fixed.innerAlive).toBe(false);
-    expect(fixed.grandchildAlive).toBe(false);
+    expect(fixed.innerAlive, fixed.stderr).toBe(false);
+    expect(fixed.grandchildAlive, fixed.stderr).toBe(false);
     expect(fixed.decoyAlive).toBe(true);
 
     // Discriminating mutant: truncating BFS from 4 hops to 3 leaves the hop-4

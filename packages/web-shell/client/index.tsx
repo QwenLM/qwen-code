@@ -21,6 +21,13 @@ export type { WebShellTranscriptProps } from './components/WebShellTranscript';
 export * from './daemon-react-sdk';
 export type { WebShellApprovalMode } from './utils/planMode';
 export type { WebShellBrowserNotificationsOptions } from './browser-turn-notifications';
+export type {
+  WebShellWelcomeSuggestion,
+  WebShellWelcomeSuggestionRenderProps,
+  WebShellWelcomeSuggestionScope,
+  WebShellWelcomeSuggestionsOptions,
+  WebShellWelcomeSuggestionWorkspace,
+} from './welcome-suggestions';
 export {
   JavaManagedAgentClient,
   JavaManagedAgentHttpError,
@@ -262,6 +269,8 @@ export type { WebShellShadowDom, WebShellShadowDomOptions } from './shadowDom';
 export type { ToastTone } from './components/ToastHost';
 export type {
   WebShellSidebarBranding,
+  WebShellSidebarCustomItem,
+  WebShellSidebarCustomPageContext,
   WebShellSidebarFooterItem,
   WebShellSidebarFooterOptions,
   WebShellSidebarLockedWorkspace,

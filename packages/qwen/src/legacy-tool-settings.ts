@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ALL_BUILTIN_TOOL_NAMES } from '@qwen-code/core';
 import { isRecord } from './legacy-settings-migration.js';
-import { describeLegacyToolName } from './legacy-tool-names.js';
+import {
+  LEGACY_TOOL_ENTRIES,
+  describeLegacyToolName,
+} from './legacy-tool-names.js';
 
 // Settings that name tools by rule (`Name` or `Name(specifier)`).
 const RULE_LISTS = [
@@ -24,11 +28,43 @@ const TOOL_HOOK_EVENTS = [
   'PermissionRequest',
 ] as const;
 
-/**
- * Lists every place in one settings layer that names a 0.28 tool. A hook
- * matcher is a regular expression; each `|` alternative is checked with its
- * `^` / `$` anchors removed.
- */
+// The kernel tests a matcher as an unanchored regular expression against tool
+// names, or by exact name when it is not one. A 0.28 name is reported when the
+// matcher matches all of it but not the tool that replaced it, or, for a
+// removed tool, no current tool at all. So `search` (an MCP tool) passes, as it
+// matches only part of `grep_search`, and `^(run_shell_command|Bash)$` passes,
+// as it still fires on Bash.
+function describeLegacyMatcher(matcher: string): string[] {
+  let regex: RegExp;
+  let whole: RegExp;
+  try {
+    regex = new RegExp(matcher);
+    whole = new RegExp(`^(?:${matcher})$`);
+  } catch {
+    const problem = describeLegacyToolName(matcher);
+    return problem ? [problem] : [];
+  }
+  const matchesCurrent = ALL_BUILTIN_TOOL_NAMES.some((tool) =>
+    regex.test(tool),
+  );
+  return LEGACY_TOOL_ENTRIES.filter(
+    ([name, replacement]) =>
+      whole.test(name) &&
+      (replacement ? !regex.test(replacement) : !matchesCurrent),
+  ).map(([name]) => {
+    const problem = describeLegacyToolName(name)!;
+    // `Task`, `Shell` and `Goal` also match current tools, which a new
+    // matcher may mean.
+    const sharing = ALL_BUILTIN_TOOL_NAMES.filter((tool) =>
+      tool.includes(name),
+    );
+    return sharing.length > 0
+      ? `${problem} To match ${sharing.map((tool) => `\`${tool}\``).join(', ')}, name ${sharing.length > 1 ? 'them' : 'it'} instead.`
+      : problem;
+  });
+}
+
+/** Lists every place in one settings layer that names a 0.28 tool. */
 export function findLegacyToolNamesInSettings(settings: unknown): string[] {
   const problems: string[] = [];
   if (!isRecord(settings)) return problems;
@@ -51,12 +87,8 @@ export function findLegacyToolNamesInSettings(settings: unknown): string[] {
     if (!Array.isArray(entries)) continue;
     entries.forEach((entry, index) => {
       if (!isRecord(entry) || typeof entry['matcher'] !== 'string') return;
-      for (const alternative of entry['matcher'].split('|')) {
-        const name = alternative.trim().replace(/^\^/, '').replace(/\$$/, '');
-        const problem = describeLegacyToolName(name);
-        if (problem) {
-          problems.push(`hooks.${event}[${index}].matcher: ${problem}`);
-        }
+      for (const problem of describeLegacyMatcher(entry['matcher'])) {
+        problems.push(`hooks.${event}[${index}].matcher: ${problem}`);
       }
     });
   }

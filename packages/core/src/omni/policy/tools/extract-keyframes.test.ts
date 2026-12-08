@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../../../code-mode/tool-call-runtime.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -162,7 +163,17 @@ describe('OmniExtractKeyframesTool', () => {
       probe({ durationMs: 80_000, width: 1920, height: 1080 });
       // Every bucket has a scene change 3.5s into its window.
       mocks.runFfmpeg.mockImplementation(framesRun(1, [3.5]));
-      const { result, signal } = await run({ maxFrames: 4 });
+      const { result, signal } = await runWithToolCallSource(
+        { kind: 'code_mode' },
+        () => run({ maxFrames: 4 }),
+      );
+      expect(result.codeModeData).toEqual({
+        fields: {
+          outputFiles: ['0001', '0002', '0003', '0004'].map((n) =>
+            path.join(outputDir, 'clip-keyframe-' + n + '.jpg'),
+          ),
+        },
+      });
 
       // One scene attempt per bucket, no fallbacks needed.
       expect(mocks.runFfmpeg).toHaveBeenCalledTimes(4);
