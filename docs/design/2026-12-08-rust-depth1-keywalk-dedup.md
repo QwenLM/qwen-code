@@ -1,0 +1,50 @@
+# Deduplicating the depth-1 key walk in the native session scanner
+
+[English](2026-12-08-rust-depth1-keywalk-dedup.md) | [简体中文](2026-12-08-rust-depth1-keywalk-dedup.zh-CN.md)
+
+- **Status:** Implemented (follow-up for item 1 of #19515)
+- **Related issues:** Part of #19402; item 1 of #19515. Follows the Rust usage scanner in [2026-12-07-rust-usage-scanner.md](2026-12-07-rust-usage-scanner.md).
+
+## Problem
+
+Three functions in `packages/core/vendor/session-scan/src/qwen-session-scan.rs` walk a single top-level JSON object to reach its depth-1 keys:
+
+- `verify_disqualified_tail` — rejects a disqualified search line whose tail is glued or carries an escaped/duplicate top-level `"type"`.
+- `line_fork_check` — detects a raw top-level `forkedFrom` key.
+- `scan_non_telemetry_usage_line` — reads the structural top-level `timestamp` and decides whether the JS first-raw-match row time can differ.
+
+Each carried its own copy of the same two mechanisms: the string-token scan (opening quote, escape tracking, closing quote, index advance) and the depth bookkeeping (`{`/`}`/`[`/`]`/`,` transitions, the depth-1 key-position predicate, and the clean-close test). The copies were byte-equivalent in mechanics but had to be kept in sync by hand. A future change to the escape rule or the glued-line rule applied to one copy would silently leave the other two behind, and the three functions feed different subsystems (search, usage fallback, usage row time), so the drift would not surface as a single failing area.
+
+## Design
+
+Extract the **mechanism**, leave the **policy** with each caller.
+
+- `StringToken` + `scan_string_token(b, i)` locate one string token without allocating and report `token_start`, `str_end`, `next` and `has_escape`. `None` means the closing quote is missing, which every caller already treated as a malformed line.
+- `Depth1` holds `brace`, `bracket` and `expect_key`. `step(c)` returns `Continue`, `Closed` or `Malformed`; `at_key()`, `at_depth1()` and `clean_close(next, len)` expose the predicates the callers branch on.
+
+Each function keeps its own loop, its own key policy, and its own result for a malformed or glued line. `verify_disqualified_tail` still returns a boolean at close rather than bailing; `line_fork_check` still returns `ForkCheck`; `scan_non_telemetry_usage_line` still returns `Result` and still advances `i` through `JsonParser` inside its key branch.
+
+### Why not one shared skeleton
+
+A single walker driving all three would need a visitor with at least six hooks: initial key expectation, key handler, non-key handler (only the usage walk has one), close result, malformed result, and fall-through result — plus the ability for a handler to advance the cursor. That is more machinery than the three loops it replaces, and it would put indirect dispatch in the scanner's hottest path. Sharing only the mechanism removes the duplication that can drift while keeping each policy readable and each loop monomorphic.
+
+### Scope
+
+The three depth-1 key walks only. `has_trailing_after_first_object` also scans strings and tracks brace depth, but it has no bracket tracking, no key position and no key policy — a different, simpler shape. It is deliberately left alone.
+
+## Verification
+
+Behaviour must stay identical, so the evidence is differential rather than assertion-based.
+
+- Rust unit tests: 8 passed, 0 failed (`rustc --edition=2021 -O -D warnings --test`).
+- Core suites that consume the scanner: `417 / 417` across `session-scanner`, `usage-scanner`, `usageHistoryService`, `tokenUsageService` and `usage-dashboard-service`, plus `25 / 25` in `session-search-scanner`. `session-scanner.test.ts` includes the source-digest drift guard, so it also proves the rebuilt helper matches the edited source.
+- Full-repository typecheck clean.
+- **Byte-identical A/B on a frozen real corpus.** 9,909 transcripts across 253 project directories (16 GiB) were copied to a snapshot so live session writes cannot move the input between arms. The pre-change and post-change x64-linux helpers were run against the same snapshot:
+  - `summarize-usage --files-stdin --threads 1`: identical, 52,199,944 bytes, same sha256.
+  - `search-sessions` over every project's chats directory with three queries (`timestamp`, `forkedFrom`, `assistant`): identical for all three.
+  - `summarize-usage --files-stdin` at default thread count: same byte count and same line multiset, different byte order. **Control:** the pre-change helper run twice against itself also differs byte-for-byte with the same line multiset, so the ordering is inherent to multi-threaded completion order, not introduced here.
+- Performance, three interleaved rounds on the same snapshot at `--threads 1`: median 82.6 s before, 79.5 s after. The per-round ranges overlap (81.1–86.8 s before, 78.0–83.8 s after), so this is read as no regression rather than a measured speedup.
+
+## Platform binaries
+
+All four vendored helpers must carry the new source digest or `session-scanner.test.ts` reports the committed binary as stale. `x64-linux` and `riscv64-linux` are built locally by `scripts/build_session_scan.mjs`. `arm64-linux` and `arm64-darwin` cannot be cross-linked on this host — the former needs an AArch64-capable linker (`rust-lld` rejects `--fix-cortex-a53-843419` when driven by the x86_64 `cc`), the latter needs the macOS SDK. The `Verify Session Scan helper` lane builds each target on a native runner (`ubuntu-24.04-arm`, `macos-15`) and uploads `qwen-session-scan-<target>` artifacts; those two binaries are synced from that lane.

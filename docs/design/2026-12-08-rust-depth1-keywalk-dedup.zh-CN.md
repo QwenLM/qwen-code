@@ -1,0 +1,50 @@
+# 原生会话扫描器中深度 1 键遍历的去重
+
+[English](2026-12-08-rust-depth1-keywalk-dedup.md) | [简体中文](2026-12-08-rust-depth1-keywalk-dedup.zh-CN.md)
+
+- **状态：** 已实现（#19515 第 1 条的跟进）
+- **关联 Issue：** Part of #19402；#19515 第 1 条。承接 [2026-12-07-rust-usage-scanner.zh-CN.md](2026-12-07-rust-usage-scanner.zh-CN.md) 中的 Rust 用量扫描器。
+
+## 问题
+
+`packages/core/vendor/session-scan/src/qwen-session-scan.rs` 中有三个函数都要遍历单个顶层 JSON 对象以触达其深度 1 的键：
+
+- `verify_disqualified_tail` —— 拒绝尾部粘连、或带有转义/重复顶层 `"type"` 的已失格搜索行。
+- `line_fork_check` —— 检测原始的顶层 `forkedFrom` 键。
+- `scan_non_telemetry_usage_line` —— 读取结构性的顶层 `timestamp`，并判定 JS 首次原始匹配的行时间是否可能不同。
+
+三者各自携带同样两套机制的副本：字符串 token 扫描（开引号、转义跟踪、闭引号、下标推进）与深度记账（`{`/`}`/`[`/`]`/`,` 转移、深度 1 键位谓词、干净闭合判定）。这些副本在机制上逐字等价，却只能靠人工保持同步。日后对转义规则或粘连行规则的改动若只落在其中一份，另外两份会被静默落下；而三个函数供不同子系统使用（搜索、用量回退、用量行时间），漂移不会集中表现为某一个失败区域。
+
+## 设计
+
+抽取**机制**，把**策略**留给各调用方。
+
+- `StringToken` + `scan_string_token(b, i)` 零分配地定位一个字符串 token，给出 `token_start`、`str_end`、`next` 与 `has_escape`。返回 `None` 表示缺闭引号——各调用方本来就把这种情况当作畸形行。
+- `Depth1` 持有 `brace`、`bracket` 与 `expect_key`。`step(c)` 返回 `Continue`、`Closed` 或 `Malformed`；`at_key()`、`at_depth1()` 与 `clean_close(next, len)` 暴露调用方分支所需的谓词。
+
+每个函数保留自己的循环、自己的键策略，以及自己对畸形或粘连行的返回值。`verify_disqualified_tail` 在闭合处仍返回布尔值而非直接 bail；`line_fork_check` 仍返回 `ForkCheck`；`scan_non_telemetry_usage_line` 仍返回 `Result`，且仍在其键分支内经 `JsonParser` 推进 `i`。
+
+### 为什么不做成一份共享骨架
+
+让一个遍历器驱动全部三者，需要一个至少六个钩子的 visitor：初始键期望、键处理器、非键处理器（只有用量遍历有）、闭合返回值、畸形返回值、落空返回值——还要允许处理器推进游标。这比它替换掉的三个循环更重，而且会把间接派发放进扫描器最热的路径。只共享机制，既消除了会漂移的重复，又让每份策略保持可读、每个循环保持单态。
+
+### 范围
+
+仅限这三处深度 1 键遍历。`has_trailing_after_first_object` 同样扫描字符串并跟踪花括号深度，但它没有方括号跟踪、没有键位、也没有键策略——是另一种更简单的形状，刻意不动。
+
+## 验证
+
+行为必须保持不变，因此证据是差分的而非断言式的。
+
+- Rust 单测：8 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。
+- 消费该扫描器的 core 套件：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service` 合计 `417 / 417`，另加 `session-search-scanner` 的 `25 / 25`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
+- 全仓 typecheck 干净。
+- **冻结真实语料上的逐字节 A/B。** 把 253 个项目目录下的 9,909 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。改前与改后的 x64-linux helper 对同一快照运行：
+  - `summarize-usage --files-stdin --threads 1`：一致，52,199,944 字节，sha256 相同。
+  - 对每个项目的 chats 目录以三个查询（`timestamp`、`forkedFrom`、`assistant`）跑 `search-sessions`：三者全部一致。
+  - 默认线程数下的 `summarize-usage --files-stdin`：字节数相同、行多重集相同，字节顺序不同。**对照：** 改前的 helper 对自己连跑两次同样逐字节不同而行多重集相同，故该顺序是多线程完成顺序的固有属性，非本次引入。
+- 性能：同一快照、`--threads 1`、三轮交错计时，中位数改前 82.6 s、改后 79.5 s。逐轮区间重叠（改前 81.1–86.8 s，改后 78.0–83.8 s），因此读作无回归，而非实测提速。
+
+## 平台二进制
+
+四份 vendored helper 都必须带上新的源码摘要，否则 `session-scanner.test.ts` 会报已提交二进制过期。`x64-linux` 与 `riscv64-linux` 由 `scripts/build_session_scan.mjs` 本地构建。`arm64-linux` 与 `arm64-darwin` 无法在本机交叉链接——前者需要具备 AArch64 能力的链接器（由 x86_64 的 `cc` 驱动时 `rust-lld` 拒绝 `--fix-cortex-a53-843419`），后者需要 macOS SDK。`Verify Session Scan helper` 车道在原生 runner（`ubuntu-24.04-arm`、`macos-15`）上逐目标构建并上传 `qwen-session-scan-<target>` 产物；这两份二进制从该车道同步。

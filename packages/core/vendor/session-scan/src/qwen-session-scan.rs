@@ -5355,6 +5355,122 @@ fn find_line_break(b: &[u8], mut i: usize) -> usize {
     len
 }
 
+/// One JSON string token located without allocating. `token_start` is the index
+/// of the opening quote, `str_end` the closing quote, `next` the index just past
+/// it. Shared by the depth-1 key walks so the escape and closing-quote rules
+/// cannot drift between them.
+struct StringToken {
+    token_start: usize,
+    str_end: usize,
+    next: usize,
+    has_escape: bool,
+}
+
+impl StringToken {
+    /// The token's contents, without the surrounding quotes.
+    #[inline(always)]
+    fn key<'a>(&self, b: &'a [u8]) -> &'a [u8] {
+        &b[self.token_start + 1..self.str_end]
+    }
+}
+
+/// Scans the string token opening at `b[i] == b'"'`. `None` means the closing
+/// quote is missing, which every caller treats as a malformed line.
+#[inline(always)]
+fn scan_string_token(b: &[u8], i: usize) -> Option<StringToken> {
+    let len = b.len();
+    let mut j = i + 1;
+    let mut has_escape = false;
+    while j < len {
+        j = find_quote_or_backslash(b, j);
+        if j >= len {
+            break;
+        }
+        if b[j] == b'"' {
+            return Some(StringToken {
+                token_start: i,
+                str_end: j,
+                next: j + 1,
+                has_escape,
+            });
+        }
+        has_escape = true;
+        j += 2;
+    }
+    None
+}
+
+/// Depth mechanics shared by the walks over a single top-level JSON object.
+/// Only the bookkeeping lives here; each caller keeps its own key policy and
+/// its own result for a malformed or glued line.
+struct Depth1 {
+    brace: usize,
+    bracket: usize,
+    expect_key: bool,
+}
+
+enum Depth1Step {
+    /// Keep walking; the caller advances one byte.
+    Continue,
+    /// The root object closed; the caller advances one byte before judging.
+    Closed,
+    /// A `]` with no bracket open.
+    Malformed,
+}
+
+impl Depth1 {
+    #[inline(always)]
+    fn new(expect_key: bool) -> Self {
+        Self {
+            brace: 1,
+            bracket: 0,
+            expect_key,
+        }
+    }
+
+    /// A string token here is a top-level key.
+    #[inline(always)]
+    fn at_key(&self) -> bool {
+        self.brace == 1 && self.bracket == 0 && self.expect_key
+    }
+
+    /// A string token here is top-level, but not in key position.
+    #[inline(always)]
+    fn at_depth1(&self) -> bool {
+        self.brace == 1 && self.bracket == 0
+    }
+
+    /// A clean close ends the root object at exactly end-of-input with no
+    /// bracket left open — anything else means glued or trailing content.
+    #[inline(always)]
+    fn clean_close(&self, next: usize, len: usize) -> bool {
+        self.bracket == 0 && next == len
+    }
+
+    #[inline(always)]
+    fn step(&mut self, c: u8) -> Depth1Step {
+        match c {
+            b'{' => self.brace += 1,
+            b'}' => {
+                self.brace -= 1;
+                if self.brace == 0 {
+                    return Depth1Step::Closed;
+                }
+            }
+            b'[' => self.bracket += 1,
+            b']' => {
+                if self.bracket == 0 {
+                    return Depth1Step::Malformed;
+                }
+                self.bracket -= 1;
+            }
+            b',' if self.brace == 1 && self.bracket == 0 => self.expect_key = true,
+            _ => {}
+        }
+        Depth1Step::Continue
+    }
+}
+
 /// Verifies that the remainder of a JSON object line (starting inside top-level
 /// depth 1 right after a disqualifying `"type"` or `"subtype"` value) is a single
 /// top-level object with no trailing glued objects and no duplicate/escaped
@@ -5362,72 +5478,31 @@ fn find_line_break(b: &[u8], mut i: usize) -> usize {
 fn verify_disqualified_tail(b: &[u8], start: usize) -> bool {
     let mut i = start;
     let len = b.len();
-    let mut brace_depth: usize = 1;
-    let mut bracket_depth: usize = 0;
-    let mut expect_key = false;
+    let mut d = Depth1::new(false);
 
     while i < len {
         let c = b[i];
         if c == b'"' {
-            let str_start = i + 1;
-            i += 1;
-            let mut has_escape = false;
-            let mut closed = false;
-            while i < len {
-                i = find_quote_or_backslash(b, i);
-                if i >= len {
-                    break;
-                }
-                if b[i] == b'"' {
-                    closed = true;
-                    break;
-                }
-                has_escape = true;
-                i += 2;
-            }
-            if !closed {
-                return false;
-            }
-            let str_end = i;
-            i += 1;
-            if brace_depth == 1 && bracket_depth == 0 && expect_key {
-                expect_key = false;
-                if has_escape || &b[str_start..str_end] == b"type" {
+            let tok = match scan_string_token(b, i) {
+                Some(t) => t,
+                None => return false,
+            };
+            i = tok.next;
+            if d.at_key() {
+                d.expect_key = false;
+                if tok.has_escape || tok.key(b) == b"type" {
                     return false;
                 }
             }
             continue;
         }
-        match c {
-            b'{' => {
-                brace_depth += 1;
+        match d.step(c) {
+            Depth1Step::Continue => i += 1,
+            Depth1Step::Closed => {
                 i += 1;
+                return d.clean_close(i, len);
             }
-            b'}' => {
-                brace_depth -= 1;
-                i += 1;
-                if brace_depth == 0 {
-                    return bracket_depth == 0 && i == len;
-                }
-            }
-            b'[' => {
-                bracket_depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if bracket_depth == 0 {
-                    return false;
-                }
-                bracket_depth -= 1;
-                i += 1;
-            }
-            b',' if brace_depth == 1 && bracket_depth == 0 => {
-                expect_key = true;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+            Depth1Step::Malformed => return false,
         }
     }
     false
@@ -6453,43 +6528,24 @@ fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
     }
     let len = trimmed.len();
     let mut i = 1usize;
-    let mut brace_depth: usize = 1;
-    let mut bracket_depth: usize = 0;
-    let mut expect_key = true;
+    let mut d = Depth1::new(true);
     let mut forked = false;
     while i < len {
         let c = trimmed[i];
         if c == b'"' {
-            let token_start = i;
-            let str_start = i + 1;
-            i += 1;
-            let mut has_escape = false;
-            let mut closed = false;
-            while i < len {
-                i = find_quote_or_backslash(trimmed, i);
-                if i >= len {
-                    break;
-                }
-                if trimmed[i] == b'"' {
-                    closed = true;
-                    break;
-                }
-                has_escape = true;
-                i += 2;
-            }
-            if !closed {
-                return ForkCheck::Fallback;
-            }
-            let str_end = i;
-            i += 1;
-            if brace_depth == 1 && bracket_depth == 0 && expect_key {
-                expect_key = false;
-                if !has_escape && &trimmed[str_start..str_end] == b"forkedFrom" {
+            let tok = match scan_string_token(trimmed, i) {
+                Some(t) => t,
+                None => return ForkCheck::Fallback,
+            };
+            i = tok.next;
+            if d.at_key() {
+                d.expect_key = false;
+                if !tok.has_escape && tok.key(trimmed) == b"forkedFrom" {
                     // Match JS hasTopLevelForkedFrom strictly: preceded by `{`
                     // or `,` (with optional spaces/tabs) and followed by `:`.
                     // A malformed >64 KiB line failing this check is kept by
                     // JS, so fall back rather than dropping it.
-                    let mut before = token_start;
+                    let mut before = tok.token_start;
                     while before > 0 && matches!(trimmed[before - 1], b' ' | b'\t') {
                         before -= 1;
                     }
@@ -6510,43 +6566,20 @@ fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
             }
             continue;
         }
-        match c {
-            b'{' => {
-                brace_depth += 1;
+        match d.step(c) {
+            Depth1Step::Continue => i += 1,
+            Depth1Step::Closed => {
                 i += 1;
-            }
-            b'}' => {
-                brace_depth -= 1;
-                i += 1;
-                if brace_depth == 0 {
-                    if bracket_depth != 0 || i != len {
-                        return ForkCheck::Fallback;
-                    }
-                    return if forked {
-                        ForkCheck::Forked
-                    } else {
-                        ForkCheck::Fallback
-                    };
-                }
-            }
-            b'[' => {
-                bracket_depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if bracket_depth == 0 {
+                if !d.clean_close(i, len) {
                     return ForkCheck::Fallback;
                 }
-                bracket_depth -= 1;
-                i += 1;
+                return if forked {
+                    ForkCheck::Forked
+                } else {
+                    ForkCheck::Fallback
+                };
             }
-            b',' if brace_depth == 1 && bracket_depth == 0 => {
-                expect_key = true;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+            Depth1Step::Malformed => return ForkCheck::Fallback,
         }
     }
     ForkCheck::Fallback
@@ -6646,50 +6679,34 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
     }
     let len = trimmed.len();
     let mut i = 1usize;
-    let mut brace_depth: usize = 1;
-    let mut bracket_depth: usize = 0;
-    let mut expect_key = true;
+    let mut d = Depth1::new(true);
     let mut top_timestamp: Option<String> = None;
     let mut row_ts_differs = false;
 
     while i < len {
         let c = trimmed[i];
         if c == b'"' {
-            let token_start = i;
-            let str_start = i + 1;
-            i += 1;
-            let mut has_escape = false;
-            let mut closed = false;
-            while i < len {
-                i = find_quote_or_backslash(trimmed, i);
-                if i >= len {
-                    break;
-                }
-                if trimmed[i] == b'"' {
-                    closed = true;
-                    break;
-                }
-                has_escape = true;
-                i += 2;
-            }
-            if !closed {
-                return Err(());
-            }
-            let str_end = i;
-            i += 1;
+            let tok = match scan_string_token(trimmed, i) {
+                Some(t) => t,
+                None => return Err(()),
+            };
+            i = tok.next;
 
-            if brace_depth == 1 && bracket_depth == 0 && expect_key {
-                expect_key = false;
-                if has_escape {
+            if d.at_key() {
+                d.expect_key = false;
+                if tok.has_escape {
                     return Err(());
                 }
-                let key = &trimmed[str_start..str_end];
+                let key = tok.key(trimmed);
                 if key == b"timestamp" {
                     if top_timestamp.is_some() {
                         return Err(());
                     }
-                    row_ts_differs =
-                        contains_bytes_anchored(&trimmed[..token_start], b"\"timestamp\"", 3);
+                    row_ts_differs = contains_bytes_anchored(
+                        &trimmed[..tok.token_start],
+                        b"\"timestamp\"",
+                        3,
+                    );
                     let mut p = JsonParser {
                         b: trimmed,
                         i,
@@ -6730,11 +6747,7 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
                         continue;
                     }
                 }
-            } else if brace_depth == 1
-                && bracket_depth == 0
-                && !has_escape
-                && &trimmed[str_start..str_end] == b"timestamp"
-            {
+            } else if d.at_depth1() && !tok.has_escape && tok.key(trimmed) == b"timestamp" {
                 // Corrupt depth-1 `"timestamp":` appearing where no key is
                 // expected (e.g. missing comma after a previous value): JS
                 // `extractLastTopLevelTimestamp` still matches depth-1
@@ -6749,53 +6762,30 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
             }
             continue;
         }
-        match c {
-            b'{' => {
-                brace_depth += 1;
+        match d.step(c) {
+            Depth1Step::Continue => i += 1,
+            Depth1Step::Closed => {
                 i += 1;
-            }
-            b'}' => {
-                brace_depth -= 1;
-                i += 1;
-                if brace_depth == 0 {
-                    if bracket_depth != 0 || i != len {
-                        return Err(());
-                    }
-                    if top_timestamp.is_none() {
-                        row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
-                    } else if row_ts_differs && trimmed.len() <= 64 * 1024 * 3 {
-                        // When a nested `"timestamp"` precedes the top-level
-                        // one and the line can fall within JS's 64 KiB UTF-16
-                        // parse threshold (at most 3 UTF-8 bytes per UTF-16
-                        // code unit), JS `parseLineTolerant` rejects syntax
-                        // errors elsewhere on the line and falls back to
-                        // `lastTsFallback`. Verify full JSON syntax so corrupt
-                        // lines defer to JS instead of diverging on endTs.
-                        let mut vp = JsonParser::new(trimmed);
-                        vp.skip_value(0)?;
-                        vp.ensure_eof()?;
-                    }
-                    return Ok((top_timestamp, row_ts_differs));
-                }
-            }
-            b'[' => {
-                bracket_depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if bracket_depth == 0 {
+                if !d.clean_close(i, len) {
                     return Err(());
                 }
-                bracket_depth -= 1;
-                i += 1;
+                if top_timestamp.is_none() {
+                    row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
+                } else if row_ts_differs && trimmed.len() <= 64 * 1024 * 3 {
+                    // When a nested `"timestamp"` precedes the top-level
+                    // one and the line can fall within JS's 64 KiB UTF-16
+                    // parse threshold (at most 3 UTF-8 bytes per UTF-16
+                    // code unit), JS `parseLineTolerant` rejects syntax
+                    // errors elsewhere on the line and falls back to
+                    // `lastTsFallback`. Verify full JSON syntax so corrupt
+                    // lines defer to JS instead of diverging on endTs.
+                    let mut vp = JsonParser::new(trimmed);
+                    vp.skip_value(0)?;
+                    vp.ensure_eof()?;
+                }
+                return Ok((top_timestamp, row_ts_differs));
             }
-            b',' if brace_depth == 1 && bracket_depth == 0 => {
-                expect_key = true;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+            Depth1Step::Malformed => return Err(()),
         }
     }
     Err(())
