@@ -419,6 +419,47 @@ describe('message group deletion', () => {
     });
   });
 
+  it.each([
+    ['/clear', 'session_clear'],
+    ['/goal', 'slash_command'],
+  ] as const)(
+    'deletes %s metadata with its multipart user input',
+    (rawCommand, subtype) => {
+      const input = record('command', null, 'user', {
+        promptId: 'api-command',
+        message: {
+          role: 'user',
+          parts: [
+            { text: 'Stored text attachment reference' },
+            { text: rawCommand },
+          ],
+        },
+      });
+      const records = [
+        input,
+        record('command-result', 'command', 'system', {
+          subtype,
+          promptId: 'api-command',
+          ...(subtype === 'slash_command' && {
+            systemPayload: { phase: 'result', rawCommand, sentToModel: false },
+          }),
+        }),
+      ];
+      expect(getTranscriptMessageGroups(records)).toEqual([
+        { id: 'command', recordIds: ['command', 'command-result'] },
+      ]);
+      expect(buildApiHistoryFromConversation({ messages: records })).toEqual(
+        buildApiHistoryFromConversation({ messages: [input] }),
+      );
+      const { records: kept } = deleteTranscriptMessageGroups(
+        records,
+        ['command'],
+        anchor,
+      );
+      expect(kept.map((item) => item.uuid)).toEqual(['anchor']);
+    },
+  );
+
   it('joins turn admission metadata to its persisted user group', () => {
     const records = [
       record('attempt', null, 'system', {

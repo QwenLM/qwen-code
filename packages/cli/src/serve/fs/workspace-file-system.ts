@@ -18,24 +18,27 @@ import {
 // auto-fix in commit 7b0db4c3a hoisted the whole block to `import type`
 // (because the same line referenced the `Ignore` and `WriteTextFileOptions`
 // types), which silently erased the value bindings and broke the runtime
-// + 31 tests post-commit. The inline `type` modifiers below tell the
-// `consistent-type-imports` rule per-symbol intent so future autofixes
-// don't repeat the regression.
+// + 31 tests post-commit. The type-only symbols now live in their own
+// `import type` statement so `consistent-type-imports` has nothing to
+// hoist; keep them out of the value blocks below.
 
+import type { Ignore, WriteTextFileOptions } from '@qwen-code/qwen-code-core';
 import {
   CursorNotAtLineBoundaryError,
   LargeNonUtf8TextError,
-  StandardFileSystemService,
   TextScanBudgetExceededError,
-  decodeBufferWithEncodingInfoAsync,
+} from '@qwen-code/qwen-code-core/utils/read-text-range.js';
+import {
+  StandardFileSystemService,
   detectLineEnding,
   encodeTextFileContentAsync,
-  isUtf8CompatibleEncoding,
-  loadIgnoreRules,
+} from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import {
+  decodeBufferWithEncodingInfoAsync,
   isWithinRoot,
-  type Ignore,
-  type WriteTextFileOptions,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { isUtf8CompatibleEncoding } from '@qwen-code/qwen-code-core/utils/encoding.js';
+import { loadIgnoreRules } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import type { WorkspaceGenerationGuard } from '../workspace-registry.js';
 import {

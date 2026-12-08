@@ -2390,10 +2390,20 @@ globalThis.fetch = async (url) => {
 }
 
 function testUpdaterMirrorConfiguration() {
-  assert.deepEqual(tauriConfig.plugins?.updater?.endpoints, [
-    'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/desktop/latest/desktop-latest.json',
-    'https://github.com/QwenLM/qwen-code/releases/download/desktop-latest/desktop-latest.json',
-  ]);
+  assert.equal(
+    tauriConfig.plugins?.updater?.endpoints,
+    undefined,
+    'Updater feeds must have one source of truth in the client code.',
+  );
+  assert.equal(
+    typeof tauriConfig.plugins?.updater?.pubkey,
+    'string',
+    'The updater signature trust anchor must remain configured.',
+  );
+  assert.ok(
+    (tauriConfig.plugins?.updater?.pubkey ?? '').length > 0,
+    'The updater pubkey must be non-empty.',
+  );
   const main = fs.readFileSync(
     path.join(packageDir, 'src-tauri', 'src', 'main.rs'),
     'utf8',
@@ -2406,6 +2416,19 @@ function testUpdaterMirrorConfiguration() {
     main,
     /app\.updater_builder\(\)\s*\.timeout\(UPDATE_CHECK_TIMEOUT\)/,
   );
+  assert.match(
+    main,
+    /const UPDATE_FEED_URLS: \[&str; 2\] = \[\s*"https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/desktop\/latest\/desktop-latest\.json",\s*"https:\/\/github\.com\/QwenLM\/qwen-code\/releases\/download\/desktop-latest\/desktop-latest\.json",\s*\];/,
+  );
+  assert.match(main, /async fn check_update_feeds<T, F, Fut>\(/);
+  assert.match(
+    main,
+    /resolve_update_endpoints\(configured_updater_endpoints\(&app\)\)/,
+  );
+  assert.match(main, /check_update_feeds\(&endpoint_refs,/);
+  assert.match(main, /for endpoint in endpoints \{/);
+  assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
+  assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);
   assert.match(main, /"QWEN_DESKTOP_DISABLE_UPDATES"/);
   // The adapter must actually read the env var: without this pin, rewiring
   // updates_disabled() to any other source keeps every other gate green.

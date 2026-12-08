@@ -1622,8 +1622,9 @@ describeTui(SUITE, () => {
     expect(shared.sharedRounds).toBe(scenario.rounds);
     expect(current.sharedBatches).toBe(0);
     expect(shared.sharedBatches).toBe(scenario.batches);
-    expect(current.sharedSubagentBatches).toBe(0);
-    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+    // Subagents always run the shared loop, whatever the TUI runs.
+    for (const run of [current, shared])
+      expect(run.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
     expect(current.kernelRounds).toBe(0);
     expect(shared.kernelRounds).toBe(0);
     // Each round also runs on the event-bus kernel, which must send and

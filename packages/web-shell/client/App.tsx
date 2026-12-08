@@ -62,6 +62,12 @@ import {
 } from './components/preview/web-preview';
 import { visualViewportBottomInset } from './utils/visualViewportInset';
 import {
+  countUserTurns,
+  getLatestUserBlock,
+  getLatestUserBlockId,
+} from './utils/userBlocks';
+import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import {
   createRef,
   forwardRef,
   memo,
@@ -160,6 +166,7 @@ import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
+  SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_LIVE_STATE_FEATURE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
@@ -1193,38 +1200,6 @@ function mergeCancelledRetryEntries(
     },
     [...current],
   );
-}
-
-function getLatestUserBlockId(
-  blocks: readonly DaemonTranscriptBlock[],
-): string | undefined {
-  return getLatestUserBlock(blocks)?.id;
-}
-
-function getLatestUserBlock(
-  blocks: readonly DaemonTranscriptBlock[],
-): DaemonTranscriptBlock | undefined {
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (isDaemonRewindUserBlock(block)) {
-      return block;
-    }
-  }
-  return undefined;
-}
-
-/**
- * Conversational user turns, i.e. the blocks a rewind indexes against.
- * Background notifications are injected as user blocks but are not turns.
- */
-function countUserTurns(blocks: readonly DaemonTranscriptBlock[]): number {
-  let count = 0;
-  for (const block of blocks) {
-    if (isDaemonRewindUserBlock(block)) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 /** Longest a resend waits for the rewind to land in the transcript. */
@@ -4921,6 +4896,11 @@ export function App({
           SESSION_LIVE_STATE_FEATURE,
         ) &&
         typeof workspace.client.getWorkspaceSessionLiveState === 'function',
+    ),
+    batchEnabled: Boolean(
+      connection.capabilities?.features?.includes(
+        SESSION_LIVE_STATE_BATCH_FEATURE,
+      ) && typeof workspace.client.getSessionsLiveState === 'function',
     ),
     workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
@@ -16088,6 +16068,7 @@ export function App({
           submittedPrompt,
         );
         if (result !== false) {
+          clearFollowup();
           if (commitComposerAccepted) {
             commitComposerAccepted();
           } else {
@@ -16198,6 +16179,7 @@ export function App({
       );
     },
     [
+      clearFollowup,
       getComposerWorkspaceCwd,
       reportError,
       rawEnqueuePrompt,
@@ -26082,6 +26064,15 @@ export function App({
     hasComposerText ||
     Boolean(hasComposerAttachments) ||
     queuedPrompts.length > 0;
+  const collapsedComposerRunning =
+    streamingState !== 'idle' || sessionHasActivePrompt;
+  const collapsedComposerExpandLabel = collapsedComposerRunning
+    ? hasComposerDraft
+      ? t('composerMobile.expandComposerRunningWithDraft')
+      : t('composerMobile.expandComposerRunning')
+    : hasComposerDraft
+      ? t('composerMobile.expandComposerWithDraft')
+      : t('composerMobile.expandComposer');
   useEffect(() => {
     expandMobileComposerIfCollapsed();
   }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
@@ -26474,6 +26465,20 @@ export function App({
     fanoutOrigins,
     workspacesByOrigin,
   });
+  const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
+    useFollowupTranscriptTail({
+      leadingTail: sessionAgentTail,
+      leadingTailKey: 'session-agent-runs',
+      suggestions: followupSuggestions,
+      disabled:
+        isDisabled ||
+        interactionBlocked ||
+        approvalOverlayActive ||
+        isStartingNewSessionSuggestion ||
+        (collaborationAvailable && agentChatEntry.pending),
+      editorRef,
+      onCommitFollowup: clearFollowup,
+    });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -30073,8 +30078,8 @@ export function App({
                                 centerWelcomeHeader={
                                   showMobileWelcomeFooterMiddle || undefined
                                 }
-                                tailContent={sessionAgentTail}
-                                tailKey="session-agent-runs"
+                                tailContent={transcriptTail}
+                                tailKey={transcriptTailKey}
                                 onLocateTail={currentRunFocus?.reveal}
                                 onCanScrollToBottomChange={
                                   handleCanScrollToBottomChange
@@ -30264,42 +30269,21 @@ export function App({
                           className={styles.collapsedComposerBar}
                           data-web-shell-collapsed-composer-fab
                         >
-                          {(streamingState !== 'idle' ||
-                            sessionHasActivePrompt) && (
-                            <button
-                              type="button"
-                              className={`${styles.collapsedComposerButton} ${styles.collapsedComposerStopButton}`}
-                              disabled={
-                                isPreparingPrompt ||
-                                isStartingNewSessionSuggestion
-                              }
-                              aria-label={t('composerMobile.stop')}
-                              title={t('composerMobile.stop')}
-                              data-web-shell-collapsed-composer-stop
-                              onClick={handleCancel}
-                            >
-                              <span
-                                className={styles.collapsedComposerStopIcon}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          )}
                           <button
                             type="button"
                             className={styles.collapsedComposerButton}
-                            aria-label={
-                              hasComposerDraft
-                                ? t('composerMobile.expandComposerWithDraft')
-                                : t('composerMobile.expandComposer')
-                            }
-                            title={
-                              hasComposerDraft
-                                ? t('composerMobile.expandComposerWithDraft')
-                                : t('composerMobile.expandComposer')
-                            }
+                            aria-label={collapsedComposerExpandLabel}
+                            title={collapsedComposerExpandLabel}
                             data-web-shell-collapsed-composer-expand
                             onClick={expandMobileComposerIfCollapsed}
                           >
+                            {collapsedComposerRunning && (
+                              <span
+                                className={styles.collapsedComposerRunningRing}
+                                data-web-shell-collapsed-composer-running-indicator
+                                aria-hidden="true"
+                              />
+                            )}
                             <PanelBottomOpenIcon
                               className={styles.collapsedComposerIcon}
                               aria-hidden="true"
@@ -30978,7 +30962,6 @@ export function App({
                           followupState,
                           onAcceptFollowup,
                           onDismissFollowup,
-                          followupSuggestions,
                           composerInput,
                           composerInputVersion,
                           placeholderText: composerPlaceholderText,

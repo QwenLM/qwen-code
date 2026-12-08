@@ -1729,6 +1729,7 @@ describe('ChatRecordingService', () => {
       expect(written()).toMatchObject({
         type: 'user',
         subtype: 'notification',
+        notificationAwaitingDelivery: true,
         systemPayload: {
           displayText: 'Worker completed.',
           backgroundTask: workerTask,
@@ -1739,6 +1740,16 @@ describe('ChatRecordingService', () => {
       // deferred (turn-interruption.ts). `toMatchObject` ignores extra
       // keys, so the absence has to be pinned by key.
       expect('deliveredTurn' in written()).toBe(false);
+
+      const notificationId = written().uuid;
+      svc.recordBackgroundNotificationDelivery(workerTask.taskId);
+      await svc.flush();
+      expect(written(1)).toMatchObject({
+        type: 'system',
+        subtype: 'background_notification_delivery',
+        parentUuid: notificationId,
+        systemPayload: { taskId: workerTask.taskId },
+      });
     });
 
     it('rejects instead of acknowledging an inactive recorder', async () => {

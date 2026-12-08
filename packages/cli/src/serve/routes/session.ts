@@ -12895,9 +12895,10 @@ export function registerSessionRoutes(
       }
       try {
         const sessionService = createWorkspaceRuntimeSessionService(runtime);
-        const sessionIds = (
-          await sessionService.listAllProjectSessionIds('active')
-        ).filter((sessionId) => SESSION_FILE_ID_PATTERN.test(sessionId));
+        const sessionIds = await sessionService.listPromptLedgerSessionIds(
+          'active',
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
         const result = await scanRestartRecoveries({
           sessionService,
