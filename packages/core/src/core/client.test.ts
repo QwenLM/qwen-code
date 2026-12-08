@@ -578,8 +578,11 @@ const requestWithout = (...parts: unknown[]) =>
  * rejects a part carrying the recall marker, so a delivery reverted to a bare
  * string would slip past it; this pins the text itself.
  */
-const expectLatestRequestLacks = (text: string) =>
-  expect(JSON.stringify(mockTurnRunFn.mock.lastCall?.[1])).not.toContain(text);
+const expectLatestRequestLacks = (text: string) => {
+  const request = mockTurnRunFn.mock.lastCall?.[1];
+  expect(request).toBeDefined();
+  expect(JSON.stringify(request)).not.toContain(text);
+};
 /** turn.run args whose request is exactly `parts`. */
 const exactRequest = (...parts: unknown[]) =>
   ['test-model', parts, expect.any(AbortSignal)] as const;
