@@ -9,6 +9,8 @@ import type { Content, Part } from '@google/genai';
 import type { ClearContextOnIdleSettings } from '../../config/config.js';
 import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '../../config/clearContextDefaults.js';
 import { sanitizeMimeForPlaceholder } from '../compactionInputSlimming.js';
+import type { ToolRegistry } from '../../tools/tool-registry.js';
+import { matchVisibleDirectTool } from '../../tools/tool-call.js';
 import { ToolNames, canonicalToolName } from '../../tools/tool-names.js';
 import { isPersistedOutputStub } from '../../tools/truncation.js';
 import { getToolOutputRecovery } from '../../tools/tool-output-recovery.js';
@@ -195,6 +197,7 @@ function resolveTrackedToolName(name: string): string {
 
 export function getFunctionCallIdentity(
   call: NonNullable<Part['functionCall']>,
+  registry?: ToolRegistry,
 ): ToolCallIdentity | undefined {
   if (!call.name) return undefined;
   const name = resolveTrackedToolName(call.name);
@@ -203,10 +206,20 @@ export function getFunctionCallIdentity(
     return { name, args };
   }
   const targetName = args['name'];
-  if (typeof targetName !== 'string') return undefined;
+  if (typeof targetName === 'string') {
+    return {
+      name: resolveTrackedToolName(targetName),
+      args: asRecord(args['arguments']),
+    };
+  }
+  // A name property that is not a string stays unparseable. A missing name
+  // can be one visible tool's own arguments.
+  if (Object.hasOwn(args, 'name')) return undefined;
+  const direct = matchVisibleDirectTool(registry, args);
+  if (!direct) return undefined;
   return {
-    name: resolveTrackedToolName(targetName),
-    args: asRecord(args['arguments']),
+    name: resolveTrackedToolName(direct.tool.name),
+    args: direct.arguments,
   };
 }
 
@@ -222,7 +235,10 @@ const UNPARSEABLE_CALL_IDENTITY: ToolCallIdentity = {
   args: {},
 };
 
-function buildToolCallIdentityById(history: Content[]): ToolCallIdentityById {
+function buildToolCallIdentityById(
+  history: Content[],
+  registry?: ToolRegistry,
+): ToolCallIdentityById {
   const map: ToolCallIdentityById = new Map();
   for (const content of history) {
     if (content.role !== 'model' || !content.parts) continue;
@@ -230,7 +246,7 @@ function buildToolCallIdentityById(history: Content[]): ToolCallIdentityById {
       const call = part.functionCall;
       if (!call?.id) continue;
       const identity =
-        getFunctionCallIdentity(call) ?? UNPARSEABLE_CALL_IDENTITY;
+        getFunctionCallIdentity(call, registry) ?? UNPARSEABLE_CALL_IDENTITY;
       const existing = map.get(call.id);
       if (existing) existing.push(identity);
       else map.set(call.id, [identity]);
@@ -806,6 +822,8 @@ export interface MicrocompactOptions {
   sizeOnly?: boolean;
   pendingContent?: Content | Content[];
   preserveReadFileResult?: PreserveReadFileResult;
+  /** Resolves a nameless `tool_call` to the visible tool it ran. */
+  toolRegistry?: ToolRegistry;
 }
 
 export interface MicrocompactMeta {
@@ -879,7 +897,7 @@ export function microcompactHistory(
   let toolResultsLowWatermark: number | undefined;
   let keptPathHistory = history;
   let keptPathRefs: PartRef[] = [];
-  let callIdentityById = buildToolCallIdentityById(history);
+  let callIdentityById = buildToolCallIdentityById(history, opts?.toolRegistry);
 
   if (opts?.force) {
     triggerReason = 'force';

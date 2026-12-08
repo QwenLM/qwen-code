@@ -731,6 +731,7 @@ export class MemoryPressureMonitor extends EventEmitter {
                   : 0,
             },
             {
+              toolRegistry: this.coreConfig.getToolRegistry(),
               preserveReadFileResult: (filePath) =>
                 isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
             },

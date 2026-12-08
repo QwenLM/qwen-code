@@ -887,9 +887,21 @@ describe('ToolRegistry', () => {
       const mode = vi.spyOn(config, 'getMemoryRecallMode');
 
       mode.mockReturnValue('legacy');
+      expect(toolRegistry.isDeclaredToModel('manage_memory')).toBe(false);
+      expect(toolRegistry.isDeclaredToModel('search_memory')).toBe(false);
+      expect(toolRegistry.isDeclaredToModel('read_file')).toBe(true);
       expect(
         toolRegistry
           .getFunctionDeclarations()
+          .map((declaration) => declaration.name),
+      ).toEqual(['read_file']);
+      expect(
+        toolRegistry
+          .getFunctionDeclarationsFiltered([
+            'manage_memory',
+            'read_file',
+            'search_memory',
+          ])
           .map((declaration) => declaration.name),
       ).toEqual(['read_file']);
 

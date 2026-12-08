@@ -22,6 +22,8 @@ import { resolve as resolvePath, sep as pathSep } from 'node:path';
 import { CHARS_PER_TOKEN } from './tokenEstimation.js';
 import { getFunctionResponseParts } from './compactionInputSlimming.js';
 import { escapeXml } from '../utils/xml.js';
+import type { ToolRegistry } from '../tools/tool-registry.js';
+import { matchVisibleDirectTool } from '../tools/tool-call.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
   RESUME_TRAILER,
@@ -100,6 +102,7 @@ function collectFailedCallIds(history: Content[]): Set<string> {
 export function extractRecentFilePaths(
   history: Content[],
   maxFiles: number,
+  registry?: ToolRegistry,
 ): string[] {
   if (maxFiles <= 0) return [];
 
@@ -146,16 +149,28 @@ export function extractRecentFilePaths(
       if (bridged && (!call.id || !successfulBridgeCallIds.has(call.id))) {
         continue;
       }
-      const name = bridged ? call.args?.['name'] : call.name;
+      const direct = bridged
+        ? matchVisibleDirectTool(registry, call.args)
+        : undefined;
+      const namedTarget = bridged ? call.args?.['name'] : undefined;
+      const name = bridged
+        ? typeof namedTarget === 'string'
+          ? namedTarget
+          : direct?.tool.name
+        : call.name;
       if (
         typeof name !== 'string' ||
         !FILE_TOUCHING_TOOLS.has(bridged ? name.toLowerCase() : name)
       ) {
         continue;
       }
-      const args = (bridged ? call.args?.['arguments'] : call.args) as
-        | { file_path?: unknown }
-        | undefined;
+      const args = (
+        bridged
+          ? typeof namedTarget === 'string'
+            ? call.args?.['arguments']
+            : direct?.arguments
+          : call.args
+      ) as { file_path?: unknown } | undefined;
       const filePath =
         typeof args?.file_path === 'string' ? args.file_path : undefined;
       if (!filePath || seen.has(filePath)) continue;
@@ -593,6 +608,11 @@ export interface ComposePostCompactOptions {
    */
   workspaceRoot?: string;
   /**
+   * Resolves a nameless `tool_call` to the one visible file tool it ran.
+   * Without it, those calls are not restored.
+   */
+  toolRegistry?: ToolRegistry;
+  /**
    * Cancels in-progress file reads (Finding 5). Propagated to
    * `buildFileRestorationBlocks` → `readFileSizeAdaptive` →
    * `readFile(path, { signal })`.
@@ -802,6 +822,7 @@ export async function composePostCompactHistory(
   const {
     workspaceRoot,
     signal,
+    toolRegistry,
     maxFiles = POST_COMPACT_MAX_FILES_TO_RESTORE,
     maxImages = POST_COMPACT_MAX_IMAGES_TO_RESTORE,
     planModeActive,
@@ -809,9 +830,11 @@ export async function composePostCompactHistory(
   } = options;
 
   // Workspace-boundary filter on the extracted file paths (Finding 4).
-  const filePaths = extractRecentFilePaths(history, maxFiles).filter((p) =>
-    isInsideWorkspace(p, workspaceRoot),
-  );
+  const filePaths = extractRecentFilePaths(
+    history,
+    maxFiles,
+    toolRegistry,
+  ).filter((p) => isInsideWorkspace(p, workspaceRoot));
   const fileBlocks = await buildFileRestorationBlocks(filePaths, signal);
 
   const images = extractRecentImages(history, maxImages);
