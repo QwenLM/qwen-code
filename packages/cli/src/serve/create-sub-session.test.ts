@@ -38,7 +38,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import * as worktreeSessionService from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import type { WorkspaceRuntime } from './workspace-registry.js';
+import {
+  createWorkspaceGenerationGuard,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
 import type { DaemonLink } from './daemon-links.js';
 import { registerDaemonLinkRoutes } from './routes/daemon-link.js';
 
@@ -4267,6 +4270,18 @@ describe('sub-session workspace index', () => {
     expect(index.resolve('/tmp/ws-b')).toMatchObject({
       kind: 'found',
       launcher: launchers[1],
+    });
+  });
+
+  it("reports the runtime's own generation, as GET /capabilities lists it", () => {
+    const guarded = {
+      ...runtime('/tmp/ws-a', true),
+      generationGuard: createWorkspaceGenerationGuard(),
+    };
+    const { index } = indexOf([guarded]);
+    expect(index.resolve('id-ws-a')).toMatchObject({
+      kind: 'found',
+      workspaceGeneration: guarded.generationGuard.id,
     });
   });
 

@@ -128,6 +128,7 @@ export function registerCapabilitiesRoutes(
         entry,
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
+        workspaceGeneration: activeRuntime?.generationGuard?.id,
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
             deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
@@ -154,6 +155,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.workspaceGeneration ?? null,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
@@ -227,6 +229,9 @@ export function registerCapabilitiesRoutes(
             : {}),
           primary: snapshot.entry.primary,
           trusted: snapshot.trusted,
+          ...(snapshot.workspaceGeneration
+            ? { workspaceGeneration: snapshot.workspaceGeneration }
+            : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
