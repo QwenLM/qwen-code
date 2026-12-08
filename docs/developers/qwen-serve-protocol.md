@@ -393,23 +393,24 @@ The same tag also exposes workspace-qualified project-agent CRUD at `/workspaces
 
 All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` is optional for the V2 mutation routes; when supplied, it must identify a client registered with one of the mutation's target workspace runtimes. `:extensionId` is the lowercase 64-hex extension identity. `:workspace` resolves as an exact workspace id first and otherwise as a URL-encoded absolute cwd after canonicalization.
 
-| Method and path                                                    | Success                                                                     |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `GET /extensions`                                                  | `200` global artifact catalog                                               |
-| `PUT /extensions/activation`                                       | `202` global default-activation batch operation                             |
-| `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                   |
-| `POST /extensions/install`                                         | `202` install operation                                                     |
-| `POST /extensions/check-updates`                                   | `202` update-check operation                                                |
-| `POST /extensions/:extensionId/update`                             | `202` update operation                                                      |
-| `DELETE /extensions/:extensionId`                                  | `202` uninstall operation, or idempotent `204` when the extension is absent |
-| `GET /extensions/operations/:operationId`                          | `200` operation snapshot                                                    |
-| `GET /workspaces/:workspace/extensions`                            | `200` workspace activation projection                                       |
-| `GET /workspaces/:workspace/extensions/:extensionId/state`         | `200` workspace resource state (`extension_state`)                          |
-| `PUT /workspaces/:workspace/extensions/:extensionId/state`         | `202` workspace resource-state operation (`extension_state`)                |
-| `PUT /workspaces/:workspace/extensions/activation`                 | `202` exact workspace-activation batch operation                            |
-| `PUT /workspaces/:workspace/extensions/:extensionId/activation`    | `202` exact workspace-activation operation                                  |
-| `DELETE /workspaces/:workspace/extensions/:extensionId/activation` | `202` clear-override operation                                              |
-| `POST /workspaces/:workspace/extensions/refresh`                   | `202` runtime-refresh operation                                             |
+| Method and path                                                    | Success                                                                                      |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `GET /extensions`                                                  | `200` global artifact catalog                                                                |
+| `PUT /extensions/activation`                                       | `202` global default-activation batch operation                                              |
+| `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                                    |
+| `POST /extensions/install`                                         | `202` install operation                                                                      |
+| `POST /extensions/check-updates`                                   | `202` update-check operation                                                                 |
+| `POST /extensions/:extensionId/update-local`                       | `202` update from a verified local ZIP when `local_extension_atomic_update_v1` is advertised |
+| `POST /extensions/:extensionId/update`                             | `202` update operation                                                                       |
+| `DELETE /extensions/:extensionId`                                  | `202` uninstall operation, or idempotent `204` when the extension is absent                  |
+| `GET /extensions/operations/:operationId`                          | `200` operation snapshot                                                                     |
+| `GET /workspaces/:workspace/extensions`                            | `200` workspace activation projection                                                        |
+| `GET /workspaces/:workspace/extensions/:extensionId/state`         | `200` workspace resource state (`extension_state`)                                           |
+| `PUT /workspaces/:workspace/extensions/:extensionId/state`         | `202` workspace resource-state operation (`extension_state`)                                 |
+| `PUT /workspaces/:workspace/extensions/activation`                 | `202` exact workspace-activation batch operation                                             |
+| `PUT /workspaces/:workspace/extensions/:extensionId/activation`    | `202` exact workspace-activation operation                                                   |
+| `DELETE /workspaces/:workspace/extensions/:extensionId/activation` | `202` clear-override operation                                                               |
+| `POST /workspaces/:workspace/extensions/refresh`                   | `202` runtime-refresh operation                                                              |
 
 #### Explicit Extension refresh
 
@@ -508,6 +509,20 @@ Install requires explicit consent and an initial activation:
 ```
 
 For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
+
+When `local_extension_atomic_update_v1` is advertised, replace an installed `local` extension via `POST /extensions/:extensionId/update-local`. Get the installed ID and version from `GET /extensions` and the trusted workspace ID from `GET /capabilities`. Stage a ZIP of at most 100 MiB under the workspace, named after its lowercase SHA-256. Supply all five fields, replacing the example path and digest with the canonical absolute path on the daemon host:
+
+```json
+{
+  "workspaceId": "target-workspace-id",
+  "source": "/workspace/uploads/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.zip",
+  "expectedVersion": "1.0.0",
+  "version": "2.0.0",
+  "consent": true
+}
+```
+
+The operation changes the shared installation across workspaces. It preserves the original source, ID and activation overrides. The digest checks integrity only. Only send trusted code. Invalid arguments return HTTP 400, and an untrusted workspace returns 403. HTTP 202 acknowledges an operation. Poll `GET /extensions/operations/:operationId` until terminal, and keep the ZIP available until then. A mismatched installed version, candidate name, target version or digest fails before commit. The regular `waitForTurnDrainMs` behavior applies. After success, `GET /workspace/extensions/:name/details` reports the verified `archiveSha256`. Check any warnings for runtime refresh failures before relying on the new version.
 
 When `extension_git_credentials` is advertised, an HTTPS Git source may include userinfo, for example `https://username:token@git.example.com/org/repository.git`. `credentialPersistence` is valid only with such a source. It is `stored` or `one_time` and defaults to `one_time` when omitted. Stored mode saves the credential through the daemon's hybrid secret storage and keeps only the clean repository URL in install metadata, so the extension remains updatable. One-time mode saves neither the repository URL nor the credential and creates a non-updatable `snapshot`; `autoUpdate: true` is rejected for this mode. Supplying the field without URL credentials, supplying invalid credentials, or using credentials with npm, archive, local, SSH, or non-Git sources returns `400`.
 

@@ -110,6 +110,73 @@ describe('Feishu question cards', () => {
     ]);
   });
 
+  it('decorates recommended option labels while keeping raw option values', () => {
+    const card = buildQuestionCard({
+      requestId: 'request-rec',
+      questions: [
+        {
+          answerKey: 'db',
+          header: '数据库',
+          question: '选择数据库？',
+          options: [
+            {
+              label: 'PostgreSQL (Recommended)',
+              description: '关系型数据库',
+              recommended: true,
+            },
+            { label: 'SQLite', description: '嵌入式数据库' },
+          ],
+          multiSelect: false,
+        },
+      ],
+    });
+    const elements = form(card).elements!;
+    expect(elements[0]?.content).toContain(
+      '> **PostgreSQL（推荐）**: 关系型数据库',
+    );
+    expect(elements[1]?.options).toEqual([
+      {
+        value: 'PostgreSQL (Recommended)',
+        text: { tag: 'plain_text', content: 'PostgreSQL（推荐）' },
+      },
+      {
+        value: 'SQLite',
+        text: { tag: 'plain_text', content: 'SQLite' },
+      },
+    ]);
+  });
+
+  it.each([
+    ['MySQL (Recommended) ', 'MySQL（推荐）'],
+    ['MySQL (Recommended).', 'MySQL（推荐）'],
+    ['MySQL (Recommended)!', 'MySQL（推荐）'],
+    ['MySQL (Recommended)，', 'MySQL（推荐）'],
+    ['MySQL (Recommended) (推荐)', 'MySQL（推荐）'],
+    ['(Recommended)', '（推荐）'],
+  ])('dedupes the legacy marker %s to a single badge', (label, expected) => {
+    const elements = form(
+      buildQuestionCard({
+        requestId: 'request-dedupe',
+        questions: [
+          {
+            answerKey: 'db',
+            header: '数据库',
+            question: '选择数据库？',
+            options: [
+              { label, description: '数据库', recommended: true },
+              { label: 'SQLite', description: '嵌入式数据库' },
+            ],
+            multiSelect: false,
+          },
+        ],
+      }),
+    ).elements!;
+    expect(elements[1]?.options).toEqual([
+      { value: label, text: { tag: 'plain_text', content: expected } },
+      { value: 'SQLite', text: { tag: 'plain_text', content: 'SQLite' } },
+    ]);
+  });
+
   it('renders one escaped source label in initial and terminal cards', () => {
     const questionForm = form(
       buildQuestionCard({ ...context, sourceLabel: '[review_*]' }),
