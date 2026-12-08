@@ -22,7 +22,7 @@ import {
   shouldSuppressRememberErrorDetails,
   workspaceMemoryFailureCode,
   workspaceMemoryFailureDiagnostics,
-} from '../runtime/workspace-remember-errors.js';
+} from '@qwen-code/serve/support/runtime/workspace-remember-errors.js';
 import { MAX_REMEMBER_CONTENT_BYTES } from '../runtime/workspace-memory-remember-constants.js';
 import {
   formatWorkspaceMemoryDreamSummary,
