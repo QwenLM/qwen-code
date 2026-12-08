@@ -367,6 +367,45 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
+  it('warns when daemon channel loop MCP registration rejects', async () => {
+    const events = new EventQueue();
+    const session = createFakeSession(events);
+    const error = new Error('registration rejected\n\u001b[31mforged');
+    const bridge = new DaemonChannelBridge({
+      cwd: '/repo',
+      sessionFactory: vi.fn().mockResolvedValue(session),
+      channelLoopMcpHost: {
+        register: vi.fn().mockRejectedValue(error),
+        unregister: vi.fn(),
+      },
+    });
+    bridge.registerChannelLoopToolHandler({
+      create: vi.fn(),
+      list: vi.fn(),
+      cancel: vi.fn(),
+    });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      await bridge.start();
+      await expect(bridge.newSession('/repo')).resolves.toBe('session-1');
+
+      expect(bridge.lastDaemonError).toBe(error);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /^\[DaemonChannelBridge\] Warning: .*session-1.*registration rejected\\n.*forged\n$/,
+        ),
+      );
+      const output = stderr.mock.calls.flat().join('');
+      expect(output.trimEnd()).not.toContain('\n');
+      expect(output).not.toContain('\u001b');
+    } finally {
+      stderr.mockRestore();
+      events.close();
+      bridge.stop();
+    }
+  });
+
   it('registers the loop MCP server for the exact daemon session', async () => {
     const events = new EventQueue();
     const session = createFakeSession(events);

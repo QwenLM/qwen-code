@@ -312,9 +312,7 @@ describe('AcpBridge', () => {
   });
 
   it('leaves a session unbound when the runtime add rejects', async () => {
-    const stderr = vi
-      .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     const extMethod = vi
       .fn()
       .mockRejectedValueOnce(new Error('runtime add failed'));
@@ -326,16 +324,93 @@ describe('AcpBridge', () => {
     bridge.child = { killed: false, exitCode: null };
     bridge.connection = { extMethod, newSession };
     bridge.channelLoopMcpServer = {};
-    let output = '';
     try {
       await expect(bridge.newSession('/tmp')).resolves.toBe('s-1');
-      output = stderr.mock.calls.join('');
+      expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /^\[AcpBridge\] Warning: .*s-1.*runtime add failed\n$/,
+        ),
+      );
     } finally {
       stderr.mockRestore();
     }
+  });
 
-    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(false);
-    expect(output).toContain('runtime add failed');
+  it('warns once per channel loop bind failure reason until a successful bind', async () => {
+    const excluded = new Error(
+      "server 'channel_loop' is in excludedMcpServers",
+    );
+    const extMethod = vi
+      .fn()
+      .mockRejectedValueOnce(excluded)
+      .mockRejectedValueOnce(excluded)
+      .mockRejectedValueOnce(new Error('runtime add timed out'))
+      .mockRejectedValueOnce(excluded)
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(excluded);
+    const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
+    const prompt = vi.fn().mockResolvedValue({ stopReason: 'end_turn' });
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    bridge.child = { killed: false, exitCode: null };
+    bridge.connection = { extMethod, newSession, prompt };
+    bridge.channelLoopMcpServer = {};
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const warningLines = () =>
+      stderr.mock.calls
+        .map(([chunk]) => String(chunk))
+        .filter((line) => line.startsWith('[AcpBridge] Warning:'));
+
+    try {
+      await bridge.newSession('/tmp');
+      expect(warningLines()).toEqual([
+        expect.stringContaining(excluded.message),
+      ]);
+
+      const firstPrompt = bridge.prompt('s-1', 'first');
+      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+        false,
+      );
+      await firstPrompt;
+      expect(extMethod).toHaveBeenCalledTimes(2);
+      expect(warningLines()).toHaveLength(1);
+
+      const secondPrompt = bridge.prompt('s-1', 'second');
+      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+        false,
+      );
+      await secondPrompt;
+      expect(extMethod).toHaveBeenCalledTimes(3);
+      expect(warningLines()).toHaveLength(2);
+      expect(warningLines().at(-1)).toContain('runtime add timed out');
+
+      const thirdPrompt = bridge.prompt('s-1', 'third');
+      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+        false,
+      );
+      await thirdPrompt;
+      expect(extMethod).toHaveBeenCalledTimes(4);
+      expect(warningLines()).toHaveLength(2);
+
+      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+        true,
+      );
+      expect(warningLines()).toHaveLength(2);
+
+      // Simulate losing the binding while the same session remains open.
+      expect(bridge.channelLoopMcpBoundSessions.delete('s-1')).toBe(true);
+      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
+        false,
+      );
+      expect(extMethod).toHaveBeenCalledTimes(6);
+      expect(warningLines()).toHaveLength(3);
+      expect(warningLines().at(-1)).toContain(excluded.message);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('does not let a stale failed bind erase a newer successful bind', async () => {
@@ -542,9 +617,7 @@ describe('AcpBridge', () => {
   });
 
   it('sanitizes skipped session binding reasons', async () => {
-    const stderr = vi
-      .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     const extMethod = vi.fn().mockResolvedValue({
       skipped: true,
       reason: 'budget\n\u001b[31mforged',
@@ -556,18 +629,20 @@ describe('AcpBridge', () => {
     bridge.connection = { extMethod };
     bridge.channelLoopMcpServer = {};
 
-    let output = '';
     try {
       await bridge.registerChannelLoopMcpServer('s-1');
-      output = stderr.mock.calls.join('');
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /^\[AcpBridge\] Warning: .*s-1.*skipped: budget\\n.*forged\n$/,
+        ),
+      );
+      const output = stderr.mock.calls.flat().join('');
+      expect(output).not.toContain('budget\n');
+      expect(output.trimEnd()).not.toContain('\n');
+      expect(output).not.toContain('\u001b');
     } finally {
       stderr.mockRestore();
     }
-
-    expect(output).toContain('budget\\n');
-    expect(output).toContain('forged');
-    expect(output).not.toContain('budget\n');
-    expect(output).not.toContain('\u001b');
   });
 
   it('returns a synthetic payload ack for MCP notifications', async () => {

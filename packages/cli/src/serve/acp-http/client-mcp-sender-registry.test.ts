@@ -278,6 +278,18 @@ describe('ClientMcpSenderRegistry', () => {
 });
 
 describe('createClientMcpServerProvider', () => {
+  it('rejects a reserved channel_loop provider registration', async () => {
+    const registry = new ClientMcpSenderRegistry();
+    const bridge = setupBridge({ toolCount: 1 });
+    const provider = createClientMcpServerProvider(registry, bridge, 'connA');
+
+    await expect(
+      provider.registerClientMcpServer('channel_loop', vi.fn()),
+    ).rejects.toThrow("server 'channel_loop' is reserved for internal use");
+    expect(bridge.addRuntimeMcpServer).not.toHaveBeenCalled();
+    expect(registry.serverNames()).toEqual([]);
+  });
+
   it('rolls back the sender when bridge add is skipped', async () => {
     const registry = new ClientMcpSenderRegistry();
     const bridge = setupBridge({ skipped: true, reason: 'disabled' });

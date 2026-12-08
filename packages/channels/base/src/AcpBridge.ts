@@ -161,6 +161,10 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
   private readonly channelLoopMcpBindClaims = new Map<string, object>();
   /** In-flight per-session bindings, so one session binds once. */
   private readonly channelLoopMcpBindings = new Map<string, Promise<boolean>>();
+  private readonly channelLoopMcpWarnedReasonBySession = new Map<
+    string,
+    Set<string>
+  >();
   private readonly pendingPermissions = new Map<
     string,
     {
@@ -230,6 +234,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
       this.channelLoopMcpBoundSessions.clear();
       this.channelLoopMcpBindClaims.clear();
       this.channelLoopMcpBindings.clear();
+      this.channelLoopMcpWarnedReasonBySession.clear();
       this.toolCallKindsBySession.clear();
       this.connection = null;
       this.child = null;
@@ -697,6 +702,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.toolCallKindsBySession.delete(sessionId);
     this.channelLoopMcpBindings.delete(sessionId);
     this.channelLoopMcpBindClaims.delete(sessionId);
+    this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
     const wasBound = this.channelLoopMcpBoundSessions.delete(sessionId);
     this.resolvePendingPermissions(sessionId);
 
@@ -736,6 +742,7 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
     this.channelLoopMcpBoundSessions.clear();
     this.channelLoopMcpBindClaims.clear();
     this.channelLoopMcpBindings.clear();
+    this.channelLoopMcpWarnedReasonBySession.clear();
     this.toolCallKindsBySession.clear();
     if (this.child) {
       this.child.kill();
@@ -1053,33 +1060,48 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
         `channel loop MCP bind timed out after ${CHANNEL_TOOL_BIND_TIMEOUT_MS}ms`,
       );
       if (isSkippedMcpRegistration(result)) {
-        this.releaseChannelLoopMcpBindClaim(sessionId, claim);
-        process.stderr.write(
-          `[AcpBridge] Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} skipped${formatSkippedRegistrationReason(result)}\n`,
+        this.warnChannelLoopMcpBindFailure(
+          sessionId,
+          claim,
+          `skipped${formatSkippedRegistrationReason(result)}`,
         );
         return false;
       }
+      if (this.channelLoopMcpBindClaims.get(sessionId) === claim) {
+        this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
+      }
       return true;
     } catch (error) {
-      this.releaseChannelLoopMcpBindClaim(sessionId, claim);
-      process.stderr.write(
-        `[AcpBridge] Failed to bind channel loop MCP server to session ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
+      this.warnChannelLoopMcpBindFailure(
+        sessionId,
+        claim,
+        `failed: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}`,
       );
       return false;
     }
   }
 
   /**
-   * Release a failed bind's optimistic claim, but only while this attempt
+   * Release a failed bind's optimistic claim and warn while this attempt
    * still owns it: a newer bind for the same session may have claimed it.
    */
-  private releaseChannelLoopMcpBindClaim(
+  private warnChannelLoopMcpBindFailure(
     sessionId: string,
     claim: object,
+    reason: string,
   ): void {
     if (this.channelLoopMcpBindClaims.get(sessionId) !== claim) return;
     this.channelLoopMcpBindClaims.delete(sessionId);
     this.channelLoopMcpBoundSessions.delete(sessionId);
+    const warnedReasons =
+      this.channelLoopMcpWarnedReasonBySession.get(sessionId) ??
+      new Set<string>();
+    if (warnedReasons.has(reason)) return;
+    warnedReasons.add(reason);
+    this.channelLoopMcpWarnedReasonBySession.set(sessionId, warnedReasons);
+    process.stderr.write(
+      `[AcpBridge] Warning: Channel loop MCP server binding for session ${sanitizeLogText(sessionId, 128)} ${reason}\n`,
+    );
   }
 
   private async removeChannelLoopMcpServer(

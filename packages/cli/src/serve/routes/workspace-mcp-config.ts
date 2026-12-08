@@ -4,14 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  isMcpServerExcluded,
+  isWildcardExemptFirstPartyMcpServer,
+  matchesAnyServerPattern,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
+import { loadProjectMcpServers } from '../../config/mcpJson.js';
 import { redactMcpServersSetting } from '../../config/mcp-server-secrets.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   getSettingDefinition,
   validateSettingValue,
 } from '../../config/settingsUtils.js';
+import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { validateMcpRuntimeServerName } from '../server/request-helpers.js';
 import {
@@ -332,6 +339,35 @@ function registerFor(
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];
                 if (action === 'enable') {
+                  let isExcluded = isMcpServerExcluded;
+                  if (isWildcardExemptFirstPartyMcpServer(serverName)) {
+                    let hasExternalConfig = Boolean(
+                      settings.merged.mcpServers?.[serverName] ||
+                        loadProjectMcpServers(target.workspaceCwd).servers[
+                          serverName
+                        ],
+                    );
+                    if (!hasExternalConfig) {
+                      const extensionManager = new ExtensionManager({
+                        workspaceDir: target.workspaceCwd,
+                        isWorkspaceTrusted:
+                          target.runtime?.trusted ??
+                          getWorkspaceTrustStatus(
+                            settings.merged,
+                            target.workspaceCwd,
+                          ).effective.state === 'trusted',
+                      });
+                      await extensionManager.refreshCache();
+                      hasExternalConfig = extensionManager
+                        .getLoadedExtensions()
+                        .some(
+                          (ext) =>
+                            ext.isActive &&
+                            Boolean(ext.config.mcpServers?.[serverName]),
+                        );
+                    }
+                    if (hasExternalConfig) isExcluded = matchesAnyServerPattern;
+                  }
                   const blockingScopes = [
                     SettingScope.SystemDefaults,
                     SettingScope.System,
@@ -346,7 +382,7 @@ function registerFor(
                         ?.excluded ?? []
                     ).filter(
                       (pattern) =>
-                        matchesAnyServerPattern(serverName, [pattern]) &&
+                        isExcluded(serverName, [pattern]) &&
                         (candidateScope !== settingScope ||
                           pattern !== serverName),
                     ),

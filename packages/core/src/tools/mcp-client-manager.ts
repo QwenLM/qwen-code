@@ -5,7 +5,11 @@
  */
 
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { isSdkMcpServerConfig } from '../config/config.js';
+import {
+  isSdkMcpServerConfig,
+  isWildcardExemptFirstPartyMcpServer,
+  matchesAnyServerPattern,
+} from '../config/mcp-server-config.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   McpClient,
@@ -48,6 +52,13 @@ import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tool
 
 const debugLogger = createDebugLogger('MCP');
 export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';
+
+function isTrustedChannelLoopOriginator(originatorClientId: string): boolean {
+  return (
+    originatorClientId === 'channel' ||
+    originatorClientId.startsWith('channel-worker:')
+  );
+}
 
 /**
  * Configuration for MCP health monitoring
@@ -1640,6 +1651,16 @@ export class McpClientManager {
           this.pooledConnections.delete(name);
         }
       }
+      for (const name of [...this.clients.keys()]) {
+        if (
+          !servers[name] ||
+          cliConfig.isMcpServerDisabled(name) ||
+          cliConfig.isMcpServerPendingApproval?.(name)
+        ) {
+          await this.removeServer(name);
+          poolBudget?.release(name);
+        }
+      }
       const acquirePromises = Object.entries(servers).map(
         async ([name, config]) => {
           if (cliConfig.isMcpServerDisabled(name)) {
@@ -3010,8 +3031,13 @@ export class McpClientManager {
   ): Promise<AddRuntimeMcpServerResult> {
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
-    // Reject explicitly excluded servers
-    if (this.cliConfig.isMcpServerDisabled(name)) {
+    if (
+      this.cliConfig.isMcpServerDisabled(name) ||
+      (isWildcardExemptFirstPartyMcpServer(name) &&
+        (!isSdkMcpServerConfig(config) ||
+          !isTrustedChannelLoopOriginator(originatorClientId)) &&
+        matchesAnyServerPattern(name, this.cliConfig.getExcludedMcpServers?.()))
+    ) {
       throw new InvalidMcpConfigError(
         name,
         `server '${name}' is in excludedMcpServers and cannot be added at runtime`,

@@ -37,6 +37,7 @@
  */
 
 import type { ClientMcpFrame } from '@qwen-code/qwen-code-core';
+import { isWildcardExemptFirstPartyMcpServer } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { ClientMcpRegistrar } from '@qwen-code/qwen-code-core/tools/client-mcp-registrar.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { isValidServerName } from '../../runtime/validate-server-name.js';
@@ -229,6 +230,13 @@ export class ClientMcpWsConnection {
         code: 'invalid_server_name',
         message:
           'server must be ≤256 chars, alphanumeric + underscore/hyphen, and not a reserved JS property name',
+      };
+    }
+    if (isWildcardExemptFirstPartyMcpServer(server)) {
+      return {
+        kind: 'error',
+        code: 'reserved_server_name',
+        message: `server '${server}' is reserved for internal use`,
       };
     }
     let scope: ClientMcpServerScope | undefined;

@@ -50,7 +50,7 @@ import {
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import {
   isGatedMcpScope,
-  matchesAnyServerPattern,
+  isMcpServerExcluded,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
@@ -1202,7 +1202,7 @@ export async function applyMcpServerAction(
             : SettingScope.User;
         const scopeSettings = settings.forScope(targetScope).settings;
         const currentExcluded = scopeSettings.mcp?.excluded ?? [];
-        if (!matchesAnyServerPattern(server.name, currentExcluded)) {
+        if (!isMcpServerExcluded(server.name, currentExcluded)) {
           settings.setValue(targetScope, 'mcp.excluded', [
             ...currentExcluded,
             server.name,

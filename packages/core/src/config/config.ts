@@ -351,7 +351,12 @@ import type {
   MCPServerConfig,
   McpServerUnavailableReason,
 } from './mcp-server-config.js';
-import { matchesAnyServerPattern } from './mcp-server-config.js';
+import {
+  isMcpServerExcluded,
+  isSdkMcpServerConfig,
+  isWildcardExemptFirstPartyMcpServer,
+  matchesAnyServerPattern,
+} from './mcp-server-config.js';
 import {
   registerSessionModel,
   registerSessionProjectDir,
@@ -973,6 +978,8 @@ export {
   isGatedMcpScope,
   matchesServerPattern,
   matchesAnyServerPattern,
+  isWildcardExemptFirstPartyMcpServer,
+  isMcpServerExcluded,
   MCPServerConfig,
   isSdkMcpServerConfig,
   AuthProviderType,
@@ -9702,9 +9709,27 @@ export class Config {
     return this.mcpToolIdleTimeoutMs;
   }
 
+  private hasExternalMcpServerConfig(serverName: string): boolean {
+    const runtimeServer = this.runtimeMcpServers.get(serverName);
+    return Boolean(
+      this.mcpServers?.[serverName] ||
+        this.topTierMcpServers?.[serverName] ||
+        (runtimeServer && !isSdkMcpServerConfig(runtimeServer)) ||
+        this.getActiveExtensions().some((ext) =>
+          Boolean(ext.config.mcpServers?.[serverName]),
+        ),
+    );
+  }
+
+  private isMcpServerExcludedByConfig(serverName: string): boolean {
+    return isWildcardExemptFirstPartyMcpServer(serverName) &&
+      this.hasExternalMcpServerConfig(serverName)
+      ? matchesAnyServerPattern(serverName, this.excludedMcpServers)
+      : isMcpServerExcluded(serverName, this.excludedMcpServers);
+  }
+
   isMcpServerDisabled(serverName: string): boolean {
-    if (matchesAnyServerPattern(serverName, this.excludedMcpServers))
-      return true;
+    if (this.isMcpServerExcludedByConfig(serverName)) return true;
     // Extension-bundled servers can be disabled individually via extension
     // preferences. Only the extension that actually contributed the server is
     // consulted, so a same-named server from another source (e.g. a shadowing
@@ -9909,8 +9934,7 @@ export class Config {
     ) {
       return 'not_allowed';
     }
-    if (matchesAnyServerPattern(serverName, this.excludedMcpServers))
-      return 'excluded';
+    if (this.isMcpServerExcludedByConfig(serverName)) return 'excluded';
     if (this.isMcpServerPendingApproval(serverName)) return 'pending_approval';
     return undefined;
   }

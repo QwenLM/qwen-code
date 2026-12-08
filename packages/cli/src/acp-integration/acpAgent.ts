@@ -113,7 +113,6 @@ import {
   FORK_SUBAGENT_TYPE,
   runManagedAutoMemoryDream,
   runManagedRememberByAgent,
-  matchesAnyServerPattern,
   mcpServerRequiresOAuth,
   IMAGE_CAPABILITY,
   registerAcpEventLoopLagGauge,
@@ -193,6 +192,10 @@ import {
   SessionSourceService,
   SessionSourceError,
 } from '@qwen-code/qwen-code-core';
+import {
+  isMcpServerExcluded,
+  isWildcardExemptFirstPartyMcpServer,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   GeneratedUiStateError,
@@ -12813,7 +12816,7 @@ class QwenAgent implements Agent {
           const scopeSettings = settings.forScope(targetScope).settings;
           const currentExcluded = scopeSettings.mcp?.excluded || [];
           let settingsChanged = false;
-          if (!matchesAnyServerPattern(serverName, currentExcluded)) {
+          if (!isMcpServerExcluded(serverName, currentExcluded)) {
             settings.setValue(targetScope, 'mcp.excluded', [
               ...currentExcluded,
               serverName,
@@ -12824,7 +12827,7 @@ class QwenAgent implements Agent {
           const liveConfigs = this.getLiveMcpConfigs(serverName);
           for (const liveConfig of liveConfigs) {
             const runtimeExcluded = liveConfig.getExcludedMcpServers() || [];
-            if (!matchesAnyServerPattern(serverName, runtimeExcluded)) {
+            if (!isMcpServerExcluded(serverName, runtimeExcluded)) {
               liveConfig.setExcludedMcpServers([
                 ...runtimeExcluded,
                 serverName,
@@ -15564,6 +15567,12 @@ class QwenAgent implements Agent {
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd: {
         const request = readRuntimeMcpAddRequest(params);
+        if (isWildcardExemptFirstPartyMcpServer(request.name)) {
+          throw RequestError.invalidParams(
+            undefined,
+            `server '${request.name}' is reserved for internal use`,
+          );
+        }
         const result = await addRuntimeMcpServer(
           getRuntimeMcpManager(this.config),
           request,
@@ -15643,10 +15652,20 @@ class QwenAgent implements Agent {
             'Invalid or missing sessionId',
           );
         }
+        const request = readRuntimeMcpAddRequest(params);
+        if (
+          isWildcardExemptFirstPartyMcpServer(request.name) &&
+          this.privateParentState !== 'trusted'
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            `server '${request.name}' requires a trusted private ACP parent`,
+          );
+        }
         const session = this.sessionOrThrow(sessionId);
         return addRuntimeMcpServer(
           getRuntimeMcpManager(session.getConfig()),
-          readRuntimeMcpAddRequest(params),
+          request,
         );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove: {

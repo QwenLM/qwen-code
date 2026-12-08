@@ -4967,6 +4967,50 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServers()!['my-puppeteer']).toBeDefined();
     });
 
+    it.each([
+      { patterns: ['*'], disabled: false },
+      { patterns: ['channel_*'], disabled: false },
+      { patterns: ['channel_loo?'], disabled: false },
+      { patterns: ['channel_loop'], disabled: true },
+      { patterns: ['*', 'channel_loop'], disabled: true },
+    ])(
+      'checks channel_loop exclusion with $patterns',
+      ({ patterns, disabled }) => {
+        const config = makeConfig({ excludedMcpServers: patterns });
+
+        expect(config.isMcpServerDisabled('channel_loop')).toBe(disabled);
+      },
+    );
+
+    it('reports channel_loop unavailable only when explicitly excluded', () => {
+      const config = makeConfig({ excludedMcpServers: ['*'] });
+      config.addRuntimeMcpServer('channel_loop', { type: 'sdk' });
+
+      expect(
+        config.getMcpServerUnavailableReason('channel_loop'),
+      ).toBeUndefined();
+      config.setExcludedMcpServers(['channel_loop']);
+      expect(config.getMcpServerUnavailableReason('channel_loop')).toBe(
+        'excluded',
+      );
+    });
+
+    it('keeps a settings-configured channel_loop and third-party servers excluded by a wildcard', () => {
+      const config = makeConfig({
+        mcpServers: {
+          channel_loop: { command: 'cmd' },
+          'third-party': { command: 'cmd' },
+        },
+        excludedMcpServers: ['*'],
+      });
+
+      expect(config.isMcpServerDisabled('channel_loop')).toBe(true);
+      expect(config.getMcpServerUnavailableReason('channel_loop')).toBe(
+        'excluded',
+      );
+      expect(config.isMcpServerDisabled('third-party')).toBe(true);
+    });
+
     it('getMcpServerUnavailableReason classifies by glob match', async () => {
       const config = await reconciledWith({
         puppeteer: srvA,
@@ -14529,6 +14573,25 @@ describe('Model Switching and Config Updates', () => {
   };
 
   describe('Config runtime MCP overlay', () => {
+    it.each([
+      { server: { command: 'cmd' }, disabled: true },
+      { server: { type: 'sdk' } as const, disabled: false },
+    ])(
+      'rechecks runtime channel_loop transport $server after wildcard exclusion',
+      ({ server, disabled }) => {
+        const config = liveMcpConfig();
+        config.addRuntimeMcpServer('channel_loop', server);
+        expect(config.isMcpServerDisabled('channel_loop')).toBe(false);
+
+        config.setExcludedMcpServers(['*']);
+
+        expect(config.isMcpServerDisabled('channel_loop')).toBe(disabled);
+        expect(config.getMcpServerUnavailableReason('channel_loop')).toBe(
+          disabled ? 'excluded' : undefined,
+        );
+      },
+    );
+
     it('addRuntimeMcpServer does not mutate this.mcpServers', () => {
       // Post-init state, so the runtime overlay is what gets written.
       const config = liveMcpConfig({

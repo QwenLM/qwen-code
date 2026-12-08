@@ -97,6 +97,34 @@ export function matchesAnyServerPattern(
   return patterns.some((p) => matchesServerPattern(name, p));
 }
 
+/**
+ * First-party runtime servers registered by internal subsystems. Wildcard rules
+ * in `mcp.excluded` (such as `*`) target third-party MCP servers and must not
+ * silently disable these built-in servers unless named explicitly.
+ */
+const WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS: ReadonlySet<string> = new Set([
+  'channel_loop',
+]);
+
+/** Return whether `name` is a built-in server exempt from wildcard exclusions. */
+export function isWildcardExemptFirstPartyMcpServer(name: string): boolean {
+  return WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS.has(name);
+}
+
+/**
+ * Test whether a server name is excluded by `excludedPatterns`, requiring an
+ * exact literal match for wildcard-exempt first-party servers.
+ */
+export function isMcpServerExcluded(
+  name: string,
+  excludedPatterns: string[] | undefined,
+): boolean {
+  if (!excludedPatterns || excludedPatterns.length === 0) return false;
+  return isWildcardExemptFirstPartyMcpServer(name)
+    ? excludedPatterns.includes(name)
+    : matchesAnyServerPattern(name, excludedPatterns);
+}
+
 export enum AuthProviderType {
   DYNAMIC_DISCOVERY = 'dynamic_discovery',
   GOOGLE_CREDENTIALS = 'google_credentials',

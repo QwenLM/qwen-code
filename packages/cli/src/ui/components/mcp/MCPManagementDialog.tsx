@@ -27,7 +27,7 @@ import { AuthenticateStep } from './steps/AuthenticateStep.js';
 import { useConfig } from '../../contexts/ConfigContext.js';
 import {
   isGatedMcpScope,
-  matchesAnyServerPattern,
+  isMcpServerExcluded,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
@@ -567,7 +567,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
         const currentExcluded = scopeSettings.mcp?.excluded || [];
 
         // If server is not already covered by an exclusion pattern, add it
-        if (!matchesAnyServerPattern(server.name, currentExcluded)) {
+        if (!isMcpServerExcluded(server.name, currentExcluded)) {
           const newExcluded = [...currentExcluded, server.name];
           settings.setValue(
             targetScope === 'user' ? SettingScope.User : SettingScope.Workspace,
@@ -613,7 +613,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
         const currentExcluded = scopeSettings.mcp?.excluded || [];
 
         // If server is not already covered by an exclusion pattern, add it
-        if (!matchesAnyServerPattern(server.name, currentExcluded)) {
+        if (!isMcpServerExcluded(server.name, currentExcluded)) {
           const newExcluded = [...currentExcluded, server.name];
           settings.setValue(
             scope === 'user' ? SettingScope.User : SettingScope.Workspace,

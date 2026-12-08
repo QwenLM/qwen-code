@@ -1562,6 +1562,9 @@ export class DaemonChannelBridge
       })
       .catch((error: unknown) => {
         this.lastError = error;
+        process.stderr.write(
+          `[DaemonChannelBridge] Warning: Channel loop MCP server reconciliation for session ${sanitizeLogText(sessionId, 128)} failed: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
+        );
       })
       .finally(() => {
         if (this.channelLoopMcpOperations.get(sessionId) === operation) {

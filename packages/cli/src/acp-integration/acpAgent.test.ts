@@ -28611,6 +28611,72 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it.each([
+    { scope: 'session', trusted: false },
+    { scope: 'workspace', trusted: false },
+    { scope: 'workspace', trusted: true },
+    { scope: 'session', trusted: true },
+  ])(
+    'gates channel_loop runtime add at $scope scope (trusted=$trusted)',
+    async ({ scope, trusted }) => {
+      const sessionId = 'session-channel-loop';
+      const innerConfig = await setupSessionMocks(sessionId);
+      const excluded = ['*'];
+      const settings = makeSessionSettings({
+        mcpServers: {},
+        mcp: { excluded },
+      });
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      const added = { name: 'channel_loop', transport: 'sdk', toolCount: 1 };
+      const addRuntimeMcpServer = vi.fn().mockResolvedValue(added);
+      const getToolRegistry = vi.fn().mockReturnValue({
+        getMcpClientManager: () => ({ addRuntimeMcpServer }),
+      });
+      Object.assign(mockConfig, { getToolRegistry });
+      Object.assign(innerConfig, {
+        getToolRegistry,
+        getExcludedMcpServers: () => excluded,
+      });
+
+      const { agent, agentPromise } = await bootInitializedAcpAgent(
+        settings,
+        trusted ? 'test-private-parent' : undefined,
+      );
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const request = agent.extMethod(
+          scope === 'session'
+            ? SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd
+            : SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+          {
+            ...(scope === 'session' ? { sessionId } : {}),
+            name: 'channel_loop',
+            config: { type: 'sdk', __clientMcpOverWs: true },
+            originatorClientId: 'channel',
+          },
+        );
+        if (scope === 'session' && trusted) {
+          await expect(request).resolves.toEqual(added);
+          expect(addRuntimeMcpServer).toHaveBeenCalledExactlyOnceWith(
+            'channel_loop',
+            { type: 'sdk' },
+            'channel',
+          );
+        } else {
+          await expect(request).rejects.toThrow(
+            scope === 'workspace'
+              ? "server 'channel_loop' is reserved for internal use"
+              : "server 'channel_loop' requires a trusted private ACP parent",
+          );
+          expect(addRuntimeMcpServer).not.toHaveBeenCalled();
+        }
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('mutates runtime MCP state on only the selected live session', async () => {
     const firstConfig = await setupSessionMocks('session-mcp-a');
     const firstManager = {

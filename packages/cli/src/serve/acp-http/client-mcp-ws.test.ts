@@ -540,6 +540,28 @@ describe('client_mcp_over_ws connection-level register rollback', () => {
     };
   }
 
+  it('rejects a reserved channel_loop WebSocket registration', async () => {
+    const provider = {
+      registerClientMcpServer: vi.fn().mockResolvedValue({ toolCount: 1 }),
+      unregisterClientMcpServer: vi.fn(),
+    };
+    const { conn } = makeConnection(provider);
+
+    await expect(
+      conn.handleFrame({
+        type: 'mcp_register',
+        server: 'channel_loop',
+        sessionId: 'session-1',
+      }),
+    ).resolves.toEqual({
+      kind: 'error',
+      code: 'reserved_server_name',
+      message: "server 'channel_loop' is reserved for internal use",
+    });
+    expect(provider.registerClientMcpServer).not.toHaveBeenCalled();
+    expect(conn.registeredServers()).toEqual([]);
+  });
+
   it('a stale late-failing register cannot undo a newer register', async () => {
     const { provider, unregisterCalls, failFirstAdd } = controllableProvider();
     const { conn } = makeConnection(provider);

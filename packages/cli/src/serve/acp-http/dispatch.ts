@@ -103,6 +103,7 @@ import {
   WorkspaceMismatchError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import { isWildcardExemptFirstPartyMcpServer } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { SessionTranscriptSnapshotUnavailableError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   SessionArtifactAuthorizationError,
@@ -5593,6 +5594,17 @@ export class AcpDispatcher {
                   id,
                   RPC.INVALID_PARAMS,
                   `\`name\` required, max ${MAX_NAME_LENGTH} chars`,
+                ),
+              );
+            return;
+          }
+          if (isWildcardExemptFirstPartyMcpServer(name)) {
+            if (id !== undefined)
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  `server '${name}' is reserved for internal use`,
                 ),
               );
             return;

@@ -23,8 +23,44 @@ import {
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionTranscriptSnapshotUnavailableError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { WorkspaceTrustGrantIneffectiveError } from '../workspace-service/types.js';
-import { toRpcError } from './dispatch.js';
+import { AcpDispatcher, toRpcError } from './dispatch.js';
 import { RPC } from './json-rpc.js';
+
+it('rejects a reserved channel_loop runtime add over ACP HTTP', async () => {
+  type Deps = ConstructorParameters<typeof AcpDispatcher>;
+  const addRuntimeMcpServer = vi.fn().mockResolvedValue({ toolCount: 1 });
+  const dispatcher = new AcpDispatcher(
+    { addRuntimeMcpServer } as unknown as Deps[0],
+    '/workspace',
+    () => ({}),
+    {} as Deps[3],
+    {} as Deps[4],
+    {} as Deps[5],
+  );
+  const sendConn = vi.fn().mockResolvedValue('delivered');
+
+  await dispatcher.handle(
+    { sendConn, clientId: 'client' } as unknown as Parameters<
+      AcpDispatcher['handle']
+    >[0],
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: '_qwen/workspace/mcp/servers/add',
+      params: { name: 'channel_loop', config: { type: 'sdk' } },
+    },
+  );
+
+  expect(sendConn).toHaveBeenCalledWith({
+    jsonrpc: '2.0',
+    id: 1,
+    error: {
+      code: RPC.INVALID_PARAMS,
+      message: "server 'channel_loop' is reserved for internal use",
+    },
+  });
+  expect(addRuntimeMcpServer).not.toHaveBeenCalled();
+});
 
 describe('startup errors across bundle boundaries', () => {
   it.each([
