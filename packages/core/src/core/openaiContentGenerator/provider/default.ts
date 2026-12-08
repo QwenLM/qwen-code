@@ -33,8 +33,10 @@ import {
 import { createDebugLogger } from '../../../utils/debugLogger.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
 import { filterIsolatedModelOverrides } from './utils.js';
+import { sanitizeErrorText } from '../../../utils/responses-http-error.js';
 
 const debugLogger = createDebugLogger('DefaultOpenAICompatibleProvider');
+const MAX_FLAT_ERROR_BODY_CHARS = 64_000;
 
 /**
  * Default tiers for an OpenAI-compatible endpoint without known model
@@ -80,8 +82,28 @@ function mirrorReasoningContentToReasoning(
   } as OpenAI.Chat.ChatCompletionMessageParam;
 }
 
+function sanitizeFlatErrorValue(
+  value: unknown,
+  secrets: ReadonlyArray<string | undefined>,
+): unknown {
+  if (typeof value === 'string') return sanitizeErrorText(value, secrets);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeFlatErrorValue(item, secrets));
+  }
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        key,
+        sanitizeFlatErrorValue(item, secrets),
+      ]),
+    );
+  }
+  return value;
+}
+
 function preserveFlatErrorResponses(
   baseFetch: typeof globalThis.fetch,
+  secrets: ReadonlyArray<string | undefined>,
 ): typeof globalThis.fetch {
   return async (input, init) => {
     const response = await baseFetch(input, init);
@@ -92,19 +114,28 @@ function preserveFlatErrorResponses(
       return response;
     }
 
-    const payload: unknown = await response
+    const body = await response
       .clone()
-      .json()
+      .text()
       .catch(() => undefined);
+    if (body === undefined || body.length > MAX_FLAT_ERROR_BODY_CHARS) {
+      return response;
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return response;
+    }
     if (
       typeof payload !== 'object' ||
       payload === null ||
-      Array.isArray(payload) ||
-      'error' in payload
+      Array.isArray(payload)
     ) {
       return response;
     }
     const error = payload as Record<string, unknown>;
+    if (error['error']) return response;
     if (error['object'] !== 'error' || typeof error['message'] !== 'string') {
       return response;
     }
@@ -113,11 +144,14 @@ function preserveFlatErrorResponses(
     const headers = new Headers(response.headers);
     headers.delete('content-length');
     headers.delete('content-encoding');
-    return new Response(JSON.stringify({ error }), {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    return new Response(
+      JSON.stringify({ error: sanitizeFlatErrorValue(error, secrets) }),
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      },
+    );
   };
 }
 
@@ -165,6 +199,12 @@ export class DefaultOpenAICompatibleProvider
     } = this.contentGeneratorConfig;
     const timeout = resolveRequestTimeout(this.contentGeneratorConfig.timeout);
     const defaultHeaders = this.buildHeaders();
+    const authorization = Object.entries(defaultHeaders).find(
+      ([name]) => name.toLowerCase() === 'authorization',
+    )?.[1];
+    const configuredApiKey = Object.entries(defaultHeaders).find(
+      ([name]) => name.toLowerCase() === 'api-key',
+    )?.[1];
     // Configure fetch options for proxy support and timeout handling.
     // With proxy, dispatcher timeouts are disabled so SDK timeout controls the
     // request; without proxy, no custom dispatcher is installed.
@@ -189,6 +229,12 @@ export class DefaultOpenAICompatibleProvider
           this.cliConfig,
           this.contentGeneratorConfig.customHeaders,
         ),
+        [
+          apiKey,
+          authorization,
+          authorization?.replace(/^Bearer\s+/i, ''),
+          configuredApiKey,
+        ],
       ),
     });
   }
