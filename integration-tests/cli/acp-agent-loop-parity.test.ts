@@ -230,7 +230,10 @@ function normalize(value: unknown, dir: string, sessionId = ''): unknown {
       .replace(RANDOM_ID, '<ID>')
       .replace(BACKGROUND_TASK_ID, 'bg_<ID>')
       .replace(PROCESS_ID, '$1<PID>')
-      .replace(RUN_HOME, '<HOME>'),
+      .replace(RUN_HOME, '<HOME>')
+      // Each concurrent arm runs in its own project temp dir, so the
+      // background-shell notification carries a per-arm /tmp/<hash>/ path.
+      .replace(/\/tmp\/[0-9a-f]{64}\//g, '/tmp/<HASH>/'),
   );
   const strip = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(strip);
