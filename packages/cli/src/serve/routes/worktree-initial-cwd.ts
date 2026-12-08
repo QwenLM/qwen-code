@@ -373,7 +373,20 @@ async function removeWorktreeOrLog(options: {
   const { worktreeMeta, removeWorktree, removalFailureMessage, daemonLog } =
     options;
   try {
-    await removeWorktree();
+    const result = await removeWorktree();
+    // `GitWorktreeService.removeUserWorktree` reports git-level failures by
+    // RESOLVING `{ success: false, error }`, not by rejecting. A void result
+    // (test doubles, callers with nothing to report) still means success.
+    if (
+      result &&
+      typeof result === 'object' &&
+      (result as { success?: unknown }).success === false
+    ) {
+      throw new Error(
+        (result as { error?: string }).error ??
+          'worktree removal reported failure',
+      );
+    }
   } catch (removalError: unknown) {
     daemonLog?.warn(removalFailureMessage, {
       ...(worktreeMeta.sessionId !== undefined
