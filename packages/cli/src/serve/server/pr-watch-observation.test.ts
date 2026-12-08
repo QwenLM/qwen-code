@@ -36,9 +36,9 @@ import {
   PR_WATCH_PENDING_CAP,
   prWatchFilePath,
   prWatchOwnerPath,
-  readPrWatchStateSync,
+  readPrWatchState,
   prWatchFileKey,
-  writePrWatchStateSync,
+  writePrWatchState,
   type PrWatchIdentity,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -816,7 +816,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(first).toEqual({ consumed: 1, observed: 1, failed: 0 });
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.headSha).toBe('a'.repeat(40));
@@ -830,7 +830,7 @@ describe('observeWorkspacePrBindings', () => {
       makeDeps(view, { now: () => Date.parse(T2) }),
     );
     expect(second.observed).toBe(1);
-    const after = readPrWatchStateSync(dir, id);
+    const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
       expect(after.state.pending?.map((p) => p.type)).toEqual(['head_change']);
@@ -856,7 +856,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.observed).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    const after = readPrWatchStateSync(dir, id);
+    const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
       expect(after.state.pending?.map((p) => p.type)).toEqual(['ci_failure']);
@@ -871,7 +871,7 @@ describe('observeWorkspacePrBindings', () => {
       okResult(url, { checks: 'failing', failingChecks: [straddling] }),
     );
     await observeWorkspacePrBindings([binding(42)], makeDeps(view));
-    const st = readPrWatchStateSync(dir, prWatchIdentityFromUrl(prUrl(42))!);
+    const st = await readPrWatchState(dir, prWatchIdentityFromUrl(prUrl(42))!);
     expect(st.kind).toBe('state');
     if (st.kind === 'state') {
       expect(st.state.failingChecks).toEqual(['x'.repeat(511)]);
@@ -884,7 +884,7 @@ describe('observeWorkspacePrBindings', () => {
       okResult(url, { checks: 'failing', failingChecks: [exact] }),
     );
     await observeWorkspacePrBindings([binding(42)], makeDeps(view));
-    const st = readPrWatchStateSync(dir, prWatchIdentityFromUrl(prUrl(42))!);
+    const st = await readPrWatchState(dir, prWatchIdentityFromUrl(prUrl(42))!);
     expect(st.kind).toBe('state');
     if (st.kind === 'state') {
       expect(st.state.failingChecks).toEqual([exact]);
@@ -897,7 +897,7 @@ describe('observeWorkspacePrBindings', () => {
       okResult(url, { checks: 'failing', failingChecks: [long] }),
     );
     await observeWorkspacePrBindings([binding(42)], makeDeps(view));
-    const stored = readPrWatchStateSync(
+    const stored = await readPrWatchState(
       dir,
       prWatchIdentityFromUrl(prUrl(42))!,
     );
@@ -926,7 +926,7 @@ describe('observeWorkspacePrBindings', () => {
       }),
     );
     await observeWorkspacePrBindings([binding(42)], makeDeps(view));
-    const stored = readPrWatchStateSync(
+    const stored = await readPrWatchState(
       dir,
       prWatchIdentityFromUrl(prUrl(42))!,
     );
@@ -948,7 +948,7 @@ describe('observeWorkspacePrBindings', () => {
       [binding(42)],
       makeDeps(view, { now: () => Date.parse(T2) }),
     );
-    const recovered = readPrWatchStateSync(
+    const recovered = await readPrWatchState(
       dir,
       prWatchIdentityFromUrl(prUrl(42))!,
     );
@@ -1014,7 +1014,7 @@ describe('observeWorkspacePrBindings', () => {
     const second = await observeWorkspacePrBindings([target], deps);
     expect(second).toEqual({ consumed: 1, observed: 1, failed: 0 });
     expect(view).toHaveBeenCalledTimes(2);
-    const stored = readPrWatchStateSync(
+    const stored = await readPrWatchState(
       dir,
       prWatchIdentityFromUrl(prUrl(42, 'owner/repo', 'ghe.example.com'))!,
     );
@@ -1044,7 +1044,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result).toEqual({ consumed: 1, observed: 1, failed: 0 });
     expect(comments).not.toHaveBeenCalled();
-    const stored = readPrWatchStateSync(
+    const stored = await readPrWatchState(
       dir,
       prWatchIdentityFromUrl(prUrl(42))!,
     );
@@ -1077,7 +1077,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.observed).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    const after = readPrWatchStateSync(dir, id);
+    const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
       expect(after.state.pending?.map((p) => p.type)).toEqual(['ci_failure']);
@@ -1104,7 +1104,7 @@ describe('observeWorkspacePrBindings', () => {
       makeDeps(view, { now: () => Date.parse(T1) }),
     );
     expect(result.observed).toBe(1);
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.mergeable).toBe('conflicting');
@@ -1143,7 +1143,7 @@ describe('observeWorkspacePrBindings', () => {
         now: () => Date.parse(T0),
       }),
     );
-    const first = readPrWatchStateSync(dir, id);
+    const first = await readPrWatchState(dir, id);
     expect(first.kind).toBe('state');
     if (first.kind === 'state') {
       expect(first.state).toMatchObject({
@@ -1165,7 +1165,7 @@ describe('observeWorkspacePrBindings', () => {
         now: () => Date.parse(T1),
       }),
     );
-    const failedRead = readPrWatchStateSync(dir, id);
+    const failedRead = await readPrWatchState(dir, id);
     expect(failedRead.kind).toBe('state');
     if (failedRead.kind === 'state') {
       expect(failedRead.state.latestComment?.id).toBe('PRRC_1');
@@ -1180,7 +1180,7 @@ describe('observeWorkspacePrBindings', () => {
         now: () => Date.parse(T2),
       }),
     );
-    const emptyRead = readPrWatchStateSync(dir, id);
+    const emptyRead = await readPrWatchState(dir, id);
     expect(emptyRead.kind).toBe('state');
     if (emptyRead.kind === 'state') {
       expect(emptyRead.state.latestComment).toBeUndefined();
@@ -1209,7 +1209,7 @@ describe('observeWorkspacePrBindings', () => {
       [binding(42)],
       makeDeps(view, { now: () => Date.parse(T0) }),
     );
-    const first = readPrWatchStateSync(dir, id);
+    const first = await readPrWatchState(dir, id);
     expect(first.kind).toBe('state');
     if (first.kind === 'state') {
       expect(first.state.reviewDecision).toBe('changes_requested');
@@ -1219,7 +1219,7 @@ describe('observeWorkspacePrBindings', () => {
       [binding(42)],
       makeDeps(view, { now: () => Date.parse(T1) }),
     );
-    const cleared = readPrWatchStateSync(dir, id);
+    const cleared = await readPrWatchState(dir, id);
     expect(cleared.kind).toBe('state');
     if (cleared.kind === 'state') {
       expect(cleared.state.reviewDecision).toBeUndefined();
@@ -1254,7 +1254,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result).toEqual({ consumed: 1, observed: 0, failed: 1 });
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect(readPrWatchStateSync(dir, id).kind).toBe('absent');
+    expect((await readPrWatchState(dir, id)).kind).toBe('absent');
   });
 
   it('warns once after two consecutive failed views and resets on success', async () => {
@@ -1301,7 +1301,7 @@ describe('observeWorkspacePrBindings', () => {
     const key = prWatchFileKey(id);
     viewFailures.set(key, { count: 2, warned: true });
     // A stored observation from the future makes the guard return early.
-    writePrWatchStateSync(dir, id, {
+    await writePrWatchState(dir, id, {
       pr: id,
       observedAt: T2,
       state: 'open',
@@ -1326,7 +1326,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.observed).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
     expect(log).toHaveBeenCalledWith(expect.stringContaining('renamed'));
   });
 
@@ -1342,7 +1342,8 @@ describe('observeWorkspacePrBindings', () => {
       );
       for (let n = 1; n <= 40; n += 1) {
         const id = prWatchIdentityFromUrl(prUrl(n))!;
-        if (readPrWatchStateSync(dir, id).kind === 'state') seen.add(prUrl(n));
+        if ((await readPrWatchState(dir, id)).kind === 'state')
+          seen.add(prUrl(n));
       }
       return result;
     };
@@ -1453,7 +1454,7 @@ describe('observeWorkspacePrBindings', () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0][0]).toContain('invalid watch file');
     expect(log.mock.calls[0][0]).toContain(filePath);
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.headSha).toBe('a'.repeat(40));
@@ -1524,7 +1525,7 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.consumed).toBe(1);
     expect(result.observed).toBe(0);
-    const stored = readPrWatchStateSync(dir, id);
+    const stored = await readPrWatchState(dir, id);
     expect(stored.kind).toBe('state');
     if (stored.kind === 'state') {
       expect(stored.state.headSha).toBe('a'.repeat(40));
@@ -1557,7 +1558,7 @@ describe('observeWorkspacePrBindings', () => {
       summary: 's',
       detectedAt: T0,
     }));
-    writePrWatchStateSync(dir, id, {
+    await writePrWatchState(dir, id, {
       pr: id,
       observedAt: T0,
       state: 'open',
@@ -1657,7 +1658,7 @@ describe('runPrWatchObservationTick', () => {
     expect(view).toHaveBeenCalledTimes(1);
     expect(offsets.get('/ws')).toBe(1);
     const id = prWatchIdentityFromUrl(prUrl(42))!;
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
   });
 
   it('prunes unbound watch files for observation-only ticks on complete scans and preserves them on partial scans (R2-16)', async () => {
@@ -1677,7 +1678,7 @@ describe('runPrWatchObservationTick', () => {
       intervalMs: 300_000,
       sweepOffsets: offsets,
     });
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
 
     // Tick 2a: partial scan with empty bindings -> must NOT delete watch file
     scanMock.mockImplementationOnce(async () => true);
@@ -1685,14 +1686,14 @@ describe('runPrWatchObservationTick', () => {
       intervalMs: 300_000,
       sweepOffsets: offsets,
     });
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
 
     // Tick 2b: empty workspace list or incomplete registry coverage -> must NOT delete watch file (R3-3)
     await runPrWatchObservationTick([], tickDeps, {
       intervalMs: 300_000,
       sweepOffsets: offsets,
     });
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
 
     scanMock.mockImplementationOnce(async () => false);
     await runPrWatchObservationTick([runtime('/ws')], tickDeps, {
@@ -1700,7 +1701,7 @@ describe('runPrWatchObservationTick', () => {
       sweepOffsets: offsets,
       coveragePartial: true,
     });
-    expect(readPrWatchStateSync(dir, id).kind).toBe('state');
+    expect((await readPrWatchState(dir, id)).kind).toBe('state');
 
     // Tick 2c: complete scan with full coverage and no bindings -> prunes unbound watch file
     scanMock.mockImplementationOnce(async () => false);
@@ -1709,7 +1710,7 @@ describe('runPrWatchObservationTick', () => {
       sweepOffsets: offsets,
       coveragePartial: false,
     });
-    expect(readPrWatchStateSync(dir, id).kind).toBe('absent');
+    expect((await readPrWatchState(dir, id)).kind).toBe('absent');
   });
 
   it('prunes view-failure streaks whose PR left the watch set', async () => {
