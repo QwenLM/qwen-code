@@ -521,6 +521,23 @@ if (
       'It is interpolated into the renderer URL, so it is validated rather than trusted.',
   );
 }
+if (rendererDelegateIdentity) {
+  const delegatedVersion = rendererDelegateIdentity.split('+')[0];
+  const [major, minor, patch] = delegatedVersion
+    .split('-')[0]
+    .split('.')
+    .map(Number);
+  const belowFloor =
+    major === 0 && (minor < 23 || (minor === 23 && patch < 3));
+  const aboveCeiling =
+    major > 0 || (major === 0 && (minor > 29 || (minor === 29 && patch > 7)));
+  if (belowFloor || aboveCeiling) {
+    throw new Error(
+      `QWEN_EXPORT_RENDERER_IDENTITY version ${delegatedVersion} is outside the delegated range 0.23.3 through v0.29.7; ` +
+        'only those versions published both renderer assets, so a pin outside the range produces an export that fails closed.',
+    );
+  }
+}
 if (
   rendererDelegateIntegrity &&
   !/^sha384-[A-Za-z0-9+/]{64}={0,2}$/.test(rendererDelegateIntegrity)

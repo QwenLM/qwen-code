@@ -457,7 +457,7 @@ describe('HTML export formatter', () => {
       delegated: true,
       schemaMaxVersion: 2,
       schemaOverride: '2',
-      delegatedIdentity: '9.9.9+88485ce86a090982',
+      delegatedIdentity: '0.29.7+88485ce86a090982',
     },
   ])(
     'emits schema $schemaMaxVersion when delegated=$delegated and override=$schemaOverride',
@@ -585,6 +585,32 @@ describe('HTML export formatter', () => {
       expect(result.error).toBeUndefined();
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain(message);
+      expect(
+        await Promise.all(snapshot.paths.map((path) => readFile(path, 'utf8'))),
+      ).toEqual(snapshot.contents);
+    },
+  );
+
+  it.each(['0.23.2+88485ce86a090982', '0.30.0+88485ce86a090982'])(
+    'rejects delegated identity %s outside the published renderer range',
+    async (identity) => {
+      const snapshot = await snapshotRendererAssets(templatesDir);
+      const env = createBuilderEnvironment();
+      Object.assign(env, {
+        QWEN_EXPORT_RENDERER_IDENTITY: identity,
+        QWEN_EXPORT_RENDERER_INTEGRITY:
+          'sha384-RmZTu+dlEMG0jEt1MPe6uwIFPUR0wy3BVWW/vf8HIJwf0DvYK5GVg9c8F+mo3xei',
+        QWEN_EXPORT_RENDERER_CSS_INTEGRITY:
+          'sha384-1b7aeIUXXz756dLmrlvZotdgyGVkZgJTxDJSHyrGt+l87CPiuPqosQM4Uz7dElT7',
+      });
+      const result = await runCommand(process.execPath, ['build.mjs'], {
+        cwd: templatesDir,
+        env,
+        timeout: 60_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('outside the delegated range');
       expect(
         await Promise.all(snapshot.paths.map((path) => readFile(path, 'utf8'))),
       ).toEqual(snapshot.contents);
