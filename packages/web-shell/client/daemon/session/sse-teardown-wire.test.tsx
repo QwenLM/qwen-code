@@ -28,6 +28,8 @@ import type { DaemonConnectionState, DaemonSessionActions } from './types.js';
 interface WireServerOptions {
   createdSessionId?: string;
   eventsStatus?: 200 | 503;
+  createDelayMs?: number;
+  loadDelayBySessionId?: Record<string, number>;
 }
 
 interface DetachRecord {
@@ -41,6 +43,7 @@ interface WireServerHandle {
   workspaceCwd: string;
   openStreamCount: (sessionId?: string) => number;
   eventRequests: Array<{ sessionId: string; clientId: string | undefined }>;
+  allRequests: Array<{ method: string; path: string }>;
   detaches: DetachRecord[];
   close: () => Promise<void>;
 }
@@ -77,6 +80,7 @@ async function startTeardownWireServer(
     sessionId: string;
     clientId: string | undefined;
   }> = [];
+  const allRequests: Array<{ method: string; path: string }> = [];
   const detaches: DetachRecord[] = [];
   let clientCounter = 0;
 
@@ -84,6 +88,7 @@ async function startTeardownWireServer(
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const path = url.pathname;
     const method = req.method ?? 'GET';
+    allRequests.push({ method, path });
     const clientIdHeader =
       typeof req.headers['x-qwen-client-id'] === 'string'
         ? req.headers['x-qwen-client-id']
@@ -117,6 +122,11 @@ async function startTeardownWireServer(
 
     if (method === 'POST' && (path === '/session' || path === '/sessions')) {
       await readJsonBody(req);
+      if (opts.createDelayMs && opts.createDelayMs > 0) {
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, opts.createDelayMs),
+        );
+      }
       const clientId = clientIdHeader ?? `client-created-${++clientCounter}`;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -135,6 +145,10 @@ async function startTeardownWireServer(
     if (method === 'POST' && loadMatch) {
       await readJsonBody(req);
       const sessionId = decodeURIComponent(loadMatch[1]!);
+      const loadDelay = opts.loadDelayBySessionId?.[sessionId] ?? 0;
+      if (loadDelay > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, loadDelay));
+      }
       const clientId = clientIdHeader ?? `client-loaded-${++clientCounter}`;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -265,6 +279,7 @@ async function startTeardownWireServer(
       return count;
     },
     eventRequests,
+    allRequests,
     detaches,
     async close() {
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
@@ -510,8 +525,15 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     });
 
     const attemptsAfterClear = wireServer.eventRequests.length;
+    const nonDetachCountAfterClear = wireServer.allRequests.filter(
+      (r) => !r.path.endsWith('/detach'),
+    ).length;
     await new Promise<void>((resolve) => setTimeout(resolve, 220));
+    expect(harness.getConnection().sessionId).toBeUndefined();
     expect(wireServer.eventRequests.length).toBe(attemptsAfterClear);
+    expect(
+      wireServer.allRequests.filter((r) => !r.path.endsWith('/detach')).length,
+    ).toBe(nonDetachCountAfterClear);
   });
 
   it('ignores bfcache persisted pagehide, then aborts SSE and sends one keepalive detach on terminal pagehide', async () => {
@@ -628,5 +650,227 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
     );
     expect(abortIdx).toBeGreaterThanOrEqual(0);
     expect(detachIdx).toBeGreaterThan(abortIdx);
+  });
+
+  it('detaches a session created in flight once with keepalive and opens no SSE stream when pagehide lands during createOrAttach', async () => {
+    wireServer = await startTeardownWireServer({
+      createdSessionId: 'sess-inflight-create',
+      eventsStatus: 200,
+      createDelayMs: 140,
+    });
+    const fetchLog: Array<{
+      method: string;
+      pathname: string;
+      keepalive: boolean | undefined;
+    }> = [];
+    globalThis.fetch = createLoopbackFetch((info) => fetchLog.push(info));
+
+    const harness = await mountProvider(wireServer);
+    await vi.waitFor(() => {
+      expect(harness.getActions()).toBeDefined();
+      expect(harness.getConnection().status).toBe('connected');
+    });
+
+    await act(async () => {
+      void harness.getActions().newSession();
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.allRequests.some(
+            (r) =>
+              r.method === 'POST' &&
+              (r.path === '/session' || r.path === '/sessions'),
+          ),
+        ).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
+
+    // Trigger terminal pagehide while POST /session is still in flight on the wire.
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.detaches.filter(
+            (d) => d.sessionId === 'sess-inflight-create',
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    expect(wireServer.openStreamCount()).toBe(0);
+    expect(wireServer.eventRequests).toHaveLength(0);
+    expect(
+      wireServer.detaches.filter((d) => d.sessionId === 'sess-inflight-create'),
+    ).toHaveLength(1);
+    const detachCall = fetchLog.find(
+      (entry) =>
+        entry.method === 'POST' &&
+        entry.pathname === '/session/sess-inflight-create/detach',
+    );
+    expect(detachCall?.keepalive).toBe(true);
+
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    expect(
+      wireServer.detaches.filter((d) => d.sessionId === 'sess-inflight-create'),
+    ).toHaveLength(1);
+  });
+
+  it('settles loadSession() with AbortError and detaches each session at most once when pagehide interrupts an in-flight switch', async () => {
+    wireServer = await startTeardownWireServer({
+      eventsStatus: 200,
+      loadDelayBySessionId: { 'sess-switch-slow-b': 180 },
+    });
+    const fetchLog: Array<{
+      method: string;
+      pathname: string;
+      keepalive: boolean | undefined;
+    }> = [];
+    globalThis.fetch = createLoopbackFetch((info) => fetchLog.push(info));
+
+    const harness = await mountProvider(wireServer, {
+      sessionId: 'sess-switch-slow-a',
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(wireServer!.openStreamCount('sess-switch-slow-a')).toBe(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    let switchPromise!: Promise<void>;
+    await act(async () => {
+      switchPromise = harness.getActions().loadSession('sess-switch-slow-b');
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.allRequests.some(
+            (r) =>
+              r.method === 'POST' &&
+              r.path.endsWith('/session/sess-switch-slow-b/load'),
+          ),
+        ).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
+
+    let settledError: unknown;
+    const settled = switchPromise.catch((err) => {
+      settledError = err;
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    await settled;
+    expect((settledError as Error | undefined)?.name).toBe('AbortError');
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.detaches.filter(
+            (d) => d.sessionId === 'sess-switch-slow-b',
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    expect(wireServer.openStreamCount()).toBe(0);
+    expect(
+      wireServer.detaches.filter((d) => d.sessionId === 'sess-switch-slow-a'),
+    ).toHaveLength(1);
+    expect(
+      wireServer.detaches.filter((d) => d.sessionId === 'sess-switch-slow-b'),
+    ).toHaveLength(1);
+    const detachB = fetchLog.find(
+      (entry) =>
+        entry.method === 'POST' &&
+        entry.pathname === '/session/sess-switch-slow-b/detach',
+    );
+    expect(detachB?.keepalive).toBe(true);
+  });
+
+  it('detaches a session created via actions.createSession() with keepalive when pagehide fires while creation is in flight', async () => {
+    wireServer = await startTeardownWireServer({
+      createdSessionId: 'sess-action-create',
+      eventsStatus: 200,
+      createDelayMs: 140,
+    });
+    const fetchLog: Array<{
+      method: string;
+      pathname: string;
+      keepalive: boolean | undefined;
+    }> = [];
+    globalThis.fetch = createLoopbackFetch((info) => fetchLog.push(info));
+
+    const harness = await mountProvider(wireServer);
+    await vi.waitFor(() => {
+      expect(harness.getActions()).toBeDefined();
+      expect(harness.getConnection().status).toBe('connected');
+    });
+
+    let createError: unknown;
+    const createPromise = harness
+      .getActions()
+      .createSession({ keepOnNavigation: true })
+      .catch((err) => {
+        createError = err;
+      });
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.allRequests.some(
+            (r) =>
+              r.method === 'POST' &&
+              (r.path === '/session' || r.path === '/sessions'),
+          ),
+        ).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+
+    await createPromise;
+    expect((createError as Error | undefined)?.name).toBe('AbortError');
+
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.detaches.filter(
+            (d) => d.sessionId === 'sess-action-create',
+          ),
+        ).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+
+    expect(wireServer.openStreamCount()).toBe(0);
+    const detachCall = fetchLog.find(
+      (entry) =>
+        entry.method === 'POST' &&
+        entry.pathname === '/session/sess-action-create/detach',
+    );
+    expect(detachCall?.keepalive).toBe(true);
   });
 });

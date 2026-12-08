@@ -8521,6 +8521,8 @@ function createActionsHarness(
     settleRestoredActivePrompt?: ReturnType<typeof vi.fn>;
     abortEventStream?: ReturnType<typeof vi.fn>;
     restartEventStream?: ReturnType<typeof vi.fn>;
+    isPageHidden?: () => boolean;
+    detachSessionOnPageHide?: ReturnType<typeof vi.fn>;
     session?: ReturnType<typeof createMockSession>;
     getSessionAdapter?: () => WebShellSessionAdapter | undefined;
     setAttachSessionNonce?: ReturnType<typeof vi.fn>;
@@ -8618,6 +8620,8 @@ function createActionsHarness(
     restartEventStream: opts.restartEventStream ?? vi.fn(),
     isEventStreamLive:
       opts.isEventStreamLive ?? (() => connection.status === 'connected'),
+    isPageHidden: opts.isPageHidden ?? (() => false),
+    detachSessionOnPageHide: opts.detachSessionOnPageHide ?? vi.fn(),
     getCapabilities: opts.getCapabilities ?? (() => connection.capabilities),
     acceptedPermissions:
       opts.acceptedPermissions ?? createAcceptedPermissionTracker(),
@@ -11048,5 +11052,86 @@ describe('sendPrompt idempotent admission auto-retry', () => {
 
     expect(reloadHarness.sessionRef.current).toBe(reloadSession);
     expect(reloadAbort).not.toHaveBeenCalled();
+  });
+
+  it('detaches newly created sessions via detachSessionOnPageHide and aborts when pagehide fires during createSession', async () => {
+    let hidden = false;
+    let resolveCreate!: (session: DaemonSessionClient) => void;
+    const createdSession = createMockSession('session-created-during-hide');
+    const detachSessionOnPageHide = vi.fn();
+    const { actions, sessionRef } = createActionsHarness({
+      isPageHidden: () => hidden,
+      detachSessionOnPageHide,
+      createDetachedSession: vi.fn(
+        () =>
+          new Promise<DaemonSessionClient>((resolve) => {
+            resolveCreate = resolve;
+          }),
+      ),
+    });
+
+    const createPromise = actions.createSession({ keepOnNavigation: true });
+    hidden = true;
+    resolveCreate(createdSession as unknown as DaemonSessionClient);
+
+    await expect(createPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(detachSessionOnPageHide).toHaveBeenCalledWith(createdSession);
+    expect(sessionRef.current).toBeUndefined();
+
+    // Once pageHidden is already true, createSession must fail fast without calling the server.
+    const createDetachedAfterHide = vi.fn();
+    const afterHide = createActionsHarness({
+      isPageHidden: () => true,
+      createDetachedSession: createDetachedAfterHide,
+    });
+    await expect(afterHide.actions.createSession()).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(createDetachedAfterHide).not.toHaveBeenCalled();
+
+    // Similarly, loadSession after terminal pagehide must reject immediately and detach any supplied restoredSession.
+    const suppliedRestored = createMockSession('session-restored-after-hide');
+    const detachAfterHide = vi.fn();
+    const loadAfterHide = createActionsHarness({
+      isPageHidden: () => true,
+      detachSessionOnPageHide: detachAfterHide,
+    });
+    await expect(
+      loadAfterHide.actions.loadSession('session-restored-after-hide', {
+        restoredSession: suppliedRestored as unknown as DaemonSessionClient,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(detachAfterHide).toHaveBeenCalledWith(suppliedRestored);
+    expect(loadAfterHide.pendingSessionLoadRef.current).toBeUndefined();
+  });
+
+  it('does not abort a replacement session stream if sessionRef changed before clearSession resumed', async () => {
+    const sessionA = createMockSession('session-stale-a');
+    const sessionB = createMockSession('session-replacement-b');
+    let resolveConfigOption!: (value: { configOptions: [] }) => void;
+    sessionA.setConfigOption = vi.fn(
+      () =>
+        new Promise<{ configOptions: [] }>((resolve) => {
+          resolveConfigOption = resolve;
+        }),
+    ) as never;
+    const abortEventStream = vi.fn();
+    const { actions, sessionRef } = createActionsHarness({
+      session: sessionA,
+      abortEventStream,
+    });
+
+    // Queue a persisted reasoning write so clearSession yields before checking sessionRef.
+    const reasoningPromise = actions.setReasoningEffort('high', {
+      persist: true,
+    });
+    const clearPromise = actions.clearSession();
+    sessionRef.current = sessionB as unknown as DaemonSessionClient;
+    resolveConfigOption({ configOptions: [] });
+    await Promise.allSettled([reasoningPromise, clearPromise]);
+
+    expect(sessionA.setConfigOption).toHaveBeenCalledOnce();
+    expect(abortEventStream).not.toHaveBeenCalled();
+    expect(sessionRef.current).toBe(sessionB);
   });
 });

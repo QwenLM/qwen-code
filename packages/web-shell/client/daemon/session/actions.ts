@@ -85,6 +85,10 @@ import {
   type SessionConfigSync,
 } from './session-config-sync.js';
 import {
+  rejectIfPageHidden,
+  type DetachableDaemonSession,
+} from './session-event-stream.js';
+import {
   attachmentUriForName,
   daemonPromptImageToBlob,
   toDaemonPromptContent,
@@ -332,6 +336,10 @@ export interface CreateDaemonSessionActionsArgs {
   abortEventStream: (sessionId?: string) => void;
   restartEventStream: (sessionId: string) => void;
   isEventStreamLive: (sessionId: string) => boolean;
+  isPageHidden: () => boolean;
+  detachSessionOnPageHide: (
+    session: DaemonSessionClient | { sessionId: string; clientId?: string },
+  ) => void;
   getCapabilities: () => DaemonCapabilities | undefined;
   acceptedPermissions: AcceptedPermissionTracker;
   addNotice: AddDaemonSessionNotice;
@@ -550,6 +558,8 @@ export function createDaemonSessionActions({
   abortEventStream,
   restartEventStream,
   isEventStreamLive,
+  isPageHidden,
+  detachSessionOnPageHide,
   getCapabilities,
   acceptedPermissions,
   addNotice,
@@ -579,6 +589,8 @@ export function createDaemonSessionActions({
   let attachmentClient = sessionRef.current?.client;
   let attachmentSessionId = sessionRef.current?.sessionId;
   let attachmentClientId = sessionRef.current?.clientId;
+  const checkPageHidden = (s?: DetachableDaemonSession, msg?: string) =>
+    rejectIfPageHidden(isPageHidden, detachSessionOnPageHide, s, msg);
 
   const adapterFor = (session: DaemonSessionClient) => {
     const adapter = getSessionAdapter?.();
@@ -1158,6 +1170,11 @@ export function createDaemonSessionActions({
         new DOMException('Session load cancelled', 'AbortError'),
       );
     }
+    const pageHideError = checkPageHidden(
+      options?.restoredSession,
+      'Session load interrupted by pagehide',
+    );
+    if (pageHideError) return Promise.reject(pageHideError);
     let targetSessionContext: DaemonProductSessionContext | undefined;
     let targetWorkspaceCwd: string | undefined;
     let currentSession: DaemonSessionClient | undefined;
@@ -3153,6 +3170,8 @@ export function createDaemonSessionActions({
         return request;
       };
       try {
+        const pageHideErr = checkPageHidden();
+        if (pageHideErr) throw pageHideErr;
         manualSessionClearRef.current = false;
         const currentConnection = getConnection();
         const connectionSessionIdAtStart = currentConnection.sessionId;
@@ -3254,6 +3273,8 @@ export function createDaemonSessionActions({
             'Create session timed out',
             resolveCreateWatchdogTimeoutMs(getConnection().capabilities),
           );
+          const hideErr = checkPageHidden(nextSession);
+          if (hideErr) throw hideErr;
           persistStableClientId(nextSession.clientId, nextSession.sessionId);
           return nextSession;
         }
@@ -3288,6 +3309,8 @@ export function createDaemonSessionActions({
                 'Create session timed out',
                 resolveCreateWatchdogTimeoutMs(getConnection().capabilities),
               );
+        const hideErr = checkPageHidden(nextSession);
+        if (hideErr) throw hideErr;
         const userMovedAway =
           (getConnection().sessionId !== connectionSessionIdAtStart ||
             getWorkspaceSelectionKey() !== workspaceSelectionAtStart ||

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Dispatch, SetStateAction } from 'react';
+import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import type { DaemonSessionClient } from '@qwen-code/sdk/daemon';
 import { findDaemonAvailability } from '../availability.js';
 import { delay, getReconnectDelayMs } from '../timing.js';
@@ -131,10 +131,48 @@ export function abortSessionEventStream(opts: {
   return aborted;
 }
 
+export interface SessionPageHideState {
+  effectAbort: AbortController | undefined;
+  inFlightSessions: Set<DaemonSessionClient>;
+  pageHidden: boolean;
+  baseUrl: string | undefined;
+  token: string | undefined;
+}
+
+export function createSessionPageHideState(
+  baseUrl: string | undefined,
+  token: string | undefined,
+): SessionPageHideState {
+  return {
+    effectAbort: undefined,
+    inFlightSessions: new Set(),
+    pageHidden: false,
+    baseUrl,
+    token,
+  };
+}
+
+export type DetachableDaemonSession =
+  | DaemonSessionClient
+  | { sessionId: string; clientId?: string };
+
+export function rejectIfPageHidden(
+  isPageHidden: () => boolean,
+  detachSessionOnPageHide: (session: DetachableDaemonSession) => void,
+  session?: DetachableDaemonSession,
+  message = 'Session creation interrupted by pagehide',
+): DOMException | undefined {
+  if (!isPageHidden()) return undefined;
+  if (session) detachSessionOnPageHide(session);
+  return new DOMException(message, 'AbortError');
+}
+
 export function createSessionEventStreamControls(opts: {
   eventStreamRef: { current: SessionEventStreamHandle | undefined };
   reconnectAbortRef: { current: AbortController | undefined };
   sessionRef: { current: DaemonSessionClient | undefined };
+  teardownRef: { current: SessionPageHideState };
+  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
   restartEventStreamOnPrompt: boolean;
 }) {
   return {
@@ -154,18 +192,30 @@ export function createSessionEventStreamControls(opts: {
       }),
     isEventStreamLive: (sessionId: string) =>
       isSessionEventStreamLive(opts.eventStreamRef.current, sessionId),
+    isPageHidden: () => opts.teardownRef.current.pageHidden,
+    detachSessionOnPageHide: (session: DetachableDaemonSession) =>
+      detachDaemonSessionBestEffort({
+        session,
+        adapterOwnedSessions: opts.adapterOwnedSessions,
+        baseUrl: opts.teardownRef.current.baseUrl,
+        token: opts.teardownRef.current.token,
+      }),
   };
 }
 
 export function detachDaemonSessionBestEffort(opts: {
-  session: DaemonSessionClient;
+  session: DetachableDaemonSession;
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
   baseUrl: string | undefined;
   token: string | undefined;
   warnOnFailure?: boolean;
 }): void {
   const { session, adapterOwnedSessions, baseUrl, token, warnOnFailure } = opts;
-  if (adapterOwnedSessions.has(session)) {
+  if (
+    'detach' in session &&
+    typeof session.detach === 'function' &&
+    adapterOwnedSessions.has(session)
+  ) {
     void session.detach().catch((err) => {
       if (warnOnFailure) {
         console.warn('[DaemonSessionProvider] detach failed:', err);
@@ -188,48 +238,127 @@ export function detachDaemonSessionBestEffort(opts: {
   });
 }
 
-export function registerSessionPageHideRelease(opts: {
-  sessionRef: { current: DaemonSessionClient | undefined };
-  eventStreamRef: { current: SessionEventStreamHandle | undefined };
-  reconnectAbortRef: { current: AbortController | undefined };
-  effectAbortRef: { current: AbortController | undefined };
-  pendingSessionLoadRef: {
-    current: { restoredSession?: DaemonSessionClient } | undefined;
+export function createInFlightSessionGuard(
+  teardown: SessionPageHideState,
+  adapterOwnedSessions: WeakSet<DaemonSessionClient>,
+) {
+  let owned: DaemonSessionClient | undefined;
+  return {
+    set(session: DaemonSessionClient) {
+      owned = session;
+      teardown.inFlightSessions.add(session);
+    },
+    take(expectedSession: DaemonSessionClient): boolean {
+      if (owned === expectedSession) owned = undefined;
+      return teardown.inFlightSessions.delete(expectedSession);
+    },
+    release(expectedSession?: DaemonSessionClient): boolean {
+      const target = expectedSession ?? owned;
+      if (!target) return false;
+      if (owned === target) owned = undefined;
+      if (!teardown.inFlightSessions.delete(target)) return false;
+      detachDaemonSessionBestEffort({
+        session: target,
+        adapterOwnedSessions,
+        baseUrl: teardown.baseUrl,
+        token: teardown.token,
+        warnOnFailure: true,
+      });
+      return true;
+    },
   };
+}
+
+export interface PageHidePendingLoad {
+  timeout?: ReturnType<typeof setTimeout>;
+  reject: (error: unknown) => void;
+  restoredSession?: DaemonSessionClient;
+}
+
+function rejectPendingLoadOnPageHide(opts: {
+  pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
   baseUrl: string | undefined;
   token: string | undefined;
+}): void {
+  const pending = opts.pendingSessionLoadRef.current;
+  if (!pending) return;
+  opts.pendingSessionLoadRef.current = undefined;
+  if (pending.timeout !== undefined) clearTimeout(pending.timeout);
+  const restored = pending.restoredSession;
+  if (restored) {
+    pending.restoredSession = undefined;
+    detachDaemonSessionBestEffort({
+      session: restored,
+      adapterOwnedSessions: opts.adapterOwnedSessions,
+      baseUrl: opts.baseUrl,
+      token: opts.token,
+    });
+  }
+  pending.reject(
+    new DOMException('Session load interrupted by pagehide', 'AbortError'),
+  );
+}
+
+export function registerSessionPageHideRelease(opts: {
+  sessionRef: { current: DaemonSessionClient | undefined };
+  teardownRef: { current: SessionPageHideState };
+  eventStreamRef: { current: SessionEventStreamHandle | undefined };
+  reconnectAbortRef: { current: AbortController | undefined };
+  pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
+  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
 }): () => void {
   if (typeof window === 'undefined') return () => undefined;
   const onPageHide = (event: PageTransitionEvent) => {
     if (event.persisted) return;
+    const state = opts.teardownRef.current;
+    state.pageHidden = true;
     abortSessionEventStream({
       eventStreamRef: opts.eventStreamRef,
       reconnectAbortRef: opts.reconnectAbortRef,
     });
-    const pending = opts.pendingSessionLoadRef.current;
-    const restored = pending?.restoredSession;
-    if (pending && restored) {
-      pending.restoredSession = undefined;
-      detachDaemonSessionBestEffort({
-        session: restored,
-        adapterOwnedSessions: opts.adapterOwnedSessions,
-        baseUrl: opts.baseUrl,
-        token: opts.token,
-      });
-    }
+    rejectPendingLoadOnPageHide({
+      pendingSessionLoadRef: opts.pendingSessionLoadRef,
+      adapterOwnedSessions: opts.adapterOwnedSessions,
+      baseUrl: state.baseUrl,
+      token: state.token,
+    });
     const session = opts.sessionRef.current;
     opts.sessionRef.current = undefined;
-    opts.effectAbortRef.current?.abort();
+    const inFlight = [...state.inFlightSessions];
+    state.inFlightSessions.clear();
+    state.effectAbort?.abort();
+    for (const pendingSession of inFlight) {
+      if (pendingSession === session) continue;
+      detachDaemonSessionBestEffort({
+        session: pendingSession,
+        adapterOwnedSessions: opts.adapterOwnedSessions,
+        baseUrl: state.baseUrl,
+        token: state.token,
+      });
+    }
     if (session) {
       detachDaemonSessionBestEffort({
         session,
         adapterOwnedSessions: opts.adapterOwnedSessions,
-        baseUrl: opts.baseUrl,
-        token: opts.token,
+        baseUrl: state.baseUrl,
+        token: state.token,
       });
     }
   };
   window.addEventListener('pagehide', onPageHide);
   return () => window.removeEventListener('pagehide', onPageHide);
+}
+
+export function useSessionPageHideRelease(opts: {
+  sessionRef: { current: DaemonSessionClient | undefined };
+  teardownRef: { current: SessionPageHideState };
+  eventStreamRef: { current: SessionEventStreamHandle | undefined };
+  reconnectAbortRef: { current: AbortController | undefined };
+  pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
+  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
+}): void {
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  useEffect(() => registerSessionPageHideRelease(optsRef.current), []);
 }

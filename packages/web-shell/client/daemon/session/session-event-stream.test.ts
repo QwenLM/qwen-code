@@ -15,12 +15,15 @@ import {
 import {
   abortSessionEventStream,
   clearSessionEventStream,
+  createInFlightSessionGuard,
   createSessionEventStreamControls,
+  createSessionPageHideState,
   detachDaemonSessionBestEffort,
   isSessionEventStreamLive,
   registerSessionPageHideRelease,
   restartSessionEventStream,
   waitForSessionEventStreamReconnect,
+  type PageHidePendingLoad,
   type SessionEventStreamHandle,
 } from './session-event-stream.js';
 
@@ -174,12 +177,18 @@ describe('session-event-stream helpers', () => {
       restartRequested: true,
     };
     eventStreamRef.current = handle2;
+    const teardownRef = {
+      current: createSessionPageHideState('http://localhost:4170', 'tok'),
+    };
     const controls = createSessionEventStreamControls({
       eventStreamRef,
       reconnectAbortRef,
       sessionRef: { current: undefined },
+      teardownRef,
+      adapterOwnedSessions: new WeakSet(),
       restartEventStreamOnPrompt: false,
     });
+    expect(controls.isPageHidden()).toBe(false);
     controls.abortEventStream();
     expect(handle2.restartRequested).toBe(false);
     expect(streamCtrl2.signal.aborted).toBe(true);
@@ -260,7 +269,7 @@ describe('session-event-stream helpers', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('ignores persisted bfcache pagehide and aborts + detaches once on terminal pagehide', async () => {
+    it('ignores persisted bfcache pagehide, settles pending load, releases in-flight and active sessions with updated endpoint, and never double-detaches', async () => {
       const fetchMock = vi.fn().mockResolvedValue({ status: 204 });
       vi.stubGlobal('fetch', fetchMock);
 
@@ -270,6 +279,11 @@ describe('session-event-stream helpers', () => {
       const session = {
         sessionId: 'sess-active',
         clientId: 'client-active',
+        detach: vi.fn(),
+      } as unknown as DaemonSessionClient;
+      const inFlightSession = {
+        sessionId: 'sess-inflight',
+        clientId: 'client-inflight',
         detach: vi.fn(),
       } as unknown as DaemonSessionClient;
       const restored = {
@@ -291,65 +305,131 @@ describe('session-event-stream helpers', () => {
       const reconnectAbortRef: { current: AbortController | undefined } = {
         current: reconnectCtrl,
       };
-      const effectAbortRef: { current: AbortController | undefined } = {
-        current: effectCtrl,
+      const teardownRef = {
+        current: createSessionPageHideState('http://localhost:4170', 'tok-old'),
       };
+      teardownRef.current.effectAbort = effectCtrl;
+      const adapterOwned = new WeakSet<DaemonSessionClient>();
+      const inFlightGuard = createInFlightSessionGuard(
+        teardownRef.current,
+        adapterOwned,
+      );
+      inFlightGuard.set(inFlightSession);
+
+      const pendingReject = vi.fn();
+      const pendingTimeout = setTimeout(() => {}, 60_000);
       const pendingSessionLoadRef: {
-        current: { restoredSession?: DaemonSessionClient } | undefined;
+        current: PageHidePendingLoad | undefined;
       } = {
-        current: { restoredSession: restored },
+        current: {
+          restoredSession: restored,
+          timeout: pendingTimeout,
+          reject: pendingReject,
+        },
       };
 
       const unregister = registerSessionPageHideRelease({
         sessionRef,
+        teardownRef,
         eventStreamRef,
         reconnectAbortRef,
-        effectAbortRef,
         pendingSessionLoadRef,
-        adapterOwnedSessions: new WeakSet(),
-        baseUrl: 'http://localhost:4170',
-        token: 'tok',
+        adapterOwnedSessions: adapterOwned,
       });
 
       try {
-        // bfcache freeze must not abort or detach.
+        // Endpoint updates after registration must be picked up without re-registering.
+        teardownRef.current.baseUrl = 'http://localhost:4171';
+        teardownRef.current.token = 'tok-new';
+
+        // bfcache freeze must not abort, settle pending load, or detach.
         window.dispatchEvent(
           Object.assign(new Event('pagehide'), { persisted: true }),
         );
         await Promise.resolve();
+        expect(teardownRef.current.pageHidden).toBe(false);
         expect(streamCtrl.signal.aborted).toBe(false);
         expect(reconnectCtrl.signal.aborted).toBe(false);
         expect(effectCtrl.signal.aborted).toBe(false);
         expect(sessionRef.current).toBe(session);
+        expect(teardownRef.current.inFlightSessions.has(inFlightSession)).toBe(
+          true,
+        );
         expect(pendingSessionLoadRef.current?.restoredSession).toBe(restored);
+        expect(pendingReject).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
 
-        // Terminal pagehide aborts stream/backoff/effect and detaches both restored and active sessions.
+        // Terminal pagehide aborts stream/backoff/effect, settles pending load, and detaches restored, in-flight, and active sessions.
         window.dispatchEvent(new Event('pagehide'));
         await Promise.resolve();
+        expect(teardownRef.current.pageHidden).toBe(true);
         expect(streamCtrl.signal.aborted).toBe(true);
         expect(reconnectCtrl.signal.aborted).toBe(true);
         expect(effectCtrl.signal.aborted).toBe(true);
         expect(eventStreamRef.current).toBeUndefined();
         expect(sessionRef.current).toBeUndefined();
-        expect(pendingSessionLoadRef.current?.restoredSession).toBeUndefined();
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-        expect(fetchMock).toHaveBeenCalledWith(
-          'http://localhost:4170/session/sess-restored/detach',
-          expect.objectContaining({ method: 'POST', keepalive: true }),
+        expect(teardownRef.current.inFlightSessions.size).toBe(0);
+        expect(pendingSessionLoadRef.current).toBeUndefined();
+        expect(pendingReject).toHaveBeenCalledOnce();
+        expect((pendingReject.mock.calls[0]?.[0] as Error).name).toBe(
+          'AbortError',
         );
-        expect(fetchMock).toHaveBeenCalledWith(
-          'http://localhost:4170/session/sess-active/detach',
-          expect.objectContaining({ method: 'POST', keepalive: true }),
-        );
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        for (const sid of ['sess-restored', 'sess-inflight', 'sess-active']) {
+          expect(fetchMock).toHaveBeenCalledWith(
+            `http://localhost:4171/session/${sid}/detach`,
+            expect.objectContaining({ method: 'POST', keepalive: true }),
+          );
+        }
 
-        // Repeated pagehide must not double-detach.
+        // Subsequent inFlight.release() or repeated pagehide must not double-detach.
+        expect(inFlightGuard.release(inFlightSession)).toBe(false);
         window.dispatchEvent(new Event('pagehide'));
         await Promise.resolve();
-        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
       } finally {
+        clearTimeout(pendingTimeout);
         unregister();
       }
+    });
+
+    it('isolates overlapping in-flight effect guards so releasing one never leaks or detaches the other', async () => {
+      const fetchMock = vi.fn().mockResolvedValue({ status: 204 });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const teardown = createSessionPageHideState(
+        'http://localhost:4170',
+        'tok',
+      );
+      const adapterOwned = new WeakSet<DaemonSessionClient>();
+      const guard1 = createInFlightSessionGuard(teardown, adapterOwned);
+      const guard2 = createInFlightSessionGuard(teardown, adapterOwned);
+      const s1 = {
+        sessionId: 'sess-overlap-1',
+        clientId: 'client-1',
+        detach: vi.fn(),
+      } as unknown as DaemonSessionClient;
+      const s2 = {
+        sessionId: 'sess-overlap-2',
+        clientId: 'client-2',
+        detach: vi.fn(),
+      } as unknown as DaemonSessionClient;
+
+      guard1.set(s1);
+      guard2.set(s2);
+
+      // Releasing guard1 (unscoped catch or expected s1) only detaches s1; s2 remains tracked.
+      expect(guard1.release()).toBe(true);
+      expect(guard1.release(s1)).toBe(false);
+      await Promise.resolve();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://localhost:4170/session/sess-overlap-1/detach',
+        expect.objectContaining({ method: 'POST', keepalive: true }),
+      );
+      expect(teardown.inFlightSessions.has(s2)).toBe(true);
+      expect(guard2.take(s2)).toBe(true);
+      expect(guard2.release()).toBe(false);
     });
   });
 });
