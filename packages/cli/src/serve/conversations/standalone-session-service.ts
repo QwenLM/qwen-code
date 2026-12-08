@@ -285,7 +285,6 @@ export interface ListStandaloneSessionsResult {
 export type RestoreStandaloneSessionOptions = Pick<
   BridgeRestoreSessionRequest,
   | 'clientId'
-  | 'interactiveClient'
   | 'historyPageSize'
   | 'liveReplayMode'
   | 'compactedReplayMode'
@@ -1024,13 +1023,7 @@ export class StandaloneSessionService {
     rawSessionId: string,
     options: RestoreStandaloneSessionOptions = {},
   ): Promise<RestoredStandaloneSession> {
-    return this.restore(
-      'resume',
-      rawSessionId,
-      { ...options, interactiveClient: false },
-      'any',
-      'any',
-    );
+    return this.restore('resume', rawSessionId, options, 'any', 'any');
   }
 
   restoreLegacyForCompatibility(
@@ -2436,9 +2429,6 @@ export class StandaloneSessionService {
                 : {}),
               ...(options.clientId !== undefined
                 ? { clientId: options.clientId }
-                : {}),
-              ...(options.interactiveClient === false
-                ? { interactiveClient: false }
                 : {}),
               ...(durable.source.metadata.personInitiated
                 ? { personInitiated: true }

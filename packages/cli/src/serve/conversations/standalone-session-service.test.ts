@@ -3237,7 +3237,6 @@ describe('StandaloneSessionService', () => {
         workspaceCwd: root.canonicalRoot,
         parentSessionId,
         personInitiated: true,
-        interactiveClient: false,
       },
     );
   });

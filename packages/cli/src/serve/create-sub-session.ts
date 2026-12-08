@@ -978,9 +978,7 @@ async function deliverSentCompletion(
   if (initialDelivery === 'accepted') return;
 
   if (standaloneService) {
-    await standaloneService.resume(parentSessionId, {
-      interactiveClient: false,
-    });
+    await standaloneService.resume(parentSessionId);
     let ownerBridge: AcpSessionBridge | undefined;
     let ownerSessionId = '';
     let lastEventId = 0;
@@ -1048,7 +1046,6 @@ async function deliverSentCompletion(
     restoredParent = await bridge.resumeSession({
       sessionId: parentSessionId,
       workspaceCwd: boundWorkspace,
-      interactiveClient: false,
       ...storedParent,
     });
     if (isolatedCwd !== undefined) {
@@ -1642,7 +1639,6 @@ export function createSubSessionLauncher(
     const session = await bridge.resumeSession({
       sessionId,
       workspaceCwd: boundWorkspace,
-      ...(!byPerson ? { interactiveClient: false } : {}),
       ...metadata,
     });
     return { session, assertWorktreeReady };

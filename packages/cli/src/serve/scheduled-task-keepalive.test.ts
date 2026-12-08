@@ -324,7 +324,6 @@ describe('scheduled-task keepalive', () => {
       {
         sessionId: 'sess-1',
         workspaceCwd: workspace,
-        interactiveClient: false,
         sourceType: 'scheduled_task',
         sourceId: 'a',
       },
@@ -512,7 +511,6 @@ describe('scheduled-task keepalive', () => {
       expect(restoreSession).toHaveBeenCalledWith({
         sessionId: 'sess-1',
         workspaceCwd: workspace,
-        interactiveClient: false,
       });
       expect(resumeSession).not.toHaveBeenCalled();
     } finally {
@@ -631,7 +629,6 @@ describe('scheduled-task keepalive', () => {
     expect(restoreSession).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       workspaceCwd: workspace,
-      interactiveClient: false,
     });
     expect(resumeSession).not.toHaveBeenCalled();
   });

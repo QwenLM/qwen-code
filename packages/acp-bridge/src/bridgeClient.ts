@@ -100,7 +100,6 @@ import {
 } from './session-source.js';
 import {
   registerUnattachedPermission,
-  type UnattachedPermissionSessionState,
   unregisterUnattachedPermission,
 } from './session-permission-timeout.js';
 import type { PermissionMediator } from './permission.js';
@@ -781,7 +780,7 @@ export interface BridgeClientSessionEntry {
   attachments: SessionAttachmentStore;
   recordingDegraded: boolean;
   clientIds: ReadonlyMap<string, number>;
-  backgroundPermissionClients?: UnattachedPermissionSessionState['backgroundPermissionClients'];
+  modelSpawnClientId?: string;
   personInitiated?: boolean;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;

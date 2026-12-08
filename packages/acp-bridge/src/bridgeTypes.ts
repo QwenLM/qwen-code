@@ -631,14 +631,6 @@ export interface BridgeRestoreSessionRequest {
   /** Hold cold-restored automatic work until the route reconciles cwd. */
   deferAutomaticWorkUntilCwdRestore?: boolean;
   /**
-   * Pass `false` when the daemon resumes a session without an attached
-   * user, such as for a model's sub-session follow-up, delivery of a
-   * `sent` completion notification, or live and scheduled task recovery.
-   * This keeps the unattended permission timer eligible while work
-   * resumes in the background.
-   */
-  interactiveClient?: boolean;
-  /**
    * Daemon-internal: session-level MCP servers for ACP `session/load` /
    * `session/resume` (see `BridgeSpawnRequest.mcpServers`). Absent means
    * none.

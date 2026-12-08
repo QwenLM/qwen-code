@@ -179,7 +179,6 @@ function makeFakeBridge(opts?: {
     sessionId: string;
     workspaceCwd: string;
     parentSessionId?: string;
-    interactiveClient?: boolean;
   }> = [];
   const operations: string[] = [];
   const notifications: Array<{
@@ -306,7 +305,6 @@ function makeFakeBridge(opts?: {
       sessionId: string;
       workspaceCwd: string;
       parentSessionId?: string;
-      interactiveClient?: boolean;
     }) => {
       operations.push(`resume:${req.sessionId}`);
       resumes.push(req);
@@ -1297,9 +1295,7 @@ describe('sub-session launcher', () => {
         expect.stringContaining('could not be observed: observer failed'),
       ]),
     );
-    expect(resume).toHaveBeenCalledWith(parentSessionId, {
-      interactiveClient: false,
-    });
+    expect(resume).toHaveBeenCalledWith(parentSessionId);
     expect(continueSession).toHaveBeenCalledWith(
       parentSessionId,
       expect.any(Function),
@@ -2331,7 +2327,6 @@ describe('sub-session launcher', () => {
         {
           sessionId: 'parent-reaped',
           workspaceCwd: WS,
-          interactiveClient: false,
           parentSessionId: 'grandparent',
           personInitiated: true,
         },
@@ -2561,7 +2556,6 @@ describe('sub-session launcher', () => {
       {
         sessionId: 'parent-reaped',
         workspaceCwd: WS,
-        interactiveClient: false,
       },
     ]);
     expect(fake.kills).toEqual([]);
@@ -4583,7 +4577,6 @@ describe('following up a sub-session', () => {
           sessionId,
           workspaceCwd: WS,
           parentSessionId: 'caller',
-          interactiveClient: false,
         },
       ]);
     } finally {
@@ -4669,7 +4662,6 @@ describe('following up a sub-session', () => {
           sessionId,
           workspaceCwd: workspaceDir,
           parentSessionId: 'caller',
-          interactiveClient: false,
         },
       ]);
       launcher.stop();
@@ -5582,39 +5574,6 @@ describe('unattached sub-session permission bound (#19253)', () => {
     expect(cancelled).toEqual([]);
     expect(fake.closes).toEqual([]);
     expect(fake.kills).toEqual([]);
-  });
-
-  it('marks model follow-up resumes non-interactive (interactiveClient: false) while keeping human follow-ups interactive', async () => {
-    const fake = makeFakeBridge({
-      restoredCallerParents: { kid: 'caller' },
-      approvalModes: { caller: 'default', kid: 'default' },
-      resumable: ['kid'],
-      events: (pid) => [chunk('ok'), turnComplete(pid)],
-    });
-    const launcher = createSubSessionLauncher({
-      getBridge: () => fake.bridge,
-      boundWorkspace: WS,
-      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
-    });
-
-    await launcher.launch({
-      sessionId: 'kid',
-      prompt: 'model follow-up',
-      completion: 'first-turn',
-      callerSessionId: 'caller',
-    });
-    await launcher.launchForPerson({
-      sessionId: 'kid',
-      prompt: 'human follow-up',
-      callerSessionId: 'caller',
-    });
-
-    expect(fake.resumes[0]).toMatchObject({
-      sessionId: 'kid',
-      interactiveClient: false,
-    });
-    expect(fake.resumes[1]?.sessionId).toBe('kid');
-    expect(fake.resumes[1]).not.toHaveProperty('interactiveClient', false);
   });
 
   it('completes cleanly without cancelling when an unattended sub-session permission resolves as timeout cancellation', async () => {

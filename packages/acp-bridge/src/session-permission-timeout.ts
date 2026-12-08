@@ -110,7 +110,7 @@ export interface UnattachedPermissionSessionState {
   parentSessionId?: string;
   personInitiated?: boolean;
   clientIds: ReadonlyMap<string, number>;
-  backgroundPermissionClients?: Set<string>;
+  modelSpawnClientId?: string;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
 }
@@ -128,9 +128,8 @@ export function clearUnattachedPermissionTimers(
 
 function hasAttachedClient(entry: UnattachedPermissionSessionState): boolean {
   for (const [clientId, refs] of entry.clientIds) {
-    // A background registration has one ref of its own. A client can
-    // explicitly attach using that same ID and add further refs.
-    if (refs > 1 || !entry.backgroundPermissionClients?.has(clientId)) {
+    // The model's initial spawn ref can be reused by a subsequent attach.
+    if (clientId !== entry.modelSpawnClientId || refs > 1) {
       return true;
     }
   }

@@ -999,7 +999,7 @@ interface SessionEntry {
   clientIds: Map<string, number>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   personInitiated?: boolean;
-  backgroundPermissionClients?: Set<string>;
+  modelSpawnClientId?: string;
   pendingUnattachedPermissions?: Set<string>;
   unattachedPermissionTimers?: Map<string, ReturnType<typeof setTimeout>>;
   /**
@@ -4911,34 +4911,20 @@ export function createSessionControlPlane(
   const registerClient = (
     entry: SessionEntry,
     requestedClientId?: string,
-    background = false,
   ): string => {
-    const trackBackground = background && unattachedPermissionTimeoutMs > 0;
     const clientId =
-      !trackBackground &&
-      requestedClientId &&
-      entry.clientIds.has(requestedClientId)
+      requestedClientId && entry.clientIds.has(requestedClientId)
         ? requestedClientId
         : createClientId();
     entry.clientIds.set(clientId, (entry.clientIds.get(clientId) ?? 0) + 1);
-    if (trackBackground)
-      (entry.backgroundPermissionClients ??= new Set()).add(clientId);
+    return clientId;
+  };
+
+  const syncPermissionTimers = (entry: SessionEntry): void =>
     syncUnattachedPermissionTimers(
       entry,
       unattachedPermissionTimeoutMs,
       permissionMediator,
-    );
-    return clientId;
-  };
-
-  const registerRestoredClient = (
-    entry: SessionEntry,
-    request: BridgeRestoreSessionRequest,
-  ): string =>
-    registerClient(
-      entry,
-      request.clientId,
-      request.interactiveClient === false,
     );
 
   const cancelUnavailableWorkflowApprovals = (
@@ -4959,7 +4945,6 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
-      entry.backgroundPermissionClients?.delete(clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -4977,11 +4962,7 @@ export function createSessionControlPlane(
       entry.clientIds.set(clientId, count - 1);
       cancelUnavailableWorkflowApprovals(entry, clientId);
     }
-    syncUnattachedPermissionTimers(
-      entry,
-      unattachedPermissionTimeoutMs,
-      permissionMediator,
-    );
+    syncPermissionTimers(entry);
   };
 
   // Record one attach-ref for `clientId` in the entry's ledger. Call
@@ -4990,6 +4971,7 @@ export function createSessionControlPlane(
   // reservation) — never for owner-style registrations.
   const recordAttachRef = (entry: SessionEntry, clientId: string): void => {
     entry.attachRefs.set(clientId, (entry.attachRefs.get(clientId) ?? 0) + 1);
+    syncPermissionTimers(entry);
   };
 
   // Release one attach-ref for `clientId`. Returns true only when a
@@ -6095,11 +6077,10 @@ export function createSessionControlPlane(
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
       if (personInitiated === true) entry.personInitiated = true;
-      const clientId = registerClient(
-        entry,
-        requestedClientId,
-        entry.parentSessionId !== undefined && personInitiated !== true,
-      );
+      const clientId = registerClient(entry, requestedClientId);
+      if (entry.parentSessionId !== undefined && personInitiated !== true) {
+        entry.modelSpawnClientId = clientId;
+      }
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -8980,7 +8961,7 @@ export function createSessionControlPlane(
           : undefined;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      const clientId = registerRestoredClient(existing, req);
+      const clientId = registerClient(existing, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
@@ -9181,7 +9162,7 @@ export function createSessionControlPlane(
       // when the IIFE registered the entry. Spread `restored` so the
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
-      const clientId = registerRestoredClient(entry, req);
+      const clientId = registerClient(entry, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
       recordAttachRef(entry, clientId);
@@ -9724,7 +9705,7 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        const clientId = registerRestoredClient(racedEntry, req);
+        const clientId = registerClient(racedEntry, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
@@ -9936,7 +9917,8 @@ export function createSessionControlPlane(
         ci.client.drainEarlyEvents(entry.sessionId, entry);
       }
       assertAttachableSessionEntry(req.sessionId, entry);
-      const clientId = registerRestoredClient(entry, req);
+      const clientId = registerClient(entry, req.clientId);
+      syncPermissionTimers(entry);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
