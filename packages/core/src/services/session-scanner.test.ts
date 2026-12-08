@@ -2575,6 +2575,85 @@ describe.skipIf(!hasLocalScanner)(
         at32Rust.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
       ).toBe('Saved title');
     });
+
+    it('routes Rust per-file fallback through strict title-sidecar reads: retries EMFILE and falls back on EACCES (F1/A2)', async () => {
+      const base = 1_760_400_000_000;
+      const fallbackId = '50000000-0000-4000-8000-000000000001';
+      // managed_session_header_v1 forces Rust to emit status:'fallback', which
+      // routes through listSessionsWithRustCatalog's per-file fallback loop.
+      writeSession(
+        fallbackId,
+        `${makeLine(fallbackId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(fallbackId, 'user', { message: { role: 'user', parts: [{ text: 'Native Fallback Prompt' }] } })}\n`,
+        base + 1_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, fallbackId),
+        JSON.stringify({
+          version: 1,
+          displayName: 'Native Fallback Title',
+          source: 'manual',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        }),
+      );
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+
+      const realOpen = fs.promises.open.bind(fs.promises);
+      const emfile = Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+      const eacces = Object.assign(new Error('permission denied'), {
+        code: 'EACCES',
+      });
+      let injected: NodeJS.ErrnoException | undefined = emfile;
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation(async (targetPath, ...rest) => {
+          if (
+            injected &&
+            String(targetPath).endsWith(`${fallbackId}.title.json`)
+          ) {
+            throw injected;
+          }
+          return realOpen(targetPath, ...rest);
+        });
+
+      try {
+        // Transient EMFILE on Rust per-file fallback -> omit + queue retry.
+        const onEmfile = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(onEmfile.catalogReadFallbacks).toBeGreaterThanOrEqual(1);
+        expect(onEmfile.items).toEqual([]);
+        expect(onEmfile.retryFilenames).toEqual([`${fallbackId}.jsonl`]);
+
+        // Permanent EACCES -> list with first-prompt fallback, no retry.
+        injected = eacces;
+        const onEacces = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(onEacces.items).toHaveLength(1);
+        expect(onEacces.items[0]?.sessionId).toBe(fallbackId);
+        expect(onEacces.items[0]?.prompt).toBe('Native Fallback Prompt');
+        expect(onEacces.items[0]?.customTitle).toBeUndefined();
+        expect(onEacces.retryFilenames).toBeUndefined();
+
+        // Fault cleared -> intact manual title restored.
+        injected = undefined;
+        const intact = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(intact.items).toHaveLength(1);
+        expect(intact.items[0]?.customTitle).toBe('Native Fallback Title');
+        expect(intact.retryFilenames).toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+      }
+    });
   },
 );
 

@@ -2416,6 +2416,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrCiFailed': 'فشل CI',
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
+  'sidebar.sessionPrCiPending': 'CI قيد التشغيل',
   'sidebar.sessionPrApproved': 'موافق عليه',
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
