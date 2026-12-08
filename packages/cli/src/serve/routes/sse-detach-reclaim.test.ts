@@ -188,8 +188,23 @@ describe('HTTP SSE + /detach idle ACP child reclamation', () => {
     );
     expect(detachRes.status).toBe(204);
 
-    // The server must terminate that client's SSE stream and reclaim the idle ACP child.
-    await sseEnded;
+    // The server must terminate that client's SSE stream promptly and reclaim
+    // the idle ACP child. Race against a bounded deadline so a missing clientId
+    // wire fails with a behavioural assertion instead of a 15s test timeout.
+    let sseDeadlineTimer: NodeJS.Timeout | undefined;
+    const sseClosedPromptly = await Promise.race([
+      sseEnded.then(() => true),
+      new Promise<boolean>((resolve) => {
+        sseDeadlineTimer = setTimeout(() => resolve(false), 3_000);
+      }),
+    ]).finally(() => {
+      if (sseDeadlineTimer !== undefined) clearTimeout(sseDeadlineTimer);
+    });
+    if (!sseClosedPromptly) sseReq.destroy();
+    expect(
+      sseClosedPromptly,
+      'expected detached client SSE stream to end promptly after /detach',
+    ).toBe(true);
     expect(bridge.sessionCount).toBe(0);
     expect(bridge.isChannelLive()).toBe(false);
     expect(spawned[0]!.getKilled()).toBe(true);

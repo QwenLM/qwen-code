@@ -88,9 +88,9 @@ sleep 30
 
       const pending = execTrackedGhSubprocess(script, [], {
         cwd: dir,
-        timeout: 150,
+        timeout: 400,
         env: process.env,
-        killGraceMs: 100,
+        killGraceMs: 150,
       });
       const pid = Number(await waitForFile(marker));
       const result = await pending;
@@ -209,15 +209,15 @@ sleep 30
       const controller = new AbortController();
       const pending = execTrackedGhSubprocess(script, [], {
         cwd: dir,
-        timeout: 120,
+        timeout: 300,
         env: process.env,
         signal: controller.signal,
-        killGraceMs: 250,
+        killGraceMs: 350,
       });
       const pid = Number(await waitForFile(marker));
-      // Wait just past the 120ms Node timeout (which sends SIGTERM to the
-      // trap-ignoring script) and abort before the 370ms SIGKILL escalation.
-      await new Promise((r) => setTimeout(r, 180));
+      // Wait just past the 300ms Node timeout (which sends SIGTERM to the
+      // trap-ignoring script) and abort before the 650ms SIGKILL escalation.
+      await new Promise((r) => setTimeout(r, 380));
       controller.abort();
       const result = await pending;
 
@@ -226,7 +226,7 @@ sleep 30
       assertPidReaped(pid);
     });
 
-    it('clamps timeout + killGraceMs to 32-bit setTimeout max and catches synchronous execFile RangeError', async () => {
+    it('clamps timeout + killGraceMs to 32-bit setTimeout max and catches synchronous execFile RangeError even with AbortSignal', async () => {
       const dir = await makeTempDir('qwen-gh-reap-clamp-');
       const script = path.join(dir, 'fast-gh');
       await writeFile(
@@ -250,10 +250,13 @@ printf 'ok\\n'
       expect(clamped.error).toBeNull();
       expect(clamped.stdout.trim()).toBe('ok');
 
-      // Synchronous execFile validation errors resolve cleanly as result.error.
+      // Synchronous execFile validation errors resolve cleanly as result.error
+      // even when an AbortSignal is attached (no TDZ ReferenceError on onAbort).
+      const controller = new AbortController();
       const invalid = await execTrackedGhSubprocess(script, [], {
         cwd: dir,
         timeout: Number.POSITIVE_INFINITY,
+        signal: controller.signal,
         env: process.env,
       });
       expect(invalid.aborted).toBe(false);

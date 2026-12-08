@@ -112,6 +112,7 @@ export function execTrackedGhSubprocess(
     let settled = false;
     let aborted = false;
     let exited = false;
+    let abortHandler: (() => void) | undefined;
     let killEscalationTimer: NodeJS.Timeout | undefined;
     let killEscalationDeadline = Infinity;
     let timeoutEscalationTimer: NodeJS.Timeout | undefined;
@@ -140,7 +141,10 @@ export function execTrackedGhSubprocess(
       settled = true;
       clearKillTimer();
       clearTimeoutTimer();
-      options.signal?.removeEventListener('abort', onAbort);
+      if (abortHandler) {
+        options.signal?.removeEventListener('abort', abortHandler);
+        abortHandler = undefined;
+      }
       resolve(result);
     };
 
@@ -215,7 +219,9 @@ export function execTrackedGhSubprocess(
       } catch {
         // Already gone; exit listener settles exitPromise.
       }
-      const boundedGraceMs = Math.max(0, graceMs);
+      const boundedGraceMs = Number.isFinite(graceMs)
+        ? Math.min(MAX_NODE_TIMEOUT_MS, Math.max(0, graceMs))
+        : GH_KILL_GRACE_MS;
       const deadline = Date.now() + boundedGraceMs;
       if (
         killEscalationTimer === undefined ||
@@ -269,7 +275,7 @@ export function execTrackedGhSubprocess(
     };
 
     if (isRealChild) {
-      if (child.exitCode !== null || child.signalCode !== null) {
+      if (exited || child.exitCode !== null || child.signalCode !== null) {
         markExited();
       } else {
         activeEntry = { terminate };
@@ -311,6 +317,7 @@ export function execTrackedGhSubprocess(
       if (options.signal.aborted) {
         onAbort();
       } else if (!settled) {
+        abortHandler = onAbort;
         options.signal.addEventListener('abort', onAbort, { once: true });
       }
     }
@@ -328,8 +335,14 @@ export async function terminateAndReapActiveGhSubprocesses(opts?: {
   graceMs?: number;
 }): Promise<void> {
   if (activeGhSubprocesses.size === 0) return;
-  const graceMs = Math.max(0, opts?.graceMs ?? GH_KILL_GRACE_MS);
-  const maxWaitMs = Math.max(5_000, graceMs + 2_000);
+  const rawGraceMs = opts?.graceMs ?? GH_KILL_GRACE_MS;
+  const graceMs = Number.isFinite(rawGraceMs)
+    ? Math.min(MAX_NODE_TIMEOUT_MS, Math.max(0, rawGraceMs))
+    : GH_KILL_GRACE_MS;
+  const maxWaitMs = Math.min(
+    MAX_NODE_TIMEOUT_MS,
+    Math.max(5_000, graceMs + 2_000),
+  );
   const deadline = Date.now() + maxWaitMs;
   for (let pass = 0; pass < 3 && activeGhSubprocesses.size > 0; pass++) {
     const remainingMs = deadline - Date.now();
