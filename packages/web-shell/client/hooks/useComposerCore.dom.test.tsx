@@ -3913,8 +3913,8 @@ describe('useComposerCore tags', () => {
     },
   );
 
-  it('resets one-shot shell mode after a history match is submitted', async () => {
-    const onSubmit = vi.fn();
+  it('preserves the draft and resets one-shot shell mode once a history match is admitted', async () => {
+    const onSubmit = vi.fn(() => false);
     await mount({ onSubmit, oneShotShellMode: true });
     act(() => latest!.setShellMode(true));
     act(() => latest!.searchState.submitSearchMatch('echo hi'));
@@ -3924,12 +3924,34 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
     );
-    // The host commits after admission; that must turn one-shot shell mode
-    // back off, or the next ordinary message stays prefixed with '!' and is
-    // executed as a shell command.
+    // Managed shell admission is asynchronous: until the host admits the
+    // command, the selected match stays in the composer and shell mode is
+    // left on.
+    expect(latest!.getText()).toBe('echo hi');
     expect(latest!.shellMode).toBe(true);
     act(() => onSubmit.mock.calls[0][3]!());
+    // On admission the draft is cleared and one-shot shell mode turns off,
+    // or the next ordinary message stays prefixed with '!' and is executed
+    // as a shell command.
+    expect(latest!.getText()).toBe('');
     expect(latest!.shellMode).toBe(false);
+  });
+
+  it('keeps the selected match when a history-search command is refused', async () => {
+    const onSubmit = vi.fn(() => false);
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo hi',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    // A refused admission never fires the commit callback, so the command
+    // stays in the composer as the live draft and shell mode is left on.
+    expect(latest!.getText()).toBe('echo hi');
+    expect(latest!.shellMode).toBe(true);
   });
 
   it('keeps shell draft tags with shell history when switching to prompt history', async () => {

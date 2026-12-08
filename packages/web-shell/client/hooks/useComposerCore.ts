@@ -6974,16 +6974,28 @@ export function useComposerCore(
       if (!text) return;
       const images = pastedImagesRef.current;
       const files = pastedFilesRef.current;
+      // Managed shell admission is asynchronous, so the selected match stays
+      // in the editor as the live draft until the host accepts; a refused
+      // admission never calls this and leaves the draft intact.
+      const commitAccepted = () => {
+        onDismissFollowupRef.current?.();
+        shellHistoryActionsRef.current.push(text);
+        shellHistoryActionsRef.current.reset();
+        historyDraftComposerTagsRef.current.shell = null;
+        if (oneShotShellModeRef.current) setShellMode(false);
+        pastedImagesRef.current = [];
+        pastedFilesRef.current = [];
+        restoredInputAnnotationsRef.current = [];
+        setPastedImages([]);
+        setPastedFiles([]);
+        forgetDraftAttachments(draftIdentityRef.current.storageKey);
+        replaceEditorText('');
+      };
       const accepted = onSubmitRef.current(
         `!${text}`,
         images.length > 0 ? [...images] : undefined,
         files.length > 0 ? [...files] : undefined,
-        () => {
-          // One-shot shell mode must turn off after the host admits the
-          // command; without this callback the host's commit?.() is a no-op
-          // and the next ordinary message stays prefixed with '!'.
-          if (oneShotShellModeRef.current) setShellMode(false);
-        },
+        commitAccepted,
       );
       if (accepted === false) {
         restoreSelectedHistoryMatch(match);
@@ -6994,17 +7006,7 @@ export function useComposerCore(
         scheduleDraftSaveRef.current();
         return;
       }
-      onDismissFollowupRef.current?.();
-      shellHistoryActionsRef.current.push(text);
-      shellHistoryActionsRef.current.reset();
-      historyDraftComposerTagsRef.current.shell = null;
-      pastedImagesRef.current = [];
-      pastedFilesRef.current = [];
-      restoredInputAnnotationsRef.current = [];
-      setPastedImages([]);
-      setPastedFiles([]);
-      forgetDraftAttachments(draftIdentityRef.current.storageKey);
-      replaceEditorText('');
+      commitAccepted();
     },
     [
       closeSearch,
