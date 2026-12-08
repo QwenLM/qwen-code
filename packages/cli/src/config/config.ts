@@ -1679,7 +1679,7 @@ export async function loadCliConfig(
   // Resolve the per-workspace tool denylist. De-duplicate while preserving
   // original casing; shared helper since the MCP restart refresh path
   // must agree byte-for-byte with this.
-  let disabledTools =
+  const disabledTools =
     bareMode || safeMode
       ? []
       : normalizeDisabledToolList(settings.tools?.disabled);
