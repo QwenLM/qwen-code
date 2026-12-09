@@ -2060,4 +2060,149 @@ describe('WebShellSidebar bind PR', () => {
     expect(menuItem(menu, 'Autofix PR #310 in this session')).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
   });
+
+  it('hover tooltip resolves owner identity from the hovered session cwd, not the active workspace, across two root-less workspaces', async () => {
+    vi.useFakeTimers();
+    try {
+      const pr = {
+        number: 311,
+        url: 'https://github.com/o/r/pull/311',
+        state: 'open',
+      };
+      const activeWatch = {
+        pr: 311,
+        repo: 'o/r',
+        host: 'github.com',
+        url: pr.url,
+        headRefName: 'feat/311',
+        headSha: 'a'.repeat(40),
+        pushes: 1,
+        maxPushes: 10,
+        session: 'shared-id',
+        preparedAt: null,
+        lastCheck: null,
+        checkedRecently: true,
+        lastRound: null,
+        stopped: null,
+        inPlace: false,
+        watch: {
+          every: 2,
+          reply: true,
+          instructions: '',
+          task: 'feedc0ffee12',
+        },
+        ended: null,
+        needsHuman: [],
+        worktreeExists: true,
+        fix: null,
+      };
+      // Active workspace is clone-a (/tmp/project); the hovered archived rows
+      // sit in clone-b (/clone-b) and clone-a. Root-less lists force the cwd
+      // fallback, so the asserted behavior depends on the hovered session's own
+      // cwd reaching the resolver — not the active connection cwd.
+      connection.capabilities = {
+        ...metadataCapabilities,
+        workspaceCwd: '/tmp/project',
+        features: [...metadataCapabilities.features, 'session_archive'],
+        workspaces: [
+          { id: 'clone-b', cwd: '/clone-b', primary: false, trusted: true },
+          { id: 'clone-a', cwd: '/tmp/project', primary: true, trusted: true },
+        ],
+      };
+      workspace.capabilities = connection.capabilities;
+      const lists = new Map([
+        ['', { available: true, watches: [activeWatch] }],
+        ['clone-b', { available: true, watches: [{ ...activeWatch }] }],
+      ]);
+      const ctx: AutofixPrContextValue = {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([
+            ['', '/tmp/project'],
+            ['clone-b', '/clone-b'],
+          ]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        getWatchListForWorkspace: (cwd) =>
+          cwd === '/clone-b'
+            ? lists.get('clone-b')
+            : cwd === '/tmp/project'
+              ? lists.get('')
+              : undefined,
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch: vi.fn().mockResolvedValue(undefined),
+      };
+      // The index elects clone-a's active watch (cwd /tmp/project, no root).
+      expect([...ctx.watchIndex.values()][0]?.workspaceCwd).toBe(
+        '/tmp/project',
+      );
+
+      const archivedHost = document.createElement('div');
+      document.body.appendChild(archivedHost);
+      const hoverArchived = async (
+        displayName: string,
+        workspaceCwd: string,
+      ) => {
+        active.sessions = [];
+        active.data = [];
+        archived.sessions = [
+          makeSession('shared-id', {
+            displayName,
+            workspaceCwd,
+            prs: [pr],
+          }),
+        ];
+        archived.data = archived.sessions;
+        renderSidebar({
+          autofixCtx: ctx,
+          archivedSessionsTarget: archivedHost,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        const anchor = Array.from(
+          archivedHost.querySelectorAll<HTMLElement>(
+            '[data-slot="popover-anchor"]',
+          ),
+        ).find((el) => el.textContent?.includes(displayName))!;
+        expect(anchor).toBeDefined();
+        act(() => {
+          anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          vi.advanceTimersByTime(300);
+        });
+        return document.querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-pr-action"]',
+        );
+      };
+
+      try {
+        // Hovered archived session in clone-b (cwd != active /tmp/project): the
+        // elected owner lives in clone-a, so the read-only Watching jump stays.
+        // Forwarding the active cwd or dropping the session cwd would hide it.
+        const cloneBBtn = await hoverArchived(
+          'CloneB archived same id',
+          '/clone-b',
+        );
+        expect(cloneBBtn?.getAttribute('data-autofix-pr-state')).toBe(
+          'watching',
+        );
+
+        // Hovered archived session in clone-a IS the elected owner: no action.
+        const cloneABtn = await hoverArchived(
+          'CloneA archived owner',
+          '/tmp/project',
+        );
+        expect(cloneABtn).toBeNull();
+      } finally {
+        archivedHost.remove();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

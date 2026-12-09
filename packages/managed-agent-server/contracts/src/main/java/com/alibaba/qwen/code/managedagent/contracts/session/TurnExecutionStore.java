@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.contracts.session;
 
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 
 import java.time.Duration;
@@ -50,6 +51,9 @@ public interface TurnExecutionStore {
 
     /** The database time in epoch milliseconds, the clock every Turn lease and retry is stamped on. */
     public long databaseNow();
+
+    /** Reads a Turn and checks its dispatch lease against database time in one statement. */
+    public Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId);
 
     public List<DispatchTarget> findDispatchable(int limit);
 

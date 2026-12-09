@@ -14,6 +14,7 @@ import {
   resetUnattendedFixGrantsForTests,
 } from '../../tools/autofix-pr-grants.js';
 import { runWithAgentContext } from './agent-context.js';
+import { getToolApprovalMode } from '../../core/permissionFlow.js';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -31,10 +32,10 @@ import {
   type WorkflowAgentDispatch,
   type WorkflowRunRequest,
 } from './workflow-orchestrator.js';
-import type {
+import {
   ApprovalMode,
-  Config,
-  SessionWorkflowPlanRevision,
+  type Config,
+  type SessionWorkflowPlanRevision,
 } from '../../config/config.js';
 import { AgentEventType, type AgentEventEmitter } from './agent-events.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
@@ -5214,6 +5215,29 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       });
       return { ...setup, dispatch: createProductionDispatch(setup.config) };
     }
+
+    it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO])(
+      'preserves Plan policy %s through the schema override',
+      async (policy) => {
+        const { config, calls, dispatch } = dispatchWith([
+          { success: true, args: {} },
+        ]);
+        Object.assign(config, {
+          planExecutionMode: policy,
+          getApprovalMode: () => ApprovalMode.PLAN,
+          getPrePlanMode: () => ApprovalMode.YOLO,
+          getPlanExecutionMode(this: { planExecutionMode?: ApprovalMode }) {
+            return Object.hasOwn(this, 'planExecutionMode')
+              ? this.planExecutionMode
+              : undefined;
+          },
+        });
+        await dispatch('extract', { schema: { type: 'object' } });
+        expect(
+          getToolApprovalMode(calls[0].runtimeContext, ToolNames.SHELL),
+        ).toBe(policy);
+      },
+    );
 
     it.each([
       ['a non-string type', { type: 42 }],
