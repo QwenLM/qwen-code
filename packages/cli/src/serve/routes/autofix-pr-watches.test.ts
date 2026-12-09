@@ -1575,4 +1575,45 @@ describe('autofix-pr watch routes', () => {
     expect(second.watches[0]?.checkedRecently).toBe(false);
     expect(second.watches[0]?.fix?.fresh).toBe(false);
   });
+
+  it('captures pre-scan .qwen/tmp signatures before reading watches so mid-scan watch creation cannot poison the cache', async () => {
+    const linked = join(dirname(root), `${basename(root)}-mid-scan`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        const snapshot = await origRunStatusAsync(args);
+        // Create a new watch in the sibling worktree after runStatusAsync read
+        // disk (so snapshot only contains PR #7) and before the scan resolves.
+        const linkedTmp = join(linked, '.qwen', 'tmp');
+        mkdirSync(linkedTmp, { recursive: true });
+        writeFileSync(
+          join(linkedTmp, 'autofix-pr-19-state.json'),
+          JSON.stringify(
+            watchState({
+              prNumber: 19,
+              branch: autofixPrPaths(linked, 19).branch,
+              worktreePath: autofixPrPaths(linked, 19).worktreePath,
+            }),
+          ),
+        );
+        return snapshot;
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // Next poll must see linked/.qwen/tmp changed from its pre-scan 'missing'
+      // sig, bypass the cache, and immediately observe PR #19.
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
 });

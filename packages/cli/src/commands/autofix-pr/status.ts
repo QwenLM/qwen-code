@@ -11,12 +11,12 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import {
   access as accessAsync,
-  lstat as lstatAsync,
   readdir as readdirAsync,
   stat as statAsync,
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CommandModule } from 'yargs';
+import { statSigAsync } from '../../serve/stat-cache-utils.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { unsavedWork } from './cleanup.js';
 import {
@@ -257,18 +257,8 @@ async function observeFileSigAsync(
   followSymlinks: boolean,
 ): Promise<{ sig: string; ok: boolean }> {
   try {
-    const st = followSymlinks
-      ? await statAsync(filePath)
-      : await lstatAsync(filePath);
-    return {
-      sig: `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
-      ok: true,
-    };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return { sig: 'missing', ok: true };
-    }
+    return { sig: await statSigAsync(filePath, followSymlinks), ok: true };
+  } catch {
     return { sig: '', ok: false };
   }
 }

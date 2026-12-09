@@ -969,4 +969,51 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     ]);
     expect(exec.mock.calls.length).toBe(callsAfterWarm + 1);
   });
+
+  it('captures fingerprints before spawning git so mid-flight .gitignore edits cannot poison the cache', async () => {
+    const actualCp =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+
+    // Let git check-ignore finish reading the pre-edit .gitignore, then mutate
+    // .gitignore before settling the probe callback so a post-query fingerprint
+    // capture would falsely stamp pre-edit verdicts under the post-edit sig.
+    exec.mockImplementationOnce(((
+      file: string,
+      args: readonly string[] | undefined,
+      options: Parameters<typeof execFile>[2],
+      callback: (
+        error: Parameters<NonNullable<Parameters<typeof execFile>[3]>>[0],
+        stdout: string,
+        stderr: string,
+      ) => void,
+    ) =>
+      actualCp.execFile(file, args, options, (error, stdout, stderr) => {
+        void fs
+          .writeFile(path.join(repo, '.gitignore'), '*.log\n*.tmp\n')
+          .then(() => callback(error, String(stdout), String(stderr)));
+      })) as typeof execFile);
+
+    const first = await getGitIgnoredPaths(
+      repo,
+      ['a.log', 'a.tmp'],
+      process.env,
+    );
+    expect(first).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    // Next poll must observe the post-edit .gitignore signature mismatch,
+    // re-spawn git, and return the updated verdict.
+    const second = await getGitIgnoredPaths(
+      repo,
+      ['a.log', 'a.tmp'],
+      process.env,
+    );
+    expect(second).toEqual(['a.log', 'a.tmp']);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
 });

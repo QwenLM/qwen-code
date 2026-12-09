@@ -11,10 +11,11 @@ import {
 } from './session-stats-cache.js';
 import { SessionNotFoundError } from './bridgeErrors.js';
 import {
+  SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   type ServeSessionStatsStatus,
 } from './status.js';
-import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { makeBridge, makeChannel, SESS_A, WS_A } from './internal/testUtils.js';
 
 function makeStats(
   sessionId: string,
@@ -279,6 +280,94 @@ describe('bridge getSessionStatsStatus caching', () => {
         SessionNotFoundError,
       );
       expect(countStatsCalls()).toBe(2);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('invalidates cached stats immediately after rewindSession settles', async () => {
+    let promptCount = 2;
+    const handle = makeChannel({
+      loadSessionImpl: () => ({
+        _meta: {
+          'qwen.session.loadReplay': {
+            v: 1,
+            updates: [
+              {
+                sessionUpdate: 'user_message_chunk',
+                content: { type: 'text', text: 'turn 1' },
+                _meta: { promptId: 'daemon-1' },
+              },
+              {
+                sessionUpdate: 'user_message_chunk',
+                content: { type: 'text', text: 'turn 2' },
+                _meta: { promptId: 'daemon-2' },
+              },
+            ],
+          },
+        },
+      }),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionStats) {
+          const sessionId =
+            typeof params['sessionId'] === 'string'
+              ? params['sessionId']
+              : 'unknown';
+          return makeStats(
+            sessionId,
+            promptCount,
+            promptCount * 100,
+          ) as unknown as Record<string, unknown>;
+        }
+        if (method === SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots) {
+          return {
+            snapshots: [
+              {
+                promptId: 'native-2',
+                daemonPromptId: 'daemon-2',
+                turnIndex: 2,
+              },
+            ],
+          };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionRewind) {
+          promptCount = 1;
+          return {
+            targetTurnIndex: 2,
+            filesChanged: [],
+            filesFailed: [],
+          };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const countStatsCalls = () =>
+      handle.agent.extMethodCalls.filter(
+        ({ method }) => method === SERVE_STATUS_EXT_METHODS.sessionStats,
+      ).length;
+
+    try {
+      const session = await bridge.loadSession({
+        sessionId: SESS_A,
+        workspaceCwd: WS_A,
+        historyReplay: 'response',
+      });
+
+      // Warm cache and verify repeat hit within TTL.
+      const before = await bridge.getSessionStatsStatus(session.sessionId);
+      expect(before.promptCount).toBe(2);
+      await expect(
+        bridge.getSessionStatsStatus(session.sessionId),
+      ).resolves.toEqual(before);
+      expect(countStatsCalls()).toBe(1);
+
+      // Rewinding must invalidate the fresh cache so an immediate follow-up
+      // stats poll queries fresh post-rewind counts instead of serving stale 2.
+      await bridge.rewindSession(session.sessionId, { promptId: 'native-2' });
+      const after = await bridge.getSessionStatsStatus(session.sessionId);
+      expect(countStatsCalls()).toBe(2);
+      expect(after.promptCount).toBe(1);
     } finally {
       await bridge.shutdown();
     }
