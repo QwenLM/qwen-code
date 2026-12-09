@@ -162,13 +162,13 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     parityOptions: {
       expectRust?: boolean;
       useDefaultThreshold?: boolean;
-      allowHelperFallback?: boolean;
+      expectHelperFallback?: boolean;
     } = {},
   ) {
     const {
       expectRust = true,
       useDefaultThreshold = false,
-      allowHelperFallback = false,
+      expectHelperFallback = false,
     } = parityOptions;
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
@@ -259,10 +259,15 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         expect(exitCode).toBe(0);
       }
       expect(lstatCalls).toBe(0);
-      if (!allowHelperFallback) {
+      if (!expectHelperFallback) {
         expect(fallbackEvents).toBe(0);
         // Each confirmed Rust match must open the file exactly once (no silent JS rescue).
         expect(openCalls).toBe(rustHits.length);
+      }
+      if (expectHelperFallback) {
+        // Pin that the escalation actually happened: a prefilter change that
+        // silently stops (or starts) triggering here must not pass unnoticed.
+        expect(fallbackEvents).toBeGreaterThan(0);
       }
     } else {
       expect(spawnCount).toBe(0);
@@ -385,7 +390,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(
         (
           await runParity('glued-record-needle', undefined, {
-            allowHelperFallback: true,
+            expectHelperFallback: true,
           })
         )[0]?.sessionId,
       ).toBe(SESSION_2);
@@ -496,7 +501,8 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(await runParity('cross boundary')).toHaveLength(1);
       expect(await runParity('--max-files 10')).toHaveLength(1);
 
-      // Lone UTF-16 surrogate in transcript escalates to single-file fallback cleanly
+      // Lone UTF-16 surrogate in assistant text matches natively via segment
+      // splitting with zero fallbacks (the query itself is surrogate-free).
       writeRawSession(
         SESSION_2,
         [
@@ -512,11 +518,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         new Date('2026-12-04T01:00:00Z'),
       );
 
-      expect(
-        await runParity('surrogate-marker', undefined, {
-          allowHelperFallback: true,
-        }),
-      ).toHaveLength(1);
+      expect(await runParity('surrogate-marker')).toHaveLength(1);
       // Lone surrogate in query bypasses Rust safely without UTF-8 corruption
       expect(
         await runParity('\uD800', undefined, { expectRust: false }),
@@ -2329,7 +2331,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
       expect(
         await runParity('glued-after-system-hit', undefined, {
-          allowHelperFallback: true,
+          expectHelperFallback: true,
         }),
       ).toHaveLength(1);
     },
