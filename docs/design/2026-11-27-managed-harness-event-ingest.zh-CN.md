@@ -127,21 +127,23 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
 6. **结束。**
    - `parked` 要求游标等于 head 的已提交序号，然后以 Harness owner 调用 `parkTurnForAction`。
    - `recovery_blocked` 要求同样的游标条件，然后以 `HARNESS_RECOVERY_BLOCKED` 调用 `markTurnRecoveryBlocked`。
-   - 两个方法都按现有条件清空 `dispatch_owner`。游标未到或条件不满足时，返回 `managed_event_ingest_end_refused`；该 Turn 之后会在租约过期时恢复。
+   - 两个方法都按现有条件清空 `dispatch_owner`。游标未到或条件不满足时，返回带 `details.reason` 的 `managed_event_ingest_end_refused`：游标未到报 `"journal_behind"`（附 `committedSequence`），谓词拒绝报 `"turn_state_unsupported"`（附 Turn 的 `turnStatus`）。旧控制面不返回 `details.reason`；该 Turn 之后会在租约过期时恢复。
 7. **回复。** 报告到达的游标；如果该请求写入了 Turn 的终态事件，回复还会带上 `terminal: true`。
 
 ### 回复
 
 回复为 `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false }`。
 
-| 回复                                                                | Harness 的处理                                         |
-| ------------------------------------------------------------------- | ------------------------------------------------------ |
-| 成功，`terminal: false`                                             | 从 `cursor` 继续；若请求带了结束标记则停止             |
-| `managed_event_ingest_cursor_mismatch`                              | 从返回的游标重新读 journal                             |
-| `managed_event_ingest_not_ready`                                    | 退避重试，最长不超过租约时长                           |
-| `terminal: true`、`managed_event_ingest_not_owner`、writer 校验被拒 | 停止为这次准入上报                                     |
-| `managed_event_ingest_end_refused`                                  | 下轮重新判断恢复阻塞标记。停靠标记被拒后等待租约过期。 |
-| 传输失败                                                            | 原样重发同一请求                                       |
+| 回复                                                                   | Harness 的处理                             |
+| ---------------------------------------------------------------------- | ------------------------------------------ |
+| 成功，`terminal: false`                                                | 从 `cursor` 继续；若请求带了结束标记则停止 |
+| `managed_event_ingest_cursor_mismatch`                                 | 从返回的游标重新读 journal                 |
+| `managed_event_ingest_not_ready`                                       | 退避重试，最长不超过租约时长               |
+| `terminal: true`、`managed_event_ingest_not_owner`、writer 校验被拒    | 停止为这次准入上报                         |
+| `managed_event_ingest_end_refused`（`reason: journal_behind`）         | 退避重试，游标未推进时逐步退避             |
+| `managed_event_ingest_end_refused`（`reason: turn_state_unsupported`） | 停止上报，由 cancel/租约路径恢复该 Turn    |
+| `managed_event_ingest_end_refused`（无 `reason`，旧控制面）            | 在同一 `throughSequence` 重试一次后停止    |
+| 传输失败                                                               | 原样重发同一请求                           |
 
 ## 5. 派发者的改动
 
@@ -161,7 +163,7 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
   - 复用事件路由的 `eventEnvelope` 投影和 `streamedDeltaIds` 初始化，按同样的 250 毫秒节奏从游标调用 `authority.readEvents`。
   - 从准入的 `lastEventId` 开始。
   - 通过 Session Store 客户端新增的 `ingestEvents` 方法发送。
-  - 收到 `terminal: true` 的回复、`not_owner`、writer 校验拒绝，或结束标记被确认后停止。
+  - 收到 `terminal: true` 的回复、`not_owner`、writer 校验拒绝、结束标记被确认，或 `reason` 为 `turn_state_unsupported` 的 `end_refused` 后停止。
 - **准入。** 格式错误的 `eventDelivery` 返回 400 `invalid_hosted_event_delivery`；没有 HTTP Session Store 的 Session 返回 409 `hosted_event_ingest_unavailable`。连接器只在 Session Store 开启时声明支持上报，因此派发者不会把它发给这样的 Session。
 - **重放的准入。** 重试的提交可能由内存中的准入或 journal 回答 202。带 `eventDelivery` 的这类回答也会从它回答的水位启动上报器，因为派发者收到任何 202 都会交接。该 prompt 已在运行的上报器会被替换。
 - **挂起与关闭。** 上报器视同一条打开的事件流：普通的空闲挂起会等它停止，各条关闭路径都会停掉它。因 Action 停靠而挂起时，会在 seal 之前暂停所有上报器。
@@ -195,7 +197,7 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
 | 接管后的过期 Harness               | 被 writer 校验拒绝，或被 `dispatch_owner` CAS 拒绝                                                                                                                      |
 | 心跳与一次写入重叠                 | 两者都在 Turn 行锁上串行，校验的是 `dispatch_owner` 和租约有效期而不是 `version`，因此互不使对方失效                                                                    |
 | 停靠标记丢失                       | 租约过期，由现有恢复处理这个已 seal 但未停靠的 Turn，与派发者在流结束后、停靠前死掉的情况相同                                                                           |
-| 发送结束标记时游标未到已提交序号   | 标记被拒。Harness 补发后重试，或等租约过期。                                                                                                                            |
+| 发送结束标记时游标未到已提交序号   | 标记被拒，返回 `reason: journal_behind` 与 `committedSequence`。Harness 重试并在游标未推进时退避，或等租约过期。                                                        |
 
 ## 9. 涉及的文件
 

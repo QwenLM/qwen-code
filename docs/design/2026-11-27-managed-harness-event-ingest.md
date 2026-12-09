@@ -127,21 +127,23 @@ Java decodes each envelope with the rules of the SDK stream decoder, so the proj
 6. **End.**
    - `parked` requires the cursor to equal the head's committed sequence, then calls `parkTurnForAction` with the Harness owner.
    - `recovery_blocked` requires the same cursor condition, then calls `markTurnRecoveryBlocked` with `HARNESS_RECOVERY_BLOCKED`.
-   - Both methods clear `dispatch_owner` under their current predicates. When the cursor is short or a predicate refuses, the reply is `managed_event_ingest_end_refused`, and the Turn later recovers when its lease lapses.
+   - Both methods clear `dispatch_owner` under their current predicates. When the cursor is short or a predicate refuses, the reply is `managed_event_ingest_end_refused` carrying `details.reason`: `"journal_behind"` with `committedSequence` for a short cursor, or `"turn_state_unsupported"` with the Turn's `turnStatus` for a refused predicate. Older control planes omit `details.reason`, and the Turn later recovers when its lease lapses.
 7. **Reply.** Report the cursor reached. If the request recorded the Turn's terminal event, the reply also carries `terminal: true`.
 
 ### Reply
 
 The reply is `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false }`.
 
-| Reply                                                                        | Harness action                                                                                        |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Success with `terminal: false`                                               | Continue from `cursor`; stop if the request carried an end marker                                     |
-| `managed_event_ingest_cursor_mismatch`                                       | Re-read the journal from the returned cursor                                                          |
-| `managed_event_ingest_not_ready`                                             | Retry with backoff, for no longer than the lease duration                                             |
-| `terminal: true`, `managed_event_ingest_not_owner` or a writer fence refusal | Stop pushing for this admission                                                                       |
-| `managed_event_ingest_end_refused`                                           | Recheck the recovery-blocked marker on the next tick. For a refused park marker, let the lease lapse. |
-| Transport failure                                                            | Resend the same request                                                                               |
+| Reply                                                                        | Harness action                                                    |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Success with `terminal: false`                                               | Continue from `cursor`; stop if the request carried an end marker |
+| `managed_event_ingest_cursor_mismatch`                                       | Re-read the journal from the returned cursor                      |
+| `managed_event_ingest_not_ready`                                             | Retry with backoff, for no longer than the lease duration         |
+| `terminal: true`, `managed_event_ingest_not_owner` or a writer fence refusal | Stop pushing for this admission                                   |
+| `managed_event_ingest_end_refused` (`reason: journal_behind`)                | Retry, backing off while `throughSequence` does not advance       |
+| `managed_event_ingest_end_refused` (`reason: turn_state_unsupported`)        | Stop pushing; the cancel/lease path recovers the Turn             |
+| `managed_event_ingest_end_refused` (no `reason`, older server)               | One retry at the same `throughSequence`, then stop                |
+| Transport failure                                                            | Resend the same request                                           |
 
 ## 5. Dispatcher changes
 
@@ -161,7 +163,7 @@ The reply is `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false
   - It reuses the `eventEnvelope` projection and `streamedDeltaIds` seeding of the events route, and reads `authority.readEvents` from its cursor at the same 250 ms cadence.
   - It starts at the admission's `lastEventId`.
   - It posts through a new `ingestEvents` method on the Session Store client.
-  - It stops on a reply with `terminal: true`, on `not_owner`, a writer fence refusal, or an acknowledged end marker.
+  - It stops on a reply with `terminal: true`, on `not_owner`, a writer fence refusal, an acknowledged end marker, or an `end_refused` whose `reason` is `turn_state_unsupported`.
 - **Admission.** A malformed `eventDelivery` is refused with 400 `invalid_hosted_event_delivery`. A Session without an HTTP Session Store refuses it with 409 `hosted_event_ingest_unavailable`. The connectors report ingest support only while the Session Store is enabled, so the dispatcher does not send it to such a Session.
 - **Replayed admission.** A retried submission can be answered 202 from the in-memory admission or from the journal. Each such answer with `eventDelivery` also starts a pusher at the watermark it answers, because the dispatcher hands the Turn off on any 202. A pusher already running for the prompt is replaced.
 - **Suspension and close.** A pusher counts as an open event stream: an ordinary idle suspension waits until it stops, and every close path stops it. An Action-parked suspension pauses every pusher before the seal.
@@ -195,7 +197,7 @@ The reply is `{ "cursor": 131, "leaseRenewAfterMillis": 20000, "terminal": false
 | Stale Harness after takeover                            | The writer fence refuses it, or the `dispatch_owner` CAS refuses it                                                                                                                                                           |
 | A heartbeat overlaps a recording                        | Both serialize on the Turn row lock and guard on `dispatch_owner` and the lease deadline, not on `version`, so neither invalidates the other                                                                                  |
 | Park marker lost                                        | The lease lapses, and today's recovery handles the sealed, unparked Turn, as when a dispatcher dies between stream end and park                                                                                               |
-| Cursor short of the committed sequence at an end marker | The marker is refused. The Harness flushes and retries, or the lease lapses.                                                                                                                                                  |
+| Cursor short of the committed sequence at an end marker | The marker is refused with `reason: journal_behind` and `committedSequence`. The Harness retries, backing off while the cursor does not advance, or the lease lapses.                                                         |
 
 ## 9. Affected files
 
