@@ -77,7 +77,7 @@ import {
 } from './marketplace.js';
 import { convertCompatibleExtension } from './extension-converter.js';
 import { glob } from 'glob';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { ExtensionStorage } from './storage.js';
 import {
   resolveExtensionConfigLocale,
@@ -132,6 +132,10 @@ import {
   type PruneUnusedVersionsResult,
   type WorkspaceActivation,
 } from './extension-store.js';
+import {
+  hashValue,
+  resolveBatchExtensionIdentities,
+} from './extension-identities.js';
 import {
   collectDeclaredExtensionIds,
   collectWorkspaceManifestDiagnostics,
@@ -1387,7 +1391,7 @@ export class ExtensionManager {
   ): Promise<ExtensionStoreMutationResult> {
     const endMutation = this.beginMutation('setExtensionDefaultActivations');
     try {
-      const identities = this.resolveBatchExtensionIdentities(
+      const identities = resolveBatchExtensionIdentities(
         names,
         this.getAllLoadedExtensions().filter(
           (extension) => !extension.versionSlot,
@@ -1488,6 +1492,14 @@ export class ExtensionManager {
         if (declared) declaredNames.push(declared);
         else storeNames.push(name);
       }
+      // Validate store-backed identities before mutating the manifest.
+      const storeIdentities = storeNames.length
+        ? resolveBatchExtensionIdentities(
+            storeNames,
+            this.getLoadedExtensions(),
+          )
+        : [];
+      for (const identity of storeIdentities) validateName(identity.name);
       let snapshot = await this.extensionStore.readSnapshot();
       let updated = declaredNames.length > 0;
       for (const declaredName of declaredNames) {
@@ -1505,18 +1517,17 @@ export class ExtensionManager {
               );
         if (next) snapshot = next;
       }
-      if (storeNames.length > 0) {
-        const identities = this.resolveBatchExtensionIdentities(storeNames);
+      if (storeIdentities.length > 0) {
         if (activation === 'inherit') {
           const outcome = await this.extensionStore.clearWorkspaceActivations(
-            identities,
+            storeIdentities,
             workspacePath,
           );
           snapshot = outcome.snapshot;
           updated = updated || outcome.updated;
         } else {
           snapshot = await this.extensionStore.setWorkspaceActivations(
-            identities,
+            storeIdentities,
             workspacePath,
             activation,
           );
@@ -1538,21 +1549,6 @@ export class ExtensionManager {
     } finally {
       endMutation();
     }
-  }
-
-  private resolveBatchExtensionIdentities(
-    names: readonly string[],
-    extensions = this.getLoadedExtensions(),
-  ): ExtensionIdentity[] {
-    const loadedByName = new Map(
-      extensions.map((extension) => [extension.name.toLowerCase(), extension]),
-    );
-    return names.map((name) => {
-      const loaded = loadedByName.get(name.toLowerCase());
-      return loaded
-        ? { id: loaded.id, name: loaded.name }
-        : { id: hashValue(name.toLowerCase()), name };
-    });
   }
 
   private async removeWorkspaceManifestEntry(
@@ -5137,9 +5133,7 @@ export function resolveDeclaredExtensionId(
   );
 }
 
-export function hashValue(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
+export { hashValue };
 
 export function validateName(name: string) {
   if (!/^[a-zA-Z0-9-_.]+$/.test(name)) {

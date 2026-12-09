@@ -3329,6 +3329,39 @@ describe('extension tests', () => {
       ).toBeUndefined();
     });
 
+    it('leaves the declaration unchanged when a mixed batch has an invalid store-backed name', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      await expect(
+        manager.setExtensionWorkspaceActivations(
+          [declaredName, 'invalid/name'],
+          tempWorkspaceDir,
+          'disabled',
+        ),
+      ).rejects.toThrow(/Invalid extension name/);
+
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toMatchObject({ enabled: true });
+    });
+
     it('updates loaded and declared extensions with one generation and refresh', async () => {
       const { manager, extension: loaded } = await readyOne(
         'available-extension',
