@@ -17894,68 +17894,296 @@ describe('createServeApp', () => {
       },
     );
 
-    it('names the checkout when persistence rollback removal reports { success: false }', async () => {
-      const removed: string[] = [];
-      const daemonLog = fakeDaemonLog();
-      const bridge = fakeBridge({
-        killImpl: async () => true,
-        summaryImpl: (sessionId) => ({
-          sessionId,
-          workspaceCwd: WS_BOUND,
-          createdAt: '2026-01-01T00:00:00.000Z',
-          clientCount: 1,
-          hasActivePrompt: false,
-        }),
-      });
-      const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
-        undefined,
-        { bridge, daemonLog },
-      );
-      const wtPath = `${WS_BOUND}/.qwen/worktrees/persist-wt`;
-      mockWt.impl = () => ({
-        isGitRepository: () => Promise.resolve(true),
-        getCurrentBranch: () => Promise.resolve('main'),
-        createUserWorktree: () =>
-          Promise.resolve({
-            success: true,
-            worktree: { path: wtPath, branch: 'worktree-persist-wt' },
+    it.each([
+      {
+        label: 'reports { success: false }',
+        rejects: false,
+        expectedError: 'Failed to remove worktree: index.lock held',
+      },
+      { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+    ])(
+      'names the checkout when persistence rollback removal $label',
+      async ({ rejects, expectedError }) => {
+        const removed: string[] = [];
+        const daemonLog = fakeDaemonLog();
+        const bridge = fakeBridge({
+          killImpl: async () => true,
+          summaryImpl: (sessionId) => ({
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
           }),
-        removeUserWorktree: async (slug: string) => {
-          removed.push(slug);
-          return {
-            success: false,
-            error: 'Failed to remove worktree: index.lock held',
-          };
-        },
-      });
-      mockWt.realpath = (p) => p;
-      mockWt.createMarker = () =>
-        Promise.reject(new Error('marker write failed'));
-
-      try {
-        const res = await request(app)
-          .post('/session')
-          .set('Host', `127.0.0.1:${baseOpts.port}`)
-          .send({ worktree: { slug: 'persist-wt' } });
-        expect(res.status).toBe(500);
-        expect(res.body.code).toBe('worktree_persistence_failed');
-        expect(removed).toEqual(['persist-wt']);
-        expect(daemonLog.warn).toHaveBeenCalledWith(
-          'worktree removal failed during persistence rollback',
-          expect.objectContaining({
-            slug: 'persist-wt',
-            path: wtPath,
-            branch: 'worktree-persist-wt',
-            error: 'Failed to remove worktree: index.lock held',
-          }),
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge, daemonLog },
         );
-      } finally {
-        mockWt.realpath = undefined;
-        mockWt.impl = undefined;
-        mockWt.createMarker = undefined;
-      }
-    });
+        const wtPath = `${WS_BOUND}/.qwen/worktrees/persist-wt`;
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: { path: wtPath, branch: 'worktree-persist-wt' },
+            }),
+          // Both shapes: the service RESOLVES a failure object for git-level
+          // failures, and a rejection is the other shape a pre-swallowing
+          // `.catch` would hide.
+          removeUserWorktree: async (slug: string) => {
+            removed.push(slug);
+            if (rejects) throw new Error('index.lock held');
+            return {
+              success: false,
+              error: 'Failed to remove worktree: index.lock held',
+            };
+          },
+        });
+        mockWt.realpath = (p) => p;
+        mockWt.createMarker = () =>
+          Promise.reject(new Error('marker write failed'));
+
+        try {
+          const res = await request(app)
+            .post('/session')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ worktree: { slug: 'persist-wt' } });
+          expect(res.status).toBe(500);
+          expect(res.body.code).toBe('worktree_persistence_failed');
+          expect(removed).toEqual(['persist-wt']);
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            'worktree removal failed during persistence rollback',
+            expect.objectContaining({
+              slug: 'persist-wt',
+              path: wtPath,
+              branch: 'worktree-persist-wt',
+              error: expectedError,
+            }),
+          );
+        } finally {
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+          mockWt.createMarker = undefined;
+        }
+      },
+    );
+
+    it.each([
+      {
+        label: 'reports { success: false }',
+        rejects: false,
+        expectedError: 'Failed to remove worktree: index.lock held',
+      },
+      { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+    ])(
+      'names the checkout when generation-closed rollback removal $label',
+      async ({ rejects, expectedError }) => {
+        const removed: string[] = [];
+        const daemonLog = fakeDaemonLog();
+        const bridge = fakeBridge({
+          killImpl: async () => true,
+          summaryImpl: (sessionId) => ({
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          }),
+        });
+        const canonicalPath = `${WS_BOUND}/.qwen/worktrees/genclosed-wt`;
+        const generationGuard = createWorkspaceGenerationGuard();
+        const origSpawn = bridge.spawnOrAttach.bind(bridge);
+        vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => {
+          const spawned = await origSpawn(req);
+          // Closing the generation after spawn makes the post-spawn
+          // assertRuntimeGenerationOpen throw into the rollback branch.
+          generationGuard.close();
+          return { ...spawned, currentCwd: canonicalPath };
+        });
+        const runtime = makeWorkspaceRuntimeForTest({
+          workspaceId: 'genclosed-wt-primary',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard,
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { workspaceRegistry: createWorkspaceRegistry([runtime]), daemonLog },
+        );
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: {
+                path: canonicalPath,
+                branch: 'worktree-genclosed-wt',
+              },
+            }),
+          removeUserWorktree: async (slug: string) => {
+            removed.push(slug);
+            if (rejects) throw new Error('index.lock held');
+            return {
+              success: false,
+              error: 'Failed to remove worktree: index.lock held',
+            };
+          },
+        });
+        mockWt.realpath = (p) => p;
+
+        try {
+          const res = await request(app)
+            .post('/session')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ worktree: { slug: 'genclosed-wt' } });
+          expect(res.status).toBe(503);
+          expect(removed).toEqual(['genclosed-wt']);
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            'worktree removal failed during generation-closed rollback',
+            expect.objectContaining({
+              slug: 'genclosed-wt',
+              path: canonicalPath,
+              branch: 'worktree-genclosed-wt',
+              error: expectedError,
+            }),
+          );
+        } finally {
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+        }
+      },
+    );
+
+    it.each([
+      {
+        label: 'reports { success: false }',
+        rejects: false,
+        expectedError: 'Failed to remove worktree: index.lock held',
+      },
+      { label: 'rejects', rejects: true, expectedError: 'index.lock held' },
+    ])(
+      'names the checkout when early-return rollback removal $label',
+      async ({ rejects, expectedError }) => {
+        const removed: string[] = [];
+        const daemonLog = fakeDaemonLog();
+        const bridge = fakeBridge({
+          killImpl: async () => true,
+          summaryImpl: (sessionId) => ({
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          }),
+        });
+        const wtPath = `${WS_BOUND}/.qwen/worktrees/earlyret-wt`;
+        let spawnStarted!: () => void;
+        const started = new Promise<void>((r) => {
+          spawnStarted = r;
+        });
+        let releaseSpawn!: () => void;
+        const gate = new Promise<void>((r) => {
+          releaseSpawn = r;
+        });
+        const origSpawn = bridge.spawnOrAttach.bind(bridge);
+        vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => {
+          const spawned = await origSpawn(req);
+          spawnStarted();
+          // Hold the spawn open so the client can disconnect first: the
+          // route then takes the `!res.writable` early-return branch.
+          await gate;
+          return { ...spawned, currentCwd: wtPath };
+        });
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge, daemonLog },
+        );
+        mockWt.impl = () => ({
+          isGitRepository: () => Promise.resolve(true),
+          getCurrentBranch: () => Promise.resolve('main'),
+          getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+          createUserWorktree: () =>
+            Promise.resolve({
+              success: true,
+              worktree: { path: wtPath, branch: 'worktree-earlyret-wt' },
+            }),
+          removeUserWorktree: async (slug: string) => {
+            removed.push(slug);
+            if (rejects) throw new Error('index.lock held');
+            return {
+              success: false,
+              error: 'Failed to remove worktree: index.lock held',
+            };
+          },
+        });
+        mockWt.realpath = (p) => p;
+        const server = app.listen(0, '127.0.0.1');
+        await new Promise<void>((resolve) => server.once('listening', resolve));
+        const port = (server.address() as AddressInfo).port;
+        let socketClosed!: () => void;
+        const closed = new Promise<void>((r) => {
+          socketClosed = r;
+        });
+        server.on('request', (_req, res) => {
+          res.once('close', () => socketClosed());
+        });
+
+        try {
+          const http = await import('node:http');
+          const body = JSON.stringify({ worktree: { slug: 'earlyret-wt' } });
+          const httpReq = http.request({
+            host: '127.0.0.1',
+            port,
+            method: 'POST',
+            path: '/session',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(body),
+              host: `127.0.0.1:${baseOpts.port}`,
+            },
+          });
+          httpReq.on('error', () => {});
+          httpReq.write(body);
+          httpReq.end();
+          await started;
+          httpReq.destroy();
+          // Wait for the SERVER-side socket to close: only then is
+          // `res.writable` false and the early-return branch reachable.
+          await closed;
+          releaseSpawn();
+          // Positive precondition: the reap branch must actually run, not
+          // just "no removal happened".
+          await vi.waitFor(() =>
+            expect(daemonLog.warn.mock.calls.map((c) => c[0])).toContain(
+              'session reaped (client disconnected before response)',
+            ),
+          );
+          await vi.waitFor(() => expect(removed).toEqual(['earlyret-wt']));
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            'worktree removal failed during early-return rollback',
+            expect.objectContaining({
+              slug: 'earlyret-wt',
+              path: wtPath,
+              branch: 'worktree-earlyret-wt',
+              error: expectedError,
+            }),
+          );
+        } finally {
+          releaseSpawn();
+          await new Promise((resolve) => server.close(resolve));
+          mockWt.realpath = undefined;
+          mockWt.impl = undefined;
+        }
+      },
+    );
 
     it.each([
       { removedSession: true, expectedRemoved: ['my-task'] },

@@ -156,6 +156,7 @@ import {
   streamBtwSnapshots,
 } from '../btw-stream.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { isClientDisconnected } from '../server/client-disconnect.js';
 import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
@@ -3803,16 +3804,15 @@ export function registerSessionRoutes(
       // orphaned (in `byId` / `defaultEntry` with no client knowing the
       // id), and under churn this leaks one child per aborted request.
       //
-      // Detect "can we still write the response?" via `res.writable`,
-      // which stays true until the SOCKET destination side closes
-      // (the right signal for our case). The legacy `req.aborted`
-      // only flips while the request body is still being received,
-      // so a client that completed the POST and then closed during
-      // the spawn would slip past it. `req.destroyed` is too eager
-      // — clients (incl. supertest) close their writable end after
-      // sending the body even though they're still listening for the
-      // response. `res.writable` is the documented signal for
-      // "ServerResponse can still send to client".
+      // Detect "can we still write the response?" with the same predicate
+      // the ownership flip below uses: `res.destroyed || res.socket?.writable
+      // === false`. Do NOT test `res.writable` — it is an own data property
+      // that stays `true` after a disconnect (measured on Node 22.23.4,
+      // 24.22.1 and 26.12.1: `destroyed: true` while `writable: true`), so
+      // the reap below never ran for a disconnected caller. The legacy
+      // `req.aborted` only flips while the request body is still being
+      // received, so a client that completed the POST and then closed during
+      // the spawn would slip past it.
       //
       // Combined with `!session.attached` we only reap when WE spawned
       // a fresh child for this request — if another client legitimately
@@ -3826,7 +3826,7 @@ export function registerSessionRoutes(
           { sessionId: session.sessionId, clientId: session.clientId },
         );
       }
-      if (!res.writable) {
+      if (isClientDisconnected(res)) {
         if (daemonLog) {
           daemonLog.warn(
             'session reaped (client disconnected before response)',
@@ -4286,7 +4286,7 @@ export function registerSessionRoutes(
               sessionId: session.sessionId,
               clientId: session.clientId,
             });
-            if (!res.writable) {
+            if (isClientDisconnected(res)) {
               if (session.attached) {
                 runtime.bridge
                   .detachClient(session.sessionId, session.clientId)
@@ -4336,7 +4336,7 @@ export function registerSessionRoutes(
           clientId,
           approvalMode,
           restoreSource,
-          isCancelled: () => !res.writable,
+          isCancelled: () => isClientDisconnected(res),
           onWorkspaceResolved: (cwd) => setDaemonTelemetryWorkspace(res, cwd),
         });
         if (outcome.kind === 'cancelled') return;
@@ -4955,7 +4955,7 @@ export function registerSessionRoutes(
                 // and let the pre-commit rollback reap the replacement. Do
                 // not test `res.writable` — it is an own data property that
                 // stays `true` after a disconnect, unlike these two.
-                if (res.destroyed || res.socket?.writable === false) {
+                if (isClientDisconnected(res)) {
                   throw new Error(
                     'Client disconnected before the worktree ownership flip',
                   );
