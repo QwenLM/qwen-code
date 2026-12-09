@@ -141,7 +141,6 @@ export async function hasIntactRecoverySourceTail(
  */
 export async function readRestartRecoveryState(
   ledgerPath: string,
-  sinceMs?: number,
   signal?: AbortSignal,
 ): Promise<RestartRecoveryState> {
   signal?.throwIfAborted();
@@ -177,7 +176,6 @@ export async function readRestartRecoveryState(
   }
 
   if (newestAt === -Infinity) return { kind: 'missing' };
-  if (sinceMs !== undefined && newestAt < sinceMs) return { kind: 'settled' };
 
   if (newestInFlight !== undefined) {
     return {

@@ -66,6 +66,18 @@ function createFakeWatcherRegistry(): {
   return { watchDirectory, handles };
 }
 
+/**
+ * Force a distinct directory mtime. On this filesystem a create or rename
+ * frequently leaves both mtime and ctime unchanged (measured 19/20), so a
+ * fixture that needs the reconcile branch must advance the clock explicitly
+ * instead of relying on the mutation to tick it.
+ */
+function bumpDirClock(dir: string): void {
+  const current = fs.statSync(dir).mtimeMs;
+  const next = new Date(current + 1);
+  utimesSync(dir, next, next);
+}
+
 function inFlight(promptId: string, at: number): PromptLedgerRecord {
   return { v: 1, promptId, state: 'in_flight', at };
 }
@@ -632,6 +644,7 @@ describe('RestartRecoveryCache', () => {
       ws.sessionService.getPromptLedgerPath(id2),
       path.join(ws.root, 'archived.ledger.jsonl'),
     );
+    bumpDirClock(ws.chatsDir);
     expect(
       await cache.scan({
         sessionService: ws.sessionService,
@@ -1511,6 +1524,7 @@ describe('RestartRecoveryCache', () => {
     // A non-ledger file changes the directory timestamps, so the next scan
     // reconciles by listing it.
     fs.writeFileSync(path.join(ws.chatsDir, 'noise.txt'), 'noise');
+    bumpDirClock(ws.chatsDir);
 
     let releaseReaddir!: () => void;
     let signalEnteredReaddir!: () => void;
@@ -1550,5 +1564,342 @@ describe('RestartRecoveryCache', () => {
     // The joiner reuses the covered load: no second tail read.
     expect((await joiner).map((item) => item.sessionId)).toEqual([id]);
     expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not serve a half-refreshed snapshot after the refreshing caller was abandoned', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(
+      id,
+      [inFlight('p1', realNow - 60_000)],
+      realNow - 60_000,
+    );
+
+    const { watchDirectory, handles } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    expect(
+      (
+        await cache.scan({
+          sessionService: ws.sessionService,
+          sinceMs: virtualNow - day,
+        })
+      ).map((item) => item.sessionId),
+    ).toEqual([id]);
+
+    // Settle the ledger and notify, so the next scan starts a refresh for it.
+    appendPromptLedgerRecord(ledgerPath, completed('p1', realNow));
+    handles[0]!.emit(path.basename(ledgerPath));
+
+    let releaseLstat!: () => void;
+    let enteredLstat!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseLstat = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      enteredLstat = resolve;
+    });
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    let gated = false;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target) => {
+      if (!gated && String(target) === ledgerPath) {
+        gated = true;
+        enteredLstat();
+        await gate;
+      }
+      return origLstat(target);
+    });
+
+    const abandoned = new AbortController();
+    const leader = cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+      signal: abandoned.signal,
+    });
+    await entered;
+    // The refresh has drained the dirty set and is parked mid-batch.
+    abandoned.abort();
+    await expect(leader).rejects.toThrow();
+
+    const replacement = await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    releaseLstat();
+    // The settled session must not be served from the orphan's stale slot.
+    expect(replacement).toEqual([]);
+  });
+
+  it('escalates to a full scan when the reconcile readdir fails', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    ws.seedLedger(id, [inFlight('p1', realNow - 60_000)], realNow - 60_000);
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    expect(
+      (
+        await cache.scan({
+          sessionService: ws.sessionService,
+          sinceMs: virtualNow - day,
+        })
+      ).map((item) => item.sessionId),
+    ).toEqual([id]);
+
+    // Force a reconcile, then fail it once.
+    fs.writeFileSync(path.join(ws.chatsDir, 'noise.txt'), 'noise');
+    bumpDirClock(ws.chatsDir);
+    const origReaddir = fs.promises.readdir.bind(fs.promises);
+    let failed = false;
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      target: fs.PathLike,
+    ) => {
+      if (!failed && String(target) === ws.chatsDir) {
+        failed = true;
+        throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      }
+      return origReaddir(target);
+    }) as unknown as typeof fs.promises.readdir);
+
+    const listSpy = vi.spyOn(ws.sessionService, 'listPromptLedgerSessionIds');
+    expect(
+      (
+        await cache.scan({
+          sessionService: ws.sessionService,
+          sinceMs: virtualNow - day,
+        })
+      ).map((item) => item.sessionId),
+    ).toEqual([id]);
+    expect(listSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps permanently unreadable ledgers off the dirty budget and retries them on a backoff', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const torn = RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY + 1;
+    for (let i = 0; i < torn; i += 1) {
+      const ledgerPath = ws.sessionService.getPromptLedgerPath(randomUUID());
+      mkdirSync(ws.chatsDir, { recursive: true });
+      // Non-empty but unparseable: the reader yields no evidence every time.
+      fs.writeFileSync(ledgerPath, '{"v":1,"promptId":"p1"\n');
+      const d = new Date(mtime);
+      utimesSync(ledgerPath, d, d);
+    }
+    const settledDir = new Date(mtime);
+    utimesSync(ws.chatsDir, settledDir, settledDir);
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      }),
+    ).toEqual([]);
+
+    const listSpy = vi.spyOn(ws.sessionService, 'listPromptLedgerSessionIds');
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    // First retry is immediate and incremental: no re-enumeration.
+    await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(openSpy).toHaveBeenCalledTimes(torn);
+
+    // Still failing: the next request inside the backoff is a warm hit.
+    openSpy.mockClear();
+    await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    expect(listSpy).not.toHaveBeenCalled();
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
+  it('downgrades to the unwatched TTL when the watch factory throws', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(
+      id,
+      settled('p1', realNow - 60_000),
+      realNow - 60_000,
+    );
+
+    const cache = makeCache({
+      watchDirectory: () => {
+        throw new Error('watcher unavailable');
+      },
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      }),
+    ).toEqual([]);
+
+    // Past the unwatched TTL but well short of the watched one.
+    virtualNow += 3_000;
+    appendPromptLedgerRecord(ledgerPath, inFlight('p2', realNow));
+    expect(
+      (
+        await cache.scan({
+          sessionService: ws.sessionService,
+          sinceMs: virtualNow - day,
+        })
+      ).map((item) => item.sessionId),
+    ).toEqual([id]);
+  });
+
+  it('retries a widen read that failed instead of caching it as unreadable', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(
+      id,
+      [inFlight('p1', realNow - 3 * day)],
+      realNow - 3 * day,
+    );
+
+    const { watchDirectory } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      }),
+    ).toEqual([]);
+
+    const origOpen = fs.promises.open.bind(fs.promises);
+    let failed = false;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      target: fs.PathLike,
+      flags: string | number | undefined,
+      mode: fs.Mode | undefined,
+    ) => {
+      if (!failed && String(target) === ledgerPath) {
+        failed = true;
+        throw Object.assign(new Error('too many open files'), {
+          code: 'EMFILE',
+        });
+      }
+      return origOpen(target, flags, mode);
+    }) as unknown as typeof fs.promises.open);
+
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - 7 * day,
+      }),
+    ).toEqual([]);
+    // Same window, clock not advanced: the retry must still surface it.
+    expect(
+      (
+        await cache.scan({
+          sessionService: ws.sessionService,
+          sinceMs: virtualNow - 7 * day,
+        })
+      ).map((item) => item.sessionId),
+    ).toEqual([id]);
+  });
+
+  it('accumulates watcher events that arrive during the first enumeration', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(
+      id,
+      settled('p1', realNow - 60_000),
+      realNow - 60_000,
+    );
+
+    const { watchDirectory, handles } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+
+    // Append after every ledger has been read, while the scan is still in
+    // flight (the post-enumeration directory stat), so only the in-flight
+    // accumulation can carry the change into the installed slot.
+    const origStat = fs.promises.stat.bind(fs.promises);
+    let dirStats = 0;
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (target) => {
+      if (String(target) === ws.chatsDir) {
+        dirStats += 1;
+        if (dirStats === 2) {
+          appendPromptLedgerRecord(ledgerPath, inFlight('p2', realNow));
+          handles[0]!.emit(path.basename(ledgerPath));
+        }
+      }
+      return origStat(target);
+    });
+
+    expect(
+      await cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      }),
+    ).toEqual([]);
+    const listSpy = vi.spyOn(ws.sessionService, 'listPromptLedgerSessionIds');
+    expect(
+      (
+        await cache.scan({
+          sessionService: ws.sessionService,
+          sinceMs: virtualNow - day,
+        })
+      ).map((item) => item.sessionId),
+    ).toEqual([id]);
+    expect(listSpy).not.toHaveBeenCalled();
+  });
+
+  it('forces a re-enumeration when a directory-level event arrives during the first enumeration', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    const virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    ws.seedLedger(
+      randomUUID(),
+      settled('p1', realNow - 60_000),
+      realNow - 60_000,
+    );
+
+    const { watchDirectory, handles } = createFakeWatcherRegistry();
+    const cache = makeCache({ watchDirectory, now: () => virtualNow });
+    const origStat = fs.promises.stat.bind(fs.promises);
+    let dirStats = 0;
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (target) => {
+      if (String(target) === ws.chatsDir) {
+        dirStats += 1;
+        if (dirStats === 2) handles[0]!.emit(null);
+      }
+      return origStat(target);
+    });
+
+    await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    const listSpy = vi.spyOn(ws.sessionService, 'listPromptLedgerSessionIds');
+    await cache.scan({
+      sessionService: ws.sessionService,
+      sinceMs: virtualNow - day,
+    });
+    expect(listSpy).toHaveBeenCalledTimes(1);
   });
 });

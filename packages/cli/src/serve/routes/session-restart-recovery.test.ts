@@ -1666,6 +1666,8 @@ describe('POST /sessions/recovery', () => {
       .patch(`/session/${pinned}/organization`)
       .send({ isPinned: true });
     expect(patch.status).toBe(200);
+    // The warm-path claim only means something if the PATCH really wrote.
+    expect(patch.body.isPinned).toBe(true);
 
     const after = await request(fixture.app)
       .post('/sessions/recovery')

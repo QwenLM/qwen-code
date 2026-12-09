@@ -23,6 +23,8 @@ const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 
 export const RESTART_RECOVERY_COARSE_FS_CLOCK_TICK_MS = 50;
 export const RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY = 64;
+/** Backoff between retries of a ledger whose tail read keeps yielding nothing. */
+const RETRY_BACKOFF_MS = 5_000;
 
 const DEFAULT_WATCHED_TTL_MS = 30_000;
 const DEFAULT_UNWATCHED_TTL_MS = 2_000;
@@ -139,6 +141,13 @@ interface PopulatedDirSlot {
   sessionIdsByMtimeDesc: string[];
   mtimeIndexDirty: boolean;
   readonly dirtySessionIds: Set<string>;
+  /**
+   * Ledgers whose tail read produced no evidence. Kept apart from the dirty set
+   * so a permanently unreadable file neither trips the incremental-dirty cap nor
+   * costs the warm path on every request; retried on a bounded cadence.
+   */
+  readonly retrySessionIds: Set<string>;
+  nextRetryAt: number;
   fullRescanRequired: boolean;
   watcher?: RestartRecoveryWatcher;
   watcherHealthy: boolean;
@@ -286,7 +295,7 @@ async function readWindowIndependentState(
   ledgerPath: string,
   signal?: AbortSignal,
 ): Promise<CachedLedgerState> {
-  const state = await readRestartRecoveryState(ledgerPath, undefined, signal);
+  const state = await readRestartRecoveryState(ledgerPath, signal);
   if (state.kind !== 'interrupted') return state;
   return {
     kind: 'interrupted',
@@ -477,6 +486,12 @@ export class RestartRecoveryCache {
         if (this.inFlights.get(chatsDir) === existingInFlight) {
           this.inFlights.delete(chatsDir);
         }
+        // The abandoned flight may still be parked mid-refresh, mutating this
+        // slot in place. Drop the slot so the replacement re-reads instead of
+        // being served a half-refreshed snapshot; the orphan's later writes
+        // land on a detached object and its identity checks discard them.
+        const orphanedSlot = this.slots.get(chatsDir);
+        if (orphanedSlot) this.deleteSlot(chatsDir, orphanedSlot);
         continue;
       }
       if (existingInFlight) {
@@ -551,7 +566,9 @@ export class RestartRecoveryCache {
               slot.pendingDirReconcile ||
               withinCoarseDirWindow;
             const needsEntryRefresh =
-              slot.dirtySessionIds.size > 0 || slot.hotSessionIds.size > 0;
+              slot.dirtySessionIds.size > 0 ||
+              slot.hotSessionIds.size > 0 ||
+              (slot.retrySessionIds.size > 0 && checkNow >= slot.nextRetryAt);
             const needsWindowWiden = sinceMs < slot.cachedSinceMs;
 
             if (!needsDirReconcile && !needsEntryRefresh && !needsWindowWiden) {
@@ -1043,10 +1060,11 @@ export class RestartRecoveryCache {
             hotSessionIds,
             sessionIdsByMtimeDesc: [],
             mtimeIndexDirty: true,
-            dirtySessionIds: new Set([
-              ...load.dirtySessionIds,
-              ...retrySessionIds,
-            ]),
+            dirtySessionIds: new Set(load.dirtySessionIds),
+            retrySessionIds,
+            // Due immediately: the first retry after a failed read is free of
+            // backoff, so a transient failure recovers on the next request.
+            nextRetryAt: 0,
             fullRescanRequired: false,
             watcher: watcherHealthy ? watcher : undefined,
             watcherHealthy,
@@ -1145,8 +1163,16 @@ export class RestartRecoveryCache {
           for (const id of slot.hotSessionIds) toRefresh.add(id);
           slot.dirtySessionIds.clear();
           load.dirtySessionIds.clear();
+          const incrementalBudget = toRefresh.size;
+          const retriedThisPass = new Set<string>();
+          if (refreshStartedAt >= slot.nextRetryAt) {
+            for (const id of slot.retrySessionIds) {
+              toRefresh.add(id);
+              retriedThisPass.add(id);
+            }
+          }
 
-          if (toRefresh.size > RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY) {
+          if (incrementalBudget > RESTART_RECOVERY_MAX_INCREMENTAL_DIRTY) {
             escalatedToFullScan = true;
             this.deleteSlot(chatsDir, slot);
             return {
@@ -1176,6 +1202,7 @@ export class RestartRecoveryCache {
                   slot.ledgersById.delete(sessionId);
                   slot.interruptedIds.delete(sessionId);
                   slot.hotSessionIds.delete(sessionId);
+                  slot.retrySessionIds.delete(sessionId);
                   slot.mtimeIndexDirty = true;
                   return;
                 }
@@ -1191,7 +1218,8 @@ export class RestartRecoveryCache {
                 }
                 if (inspected.hot) slot.hotSessionIds.add(sessionId);
                 else slot.hotSessionIds.delete(sessionId);
-                if (inspected.retry) slot.dirtySessionIds.add(sessionId);
+                if (inspected.retry) slot.retrySessionIds.add(sessionId);
+                else slot.retrySessionIds.delete(sessionId);
                 slot.mtimeIndexDirty = true;
               },
               { signal: loadSignal },
@@ -1236,7 +1264,8 @@ export class RestartRecoveryCache {
                   } else {
                     slot.interruptedIds.delete(entry.sessionId);
                   }
-                  if (retry) slot.dirtySessionIds.add(entry.sessionId);
+                  if (retry) slot.retrySessionIds.add(entry.sessionId);
+                  else slot.retrySessionIds.delete(entry.sessionId);
                 },
                 { signal: loadSignal },
               );
@@ -1264,6 +1293,16 @@ export class RestartRecoveryCache {
               this.touchSlot(chatsDir, slot);
             }
           }
+
+          // A newly discovered failure retries on the very next request; only
+          // a retry that was already due and failed again backs off, so a
+          // permanently unreadable ledger cannot cost every request.
+          const failedAgain = [...slot.retrySessionIds].some((id) =>
+            retriedThisPass.has(id),
+          );
+          slot.nextRetryAt = failedAgain
+            ? refreshStartedAt + RETRY_BACKOFF_MS
+            : 0;
 
           for (const id of load.dirtySessionIds) slot.dirtySessionIds.add(id);
           if (

@@ -93,7 +93,7 @@ describe('readRestartRecoveryState', () => {
     const root = makeScanRoot();
     const ledgerPath = writeLedger(root, 'crashed', [inFlight('p1', NOW)]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW, 'in_flight'),
     );
   });
@@ -111,7 +111,7 @@ describe('readRestartRecoveryState', () => {
         terminal('p1', NOW, 'interrupted', code),
       ]);
 
-      expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      expect(await readRestartRecoveryState(ledgerPath)).toEqual(
         interrupted(NOW, expected),
       );
     },
@@ -126,7 +126,7 @@ describe('readRestartRecoveryState', () => {
         terminal('p1', NOW, outcome),
       ]);
 
-      expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+      expect(await readRestartRecoveryState(ledgerPath)).toEqual({
         kind: 'settled',
       });
     },
@@ -139,7 +139,7 @@ describe('readRestartRecoveryState', () => {
     );
     const ledgerPath = writeLedger(root, 'long-ledger', records);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW - 1, 'in_flight'),
     );
   });
@@ -154,7 +154,7 @@ describe('readRestartRecoveryState', () => {
     }
     const ledgerPath = writeLedger(root, 'stale-beyond-tail', records);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
       kind: 'settled',
     });
   });
@@ -168,7 +168,7 @@ describe('readRestartRecoveryState', () => {
         terminal('p1', NOW, 'error', code),
       ]);
 
-      expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+      expect(await readRestartRecoveryState(ledgerPath)).toEqual(
         interrupted(NOW, code),
       );
     },
@@ -182,7 +182,7 @@ describe('readRestartRecoveryState', () => {
       terminal('p1', NOW - 1000, 'completed'),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW - 1000, 'in_flight'),
     );
   });
@@ -194,7 +194,7 @@ describe('readRestartRecoveryState', () => {
       terminal('p2', NOW - 1000, 'interrupted', 'daemon_lost'),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW - 1000, 'in_flight'),
     );
   });
@@ -206,7 +206,7 @@ describe('readRestartRecoveryState', () => {
       terminal('p1', NOW, 'error', 'upstream_error'),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
       kind: 'settled',
     });
   });
@@ -220,7 +220,7 @@ describe('readRestartRecoveryState', () => {
       terminal('p2', NOW, 'completed'),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
       kind: 'settled',
     });
   });
@@ -234,7 +234,7 @@ describe('readRestartRecoveryState', () => {
       terminal('p2', NOW, 'interrupted', 'daemon_shutdown'),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW, 'daemon_shutdown'),
     );
   });
@@ -242,10 +242,7 @@ describe('readRestartRecoveryState', () => {
   it('skips a missing ledger', async () => {
     const root = makeScanRoot();
     expect(
-      await readRestartRecoveryState(
-        root.ledgerPath('never-written'),
-        WINDOW_START,
-      ),
+      await readRestartRecoveryState(root.ledgerPath('never-written')),
     ).toEqual({ kind: 'missing' });
   });
 
@@ -255,7 +252,7 @@ describe('readRestartRecoveryState', () => {
     writeLedger(root, 'torn', []);
     appendFileSync(ledgerPath, '{"v":1,"promptId":"p1","state":"in_fl', 'utf8');
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
       kind: 'missing',
     });
   });
@@ -267,7 +264,7 @@ describe('readRestartRecoveryState', () => {
     ]);
     appendFileSync(ledgerPath, '{"v":1,"promptId":"p2', 'utf8');
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW, 'in_flight'),
     );
   });
@@ -278,7 +275,7 @@ describe('readRestartRecoveryState', () => {
       inFlight('p1', Number.MAX_VALUE),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
       kind: 'missing',
     });
   });
@@ -290,7 +287,7 @@ describe('readRestartRecoveryState', () => {
       terminal('p1', NOW, 'interrupted', 'x'.repeat(65)),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW, 'interrupted'),
     );
   });
@@ -302,36 +299,22 @@ describe('readRestartRecoveryState', () => {
       terminal('p1', NOW, 'interrupted', 'bad\ncode'),
     ]);
 
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual(
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(NOW, 'interrupted'),
     );
   });
 
-  it('drops an entry older than the window', async () => {
-    const root = makeScanRoot();
-    const ledgerPath = writeLedger(root, 'old', [
-      inFlight('p1', WINDOW_START - 1),
-    ]);
-
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
-      kind: 'settled',
-    });
-  });
-
-  it('classifies an old in-flight ledger without a window so the cache can apply the cutoff itself', async () => {
+  it('classifies an old in-flight ledger window-independently so the cache can apply the cutoff itself', async () => {
     const root = makeScanRoot();
     const ledgerPath = writeLedger(root, 'old-flight', [
       inFlight('p1', WINDOW_START - 1),
     ]);
 
-    // The cache stores window-independent verdicts and applies `sinceMs` at
-    // projection time, so omitting the window must still report the crash.
+    // The reader has no window rule: the projection owns the cutoff, so an old
+    // crash is still reported here and filtered at projection time.
     expect(await readRestartRecoveryState(ledgerPath)).toEqual(
       interrupted(WINDOW_START - 1, 'in_flight'),
     );
-    expect(await readRestartRecoveryState(ledgerPath, WINDOW_START)).toEqual({
-      kind: 'settled',
-    });
   });
 
   it('aborts promptly when the caller signal is aborted', async () => {
@@ -342,7 +325,7 @@ describe('readRestartRecoveryState', () => {
     controller.abort(reason);
 
     await expect(
-      readRestartRecoveryState(ledgerPath, WINDOW_START, controller.signal),
+      readRestartRecoveryState(ledgerPath, controller.signal),
     ).rejects.toBe(reason);
   });
 });
