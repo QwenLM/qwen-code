@@ -156,6 +156,22 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     };
   }
 
+  function runSearchCli(query: string, threads: number): string {
+    return execFileSync(
+      resolveSessionScanner()!,
+      [
+        'search-sessions',
+        chatsDir(),
+        '--query-stdin',
+        '--max-files',
+        '20',
+        '--threads',
+        String(threads),
+      ],
+      { input: query, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+  }
+
   async function runParity(
     query: string,
     options?: Parameters<SessionService['searchSessionContent']>[1],
@@ -2189,40 +2205,13 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(await runParity('loneBeforeloneAfter')).toEqual([]);
 
       // 5. Direct CLI parity: --threads 1 and --threads 4 must be byte-for-byte identical.
-      const bin = resolveSessionScanner()!;
       for (const q of [
         'multi-chunk-needle',
         'boundary-2m-needle',
         'loneAfter',
         'no-such-token-99999',
       ]) {
-        const out1 = execFileSync(
-          bin,
-          [
-            'search-sessions',
-            chatsDir(),
-            '--query-stdin',
-            '--max-files',
-            '20',
-            '--threads',
-            '1',
-          ],
-          { input: q, encoding: 'utf8' },
-        );
-        const out4 = execFileSync(
-          bin,
-          [
-            'search-sessions',
-            chatsDir(),
-            '--query-stdin',
-            '--max-files',
-            '20',
-            '--threads',
-            '4',
-          ],
-          { input: q, encoding: 'utf8' },
-        );
-        expect(out4).toBe(out1);
+        expect(runSearchCli(q, 4)).toBe(runSearchCli(q, 1));
       }
     },
   );
@@ -2544,25 +2533,14 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(oversized).toHaveLength(1);
       expect(oversized[0].snippet).toContain('oversized-match-hit');
 
-      // Cases C and D drive the helper directly with `--threads 1`: reads are
-      // then sequential from offset 0, so the 256 KiB read-buffer grid is
-      // deterministic. The service path defaults to `available_parallelism()`
-      // and would fan the giant line into line-aligned chunks instead.
-      const bin = resolveSessionScanner()!;
-      const cliRun = (q: string, threads: number) =>
-        execFileSync(
-          bin,
-          [
-            'search-sessions',
-            chatsDir(),
-            '--query-stdin',
-            '--max-files',
-            '20',
-            '--threads',
-            String(threads),
-          ],
-          { input: q, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-        );
+      // Cases C and D drive the helper directly with `--threads 1`. The chunk
+      // fan-out is gated on `has_large_file = threads > 1 && any file >=
+      // SEARCH_PARALLEL_FILE_MIN_BYTES` (8 MiB), so at one thread even these
+      // ~65 MiB files stay on the whole-file sequential path: reads advance
+      // from offset 0 in 256 KiB steps, which makes the read-buffer grid
+      // deterministic. The service path passes no `--threads`, so the helper
+      // defaults to `available_parallelism()` and fans the giant line into
+      // line-aligned chunks instead.
       const fallbackCount = (out: string) =>
         out
           .split('\n')
@@ -2585,9 +2563,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           '\n',
         ) + '\n',
       );
-      const earlyOut = cliRun('early-match-hit', 1);
+      const earlyOut = runSearchCli('early-match-hit', 1);
       expect(fallbackCount(earlyOut)).toBe(1);
-      expect(cliRun('early-match-hit', 4)).toBe(earlyOut);
+      expect(runSearchCli('early-match-hit', 4)).toBe(earlyOut);
 
       // Case D: needle straddling a 256 KiB read-buffer boundary INSIDE the
       // already-discarded giant line. Neither half contains the whole needle,
@@ -2618,9 +2596,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           ),
         ].join('\n') + '\n',
       );
-      const straddleOut = cliRun(needleD, 1);
+      const straddleOut = runSearchCli(needleD, 1);
       expect(fallbackCount(straddleOut)).toBe(1);
-      expect(cliRun(needleD, 4)).toBe(straddleOut);
+      expect(runSearchCli(needleD, 4)).toBe(straddleOut);
     },
     240_000,
   );
