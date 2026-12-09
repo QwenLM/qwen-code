@@ -2673,11 +2673,11 @@ export class Session implements SessionContext {
      * or `undefined` without usable ledger evidence (witness absent on
      * non-serve runtimes, a file that exists but yields no usable record,
      * I/O error). Wired by the serve layer that owns the ledger layout.
-     * Synchronous by design: the read is a bounded ledger tail, and the
-     * recovery status path must not schedule I/O it cannot cancel.
+     * The read is a bounded ledger tail; it is async because the upstream
+     * ledger reader is, and the recovery status path already awaits I/O.
      */
     private readonly promptLedgerRecords?: () =>
-      | readonly PromptLedgerRecord[]
+      | Promise<readonly PromptLedgerRecord[] | undefined>
       | undefined,
     /**
      * Whether the last visible record of the resumed transcript carries the
@@ -6847,7 +6847,7 @@ export class Session implements SessionContext {
       if (
         status.canContinue &&
         recoveryPlan !== undefined &&
-        this.#isLedgerClearedInterruptedTail(recoveryPlan)
+        (await this.#isLedgerClearedInterruptedTail(recoveryPlan))
       ) {
         return { kind: 'clean', canContinue: false };
       }
@@ -6910,7 +6910,9 @@ export class Session implements SessionContext {
    * daemon's Conversations runtime) read no evidence at all, so the
    * inherited case cannot fire there.
    */
-  #isLedgerClearedInterruptedTail(plan: SessionRecoveryPlan): boolean {
+  async #isLedgerClearedInterruptedTail(
+    plan: SessionRecoveryPlan,
+  ): Promise<boolean> {
     if (
       plan.kind !== 'interrupted_prompt' &&
       plan.kind !== 'interrupted_turn'
@@ -6920,7 +6922,7 @@ export class Session implements SessionContext {
     if (this.promptLedgerRecords === undefined) return false;
     let records: readonly PromptLedgerRecord[] | undefined;
     try {
-      records = this.promptLedgerRecords();
+      records = await this.promptLedgerRecords();
     } catch {
       return false;
     }

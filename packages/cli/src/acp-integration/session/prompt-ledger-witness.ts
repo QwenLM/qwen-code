@@ -6,7 +6,7 @@
 
 import { statSync } from 'node:fs';
 import {
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { ChatRecord } from '@qwen-code/qwen-code-core';
@@ -72,9 +72,9 @@ export function createPromptLedgerWitness(
   config: PromptLedgerWitnessConfig,
   sessionId: string,
   options: PromptLedgerWitnessOptions = {},
-): () => readonly PromptLedgerRecord[] | undefined {
+): () => Promise<readonly PromptLedgerRecord[] | undefined> {
   const ledgerWired = options.ledgerWired ?? true;
-  return () => {
+  return async () => {
     if (!ledgerWired) return undefined;
     try {
       const ledgerPath = config
@@ -86,7 +86,7 @@ export function createPromptLedgerWitness(
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
         throw error;
       }
-      const records = readPromptLedgerRecords(ledgerPath, {
+      const records = await readPromptLedgerRecordsAsync(ledgerPath, {
         tailBytes: RECOVERY_LEDGER_TAIL_BYTES,
       });
       return records.length === 0 ? undefined : records;

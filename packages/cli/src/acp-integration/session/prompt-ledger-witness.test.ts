@@ -49,7 +49,7 @@ function makeConfig(
 }
 
 describe('createPromptLedgerWitness (recovery classification production wiring)', () => {
-  it('resolves the ledger path through the session service for the session id and returns the tail', () => {
+  it('resolves the ledger path through the session service for the session id and returns the tail', async () => {
     const { config, getPromptLedgerPath } = makeConfig('session-a');
     appendPromptLedgerRecord(ledgerPath('session-a'), {
       v: 1,
@@ -66,7 +66,7 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     });
 
     const witness = createPromptLedgerWitness(config, 'session-a');
-    const records = witness();
+    const records = await witness();
 
     expect(getPromptLedgerPath).toHaveBeenCalledWith('session-a');
     expect(records).toEqual([
@@ -81,7 +81,7 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     ]);
   });
 
-  it('binds the session id: two witnesses read their own ledgers', () => {
+  it('binds the session id: two witnesses read their own ledgers', async () => {
     const { config } = makeConfig('session-x');
     appendPromptLedgerRecord(ledgerPath('session-x'), {
       v: 1,
@@ -97,10 +97,10 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
       at: 2,
     });
 
-    expect(createPromptLedgerWitness(config, 'session-x')()).toEqual([
+    expect(await createPromptLedgerWitness(config, 'session-x')()).toEqual([
       { v: 1, promptId: 'px', state: 'in_flight', at: 1 },
     ]);
-    expect(createPromptLedgerWitness(config, 'session-y')()).toEqual([
+    expect(await createPromptLedgerWitness(config, 'session-y')()).toEqual([
       {
         v: 1,
         promptId: 'py',
@@ -111,19 +111,21 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     ]);
   });
 
-  it('reads a missing ledger as an empty tail (no prompt ever admitted), not as a failure', () => {
+  it('reads a missing ledger as an empty tail (no prompt ever admitted), not as a failure', async () => {
     const { config } = makeConfig('session-missing');
-    expect(createPromptLedgerWitness(config, 'session-missing')()).toEqual([]);
+    expect(
+      await createPromptLedgerWitness(config, 'session-missing')(),
+    ).toEqual([]);
   });
 
-  it('maps a failed path resolution to "no evidence" (undefined), never a throw', () => {
+  it('maps a failed path resolution to "no evidence" (undefined), never a throw', async () => {
     const throwingConfig: PromptLedgerWitnessConfig = {
       getSessionService: () => {
         throw new Error('session service unwired');
       },
     };
     expect(
-      createPromptLedgerWitness(throwingConfig, 'session-a')(),
+      await createPromptLedgerWitness(throwingConfig, 'session-a')(),
     ).toBeUndefined();
 
     const badPathConfig: PromptLedgerWitnessConfig = {
@@ -134,11 +136,11 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
       }),
     };
     expect(
-      createPromptLedgerWitness(badPathConfig, 'session-a')(),
+      await createPromptLedgerWitness(badPathConfig, 'session-a')(),
     ).toBeUndefined();
   });
 
-  it('reads only the bounded tail window on large ledgers', () => {
+  it('reads only the bounded tail window on large ledgers', async () => {
     const { config } = makeConfig('session-large');
     // One record is ~100 bytes; write enough to exceed the window.
     const count = Math.ceil((RECOVERY_LEDGER_TAIL_BYTES * 2) / 100);
@@ -152,7 +154,7 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
       });
     }
 
-    const records = createPromptLedgerWitness(config, 'session-large')();
+    const records = await createPromptLedgerWitness(config, 'session-large')();
     expect(records).toBeDefined();
     // The newest record survives the window read; the tail is bounded.
     expect(records?.at(-1)).toEqual({
@@ -165,7 +167,7 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     expect(records!.length).toBeLessThan(count);
   });
 
-  it('drops a torn tail line and keeps the records before it', () => {
+  it('drops a torn tail line and keeps the records before it', async () => {
     const { config } = makeConfig('session-torn');
     appendPromptLedgerRecord(ledgerPath('session-torn'), {
       v: 1,
@@ -178,12 +180,12 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
       encoding: 'utf8',
     });
 
-    expect(createPromptLedgerWitness(config, 'session-torn')()).toEqual([
+    expect(await createPromptLedgerWitness(config, 'session-torn')()).toEqual([
       { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
     ]);
   });
 
-  it('reports no evidence (undefined) when the runtime wires no ledger sink', () => {
+  it('reports no evidence (undefined) when the runtime wires no ledger sink', async () => {
     const { config } = makeConfig('session-unwired');
     appendPromptLedgerRecord(ledgerPath('session-unwired'), {
       v: 1,
@@ -196,10 +198,10 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     const witness = createPromptLedgerWitness(config, 'session-unwired', {
       ledgerWired: false,
     });
-    expect(witness()).toBeUndefined();
+    expect(await witness()).toBeUndefined();
   });
 
-  it('reports no evidence for a file that exists but yields no usable record', () => {
+  it('reports no evidence for a file that exists but yields no usable record', async () => {
     // A file that was created (or lost) but never coerced to a record —
     // swallowed append, torn-only tail, garbage — is not evidence that no
     // prompt was admitted: the classification must stay conservative.
@@ -209,11 +211,11 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     });
 
     expect(
-      createPromptLedgerWitness(config, 'session-garbage')(),
+      await createPromptLedgerWitness(config, 'session-garbage')(),
     ).toBeUndefined();
   });
 
-  it('reads a zero-byte ledger file as no evidence, not as an empty tail', () => {
+  it('reads a zero-byte ledger file as no evidence, not as an empty tail', async () => {
     // appendFileSync creates the file before writing, so a first
     // admission whose append fails (ENOSPC/EIO, swallowed by the
     // best-effort wrapper) can leave a 0-byte file for a session that
@@ -223,7 +225,7 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     writeFileSync(ledgerPath('session-zero-byte'), '', { encoding: 'utf8' });
 
     expect(
-      createPromptLedgerWitness(config, 'session-zero-byte')(),
+      await createPromptLedgerWitness(config, 'session-zero-byte')(),
     ).toBeUndefined();
   });
 });
