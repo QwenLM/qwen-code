@@ -21,14 +21,19 @@ existing graceful shutdown path; it does not resume an interrupted model turn.
   status expires, routine polls serve that status immediately and trigger one
   deduplicated background refresh (stale-while-revalidate), while cold checks
   and `?refresh=true` wait for the fresh check. A `ready`, `installing` or
-  `restarting` status is returned as-is and never starts a background refresh.
+  `restarting` status is never revalidated against the registry and never starts
+  a background refresh; a `ready` status is still re-evaluated against the cached
+  operator setting, and is discarded together with its staged payload when that
+  setting now disables updates.
   Concurrent checks share one request. While `ready`, routine polls also reuse
   the cached `general.enableAutoUpdate` lookup for 15 minutes. Settings written
   through the daemon invalidate that cache at once. A write made outside the
   daemon — the TUI settings command, an ACP client, or a direct file edit — does
   not reach that cache, so the daemon adopts such a change only when the cache
-  expires. `?refresh=true`, `prepare`, and `restart` always bypass the cache and
-  read the current setting.
+  expires. Whenever `?refresh=true`, `prepare`, and `restart` consult that
+  setting they read its current value rather than the cache; while `installing`
+  or `restarting`, or with a fresh cached status they cannot act on, they return
+  that status without consulting it.
 - `POST /daemon/update/prepare` downloads a server-selected release and returns
   immediately. Reuse standalone archive download/checksum verification or stage
   a managed npm installation without changing the active installation. Never

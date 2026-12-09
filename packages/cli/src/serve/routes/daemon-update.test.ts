@@ -73,10 +73,6 @@ const flushEventLoop = async () => {
   for (let turn = 0; turn < 3; turn += 1)
     await new Promise((resolve) => setImmediate(resolve));
 };
-// Tests that wait for a request to reach the route observe the hand-off rather
-// than guessing a window, so the only thing a loaded runner can exhaust is the
-// test budget while the loopback round trip starves.
-const HANDOFF_TIMEOUT_MS = 60_000;
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -299,182 +295,168 @@ describe('daemon update routes', () => {
     expect(mocks.check).toHaveBeenCalledTimes(2);
   });
 
-  it(
-    'blocks on refresh=true and shares an in-flight background revalidation',
-    async () => {
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-      const refreshArrived = deferred<void>();
-      const app = await makeApp({
-        onRequest: (req) => {
-          if (req.query['refresh'] === 'true') refreshArrived.resolve();
-        },
+  it('blocks on refresh=true and shares an in-flight background revalidation', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const refreshArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.query['refresh'] === 'true') refreshArrived.resolve();
+      },
+    });
+    await request(app).get('/daemon/update').expect(200);
+
+    const pending = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(pending.promise);
+    now.mockReturnValue(1_900_001);
+
+    // Kick off background refresh via routine poll.
+    expect(
+      (await request(app).get('/daemon/update').expect(200)).body.latestVersion,
+    ).toBe('2.0.0');
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+
+    // Explicit refresh=true must block until the in-flight check finishes and
+    // must not spawn a duplicate check.
+    let settled = false;
+    const explicit = request(app)
+      .get('/daemon/update?refresh=true')
+      .expect(200)
+      .then((res) => {
+        settled = true;
+        return res;
       });
-      await request(app).get('/daemon/update').expect(200);
+    await refreshArrived.promise;
+    await flushEventLoop();
+    expect(settled).toBe(false);
+    expect(mocks.check).toHaveBeenCalledTimes(2);
 
-      const pending = deferred<typeof available>();
-      mocks.check.mockReturnValueOnce(pending.promise);
-      now.mockReturnValue(1_900_001);
+    pending.resolve(release('3.0.0'));
+    const fresh = await explicit;
+    expect(fresh.body.latestVersion).toBe('3.0.0');
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+  });
 
-      // Kick off background refresh via routine poll.
-      expect(
-        (await request(app).get('/daemon/update').expect(200)).body
-          .latestVersion,
-      ).toBe('2.0.0');
-      await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+  it('coordinates prepare and shutdown with an in-flight background refresh', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const prepareArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.path.endsWith('/daemon/update/prepare'))
+          prepareArrived.resolve();
+      },
+    });
+    await request(app).get('/daemon/update').expect(200);
 
-      // Explicit refresh=true must block until the in-flight check finishes and
-      // must not spawn a duplicate check.
-      let settled = false;
-      const explicit = request(app)
-        .get('/daemon/update?refresh=true')
-        .expect(200)
-        .then((res) => {
-          settled = true;
-          return res;
-        });
-      await refreshArrived.promise;
-      await flushEventLoop();
-      expect(settled).toBe(false);
-      expect(mocks.check).toHaveBeenCalledTimes(2);
+    // Case 1: prepare waits for an in-flight refresh before staging, keeping
+    // the fresh target intact.
+    const refreshCheck = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(refreshCheck.promise);
+    now.mockReturnValue(1_900_001);
+    expect(
+      (await request(app).get('/daemon/update').expect(200)).body.latestVersion,
+    ).toBe('2.0.0');
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
 
-      pending.resolve(release('3.0.0'));
-      const fresh = await explicit;
-      expect(fresh.body.latestVersion).toBe('3.0.0');
-      expect(mocks.check).toHaveBeenCalledTimes(2);
-    },
-    HANDOFF_TIMEOUT_MS,
-  );
-
-  it(
-    'coordinates prepare and shutdown with an in-flight background refresh',
-    async () => {
-      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-      const prepareArrived = deferred<void>();
-      const app = await makeApp({
-        onRequest: (req) => {
-          if (req.path.endsWith('/daemon/update/prepare'))
-            prepareArrived.resolve();
-        },
-      });
-      await request(app).get('/daemon/update').expect(200);
-
-      // Case 1: prepare waits for an in-flight refresh before staging, keeping
-      // the fresh target intact.
-      const refreshCheck = deferred<typeof available>();
-      mocks.check.mockReturnValueOnce(refreshCheck.promise);
-      now.mockReturnValue(1_900_001);
-      expect(
-        (await request(app).get('/daemon/update').expect(200)).body
-          .latestVersion,
-      ).toBe('2.0.0');
-      await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
-
-      const prepareReq = request(app)
-        .post('/daemon/update/prepare')
-        .send({})
-        .expect(202)
-        .then((res) => res);
-      // Wait until the route actually holds the request, then drain the loop, so
-      // the assertion below cannot pass just because the request is still in flight.
-      await prepareArrived.promise;
-      await flushEventLoop();
-      expect(mocks.standalone).not.toHaveBeenCalled();
-      refreshCheck.resolve(release('3.0.0'));
-      expect((await prepareReq).body).toMatchObject({
-        state: 'installing',
-        latestVersion: '3.0.0',
-      });
-      await vi.waitFor(async () =>
-        expect((await request(app).get('/daemon/update')).body).toMatchObject({
-          state: 'ready',
-          latestVersion: '3.0.0',
-        }),
-      );
-
-      // Case 2: a background refresh that resolves or rejects after shutdown
-      // cannot revive or overwrite the unavailable state.
-      for (const outcome of ['resolve', 'reject'] as const) {
-        vi.resetModules();
-        mocks.check.mockClear();
-        mocks.check.mockResolvedValueOnce(available);
-        const shutdownApp = await makeApp();
-        now.mockReturnValue(1_000_000);
-        await request(shutdownApp).get('/daemon/update').expect(200);
-        const lateCheck = deferred<typeof available>();
-        mocks.check.mockReturnValueOnce(lateCheck.promise);
-        now.mockReturnValue(1_900_001);
-        await request(shutdownApp).get('/daemon/update').expect(200);
-        await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
-        await (
-          shutdownApp.locals['cleanupDaemonUpdate'] as () => Promise<void>
-        )();
-        // A closed daemon must stop before it detects an install target, which
-        // the response state alone cannot show: it reads unavailable either way.
-        const installsBefore = mocks.installation.mock.calls.length;
-        if (outcome === 'resolve') {
-          lateCheck.resolve(release('4.0.0'));
-        } else {
-          lateCheck.reject(new Error('late network error'));
-        }
-        // The round trip below is the observed hand-off: it completes only after
-        // the late refresh had its turn to run.
-        expect(
-          (await request(shutdownApp).get('/daemon/update')).body.state,
-        ).toBe('unavailable');
-        await flushEventLoop();
-        expect(mocks.installation.mock.calls.length).toBe(installsBefore);
-      }
-    },
-    HANDOFF_TIMEOUT_MS,
-  );
-
-  it(
-    'makes prepare wait for an in-flight refresh even while the cache is fresh',
-    async () => {
-      vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
-      const prepareArrived = deferred<void>();
-      const app = await makeApp({
-        onRequest: (req) => {
-          if (req.path.endsWith('/daemon/update/prepare'))
-            prepareArrived.resolve();
-        },
-      });
+    const prepareReq = request(app)
+      .post('/daemon/update/prepare')
+      .send({})
+      .expect(202)
+      .then((res) => res);
+    // Wait until the route actually holds the request, then drain the loop, so
+    // the assertion below cannot pass just because the request is still in flight.
+    await prepareArrived.promise;
+    await flushEventLoop();
+    expect(mocks.standalone).not.toHaveBeenCalled();
+    refreshCheck.resolve(release('3.0.0'));
+    expect((await prepareReq).body).toMatchObject({
+      state: 'installing',
+      latestVersion: '3.0.0',
+    });
+    await vi.waitFor(async () =>
       expect((await request(app).get('/daemon/update')).body).toMatchObject({
-        state: 'available',
-        latestVersion: '2.0.0',
-      });
-
-      // The clock never advances, so the cached status stays fresh: only the
-      // in-flight check can make prepare wait here.
-      const refreshCheck = deferred<typeof available>();
-      mocks.check.mockReturnValueOnce(refreshCheck.promise);
-      const explicit = request(app)
-        .get('/daemon/update?refresh=true')
-        .expect(200)
-        .then((res) => res);
-      await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
-
-      const prepareReq = request(app)
-        .post('/daemon/update/prepare')
-        .send({})
-        .expect(202)
-        .then((res) => res);
-      await prepareArrived.promise;
-      await flushEventLoop();
-      expect(mocks.standalone).not.toHaveBeenCalled();
-
-      refreshCheck.resolve(release('3.0.0'));
-      expect((await prepareReq).body).toMatchObject({
-        state: 'installing',
+        state: 'ready',
         latestVersion: '3.0.0',
-      });
-      expect((await explicit).body.latestVersion).toBe('3.0.0');
-      expect(mocks.standalone).toHaveBeenCalledTimes(1);
-      expect(mocks.standalone).toHaveBeenCalledWith(standaloneDir, '3.0.0');
-      expect(mocks.check).toHaveBeenCalledTimes(2);
-    },
-    HANDOFF_TIMEOUT_MS,
-  );
+      }),
+    );
+
+    // Case 2: a background refresh that resolves or rejects after shutdown
+    // cannot revive or overwrite the unavailable state.
+    for (const outcome of ['resolve', 'reject'] as const) {
+      vi.resetModules();
+      mocks.check.mockClear();
+      mocks.check.mockResolvedValueOnce(available);
+      const shutdownApp = await makeApp();
+      now.mockReturnValue(1_000_000);
+      await request(shutdownApp).get('/daemon/update').expect(200);
+      const lateCheck = deferred<typeof available>();
+      mocks.check.mockReturnValueOnce(lateCheck.promise);
+      now.mockReturnValue(1_900_001);
+      await request(shutdownApp).get('/daemon/update').expect(200);
+      await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+      await (
+        shutdownApp.locals['cleanupDaemonUpdate'] as () => Promise<void>
+      )();
+      // A closed daemon must stop before it detects an install target, which
+      // the response state alone cannot show: it reads unavailable either way.
+      const installsBefore = mocks.installation.mock.calls.length;
+      if (outcome === 'resolve') {
+        lateCheck.resolve(release('4.0.0'));
+      } else {
+        lateCheck.reject(new Error('late network error'));
+      }
+      // The round trip below is the observed hand-off: it completes only after
+      // the late refresh had its turn to run.
+      expect(
+        (await request(shutdownApp).get('/daemon/update')).body.state,
+      ).toBe('unavailable');
+      await flushEventLoop();
+      expect(mocks.installation.mock.calls.length).toBe(installsBefore);
+    }
+  });
+
+  it('makes prepare wait for an in-flight refresh even while the cache is fresh', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const prepareArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.path.endsWith('/daemon/update/prepare'))
+          prepareArrived.resolve();
+      },
+    });
+    expect((await request(app).get('/daemon/update')).body).toMatchObject({
+      state: 'available',
+      latestVersion: '2.0.0',
+    });
+
+    // The clock never advances, so the cached status stays fresh: only the
+    // in-flight check can make prepare wait here.
+    const refreshCheck = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(refreshCheck.promise);
+    const explicit = request(app)
+      .get('/daemon/update?refresh=true')
+      .expect(200)
+      .then((res) => res);
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+
+    const prepareReq = request(app)
+      .post('/daemon/update/prepare')
+      .send({})
+      .expect(202)
+      .then((res) => res);
+    await prepareArrived.promise;
+    await flushEventLoop();
+    expect(mocks.standalone).not.toHaveBeenCalled();
+
+    refreshCheck.resolve(release('3.0.0'));
+    expect((await prepareReq).body).toMatchObject({
+      state: 'installing',
+      latestVersion: '3.0.0',
+    });
+    expect((await explicit).body.latestVersion).toBe('3.0.0');
+    expect(mocks.standalone).toHaveBeenCalledTimes(1);
+    expect(mocks.standalone).toHaveBeenCalledWith(standaloneDir, '3.0.0');
+    expect(mocks.check).toHaveBeenCalledTimes(2);
+  });
 
   it('records thrown background refresh errors without rejecting and caches them for 1 minute', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
@@ -1173,6 +1155,150 @@ describe('daemon update routes', () => {
     expect(mocks.standalone).toHaveBeenCalledTimes(1);
   });
 
+  it('returns an installing status as-is, past the cache and on an explicit refresh', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const staging = deferred<{
+      activate: typeof mocks.activate;
+      cleanup: typeof mocks.cleanup;
+    }>();
+    mocks.standalone.mockReturnValue(staging.promise);
+    const app = await makeApp();
+    expect(
+      (await request(app).post('/daemon/update/prepare').send({}).expect(202))
+        .body.state,
+    ).toBe('installing');
+    const checksAfterPrepare = mocks.check.mock.calls.length;
+
+    // Past the check lifetime, and on an explicit refresh, a download in flight
+    // must not be revalidated: that would offer a second, superseding release.
+    now.mockReturnValue(3_100_000);
+    expect((await request(app).get('/daemon/update')).body.state).toBe(
+      'installing',
+    );
+    expect(
+      (await request(app).get('/daemon/update?refresh=true')).body.state,
+    ).toBe('installing');
+    await flushEventLoop();
+    expect(mocks.check).toHaveBeenCalledTimes(checksAfterPrepare);
+    expect(mocks.standalone).toHaveBeenCalledTimes(1);
+    staging.resolve({ activate: mocks.activate, cleanup: mocks.cleanup });
+  });
+
+  it('revalidates a cached status when the clock steps backwards', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    mocks.check.mockResolvedValueOnce({
+      status: 'error',
+      error: new Error('offline'),
+      currentVersion: '1.0.0',
+    });
+    const app = await makeApp();
+    expect((await request(app).get('/daemon/update')).body.state).toBe('error');
+    expect(mocks.check).toHaveBeenCalledTimes(1);
+
+    // A backwards step must not read as fresh, or the daemon sits on a cached
+    // failure until the wall clock catches up with the stamp.
+    now.mockReturnValue(900_000);
+    expect((await request(app).get('/daemon/update')).body.state).toBe('error');
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+  });
+
+  it('withdraws a cached offer after a daemon write disables updates', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { invalidateDaemonUpdateSettingsCache } = await import(
+      './daemon-update.js'
+    );
+    const app = await makeApp();
+    expect((await request(app).get('/daemon/update')).body).toMatchObject({
+      state: 'available',
+      canInstall: true,
+    });
+
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: false } },
+    });
+    invalidateDaemonUpdateSettingsCache();
+    // The first poll may still serve stale; the refresh it starts must withdraw
+    // the offer, so the browser stops auto-preparing into a 409.
+    await vi.waitFor(async () =>
+      expect((await request(app).get('/daemon/update')).body).toMatchObject({
+        state: 'unavailable',
+        canInstall: false,
+      }),
+    );
+    expect(mocks.standalone).not.toHaveBeenCalled();
+  });
+
+  it('discards a refresh that began before a daemon write disabled updates', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { invalidateDaemonUpdateSettingsCache } = await import(
+      './daemon-update.js'
+    );
+    const app = await makeApp();
+    await request(app).get('/daemon/update').expect(200);
+
+    const inflight = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(inflight.promise);
+    now.mockReturnValue(1_900_001);
+    await request(app).get('/daemon/update').expect(200);
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+
+    // The write lands while the registry answer is still pending. That answer
+    // was computed under the old setting and must not restore the offer.
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: false } },
+    });
+    invalidateDaemonUpdateSettingsCache();
+    inflight.resolve(release('9.0.0'));
+    await vi.waitFor(async () =>
+      expect((await request(app).get('/daemon/update')).body).toMatchObject({
+        state: 'unavailable',
+        canInstall: false,
+      }),
+    );
+  });
+
+  it('does not join a refresh that a settings write has already superseded', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { invalidateDaemonUpdateSettingsCache } = await import(
+      './daemon-update.js'
+    );
+    const refreshArrived = deferred<void>();
+    const app = await makeApp({
+      onRequest: (req) => {
+        if (req.query['refresh'] === 'true') refreshArrived.resolve();
+      },
+    });
+    await request(app).get('/daemon/update').expect(200);
+
+    const doomed = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(doomed.promise);
+    now.mockReturnValue(1_900_001);
+    await request(app).get('/daemon/update').expect(200);
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+
+    mocks.settings.mockReturnValue({
+      merged: { general: { enableAutoUpdate: false } },
+    });
+    invalidateDaemonUpdateSettingsCache();
+
+    // Joining the superseded check would answer with the pre-write offer.
+    const forced = request(app)
+      .get('/daemon/update?refresh=true')
+      .expect(200)
+      .then((res) => res);
+    await refreshArrived.promise;
+    await flushEventLoop();
+    doomed.resolve(release('9.0.0'));
+    expect((await forced).body).toMatchObject({
+      state: 'unavailable',
+      canInstall: false,
+    });
+    await flushEventLoop();
+    expect((await request(app).get('/daemon/update')).body.state).toBe(
+      'unavailable',
+    );
+  });
+
   it('re-reads the operator setting when the clock steps backwards', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     const app = await makeApp();
@@ -1276,17 +1402,32 @@ describe('daemon update routes', () => {
       canInstall: true,
     });
 
-    // Past expiry a routine poll still serves the stale installable answer.
+    // Past expiry a routine poll serves the stale answer and starts one refresh.
+    const background = deferred<typeof available>();
+    mocks.check.mockReturnValueOnce(background.promise);
     now.mockReturnValue(1_900_001);
     expect((await request(app).get('/daemon/update')).body).toMatchObject({
       state: 'available',
       canInstall: true,
     });
+    await vi.waitFor(() => expect(mocks.check).toHaveBeenCalledTimes(2));
+    // Settle it before the write: a refresh issued now would join this check
+    // and answer with the release discovered under the previous setting.
+    background.resolve(available);
+    await vi.waitFor(async () =>
+      expect((await request(app).get('/daemon/update')).body.state).toBe(
+        'available',
+      ),
+    );
 
-    // The explicit refresh reads the switch and withdraws the offer to install.
+    // The daemon write disables updates and invalidates the cached switch.
+    const { invalidateDaemonUpdateSettingsCache } = await import(
+      './daemon-update.js'
+    );
     mocks.settings.mockReturnValue({
       merged: { general: { enableAutoUpdate: false } },
     });
+    invalidateDaemonUpdateSettingsCache();
     expect(
       (await request(app).get('/daemon/update?refresh=true')).body,
     ).toMatchObject({ state: 'unavailable', canInstall: false });
@@ -1297,6 +1438,7 @@ describe('daemon update routes', () => {
     mocks.settings.mockReturnValue({
       merged: { general: { enableAutoUpdate: true } },
     });
+    invalidateDaemonUpdateSettingsCache();
     expect(
       (await request(app).get('/daemon/update?refresh=true')).body,
     ).toMatchObject({ state: 'available', canInstall: true });

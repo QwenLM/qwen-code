@@ -96,10 +96,12 @@ function createUpdateController(deps: UpdateRouteDeps) {
   let status: DaemonUpdateStatus | undefined;
   let checkedAt = Number.NEGATIVE_INFINITY;
   let checking: Promise<DaemonUpdateStatus> | undefined;
+  let checkingEpoch = 0;
   let prepare: (() => Promise<PreparedUpdate>) | undefined;
   let prepared: PreparedUpdate | undefined;
   let autoUpdateEnabled: boolean | undefined;
   let autoUpdateCheckedAt = 0;
+  let settingsEpoch = 0;
   let loadSettingsFn:
     | typeof import('../../config/settings.js').loadSettings
     | undefined;
@@ -227,6 +229,12 @@ function createUpdateController(deps: UpdateRouteDeps) {
   // decision re-reads the state it is about to replace.
   const closedStatus = (): DaemonUpdateStatus | undefined =>
     closed ? unavailable() : undefined;
+  // A settings write can land while a check awaits the registry. That answer
+  // was computed under the previous operator setting, so it must not be
+  // committed over the state the write just invalidated.
+  const abortedStatus = (epoch: number): DaemonUpdateStatus | undefined =>
+    closedStatus() ??
+    (settingsEpoch !== epoch ? (status ?? unavailable()) : undefined);
   const stagingStatus = (): DaemonUpdateStatus | undefined =>
     closedStatus() ??
     (status?.state === 'installing' ||
@@ -234,15 +242,25 @@ function createUpdateController(deps: UpdateRouteDeps) {
     status?.state === 'restarting'
       ? status
       : undefined);
-  const isFresh = (current: DaemonUpdateStatus): boolean =>
-    Date.now() - checkedAt <
-    (current.state === 'error' ? ERROR_CACHE_MS : CHECK_CACHE_MS);
+  const isFresh = (current: DaemonUpdateStatus): boolean => {
+    const age = Date.now() - checkedAt;
+    return (
+      age >= 0 &&
+      age < (current.state === 'error' ? ERROR_CACHE_MS : CHECK_CACHE_MS)
+    );
+  };
+  // A check started before a settings write is doomed to be discarded, so a
+  // caller asking for a fresh answer must not join it.
+  const activeCheck = (): Promise<DaemonUpdateStatus> | undefined =>
+    checkingEpoch === settingsEpoch ? checking : undefined;
   const startCheck = (): Promise<DaemonUpdateStatus> => {
-    if (checking) return checking;
+    const pending = activeCheck();
+    if (pending) return pending;
+    const epoch = settingsEpoch;
     const promise = (async (): Promise<DaemonUpdateStatus> => {
       try {
         const allowed = await enabled(true);
-        const afterEnabled = closedStatus();
+        const afterEnabled = abortedStatus(epoch);
         if (afterEnabled) return afterEnabled;
         if (!allowed) {
           prepare = undefined;
@@ -253,7 +271,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         const { checkForUpdatesDetailed, describeUpdateCheckFailure } =
           await import('../../ui/utils/updateCheck.js');
         const result = await checkForUpdatesDetailed();
-        const afterCheck = closedStatus();
+        const afterCheck = abortedStatus(epoch);
         if (afterCheck) return afterCheck;
         currentVersion ??=
           result.status === 'update'
@@ -276,7 +294,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         }
         const latestVersion = result.info.update.latest;
         const target = await resolveInstallTarget(latestVersion);
-        const afterResolve = closedStatus();
+        const afterResolve = abortedStatus(epoch);
         if (afterResolve) return afterResolve;
         prepare = target.prepare;
         checkedAt = Date.now();
@@ -289,7 +307,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
         };
         return status;
       } catch (error) {
-        const locked = closedStatus();
+        const locked = abortedStatus(epoch);
         if (locked) return locked;
         prepare = undefined;
         return fail(error);
@@ -298,6 +316,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
       if (checking === promise) checking = undefined;
     });
     checking = promise;
+    checkingEpoch = epoch;
     return promise;
   };
   const check = async (
@@ -323,7 +342,8 @@ function createUpdateController(deps: UpdateRouteDeps) {
     if (refresh) return startCheck();
     if (current) {
       if (isFresh(current)) {
-        return allowStale || !checking ? current : checking;
+        const pending = activeCheck();
+        return allowStale || !pending ? current : pending;
       }
       const pending = startCheck();
       return allowStale ? current : pending;
@@ -386,10 +406,19 @@ function createUpdateController(deps: UpdateRouteDeps) {
   return {
     check,
     invalidateSettings(): void {
+      const wasEnabled = autoUpdateEnabled === true;
       const wasDisabled = autoUpdateEnabled === false;
       autoUpdateEnabled = undefined;
       autoUpdateCheckedAt = 0;
-      if (wasDisabled && status?.state === 'unavailable') {
+      settingsEpoch += 1;
+      // Either direction of the switch has to reach the next poll: re-enabling
+      // must clear a cached "unavailable", and disabling must withdraw a cached
+      // offer instead of leaving the browser to auto-prepare into a 409.
+      if (
+        status &&
+        ((wasDisabled && status.state === 'unavailable') ||
+          (wasEnabled && status.state !== 'unavailable'))
+      ) {
         checkedAt = Number.NEGATIVE_INFINITY;
       }
     },
