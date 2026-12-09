@@ -108,16 +108,21 @@ describe('listIgnoredFiles', () => {
     // 10 MB+ of paths is a monorepo with a second `node_modules`; buffering
     // the listing through `runGitCapture` rejects past its cap and reads as
     // "nothing is ignored", so the stream has to survive this size. Long
-    // names reach the size in ~30k files instead of ~400k.
+    // names reach that size in 20k files. Create them in bounded batches.
     const long = 'd'.repeat(180);
-    const names: string[] = [];
+    const filesPerDirectory = 5000;
+    const batchSize = 50;
     for (let dir = 0; dir < 4; dir += 1) {
       const relDir = path.join('.local', `${long}${dir}`, long);
       await fs.mkdir(path.join(repoRoot, relDir), { recursive: true });
-      for (let i = 0; i < 8_000; i += 1) {
-        const rel = path.join(relDir, `${long}${i}.txt`);
-        await fs.writeFile(path.join(repoRoot, rel), '');
-        names.push(rel);
+      for (let start = 0; start < filesPerDirectory; start += batchSize) {
+        const writes = Array.from({ length: batchSize }, (_, offset) =>
+          fs.writeFile(
+            path.join(repoRoot, relDir, `${long}${start + offset}.txt`),
+            '',
+          ),
+        );
+        await Promise.all(writes);
       }
     }
 
@@ -126,7 +131,7 @@ describe('listIgnoredFiles', () => {
     expect(Buffer.byteLength(listed.join('\0'))).toBeGreaterThan(
       10 * 1024 * 1024,
     );
-    expect(listed.length).toBe(names.length);
+    expect(listed).toHaveLength(4 * filesPerDirectory);
   });
 });
 
@@ -771,10 +776,7 @@ describe('GitWorktreeService.setupWorktrees() — .worktreeinclude', () => {
     // one `!! .local/` record, while the carried entries are the files
     // inside it. The reaper must still read the checkout clean.
     await writeIgnoredFixtures();
-    await fs.writeFile(
-      path.join(repoRoot, WORKTREE_INCLUDE_FILE),
-      '.local/\n',
-    );
+    await fs.writeFile(path.join(repoRoot, WORKTREE_INCLUDE_FILE), '.local/\n');
     gitIn(repoRoot, 'add', '-f', WORKTREE_INCLUDE_FILE);
     gitIn(repoRoot, 'commit', '-q', '-m', 'include list', '--no-verify');
 
