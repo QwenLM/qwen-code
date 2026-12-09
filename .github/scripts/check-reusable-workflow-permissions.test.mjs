@@ -139,8 +139,10 @@ function parseWorkflowPermissions(source, file) {
     // key would otherwise silently drop its caller or permission declaration
     // out of checked/skipped/errors instead of being reported.
     if (
-      /^ {0,4}(?:[&!]\S*\s+)+(?:jobs|permissions|uses)\s*:/.test(line) ||
-      (inJobs && /^ {2}(?:[&!]\S*\s+)+[\w-]+\s*:/.test(line))
+      /^ {0,4}(?:[&!]\S*\s+)+(?:(['"]?)(?:jobs|permissions|uses)\1)\s*:/.test(
+        line,
+      ) ||
+      (inJobs && /^ {2}(?:[&!]\S*\s+)+(?:(['"]?)[\w-]+\1)\s*:/.test(line))
     ) {
       throw new Error(
         `${file}: unsupported tag or anchor on mapping key '${stripComment(line).trim()}'`,
@@ -867,6 +869,81 @@ describe('reusable workflow permissions contract', () => {
     for (const { label, caller } of cases) {
       const dir = mkdtempSync(
         join(tmpdir(), `reusable-perms-anchor-${label}-`),
+      );
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(
+        join(dir, 'leaf.yml'),
+        [
+          'on:',
+          '  workflow_call:',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+        ].join('\n') + '\n',
+      );
+      writeFileSync(join(dir, 'caller.yml'), caller.join('\n') + '\n');
+      assert.throws(
+        () => checkReusableWorkflowPermissions(dir),
+        /unsupported tag or anchor on mapping key/,
+        `${label} should fail closed`,
+      );
+    }
+  });
+
+  it('fails closed on quoted node-property-prefixed mapping keys instead of silently dropping them', (t) => {
+    const cases = [
+      {
+        label: 'tagged_quoted_jobs_key',
+        caller: [
+          'on:',
+          '  push:',
+          "!!str 'jobs':",
+          '  caller:',
+          '    permissions:',
+          '      contents: read',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'tagged_quoted_uses_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '    permissions:',
+          '      contents: read',
+          "    !!str 'uses': ./.github/workflows/leaf.yml",
+        ],
+      },
+      {
+        label: 'anchored_quoted_jobs_key',
+        caller: [
+          'on:',
+          '  push:',
+          "&a 'jobs':",
+          '  caller:',
+          '    permissions:',
+          '      contents: read',
+          '    uses: ./.github/workflows/leaf.yml',
+        ],
+      },
+      {
+        label: 'anchored_quoted_uses_key',
+        caller: [
+          'on:',
+          '  push:',
+          'jobs:',
+          '  caller:',
+          '    permissions:',
+          '      contents: read',
+          "    &a 'uses': ./.github/workflows/leaf.yml",
+        ],
+      },
+    ];
+    for (const { label, caller } of cases) {
+      const dir = mkdtempSync(
+        join(tmpdir(), `reusable-perms-quoted-key-${label}-`),
       );
       t.after(() => rmSync(dir, { recursive: true, force: true }));
       writeFileSync(
