@@ -3,6 +3,7 @@
 [English](daemon-oversized-acp-pipe-frames.md) | [简体中文](daemon-oversized-acp-pipe-frames.zh-CN.md)
 
 - **Issue:** [#19599](https://github.com/QwenLM/qwen-code/issues/19599)
+- **PR：** [#19622](https://github.com/QwenLM/qwen-code/pull/19622)（已合入）
 - **状态：** 已实现
 - **日期：** 2026-12-09
 
@@ -111,7 +112,7 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
 - 创建本身受 `SAME_HOST_STAGING_CREATION_TIMEOUT_MS`（10 秒）约束。超时后该
   manager 在余下生命周期内放弃 staging，避免卡死的 `TMPDIR` 被 memoize 在
   `pending` 里、让之后每次 channel 启动都重新卡住；此后才出现的目录仍会删除。
-  未达上限的瞬时失败仍允许重新尝试。
+  未达上限的瞬时失败仍允许重新尝试；过期定时器在 race 的两个分支都会清理。
 
 ### 2. 同机热附着本地直读 Transcript 与零负载 `flushOnly` 屏障
 
@@ -162,9 +163,13 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
 - 本地直读受 `LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS`（60 秒）约束，与它所替代的
   通道 RPC 的预算一致；超时以 `workflow_history_timeout` 拒绝，而不是让约 4 秒
   一次的 tasks 轮询及其背后的 HTTP 请求在卡死挂载上无限挂起。
-- 若某次列表读取跳过了不可读的 `wf_*.json`，该结果一律不写缓存：单文件读取
-  失败在下游被吞掉，而权限变化未必改动 `ino`/`mtimeNs`/`size`，缓存不完整列表
-  会让该 run 一直被隐藏直到文件被重写。改为下次轮询重试。
+- 若某次列表读取跳过了**不可读**的 `wf_*.json`，该结果一律不写缓存：权限
+  变化未必改动 `ino`/`mtimeNs`/`size`，缓存这份短列表会让该 run 一直被隐藏
+  直到文件被重写。重试无法恢复的跳过——JSON 解析失败或 schema 不合法——单独
+  计数（`listWorkflowSnapshotsInDirDetailed` 返回 `readErrors` 与 `invalid`），
+  **不**绕过缓存，避免长期存在的非法条目让每次轮询都重新解析整个目录。
+- Daemon 在 `sessionTasks` 往返**之后**才取样会话条目，因此 RPC 进行中才
+  注册（或 `cd`）的会话，本次轮询的本地历史读取仍锚定到它自己的 cwd。
 - 子进程每次轮询最多上报 `MAX_REPORTED_WORKFLOW_TOMBSTONES`（64）条删除墓碑，
   且按删除序号（而非 Map 插入顺序——重跑后再删会保持原位置）取最近的一批，
   只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，

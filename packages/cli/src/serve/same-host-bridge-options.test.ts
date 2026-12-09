@@ -735,3 +735,74 @@ describe('local workflow history cache vs readability', () => {
     }
   });
 });
+
+describe('local workflow history cache vs permanently invalid entries', () => {
+  it('still caches the listing when the only skipped file is schema-invalid', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-invalid-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-invalid-rt-')),
+    );
+    const wfDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(wfDir, { recursive: true });
+    const valid = {
+      runId: 'wf_aa000002',
+      workflowName: 'valid',
+      description: 'valid',
+      meta: null,
+      status: 'completed',
+      script: '',
+      startTime: 1,
+      endTime: 2,
+      phases: [],
+      phaseVisits: [],
+      dispatches: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      agentsRespawned: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      perPhaseTokens: [],
+      recentLogs: [],
+      events: [],
+    };
+    await fs.writeFile(
+      path.join(wfDir, 'wf_aa000002.json'),
+      JSON.stringify(valid),
+      'utf8',
+    );
+    // Readable but schema-invalid: a retry can never converge, so bypassing
+    // the cache would re-parse the whole directory on every ~4s poll.
+    await fs.writeFile(
+      path.join(wfDir, 'wf_aa000003.json'),
+      JSON.stringify({ notASnapshot: true }),
+      'utf8',
+    );
+    const opts = createSameHostBridgeOptions({
+      workspaceCwd,
+      fsFactory: (() => {}) as never,
+      allowSameHostToolWritesOutsideWorkspace: true,
+      isWorkspaceTrusted: () => true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    });
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    try {
+      const first = await read();
+      expect(first.map((t) => t.id)).toEqual(['wf_aa000002']);
+      const second = await read();
+      expect(second).toBe(first);
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});

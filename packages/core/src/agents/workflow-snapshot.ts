@@ -346,31 +346,61 @@ export async function readWorkflowSnapshot(
  * Load all persisted snapshots from a workflow runs directory, newest-first
  * by `startTime`. Tolerates a missing directory and skips unparseable files.
  */
-export async function listWorkflowSnapshotsInDir(
+export interface WorkflowSnapshotListing {
+  snapshots: WorkflowSnapshot[];
+  /** Files the read itself failed on; a later poll can still succeed. */
+  readErrors: number;
+  /** Files read fine but unparseable or schema-invalid; retry cannot converge. */
+  invalid: number;
+}
+
+/**
+ * Same listing as {@link listWorkflowSnapshotsInDir}, but separates skips a
+ * retry could recover from (unreadable file) from permanent ones (bad JSON or
+ * schema), so callers can decide whether caching a short list is safe.
+ */
+export async function listWorkflowSnapshotsInDirDetailed(
   dir: string,
-): Promise<WorkflowSnapshot[]> {
+): Promise<WorkflowSnapshotListing> {
   let files: string[];
   try {
     files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
   } catch {
-    return [];
+    return { snapshots: [], readErrors: 0, invalid: 0 };
   }
   const snapshots: WorkflowSnapshot[] = [];
+  let readErrors = 0;
+  let invalid = 0;
   for (const file of files) {
+    let raw: string;
     try {
-      const raw = await fs.readFile(path.join(dir, file), 'utf8');
+      raw = await fs.readFile(path.join(dir, file), 'utf8');
+    } catch (e) {
+      readErrors += 1;
+      debugLogger.warn(`skipping unreadable snapshot ${file}: ${e}`);
+      continue;
+    }
+    try {
       const parsed: unknown = JSON.parse(raw);
       if (!isWorkflowSnapshot(parsed)) {
+        invalid += 1;
         debugLogger.warn(`skipping invalid workflow snapshot ${file}`);
         continue;
       }
       snapshots.push(parsed);
     } catch (e) {
+      invalid += 1;
       debugLogger.warn(`skipping unparseable snapshot ${file}: ${e}`);
     }
   }
   snapshots.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
-  return snapshots;
+  return { snapshots, readErrors, invalid };
+}
+
+export async function listWorkflowSnapshotsInDir(
+  dir: string,
+): Promise<WorkflowSnapshot[]> {
+  return (await listWorkflowSnapshotsInDirDetailed(dir)).snapshots;
 }
 
 /**
