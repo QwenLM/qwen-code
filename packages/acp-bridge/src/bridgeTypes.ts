@@ -1566,6 +1566,8 @@ export interface CloseSessionOpts {
 export interface BridgeClientRequestContext {
   /** Daemon-issued client id echoed through the HTTP transport header. */
   clientId?: string;
+  /** Internal permission cleanup, not a user decline. Never read from wire input. */
+  abandonedPermission?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).

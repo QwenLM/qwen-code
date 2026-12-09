@@ -225,14 +225,13 @@ describe('ECS runner qwen update workflow', () => {
     for (const pool of pools) {
       assert.match(pool, /^ecs-update-(hk|hz)-\d+$/);
     }
-    // The fleet is hz7-hz14 and hz16 (hz7-hz13 general/review/release +
-    // hz14/hz16 dedicated verify pool): every host gets exactly one leg. The
+    // The fleet includes hz7-hz14 and hz16-hz18: every host gets one leg. The
     // former hk, hz1-hz6 and hz15 hosts have no registered runners left —
     // hz15 now runs only ephemeral container runners, which install qwen per
     // run — and a leg whose label matches no registered runner never runs and
     // is never reported. The negative pins use EXACT labels: a substring
     // `includes('hz-1')` would also match 'hz-13'.
-    for (const host of [7, 8, 9, 10, 11, 12, 13, 14, 16]) {
+    for (const host of [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18]) {
       assert.ok(
         pools.includes(`ecs-update-hz-${host}`),
         `ecs-update-hz-${host} lost its leg`,
@@ -254,8 +253,8 @@ describe('ECS runner qwen update workflow', () => {
     // no runner, not on an opaque length mismatch.
     assert.equal(
       pools.length,
-      9,
-      'one leg per host of the hz7-hz14 and hz16 fleet',
+      11,
+      'one leg per host of the hz7-hz14 and hz16-hz18 fleet',
     );
     // Static single-label runs-on: actionlint can still check every matrix
     // label it sees, and the hz14/hz16 verify pool runners do not carry the

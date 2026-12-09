@@ -2416,6 +2416,40 @@ describe('standalone release packaging', () => {
       expect(
         existsSync(path.join(extractDir, 'qwen-code', 'lib', 'patches')),
       ).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
+
+  itWithZip('skips a retired export renderer pair left in dist', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+
+    try {
+      writeFileSync('dist/export-transcript-document.js', 'stale\n');
+      writeFileSync('dist/export-transcript-document.css', 'stale\n');
+      const outDir = path.join(tmpDir, 'out');
+      execFileSync(
+        'node',
+        [
+          'scripts/create-standalone-package.js',
+          '--target',
+          'win-x64',
+          '--node-archive',
+          createFakeWindowsNodeArchive(tmpDir),
+          '--out-dir',
+          outDir,
+          '--version',
+          '0.0.0-test',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      const extractDir = path.join(tmpDir, 'extract');
+      mkdirSync(extractDir, { recursive: true });
+      extractZipForTest(path.join(outDir, 'qwen-code-win-x64.zip'), extractDir);
+
       expect(
         existsSync(
           path.join(
@@ -5689,14 +5723,6 @@ function ensureMinimalDist({
     writeFileSync(path.join(distPath, 'execution-worker.js'), '');
   }
   if (includeNpmPackageArtifacts) {
-    writeFileSync(
-      path.join(distPath, 'export-transcript-document.js'),
-      'window.QwenExportRenderer = true;\n',
-    );
-    writeFileSync(
-      path.join(distPath, 'export-transcript-document.css'),
-      'body{color:red}\n',
-    );
     writeFileSync(
       path.join(distPath, 'postinstall.js'),
       'console.log("postinstall");\n',
