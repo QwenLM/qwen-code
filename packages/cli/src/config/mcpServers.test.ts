@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
-import { assembleMcpServers } from './mcpServers.js';
+import { assembleMcpServers, getDisplayMcpServerConfig } from './mcpServers.js';
 
 /**
  * Precedence contract (#4615), lowest → highest:
@@ -93,5 +93,50 @@ describe('assembleMcpServers (precedence + scope tagging)', () => {
   it('returns only settings servers when there is no `.mcp.json`', () => {
     const result = assembleMcpServers({ usr: { command: 'user-cmd' } }, dir);
     expect(Object.keys(result)).toEqual(['usr']);
+  });
+});
+
+describe('getDisplayMcpServerConfig', () => {
+  it('replaces hydrated extension display fields with authored placeholders while preserving runtime metadata', () => {
+    const hydrated: MCPServerConfig = {
+      command: '/ext/server',
+      args: ['--token', 'hunter2'],
+      httpUrl: 'https://api.example.com/mcp?token=hunter2',
+      cwd: '/resolved/secret-dir',
+      extensionName: 'secret-ext',
+      oauth: { enabled: true },
+    };
+    const config = {
+      getActiveExtensions: () => [
+        {
+          config: {
+            name: 'secret-ext',
+            mcpServers: {
+              api: {
+                command: '/ext/server',
+                args: ['--token', '${API_TOKEN}'],
+                httpUrl: 'https://api.example.com/mcp?token=${API_TOKEN}',
+                cwd: '${WORKSPACE_DIR}',
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const display = getDisplayMcpServerConfig(config as never, 'api', hydrated);
+
+    expect(display.args).toEqual(['--token', '${API_TOKEN}']);
+    expect(display.httpUrl).toBe(
+      'https://api.example.com/mcp?token=${API_TOKEN}',
+    );
+    expect(display.cwd).toBe('${WORKSPACE_DIR}');
+    expect(display.extensionName).toBe('secret-ext');
+    expect(display.oauth).toEqual({ enabled: true });
+  });
+
+  it('returns non-extension servers unchanged', () => {
+    const server: MCPServerConfig = { command: 'node', args: ['index.js'] };
+    expect(getDisplayMcpServerConfig(undefined, 'local', server)).toBe(server);
   });
 });

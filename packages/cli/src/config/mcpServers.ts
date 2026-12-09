@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
+import type { Config, MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { loadProjectMcpServers } from './mcpJson.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 
@@ -51,5 +51,35 @@ export function assembleMcpServers(
     ...projectResult.servers,
     ...aboveProject,
     ...(cliMcpServers ?? {}),
+  };
+}
+
+/**
+ * Returns the un-hydrated extension-authored MCP server fields for display and
+ * status output so Keychain-resolved runtime secrets are never printed or
+ * serialized while keeping non-display runtime fields intact.
+ */
+export function getDisplayMcpServerConfig(
+  config: Pick<Config, 'getActiveExtensions'> | null | undefined,
+  serverName: string,
+  server: MCPServerConfig,
+): MCPServerConfig {
+  if (!server.extensionName) {
+    return server;
+  }
+  const authored = config
+    ?.getActiveExtensions?.()
+    .find((ext) => ext.config.name === server.extensionName)?.config
+    .mcpServers?.[serverName];
+  if (!authored) {
+    return server;
+  }
+  return {
+    ...server,
+    command: authored.command,
+    args: authored.args,
+    httpUrl: authored.httpUrl,
+    url: authored.url,
+    cwd: authored.cwd,
   };
 }

@@ -25807,6 +25807,97 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings/setExtensionSetting uses request-workspace trust and rejects untrusted workspace writes', async () => {
+    const untrustedSettings = makeCoreSettings();
+    (untrustedSettings as unknown as { isTrusted: boolean }).isTrusted = false;
+    mockExtensionManagerState.extensions = [
+      {
+        id: 'primary-ext',
+        name: 'primary-ext',
+        config: {
+          name: 'primary-ext',
+          version: '1.0.0',
+          settings: [{ name: 'Mode', description: 'Mode', envVar: 'MODE' }],
+        },
+        settings: [{ name: 'Mode', description: 'Mode', envVar: 'MODE' }],
+      },
+    ];
+    const { agent, agentPromise } =
+      await bootCoreSettingsAgent(untrustedSettings);
+    try {
+      vi.mocked(ExtensionManager).mockClear();
+      vi.mocked(updateSetting).mockClear();
+
+      await expect(
+        agent.extMethod('qwen/settings/setExtensionSetting', {
+          extensionId: 'primary-ext',
+          settingKey: 'MODE',
+          value: 'workspace-val',
+          scope: 'workspace',
+          cwd: '/ws-untrusted',
+        }),
+      ).rejects.toThrow(/not trusted/i);
+
+      expect(ExtensionManager).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceDir: '/ws-untrusted',
+          isWorkspaceTrusted: false,
+        }),
+      );
+      expect(updateSetting).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('qwen/settings/setExtensionSetting passes path options for primary extensions too', async () => {
+    const primaryOpts = {
+      workspaceDir: '/ws-b',
+      extensionDir: '/ext/primary',
+    };
+    mockExtensionManagerState.extensions = [
+      {
+        id: 'primary-ext',
+        name: 'primary-ext',
+        config: {
+          name: 'primary-ext',
+          version: '1.0.0',
+          settings: [{ name: 'Mode', description: 'Mode', envVar: 'MODE' }],
+        },
+        settings: [{ name: 'Mode', description: 'Mode', envVar: 'MODE' }],
+      },
+    ];
+    mockExtensionManagerState.getExtensionSettingsPathOptions
+      .mockReturnValueOnce(primaryOpts)
+      .mockReturnValueOnce(primaryOpts);
+    const { agent, agentPromise } =
+      await bootCoreSettingsAgent(makeCoreSettings());
+    try {
+      vi.mocked(updateSetting).mockClear();
+
+      await agent.extMethod('qwen/settings/setExtensionSetting', {
+        extensionId: 'primary-ext',
+        settingKey: 'MODE',
+        value: 'val',
+        scope: 'workspace',
+        cwd: '/ws-b',
+      });
+
+      expect(updateSetting).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'primary-ext' }),
+        'primary-ext',
+        'MODE',
+        expect.any(Function),
+        'workspace',
+        primaryOpts,
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/permissions/setRules validates scope and ruleType', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
