@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="470" height="258" viewBox="0 0 470 258">
+  <style>
+    text { font-family: Consolas, "Courier New", monospace; font-size: 14px; dominant-baseline: text-before-edge; white-space: pre; }
+  </style>
+  <rect width="470" height="258" fill="#000000" />
+  <g transform="translate(10, 10)">
+    <text x="0" y="19" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> Asking User                                      </text>
+    <text x="0" y="36" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">──────────────────────────────────────────────────</text>
+    <text x="0" y="53" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> Which implementation should we choose?           </text>
+    <text x="0" y="87" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ↑ 4. Choice 4                                    </text>
+    <text x="0" y="104" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">   5. Choice 5                                    </text>
+    <text x="0" y="121" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ❯ 6. Choice 6                                    </text>
+    <text x="0" y="138" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">   7. Type something.                             </text>
+    <text x="0" y="172" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ──────────────────────────────────────────────── </text>
+    <text x="0" y="189" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">   8. Chat about this                             </text>
+    <text x="0" y="223" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ↑↓ navigate · Enter select · Esc cancel          </text>
+  </g>
+</svg>

@@ -19,6 +19,7 @@ import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import {
   type Question,
+  type QuestionOption,
   type QuestionAnnotation,
   type EditorType,
   NOTES_ONLY_ANSWER,
@@ -336,33 +337,35 @@ interface ReviewViewProps {
 }
 
 /**
- * Renders a review answer from the selection indices rather than re-deriving
- * them from the joined answer string: a multi-select answer joins labels with
- * ', ' (so an exact-label lookup would drop every badge), and typed custom text
- * can equal a recommended label (so a lookup would decorate it wrongly).
- * Mirrors choiceAnswer's index convention: options.length is the custom row.
+ * Renders a review answer through the same projection that produced it, so a
+ * multi-select join keeps its badge and typed custom text that happens to equal
+ * a recommended label is never decorated.
  *
- * choiceStates holds the live draft, which runs ahead of the confirmed answer
- * on single-select questions. Only decorate while the two agree; otherwise the
- * review must keep showing the confirmed answer, not the edited draft.
+ * choiceStates holds the live draft, which runs ahead of the confirmed answer on
+ * single-select choice questions: only decorate while the two agree, otherwise
+ * the review must keep showing the confirmed answer, not the edited draft.
+ *
+ * Preview questions never dispatch choice state, and their answer is always a
+ * picked option label (PreviewQuestionView answers with option.label and keeps
+ * notes in the annotation), so an exact-label lookup is sound for that shape
+ * alone. Choice questions must not fall back to it.
  */
 function reviewAnswerDisplay(
   question: Question,
   answer: string,
   state: ChoiceState | undefined,
 ): string {
-  if (!state || choiceAnswer(question, state) !== answer) return answer;
-  return state.selected
-    .map((index) =>
-      index === question.options.length
-        ? state.text
-        : formatRecommendedLabel(
-            question.options[index]?.label ?? '',
-            question.options[index]?.recommended,
-          ),
-    )
-    .filter((value) => !!value?.trim())
-    .join(', ');
+  if (!state) {
+    if (!isPreviewQuestion(question)) return answer;
+    const option = question.options.find((o) => o.label === answer);
+    return option
+      ? formatRecommendedLabel(option.label, option.recommended)
+      : answer;
+  }
+  if (choiceAnswer(question, state) !== answer) return answer;
+  return choiceAnswer(question, state, (option) =>
+    formatRecommendedLabel(option?.label ?? '', option?.recommended),
+  );
 }
 
 const ReviewView: React.FC<ReviewViewProps> = ({
@@ -504,12 +507,22 @@ interface ChoiceState {
 }
 const EMPTY_CHOICE_STATE: ChoiceState = { selected: [], text: '' };
 
-function choiceAnswer(question: Question, state: ChoiceState): string {
+/**
+ * Single projection from selection indices to the answer string. The default
+ * undecorated form is the submitted value; the review row passes a formatter so
+ * the badge cannot drift out of sync with what the guard compares against.
+ */
+function choiceAnswer(
+  question: Question,
+  state: ChoiceState,
+  formatLabel: (option: QuestionOption | undefined) => string = (option) =>
+    option?.label ?? '',
+): string {
   return state.selected
     .map((index) =>
       index === question.options.length
         ? state.text
-        : question.options[index]?.label,
+        : formatLabel(question.options[index]),
     )
     .filter((value): value is string => !!value?.trim())
     .join(', ');

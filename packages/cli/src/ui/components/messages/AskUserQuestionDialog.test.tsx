@@ -1170,12 +1170,21 @@ describe('<AskUserQuestionDialog />', () => {
         stdin.write('\x1B[B');
         await wait();
         stdin.write('\x1B[B');
+        // Yield so the arrow escape sequence is parsed on its own, then gate the
+        // keystroke on the custom row's TextInput actually being rendered. Both
+        // are needed: without the yield the arrow and the printable key coalesce
+        // into one sequence, and without the gate a loaded runner can drop the
+        // key while the selection is still committing.
         await wait();
+        await waitForFrame(() => {
+          expect(clean(lastFrame())).toContain('❯ 3. >');
+        });
         stdin.write('A');
         await waitForFrame(() => {
           // Anchor on the custom-input row: the option list already renders
           // 'A', so a bare toContain('A') passes before the keystroke lands.
-          expect(clean(lastFrame())).toMatch(/3\.\s*>\s*A/);
+          // [ \t] not \s: clean() only strips ANSI, so \s would span rows.
+          expect(clean(lastFrame())).toMatch(/3\.[ \t]*>[ \t]*A/);
         });
         stdin.write('\r');
         await waitForFrame(() => {

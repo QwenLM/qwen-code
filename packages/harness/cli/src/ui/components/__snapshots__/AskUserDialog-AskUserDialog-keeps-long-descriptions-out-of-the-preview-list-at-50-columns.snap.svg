@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="470" height="309" viewBox="0 0 470 309">
+  <style>
+    text { font-family: Consolas, "Courier New", monospace; font-size: 14px; dominant-baseline: text-before-edge; white-space: pre; }
+  </style>
+  <rect width="470" height="309" fill="#000000" />
+  <g transform="translate(10, 10)">
+    <text x="0" y="19" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> Asking User                                      </text>
+    <text x="0" y="36" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">──────────────────────────────────────────────────</text>
+    <text x="0" y="53" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> 选择优化方向？                                   </text>
+    <text x="0" y="87" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ❯ 1.固定               ┌───────────────────────┐ </text>
+    <text x="0" y="104" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">     shape（推荐）      │  GPU busy &lt; 1%        │ </text>
+    <text x="0" y="121" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">   2. 先做 spike        └───────────────────────┘ </text>
+    <text x="0" y="155" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">                        Notes:press N to add      </text>
+    <text x="0" y="172" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">                              notes               </text>
+    <text x="0" y="206" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ──────────────────────────────────────────────── </text>
+    <text x="0" y="223" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs">   Chat about this                                </text>
+    <text x="0" y="257" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> ↑↓ navigate · Enter select · N add notes · Esc   </text>
+    <text x="0" y="274" fill="#ffffff" textLength="450" lengthAdjust="spacingAndGlyphs"> cancel                                           </text>
+  </g>
+</svg>

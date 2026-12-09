@@ -394,4 +394,71 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
       }),
     );
   });
+
+  it('keeps the badge for a preview question, which never dispatches choice state', async () => {
+    const questions: Question[] = [
+      {
+        question: 'Pick a layout?',
+        header: 'Layout',
+        options: [
+          {
+            label: 'Compact',
+            description: 'Dense rows',
+            preview: 'compact preview',
+            recommended: true,
+          },
+          {
+            label: 'Roomy',
+            description: 'Spaced rows',
+            preview: 'roomy preview',
+          },
+        ],
+        multiSelect: false,
+      },
+      {
+        question: 'Pick a cache?',
+        header: 'Cache',
+        options: [
+          { label: 'Redis', description: 'In-memory' },
+          { label: 'Memcached', description: 'Simple' },
+        ],
+        multiSelect: false,
+      },
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Q1 is a preview question: Enter picks the highlighted recommended option.
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    // Q2 is an ordinary choice question.
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('Compact (Recommended)');
+
+    // The submitted payload must stay the raw label; the preview travels in the
+    // separate annotations argument, never inside the answer string.
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        {
+          'Pick a layout?': 'Compact',
+          'Pick a cache?': 'Redis',
+        },
+        { 'Pick a layout?': { preview: 'compact preview' } },
+      ),
+    );
+  });
 });
