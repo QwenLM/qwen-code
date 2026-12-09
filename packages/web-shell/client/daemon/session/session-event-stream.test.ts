@@ -19,6 +19,7 @@ import {
   createSessionEventStreamControls,
   createSessionPageHideState,
   detachDaemonSessionBestEffort,
+  detachOutgoingSession,
   isSessionEventStreamLive,
   registerSessionPageHideRelease,
   restartSessionEventStream,
@@ -203,7 +204,7 @@ describe('session-event-stream helpers', () => {
       vi.restoreAllMocks();
     });
 
-    it('detaches adapter-owned sessions via session.detach and daemon sessions via keepalive POST', async () => {
+    it('detaches adapter-owned sessions via session.detach and daemon sessions via POST, both following the caller keepalive intent', async () => {
       const fetchMock = vi.fn().mockResolvedValue({ status: 204 });
       vi.stubGlobal('fetch', fetchMock);
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -293,17 +294,38 @@ describe('session-event-stream helpers', () => {
         clientId: 'client-1',
         detach: vi.fn(),
       } as unknown as DaemonSessionClient;
+      // The non-adapter-owned fallback follows the same caller intent as the
+      // adapter-owned branch above: live-page teardown keeps a normal fetch,
+      // pagehide teardown asks for an unload-surviving one.
       detachDaemonSessionBestEffort({
         session: daemonSession,
         adapterOwnedSessions: adapterOwned,
         baseUrl: 'http://localhost:4170',
         token: 'tok',
       });
-      await Promise.resolve();
-      expect(fetchMock).toHaveBeenCalledWith(
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
         'http://localhost:4170/session/sess-1/detach',
-        expect.objectContaining({ method: 'POST', keepalive: true }),
       );
+      expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+      expect(fetchMock.mock.calls[0]?.[1]?.keepalive).toBeUndefined();
+
+      detachDaemonSessionBestEffort({
+        session: daemonSession,
+        adapterOwnedSessions: adapterOwned,
+        baseUrl: 'http://localhost:4170',
+        token: 'tok',
+        keepalive: true,
+      });
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        'http://localhost:4170/session/sess-1/detach',
+      );
+      expect(fetchMock.mock.calls[1]?.[1]?.keepalive).toBe(true);
 
       // Missing clientId or baseUrl must no-op cleanly.
       fetchMock.mockClear();
@@ -522,10 +544,12 @@ describe('session-event-stream helpers', () => {
       expect(guard1.release(s1)).toBe(false);
       await Promise.resolve();
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock).toHaveBeenCalledWith(
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
         'http://localhost:4170/session/sess-overlap-1/detach',
-        expect.objectContaining({ method: 'POST', keepalive: true }),
       );
+      expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
+      // Live-page release: the page is not hidden, so no unload-surviving fetch.
+      expect(fetchMock.mock.calls[0]?.[1]?.keepalive).toBe(false);
       expect(teardown.inFlightSessions.has(s2)).toBe(true);
       expect(guard2.take(s2)).toBe(true);
       expect(guard2.release()).toBe(false);
@@ -553,6 +577,51 @@ describe('session-event-stream helpers', () => {
       controls.detachSessionOnPageHide(adapterSession);
 
       expect(detach).toHaveBeenCalledWith({ keepalive: true });
+    });
+
+    it('releases the retained outgoing session on both detach outcomes', async () => {
+      const teardownRef = {
+        current: createSessionPageHideState('http://a:4170', 'tok-a'),
+      };
+      const controls = createSessionEventStreamControls({
+        eventStreamRef: { current: undefined },
+        reconnectAbortRef: { current: undefined },
+        sessionRef: { current: undefined },
+        teardownRef,
+        adapterOwnedSessions: new WeakSet(),
+        restartEventStreamOnPrompt: false,
+      });
+      const warn = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      try {
+        for (const outcome of ['reject', 'resolve'] as const) {
+          const outgoing = {
+            sessionId: `sess-outgoing-${outcome}`,
+            clientId: `client-outgoing-${outcome}`,
+            detach: vi.fn(() =>
+              outcome === 'reject'
+                ? Promise.reject(new Error('detach failed'))
+                : Promise.resolve(),
+            ),
+          } as unknown as DaemonSessionClient;
+
+          const pending = detachOutgoingSession(
+            outgoing,
+            controls.retainSessionForPageHide,
+          );
+          // Reachable by the pagehide sweep while the POST is in flight.
+          expect(teardownRef.current.inFlightSessions.has(outgoing)).toBe(true);
+          await pending;
+          // A failed switch detach must not leak the retained entry.
+          expect(teardownRef.current.inFlightSessions.has(outgoing)).toBe(
+            false,
+          );
+        }
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('retains an outgoing session at its creating endpoint even when the live endpoint already moved', async () => {

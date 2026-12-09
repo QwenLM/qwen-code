@@ -1059,7 +1059,9 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
         sessionId: 'sess-endpoint-1',
         clientId: server1ClientId,
         authorization: 'Bearer tok-endpoint-1',
-        keepalive: true,
+        // Live-page endpoint change: the page is not unloading, so the release
+        // is a normal fetch regardless of session ownership.
+        keepalive: false,
       });
       expect(
         server2.detaches.filter((d) => d.sessionId === 'sess-endpoint-1'),
@@ -1782,6 +1784,21 @@ describe('SSE teardown on clearSession, session switch, and pagehide over loopba
         .loadSession('sess-settle-b')
         .catch(() => undefined);
     });
+    // Deterministic checkpoint: b's /load must be on the wire before pagehide,
+    // otherwise the pending-load rejection wins the race and b is never created
+    // (observed on macOS / Node 24), leaving nothing to release.
+    await vi.waitFor(
+      () => {
+        expect(
+          wireServer!.allRequests.some(
+            (r) =>
+              r.method === 'POST' &&
+              r.path.endsWith('/session/sess-settle-b/load'),
+          ),
+        ).toBe(true);
+      },
+      { timeout: 5_000 },
+    );
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
     });

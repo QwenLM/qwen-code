@@ -1501,8 +1501,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const teardownRef = useRef<SessionPageHideState>(
     createSessionPageHideState(resolvedBaseUrl, resolvedToken),
   );
-  teardownRef.current.baseUrl = resolvedBaseUrl;
-  teardownRef.current.token = resolvedToken;
   useSessionPageHideRelease({
     sessionRef,
     teardownRef,
@@ -1510,6 +1508,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     reconnectAbortRef,
     pendingSessionLoadRef,
     adapterOwnedSessions: adapterOwnedSessionsRef.current,
+    endpoint: { baseUrl: resolvedBaseUrl, token: resolvedToken },
   });
   const loadWarningsRef = useRef(loadWarnings);
   const historyPageSizeRef = useRef(historyPageSize);

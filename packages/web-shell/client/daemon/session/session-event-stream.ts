@@ -297,6 +297,7 @@ export function detachDaemonSessionBestEffort(opts: {
     token,
     sessionId: session.sessionId,
     clientId: session.clientId,
+    keepalive,
   }).catch((err) => {
     if (!warnOnFailure) return;
     const state = findDaemonAvailability(baseUrl, token)?.getSnapshot();
@@ -451,8 +452,15 @@ export function useSessionPageHideRelease(opts: {
   reconnectAbortRef: { current: AbortController | undefined };
   pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
+  endpoint: SessionEndpoint;
 }): void {
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  // Publish in the commit phase: an interrupted render must not leave an
+  // uncommitted daemon in the state the pagehide sweep releases to.
+  useEffect(() => {
+    opts.teardownRef.current.baseUrl = opts.endpoint.baseUrl;
+    opts.teardownRef.current.token = opts.endpoint.token;
+  }, [opts.teardownRef, opts.endpoint.baseUrl, opts.endpoint.token]);
   useEffect(() => registerSessionPageHideRelease(optsRef.current), []);
 }
