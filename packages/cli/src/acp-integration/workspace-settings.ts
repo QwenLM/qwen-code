@@ -75,6 +75,23 @@ export function canonicalWorkspacePath(workspacePath: string): string {
 }
 
 /**
+ * True when a `path.relative(root, target)` result stays inside `root`.
+ *
+ * `..` alone or a `../` prefix escapes; a child whose NAME merely starts with
+ * `..` (e.g. `..config`) does not, so a bare `startsWith('..')` reads a legal
+ * child as an escape. An absolute result is the Windows other-drive case,
+ * where `path.relative` cannot express a `../` walk at all.
+ *
+ * Shared by the env boundary and the `session/cd` containment gates so the
+ * three cannot drift apart again.
+ */
+export function isContainedRelative(rel: string): boolean {
+  return (
+    rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  );
+}
+
+/**
  * Strict identity: `dir` IS the daemon's bootstrap workspace root.
  *
  * Distinct from {@link isDaemonOwnWorkspace}, which is subtree-aware because a
@@ -116,15 +133,7 @@ export function isDaemonOwnWorkspace(daemonRoot: string, dir: string): boolean {
   const target = canonicalWorkspacePath(dir);
   if (target === root) return true;
   const rel = path.relative(root, target);
-  // `..` alone or a `../` prefix escapes the root; a child whose NAME starts
-  // with `..` (e.g. `..foo`) is still inside it, so a bare startsWith('..')
-  // would silently drop that directory's own `.env`.
-  if (
-    !rel ||
-    rel === '..' ||
-    rel.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(rel)
-  ) {
+  if (!rel || !isContainedRelative(rel)) {
     return false;
   }
   let cursor = root;

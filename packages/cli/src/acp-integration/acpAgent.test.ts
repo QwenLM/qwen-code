@@ -8937,6 +8937,66 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('skips env when a fork copy bootstraps a config in a foreign workspace', async () => {
+    // #19636: this is the call site whose two coordinates can actually diverge.
+    // The MCP restart/enable/disable routes resolve a daemon-scoped config via
+    // getWorkspaceMcpConfig, so their guard never takes the foreign branch; a
+    // fork copy whose target cwd is the source session's foreign storage root
+    // does, and nothing else exercised it.
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const targetSessionId = '22222222-2222-4222-8222-222222222222';
+    const foreign = '/work/foreign-fork';
+    const { innerConfig } = await setupSourceMocks(sessionId);
+    vi.mocked(innerConfig.storage.getProjectRoot).mockReturnValue(foreign);
+    innerConfig.getSessionService.mockReturnValue({
+      loadSession: vi.fn().mockResolvedValue({
+        conversation: { messages: [{ forkedFrom: { sessionId } }] },
+      }),
+    } as unknown as SessionService);
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'trusted-capability',
+    );
+    const internals = agent as unknown as {
+      newSessionConfig: (...args: unknown[]) => Promise<Config>;
+      cleanupUnstoredConfig: (config: Config) => Promise<void>;
+    };
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      innerConfig.getSessionSourceService.mockReturnValue({
+        list: vi.fn().mockResolvedValue({ sources: [{ title: 'Docs' }] }),
+      });
+      const targetConfig = {
+        getSessionSourceService: () => ({
+          copyFrom: vi.fn().mockResolvedValue({ warnings: [] }),
+        }),
+      } as unknown as Config;
+      const bootstrap = vi
+        .spyOn(internals, 'newSessionConfig')
+        .mockResolvedValue(targetConfig);
+      vi.spyOn(internals, 'cleanupUnstoredConfig').mockResolvedValue(undefined);
+      vi.mocked(loadSettings).mockClear();
+
+      await expect(
+        agent.extMethod('qwen/session/sources/copy', {
+          sessionId,
+          targetSessionId,
+          targetCwd: foreign,
+          attachmentIds: [],
+        }),
+      ).resolves.toEqual({ warnings: [] });
+
+      expect(bootstrap).toHaveBeenCalledOnce();
+      expect(loadSettings).toHaveBeenCalledWith(foreign, {
+        consumeCorruptionEnvVars: true,
+        skipLoadEnvironment: true,
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('uses the pool status for the top-level MCP server status', async () => {
     const manager = {
       getDiscoveryState: vi.fn().mockReturnValue(MCPDiscoveryState.COMPLETED),
@@ -9996,6 +10056,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
   it.each([
     'inside',
+    'dotdot-child',
     'sibling',
     'symlink',
     'missing',
@@ -10007,10 +10068,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await withEmptyTrustedFolders(async (directory) => {
         const root = path.join(directory, 'workspace');
         const inside = path.join(root, 'session-a');
+        // A legal child whose NAME starts with `..`: `path.relative` spells it
+        // `..config`, which a bare startsWith('..') escape test reads as a walk
+        // out of the root (#19588).
+        const dotdotChild = path.join(root, '..config');
         const sibling = path.join(directory, 'workspace-other');
         const linked = path.join(root, 'escaped');
         const file = path.join(root, 'not-a-directory');
         await fs.mkdir(inside, { recursive: true });
+        await fs.mkdir(dotdotChild, { recursive: true });
         await fs.mkdir(sibling);
         await fs.writeFile(file, 'not a directory');
         if (targetKind === 'symlink') {
@@ -10023,6 +10089,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         const canonicalRoot = await fs.realpath(root);
         const targetPath = {
           inside,
+          'dotdot-child': dotdotChild,
           sibling,
           symlink: linked,
           missing: path.join(root, 'missing'),
@@ -10044,8 +10111,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
               allowedRoots: [canonicalRoot],
             },
           );
-          if (targetKind === 'inside') {
-            const canonicalTarget = await fs.realpath(inside);
+          if (targetKind === 'inside' || targetKind === 'dotdot-child') {
+            const canonicalTarget = await fs.realpath(targetPath);
             await expect(relocation).resolves.toMatchObject({
               newCwd: canonicalTarget,
             });
