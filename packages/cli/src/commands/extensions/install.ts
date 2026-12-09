@@ -46,6 +46,14 @@ export async function handleInstall(args: InstallArgs) {
   try {
     const installMetadata = await parseInstallSource(args.source);
 
+    if (args.autoUpdate && scope === 'project') {
+      throw new Error(
+        t(
+          '--auto-update is not applicable to project-scope installs; reinstall without --auto-update to move this workspace to a new version.',
+        ),
+      );
+    }
+
     if (
       installMetadata.type !== 'git' &&
       installMetadata.type !== 'github-release' &&
@@ -91,7 +99,7 @@ export async function handleInstall(args: InstallArgs) {
     extensionManager = new ExtensionManager({
       workspaceDir,
       locale: getCurrentLanguage(),
-      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted ?? true,
+      isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted === true,
       requestConsent,
       requestChoicePlugin: requestChoicePluginNonInteractive,
       usageStatisticsEnabled: resolveUsageStatisticsEnabled(
@@ -113,10 +121,10 @@ export async function handleInstall(args: InstallArgs) {
       workspaceDir,
       undefined,
       scope === 'project'
-        ? { scope: 'workspace', workspacePath: workspaceDir }
+        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
         : { scope: 'user' },
     );
-    if (args.scope) {
+    if (args.scope && scope === 'user') {
       try {
         extensionManager.setExtensionScope(extension.name, scope);
       } catch (scopeError) {
@@ -137,7 +145,7 @@ export async function handleInstall(args: InstallArgs) {
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
-      if (args.scope && extensionManager) {
+      if (args.scope && scope === 'user' && extensionManager) {
         try {
           extensionManager.setExtensionScope(error.identity.name, scope);
         } catch (scopeError) {

@@ -1599,16 +1599,30 @@ export type DaemonSessionPrReviewDecision =
   | 'changes_requested'
   | 'review_required';
 
+export type DaemonSessionPrMergeStateStatus =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
 export interface DaemonSessionPrActivity {
   observedAt: string;
   commentsObservedAt?: string;
   headSha?: string;
+  isDraft?: boolean;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
   reviewDecision?: DaemonSessionPrReviewDecision;
   latestComment?: DaemonSessionPrCommentActivity;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
@@ -2311,7 +2325,9 @@ export interface DaemonSessionLiveState {
   /**
    * Daemon-observed activity watermark: the newest terminal of a prompt that
    * reached the running state in the current bridge, as an ISO timestamp.
-   * Absent before the first such terminal and after a bridge or runtime
+   * Unanswered question-restoration turns preserve the previous value, including
+   * on automatic abandonment; explicit answers or declines restore normal updates.
+   * Absent before the first eligible terminal and after a bridge or runtime
    * replacement. It is not proof that the transcript was flushed, so clients
    * treat it as recency for ordering only.
    */

@@ -20,7 +20,15 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.test.ts'
+      - 'packages/core/src/services/last-user-prompt-time.ts'
+      - 'packages/core/src/services/session-prompt-time-sidecar.ts'
+      - 'packages/core/src/services/session-transcript-reader.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
+      - 'packages/cli/src/serve/server/session-list.ts'
   push:
     branches:
       - 'main'
@@ -42,7 +50,15 @@ on:
       - 'packages/core/src/services/usageHistoryService.ts'
       - 'packages/core/src/services/pr-command-scanner.ts'
       - 'packages/core/src/services/pr-command-scanner.test.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.ts'
+      - 'packages/core/src/services/session-prompt-time-scanner.test.ts'
+      - 'packages/core/src/services/last-user-prompt-time.ts'
+      - 'packages/core/src/services/session-prompt-time-sidecar.ts'
+      - 'packages/core/src/services/session-transcript-reader.ts'
+      - 'packages/core/src/services/session-export-scanner.ts'
+      - 'packages/core/src/services/session-export-scanner.test.ts'
       - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
+      - 'packages/cli/src/serve/server/session-list.ts'
   workflow_dispatch:
 
 permissions:
@@ -113,7 +129,7 @@ jobs:
             packages/core/vendor/session-scan/src/qwen-session-scan.rs
 
       - name: 'Run Rust unit tests'
-        if: "${{ matrix.target == 'x64-linux' }}"
+        if: "${{ matrix.rust_target == '' }}"
         run: |-
           QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
             -o "${RUNNER_TEMP}/qwen-session-scan-tests" \
@@ -565,6 +581,85 @@ jobs:
               const prRebuilt4 = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "4"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               assert.deepEqual(parsePrFrames(prCommitted4), prByIdx, "committed scan-pr-commands --threads 4 diverges from --threads 1");
               assert.deepEqual(parsePrFrames(prRebuilt4), prByIdx, "rebuilt scan-pr-commands --threads 4 diverges from --threads 1");
+
+              // scan-prompt-time parity: active-chain/rewind/reanchor, offset normalization, SHA-256, Bloom, managed/empty/mismatch/fallback/symlink/FIFO, budgets, and >=4 MiB MT parity
+              const ptDir = path.join(tmp, "pt-chats");
+              fs.mkdirSync(ptDir);
+              const ptId1 = "33333333-3333-4333-8333-333333333301";
+              const ptPath1 = path.join(ptDir, `${ptId1}.jsonl`);
+              const ptContent1 = [
+                JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: ptId1, cwd: tmp, type: "user", timestamp: "2026-12-09T10:00:00+08:00" }),
+                JSON.stringify({ uuid: "a1", parentUuid: "u1", sessionId: ptId1, cwd: tmp, type: "assistant", timestamp: "2026-12-09T02:00:05.000Z" }),
+                JSON.stringify({ uuid: "u-aband", parentUuid: "a1", sessionId: ptId1, cwd: tmp, type: "user", timestamp: "2026-12-09T05:00:00.000Z" }),
+                JSON.stringify({ uuid: "a2", parentUuid: "a1", sessionId: ptId1, cwd: tmp, type: "assistant", timestamp: "2026-12-09T02:01:00.000Z" }),
+                JSON.stringify({ uuid: "t1", parentUuid: "a2", sessionId: ptId1, cwd: tmp, type: "system", subtype: "custom_title", timestamp: "2026-12-09T02:02:00.000Z" }),
+              ].join("\n") + "\n";
+              fs.writeFileSync(ptPath1, ptContent1);
+              const ptIdManaged = "33333333-3333-4333-8333-333333333302";
+              const ptPathManaged = path.join(ptDir, `${ptIdManaged}.jsonl`);
+              fs.writeFileSync(ptPathManaged, [
+                JSON.stringify({ uuid: "h1", parentUuid: null, sessionId: ptIdManaged, cwd: tmp, type: "system", subtype: "managed_session_header_v1" }),
+                JSON.stringify({ uuid: "u1", parentUuid: "h1", sessionId: ptIdManaged, cwd: tmp, type: "user", timestamp: "2026-12-09T01:00:00.000Z" }),
+              ].join("\n") + "\n");
+              const ptIdMis = "33333333-3333-4333-8333-333333333303";
+              const ptPathMis = path.join(ptDir, `${ptIdMis}.jsonl`);
+              fs.writeFileSync(ptPathMis, JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: "other-sid", cwd: tmp, type: "user", timestamp: "2026-12-09T01:00:00.000Z" }) + "\n");
+              const ptPathEmpty = path.join(ptDir, "empty.jsonl");
+              fs.writeFileSync(ptPathEmpty, "\n");
+              const ptReqLines = [
+                { key: "ok", path: ptPath1, expectedSessionId: ptId1, expectedSize: Buffer.byteLength(ptContent1) },
+                { key: "managed", path: ptPathManaged, expectedSessionId: ptIdManaged, expectedSize: fs.statSync(ptPathManaged).size },
+                { key: "mismatch", path: ptPathMis, expectedSessionId: ptIdMis, expectedSize: fs.statSync(ptPathMis).size },
+                { key: "empty", path: ptPathEmpty, expectedSessionId: ptId1, expectedSize: fs.statSync(ptPathEmpty).size },
+                { key: "glued", path: artPath2, expectedSessionId: artId2, expectedSize: fs.statSync(artPath2).size },
+                { key: "sym", path: artSym, expectedSessionId: artId1, expectedSize: fs.statSync(artPath1).size },
+                { key: "fifo", path: artFifo, expectedSessionId: artId1, expectedSize: 10 },
+              ].map((r) => JSON.stringify(r)).join("\n") + "\n";
+              const ptCommittedMap = parseArtBatch(runHelper(committed, ["scan-prompt-time", "-"], { input: ptReqLines, encoding: "utf8", timeout: helperTimeout }));
+              const ptRebuiltMap = parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-"], { input: ptReqLines, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(ptCommittedMap, ptRebuiltMap, "committed and rebuilt scan-prompt-time outputs differ");
+              assert.equal(ptCommittedMap.get("ok")?.status, "ok");
+              assert.equal(ptCommittedMap.get("ok")?.lastUserPromptAt, "2026-12-09T02:00:00.000Z");
+              assert.equal(ptCommittedMap.get("ok")?.leafUuid, "a2");
+              assert.equal(ptCommittedMap.get("ok")?.anchorLeafUuid, "t1");
+              assert.equal(ptCommittedMap.get("ok")?.prefixSha256, crypto.createHash("sha256").update(ptContent1).digest("hex"));
+              assert.equal(ptCommittedMap.get("ok")?.prefixUuidBloom?.count, 5);
+              assert.equal(ptCommittedMap.get("managed")?.status, "managed");
+              assert.equal(ptCommittedMap.get("mismatch")?.status, "session_mismatch");
+              assert.equal(ptCommittedMap.get("empty")?.status, "empty");
+              assert.equal(ptCommittedMap.get("glued")?.status, "fallback");
+              assert.equal(ptCommittedMap.get("sym")?.status, "fallback");
+              assert.equal(ptCommittedMap.get("fifo")?.status, "fallback");
+
+              const ptBudgetReq = JSON.stringify({ key: "kb", path: ptPath1, expectedSessionId: ptId1, expectedSize: Buffer.byteLength(ptContent1) }) + "\n";
+              assert.equal(parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--max-line-bytes", "32"], { input: ptBudgetReq, encoding: "utf8", timeout: helperTimeout })).get("kb")?.status, "line_too_large");
+              assert.equal(parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--max-index-bytes", "512"], { input: ptBudgetReq, encoding: "utf8", timeout: helperTimeout })).get("kb")?.status, "index_too_large");
+
+              const ptMtId = "33333333-3333-4333-8333-333333333309";
+              const ptMtPath = path.join(ptDir, `${ptMtId}.jsonl`);
+              const ptPad = "x".repeat(8 * 1024);
+              const ptMtLines = [];
+              for (let k = 0; k < 560; k += 1) {
+                ptMtLines.push(JSON.stringify({ uuid: `r-${k}`, parentUuid: k === 0 ? null : `r-${k - 1}`, sessionId: ptMtId, cwd: tmp, type: k % 100 === 0 ? "user" : "assistant", timestamp: `2026-12-09T01:${String(Math.floor(k / 60)).padStart(2, "0")}:${String(k % 60).padStart(2, "0")}.000Z`, pad: ptPad }));
+              }
+              const ptMtContent = ptMtLines.join("\n") + "\n";
+              fs.writeFileSync(ptMtPath, ptMtContent);
+              assert.ok(Buffer.byteLength(ptMtContent) > 4 * 1024 * 1024, "ptMtPath must exceed 4 MiB");
+              const ptMtReq = JSON.stringify({ key: "mt", path: ptMtPath, expectedSessionId: ptMtId, expectedSize: Buffer.byteLength(ptMtContent) }) + "\n";
+              const ptMt1 = parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--threads", "1"], { input: ptMtReq, encoding: "utf8", timeout: helperTimeout }));
+              const ptMt4 = parseArtBatch(runHelper(rebuilt, ["scan-prompt-time", "-", "--threads", "4"], { input: ptMtReq, encoding: "utf8", timeout: helperTimeout }));
+              const ptMtCommitted4 = parseArtBatch(runHelper(committed, ["scan-prompt-time", "-", "--threads", "4"], { input: ptMtReq, encoding: "utf8", timeout: helperTimeout }));
+              assert.deepEqual(ptMt4, ptMt1, "scan-prompt-time --threads 4 must match --threads 1");
+              assert.deepEqual(ptMtCommitted4, ptMt4, "committed and rebuilt scan-prompt-time MT outputs differ");
+              assert.equal(ptMt4.get("mt")?.status, "ok");
+
+              let wrongFlagCode = 0;
+              try {
+                runHelper(rebuilt, ["scan-artifacts", "-", "--max-index-bytes", "1024"], { input: "", stdio: "pipe", timeout: helperTimeout });
+              } catch (e) {
+                wrongFlagCode = e.status;
+              }
+              assert.equal(wrongFlagCode, 2, "--max-index-bytes on scan-artifacts must exit 2");
             } finally {
               fs.rmSync(tmp, { recursive: true, force: true });
             }

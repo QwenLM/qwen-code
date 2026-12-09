@@ -22,6 +22,7 @@ import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { loadSettings, SettingScope } from '../../../../config/settings.js';
+import { getDisplayMcpServerConfig } from '../../../../config/mcpServers.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ServerDetailStep } from '../../mcp/steps/ServerDetailStep.js';
 import { ToolListStep } from '../../mcp/steps/ToolListStep.js';
@@ -135,6 +136,11 @@ export const McpServerActionsView = ({
         status,
         source,
         config: serverConfig,
+        displayConfig: getDisplayMcpServerConfig(
+          config,
+          serverName,
+          serverConfig,
+        ),
         toolCount: serverTools.length,
         invalidToolCount: serverTools.filter((x) => !x.name || !x.description)
           .length,

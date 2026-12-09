@@ -565,11 +565,45 @@ describe('HTTP Managed Session store', () => {
         expect(
           new Headers(init?.headers).get('X-Qwen-Managed-Writer-Token'),
         ).toBe(TOKEN_A);
+        expect(server.renewCount).toBe(0);
       } finally {
         await stores.stopLocal();
       }
     },
   );
+
+  it('renews a writer lease that is about to lapse before claiming user messages', async () => {
+    const server = new FakeManagedSessionStore();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/user-messages:claim')
+        ? jsonResponse([])
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const openedAt = Date.now();
+      now.mockReturnValue(openedAt);
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      // The fake store grants 300 s.
+      now.mockReturnValue(openedAt + 290_000);
+      await expect(stores.claimUserMessages('prompt-a')).resolves.toEqual([]);
+      expect(
+        fetchFn.mock.calls
+          .slice(-2)
+          .map(([input]) => requestUrl(input).replace(/^.*\//u, '')),
+      ).toEqual(['writers:renew', 'user-messages:claim']);
+    } finally {
+      now.mockRestore();
+      await stores.stopLocal();
+    }
+  });
 
   it('keeps old stores compatible without hiding a fenced queue refusal', async () => {
     const server = new FakeManagedSessionStore();
@@ -9544,9 +9578,45 @@ describe('HTTP Managed Session store', () => {
     const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
     const scan = await journal.read();
     expect(scan.committed).toBe(session.authority.committedSequence);
-    // 107 transactions over a 100-per-page limit takes two page fetches.
-    expect(server.transactionReads).toBe(2);
+    // One page asks for more than these 107 transactions.
+    expect(server.transactionReads).toBe(1);
+    // The store may cut a page short, as it does at its byte limit.
+    server.transactionPageSize = 100;
+    await journal.read();
+    expect(server.transactionReads).toBe(3);
     await session.close();
+  });
+
+  it('restores from parsed transaction records the scan the journal bytes give', async () => {
+    const server = new FakeManagedSessionStore();
+    const { stores, session } = await bootStoresAndSession(server);
+    const messageRef = await stores.resourceStore.publish(
+      'managed-message',
+      MESSAGE_BODY,
+    );
+    for (let index = 1; index <= 3; index++) {
+      await appendMessage(session, index, messageRef);
+    }
+    server.transactionPageSize = 2;
+    const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
+    const restored = await journal.read();
+    const committed = session.authority.committedSequence;
+    const expected = scanManagedSessionJournal(
+      Buffer.concat(
+        server.storedTransactions.map((transaction) =>
+          Buffer.from(String(transaction['recordBytesBase64']), 'base64'),
+        ),
+      ),
+      SESSION_KEY,
+    );
+    await session.close();
+    expect(restored.committed).toBe(committed);
+    expect(server.transactionReads).toBeGreaterThan(1);
+    // The read lays the store's activation lease over the scanned activation.
+    expect({ ...restored, activation: undefined }).toEqual({
+      ...expected,
+      activation: undefined,
+    });
   });
 
   it('rejects a journal whose stored revisions are not contiguous', async () => {
@@ -10587,6 +10657,7 @@ class FakeManagedSessionStore {
   readonly pageOverrides: Record<string, unknown> = {};
   readonly receiptOverrides: Record<string, unknown> = {};
   transactionReads = 0;
+  transactionPageSize = 1_000;
   sealCount = 0;
   renewCount = 0;
   sealFailuresRemaining = 0;
@@ -10778,7 +10849,10 @@ class FakeManagedSessionStore {
     if (suffix === '/transactions') {
       this.transactionReads++;
       const after = Number(url.searchParams.get('afterRevision') ?? 0);
-      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const limit = Math.min(
+        Number(url.searchParams.get('limit') ?? 100),
+        this.transactionPageSize,
+      );
       const transactions = this.transactions.slice(after, after + limit);
       return jsonResponse({
         transactions,

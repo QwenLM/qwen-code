@@ -381,6 +381,7 @@ describe('SessionDetailsTooltip', () => {
                       failingChecks: ['CI / unit'],
                       failingChecksTotal: 6,
                       reviewDecision: 'changes_requested',
+                      unresolvedReviewThreads: 2,
                     },
                   },
                 ],
@@ -405,6 +406,10 @@ describe('SessionDetailsTooltip', () => {
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
       ).toContain('CI / unit (+5 more)');
+      expect(
+        details.querySelector('[data-pr-signal="unresolved_threads"]')
+          ?.textContent,
+      ).toContain('2 unresolved review threads');
       expect(
         details.querySelector('[data-pr-signal="changes_requested"]')
           ?.textContent,
@@ -515,13 +520,77 @@ describe('SessionDetailsTooltip', () => {
       );
       expect(
         details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
-      ).toContain('CI running');
+      ).toContain('Checks pending');
       expect(
         details
           .querySelector('[data-pr-signal="ci_pending"] svg')
           ?.classList.contains('lucide-circle-dot-dashed'),
       ).toBe(true);
       expect(details.querySelector('[data-pr-signal="ci"]')).toBeNull();
+
+      // Ready to merge shows both Ready to merge and Approved in details.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:30Z',
+                      commentsObservedAt: '2026-12-01T10:06:30Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'mergeable',
+                      mergeStateStatus: 'clean',
+                      checks: 'passing',
+                      reviewDecision: 'approved',
+                    },
+                  },
+                  {
+                    number: 17418,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17418',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:30Z',
+                      commentsObservedAt: '2026-12-01T10:06:30Z',
+                      isDraft: true,
+                      mergeStateStatus: 'draft',
+                      checks: 'passing',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const readyGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="17417"]',
+      )!;
+      expect(
+        readyGroup.querySelector('[data-pr-signal="ready_to_merge"]')
+          ?.textContent,
+      ).toContain('Ready to merge');
+      expect(
+        readyGroup.querySelector('[data-pr-signal="approved"]')?.textContent,
+      ).toContain('Approved');
+      const draftGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="17418"]',
+      )!;
+      expect(
+        draftGroup.querySelector(`svg.${styles.sessionPrStateDraft}`),
+      ).not.toBeNull();
+      expect(draftGroup.textContent).toContain('Draft');
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();

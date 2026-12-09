@@ -21,7 +21,7 @@ import {
   canonicalizeWorkspace,
   canonicalizeWorkspaceAsync,
 } from './acp-session-bridge.js';
-import { parseCallerSuppliedSessionId } from '../config/session-id.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { SendBridgeError } from './server/error-response.js';
 import { tryReadRuntimeWorktreeRoot } from './server/worktree-root.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';

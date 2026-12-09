@@ -33,7 +33,10 @@ import {
   isManagedExecutionTranscriptSync,
   readManagedExecutionEvidenceSync,
 } from '../utils/sessionStorageUtils.js';
-import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
+import {
+  collectMicrocompactionEdits,
+  type MicrocompactionEdit,
+} from './microcompaction/microcompact.js';
 import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
@@ -65,6 +68,7 @@ import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { modPromptTitleKey, tryGenerateSessionTitle } from './sessionTitle.js';
 import {
+  firstPromptLabelText,
   readSessionTitleSidecar,
   sessionTitleSidecarPath,
   truncateTitleForList,
@@ -122,11 +126,9 @@ import {
   prepareTranscriptRecords,
 } from '../utils/transcript-records.js';
 import {
-  getApiHistoryPromptId,
-  isApiHistoryDirectoryContext,
-} from '../utils/api-history-metadata.js';
-import { getStartupContextLength } from '../core/environmentContext.js';
-import { getRecordRewindId } from './session-api-history.js';
+  buildChatCompressionRecordPayload,
+  getRecordRewindId,
+} from './session-api-history.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -404,27 +406,6 @@ function titleText(record: ChatRecord): string | null | undefined {
     ?.displayText;
 }
 
-/**
- * The label a transcript's first user turn supports, under the same policy
- * the list reader uses to derive that label from an intact transcript: an
- * explicitly empty `displayText` projection offers nothing and lets a later
- * prompt label the session, a record without a projection falls back to its
- * own text parts, and a Mod-submitted prompt is not filtered out (the reader
- * does not filter it either). Both sidecar writers go through this one
- * function so a live write and a resume seed cannot disagree.
- */
-function firstPromptLabelText(record: ChatRecord): string | undefined {
-  const payload = record.systemPayload as UserPromptRecordPayload | undefined;
-  if (payload?.displayText !== undefined) {
-    return payload.displayText.trim() || undefined;
-  }
-  return (
-    record.message?.parts
-      ?.find((part): part is { text: string } => 'text' in part)
-      ?.text?.trim() || undefined
-  );
-}
-
 function copyGoalContext(goalContext: GoalTurnPermit): GoalTurnPermit {
   return {
     goalId: goalContext.goalId,
@@ -500,6 +481,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
   /** Optional subtype for distinguishing non-standard records */
   subtype?:
     | 'chat_compression'
+    | 'microcompaction'
     | 'memory_catalog_snapshot'
     | 'permission_context_snapshot'
     | 'slash_command'
@@ -642,6 +624,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
    */
   systemPayload?:
     | ChatCompressionRecordPayload
+    | MicrocompactionRecordPayload
     | SlashCommandRecordPayload
     | UiTelemetryRecordPayload
     | AtCommandRecordPayload
@@ -801,6 +784,10 @@ export interface ChatCompressionRecordPayload {
   /** Internal directory context, without changing the model-facing snapshot. */
   directoryContextIndices?: number[];
   completedToolCallIds?: string[];
+}
+
+export interface MicrocompactionRecordPayload {
+  edits: MicrocompactionEdit[];
 }
 
 export interface GoalTurnEndRecordPayload {
@@ -1548,12 +1535,12 @@ export class ChatRecordingService {
 
   private ensureChatsDir(): string {
     const chatsDir = path.join(this.config.storage.getProjectDir(), 'chats');
-    if (this.chatsDirEnsured) return chatsDir;
+    if (this.chatsDirEnsured && fs.existsSync(chatsDir)) return chatsDir;
     try {
       fs.mkdirSync(chatsDir, { recursive: true });
       this.chatsDirEnsured = true;
     } catch {
-      // The file creation below reports the actionable error.
+      this.chatsDirEnsured = false;
     }
     return chatsDir;
   }
@@ -1659,16 +1646,21 @@ export class ChatRecordingService {
     return filePath;
   }
 
-  private createConversationFile(filePath: string): void {
+  private createConversationFile(filePath: string, retried = false): void {
     try {
       fs.writeFileSync(filePath, '', { flag: 'wx', encoding: 'utf8' });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Failed to create conversation file at ${filePath}: ${message}`,
-        );
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EEXIST') return;
+      if (code === 'ENOENT' && !retried && this.chatsDirEnsured) {
+        this.chatsDirEnsured = false;
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        return this.createConversationFile(filePath, true);
       }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to create conversation file at ${filePath}: ${message}`,
+      );
     }
   }
 
@@ -2287,7 +2279,7 @@ export class ChatRecordingService {
         if (
           existing &&
           !existing.managed &&
-          existing.prefixSha256 &&
+          (existing.prefixSha256 || existing.prefixChunkDigest) &&
           existing.prefixUuidBloom &&
           stats.ino !== 0 &&
           existing.fileIdentity.dev === stats.dev &&
@@ -2295,6 +2287,10 @@ export class ChatRecordingService {
           existing.firstRecordOwner.sessionId === record.sessionId &&
           existing.snapshotSize < stats.size
         ) {
+          // A digest-only record's bloom covers [0, snapshotSize) only, so
+          // re-stamping its digest at the new size without extending the bloom
+          // would hide UUIDs in the gap. Leave it to the reader's tail extension.
+          if (!existing.prefixSha256) return;
           const catchUp = await this.catchUpPrefixStateFromSidecarAsync(
             transcriptPath,
             {
@@ -2368,7 +2364,7 @@ export class ChatRecordingService {
     // The projected restore carries no record stream, so a later prompt
     // cannot stand in for the original prompt when the transcript loses its head.
     if (this.managedSink || this.firstPromptUnknown) return undefined;
-    const text = firstPromptLabelText(record);
+    const text = firstPromptLabelText(record).trim();
     if (!text) return undefined;
     const project = (filePath?: string) => {
       const sidecarPath = this.titleSidecarPath(filePath);
@@ -2549,7 +2545,7 @@ export class ChatRecordingService {
       if (record.type === 'user' && record.subtype === undefined) {
         this.trackTitleText(record);
         if (firstPromptText === undefined) {
-          firstPromptText = firstPromptLabelText(record);
+          firstPromptText = firstPromptLabelText(record).trim() || undefined;
         }
       }
       if (record.type !== 'system') continue;
@@ -4692,7 +4688,8 @@ export class ChatRecordingService {
             record.type === 'assistant' ||
             record.type === 'tool_result' ||
             record.subtype === 'rewind' ||
-            record.subtype === 'chat_compression',
+            record.subtype === 'chat_compression' ||
+            record.subtype === 'microcompaction',
         )
       )
         throw new Error(
@@ -4866,6 +4863,23 @@ export class ChatRecordingService {
     }
   }
 
+  recordMicrocompaction(
+    before: readonly Content[],
+    after: readonly Content[],
+  ): void {
+    try {
+      const edits = collectMicrocompactionEdits(before, after);
+      if (!edits.length) return;
+      this.appendRecord({
+        ...this.createBaseRecord('system'),
+        subtype: 'microcompaction',
+        systemPayload: { edits },
+      });
+    } catch (error) {
+      debugLogger.error('Error saving microcompaction record:', error);
+    }
+  }
+
   /**
    * Records a chat compression checkpoint as a system record. This keeps the UI
    * history immutable while allowing resume/continue flows to reconstruct the
@@ -4873,53 +4887,18 @@ export class ChatRecordingService {
    */
   recordChatCompression(payload: ChatCompressionRecordPayload): void {
     try {
-      // Own the containers before hook rescue replaces parts on live entries;
-      // spread preserves the symbol metadata used to derive prompt identities.
-      const compressedHistory = withoutCompactionTranscriptHint(
-        payload.compressedHistory,
-      ).map((content) => ({
-        ...content,
-        ...(content.parts ? { parts: [...content.parts] } : {}),
-      }));
       const previous = this.activeBranchRecords.findLast(
         (record) => record.subtype === 'chat_compression',
       )?.systemPayload as ChatCompressionRecordPayload | undefined;
-      const previousPrefix = previous?.summaryPrefixLength ?? 0;
-      const summaryPrefixLength =
-        payload.summaryPrefixLength ??
-        (previous &&
-        isDeepStrictEqual(
-          compressedHistory.slice(0, previousPrefix),
-          previous.compressedHistory.slice(0, previousPrefix),
-        )
-          ? previousPrefix
-          : 0);
-      const promptIds = compressedHistory.map(
-        (content) => getApiHistoryPromptId(content) ?? null,
+      const systemPayload = buildChatCompressionRecordPayload(
+        payload,
+        previous,
       );
-      const directoryContextIndices = compressedHistory.flatMap(
-        (content, index) =>
-          isApiHistoryDirectoryContext(content) ? [index] : [],
-      );
-      const record: ChatRecord = {
+      this.appendRecord({
         ...this.createBaseRecord('system'),
-        type: 'system',
         subtype: 'chat_compression',
-        systemPayload: {
-          ...payload,
-          compressedHistory,
-          contextPrefixLength: getStartupContextLength(compressedHistory, {
-            includeCompressed: true,
-          }),
-          summaryPrefixLength,
-          ...(promptIds.some(Boolean) ? { promptIds } : {}),
-          ...(directoryContextIndices.length
-            ? { directoryContextIndices }
-            : {}),
-        },
-      };
-
-      this.appendRecord(record);
+        systemPayload,
+      });
     } catch (error) {
       debugLogger.error('Error saving chat compression record:', error);
     }

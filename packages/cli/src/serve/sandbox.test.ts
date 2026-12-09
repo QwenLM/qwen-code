@@ -33,15 +33,15 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { isContainerPathWithinWorkdir } from '../utils/sandbox-path.js';
+import { isContainerPathWithinWorkdir } from '@qwen-code/serve/support/utils/sandbox-path.js';
 import {
   BUILTIN_SEATBELT_PROFILES,
   getSandboxPassthroughEnvArgs,
   resolveSeatbeltProfileFile,
   start_sandbox,
 } from './sandbox.js';
-import { parseSandboxImageName } from '../utils/sandboxImageName.js';
-import { parseSandboxMountSpec } from '../utils/sandboxMounts.js';
+import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';
+import { parseSandboxMountSpec } from '@qwen-code/serve/support/utils/sandboxMounts.js';
 
 afterEach(() => {
   vi.restoreAllMocks();

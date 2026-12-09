@@ -4,11 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn as nodeSpawn } from 'node:child_process';
+import * as crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fsSync from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  hasRustPromptTimeScanHelper,
+  resetSessionPromptTimeScannerCacheForTesting,
+  setSessionPromptTimeScanSpawnForTesting,
+  type SessionPromptTimeScanSpawn,
+} from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import { buildPromptUuidBloom } from '@qwen-code/qwen-code-core/services/session-prompt-time-sidecar.js';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   SessionOrganizationService,
   GROUP_COLOR_OPTIONS,
@@ -35,6 +47,7 @@ import type {
 import {
   InvalidCursorError,
   clearPersistedSessionListCacheForTest,
+  getPersistedSessionListCacheVersions,
   hasActivePersistedSessionsCached,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
@@ -3464,4 +3477,569 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   });
+
+  it('keeps row sidecars cached past 2s while a healthy filesystem watcher is active and refreshes on sidecar writes or unwatched fallback (issue #19594)', async () => {
+    const sid = '00000000-0000-4000-8000-000000000960';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${sid}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-item5',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'healthy watcher sidecar' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    const sidecarPath = sessionArtifactSummarySidecarPath(chats, sid);
+    expect(writeSessionArtifactSummarySidecar(sidecarPath, 3)).toBe(true);
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+
+    abortHarness.reads = 0;
+    abortHarness.abortOnRead = Number.MAX_SAFE_INTEGER;
+
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions[0]?.artifactCount).toBe(3);
+      expect(abortHarness.reads).toBe(1);
+
+      // Wait past the 2s unwatched sidecar TTL without mutating the sidecar.
+      await new Promise((r) => setTimeout(r, 2_100));
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions[0]?.artifactCount).toBe(3);
+      if (process.platform === 'darwin') {
+        // Unwatched platform still falls back to the 2s TTL.
+        expect(abortHarness.reads).toBe(2);
+      } else {
+        // Healthy watcher avoids re-reading unchanged sidecars every 2s.
+        expect(abortHarness.reads).toBe(1);
+
+        // Mutating the sidecar invalidates the row via watcher immediately.
+        expect(writeSessionArtifactSummarySidecar(sidecarPath, 8)).toBe(true);
+        await vi.waitFor(
+          async () => {
+            const updated = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized', size: 20 },
+              { runtimeBaseDir },
+            );
+            expect(updated.sessions[0]?.artifactCount).toBe(8);
+          },
+          { timeout: 2_000, interval: 50 },
+        );
+        expect(abortHarness.reads).toBe(2);
+
+        // Positive control for unwatched fallback on non-darwin: when fs.watch
+        // fails to attach, the 2s sidecar TTL fallback remains active.
+        clearPersistedSessionListCacheForTest();
+        const watchFailSpy = vi
+          .spyOn(fsSync, 'watch')
+          .mockImplementation(() => {
+            throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+          });
+        try {
+          abortHarness.reads = 0;
+          const unwatched1 = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(unwatched1.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(1);
+          await new Promise((r) => setTimeout(r, 2_100));
+          const unwatched2 = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(unwatched2.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(2);
+        } finally {
+          watchFailSpy.mockRestore();
+        }
+
+        // Watchdog bound on a silent healthy watcher: even if fs.watch misses
+        // an in-place sidecar overwrite (directory mtime unchanged) while the
+        // 30s catalog snapshot stays warm, row sidecars still expire and
+        // refresh at the 15s watchdog ceiling instead of staying stale
+        // indefinitely. And if the watcher emits an error, live health
+        // degrades immediately back to the 2s fallback.
+        clearPersistedSessionListCacheForTest();
+        let watcherErrorHandler: (() => void) | undefined;
+        const silentWatchSpy = vi.spyOn(fsSync, 'watch').mockReturnValue({
+          close: vi.fn(),
+          unref: vi.fn(),
+          on: vi.fn((event: string, listener: () => void) => {
+            if (event === 'error') watcherErrorHandler = listener;
+          }),
+        } as unknown as fsSync.FSWatcher);
+        const listSessionsSpy = vi.spyOn(
+          SessionService.prototype,
+          'listSessions',
+        );
+        const baseNow = Date.now();
+        let fakeNow = baseNow;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+        const activeScope = {
+          runtimeBaseDir: new Storage(
+            workspaceCwd,
+            runtimeBaseDir,
+          ).getRuntimeBaseDir(),
+          workspaceCwd,
+          archiveState: 'active' as const,
+        };
+        try {
+          abortHarness.reads = 0;
+          const watched1 = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(watched1.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(1);
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+          // Positive control: watcher actually attached in healthy mode.
+          expect(
+            getPersistedSessionListCacheVersions(activeScope)
+              ?.hasHealthyWatcher,
+          ).toBe(true);
+
+          // In-place overwrite (no directory rename/mtime change) with silent
+          // watcher: past 2s stays cached...
+          await fs.writeFile(
+            sidecarPath,
+            JSON.stringify({
+              version: 1,
+              artifactCount: 11,
+              updatedAt: new Date(fakeNow).toISOString(),
+            }),
+          );
+          fakeNow = baseNow + 2_500;
+          const watchedMid = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(watchedMid.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(1);
+
+          // ...but once the 15s watchdog ceiling elapses (well inside the 30s
+          // catalog TTL), the sidecar refreshes without rescanning transcripts.
+          fakeNow = baseNow + 15_100;
+          const watchedBound = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(watchedBound.sessions[0]?.artifactCount).toBe(11);
+          expect(abortHarness.reads).toBe(2);
+          expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+
+          // Watcher error immediately degrades live watcher health to false
+          // while the snapshot is still cached, restoring the 2s TTL fallback.
+          clearPersistedSessionListCacheForTest();
+          watcherErrorHandler = undefined;
+          const baseNow2 = baseNow + 40_000;
+          fakeNow = baseNow2;
+          abortHarness.reads = 0;
+          const beforeErr = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(beforeErr.sessions[0]?.artifactCount).toBe(11);
+          expect(abortHarness.reads).toBe(1);
+          expect(
+            getPersistedSessionListCacheVersions(activeScope)
+              ?.hasHealthyWatcher,
+          ).toBe(true);
+          expect(watcherErrorHandler).toBeDefined();
+
+          fakeNow = baseNow2 + 100;
+          watcherErrorHandler!();
+          expect(
+            getPersistedSessionListCacheVersions(activeScope)
+              ?.hasHealthyWatcher,
+          ).toBe(false);
+
+          await fs.writeFile(
+            sidecarPath,
+            JSON.stringify({
+              version: 1,
+              artifactCount: 14,
+              updatedAt: new Date(fakeNow).toISOString(),
+            }),
+          );
+          fakeNow = baseNow2 + 2_100;
+          const afterErr = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(afterErr.sessions[0]?.artifactCount).toBe(14);
+          expect(abortHarness.reads).toBe(2);
+        } finally {
+          nowSpy.mockRestore();
+          listSessionsSpy.mockRestore();
+          silentWatchSpy.mockRestore();
+        }
+      }
+    } finally {
+      abortHarness.abortOnRead = 2;
+    }
+  });
+  it('batches cold sortBy=lastUserPromptAt enrichment into a single Rust helper spawn and matches JS order', async () => {
+    const hasHelper = Boolean(resolveSessionScanner());
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    const fixtures = [
+      {
+        sid: '00000000-0000-4000-8000-000000000961',
+        ts: '2026-06-01T01:00:00.000Z',
+        mtime: new Date('2026-06-01T05:00:00.000Z'),
+      },
+      {
+        sid: '00000000-0000-4000-8000-000000000962',
+        ts: '2026-06-01T03:00:00.000Z',
+        mtime: new Date('2026-06-01T04:00:00.000Z'),
+      },
+      {
+        sid: '00000000-0000-4000-8000-000000000963',
+        ts: '2026-06-01T02:00:00.000Z',
+        mtime: new Date('2026-06-01T06:00:00.000Z'),
+      },
+    ];
+    for (const f of fixtures) {
+      const fp = path.join(chats, `${f.sid}.jsonl`);
+      await fs.writeFile(
+        fp,
+        `${JSON.stringify({
+          uuid: `u-${f.sid}`,
+          parentUuid: null,
+          sessionId: f.sid,
+          timestamp: f.ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `Prompt ${f.sid}` }] },
+          cwd: workspaceCwd,
+        })}\n`,
+      );
+      await fs.utimes(fp, f.mtime, f.mtime);
+    }
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+
+    const prevMinFiles = process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+    const prevMinBytes = process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+    const prevDisable = process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+    let spawnCount = 0;
+    const nativeOkKeys = new Set<string>();
+    try {
+      // JS baseline (without persisting sidecars so the Rust arm runs cold)
+      process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+      const jsRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir, allowSidecarWrite: false },
+      );
+
+      // Rust batched fast track (single spawn for all 3 cold sessions)
+      delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '2';
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      resetSessionTranscriptIndexCacheForTest();
+      clearPersistedSessionListCacheForTest();
+      resetSessionPromptTimeScannerCacheForTesting();
+      setSessionPromptTimeScanSpawnForTesting(((
+        ...args: Parameters<typeof nodeSpawn>
+      ) => {
+        spawnCount += 1;
+        const child = nodeSpawn(...args);
+        let stdoutBuf = '';
+        child.stdout?.on('data', (chunk: Buffer) => {
+          stdoutBuf += chunk.toString('utf8');
+          const lines = stdoutBuf.split('\n');
+          stdoutBuf = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const ev = JSON.parse(line) as {
+                type?: string;
+                status?: string;
+                key?: string;
+              };
+              if (ev.type === 'result' && ev.status === 'ok' && ev.key) {
+                nativeOkKeys.add(ev.key);
+              }
+            } catch {
+              // Ignore non-JSON lines if any.
+            }
+          }
+        });
+        return child;
+      }) as SessionPromptTimeScanSpawn);
+
+      const rustRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir },
+      );
+
+      expect(rustRes.sessions.map((s) => s.sessionId)).toEqual([
+        fixtures[1]!.sid,
+        fixtures[2]!.sid,
+        fixtures[0]!.sid,
+      ]);
+      expect(
+        rustRes.sessions.map((s) => ({
+          id: s.sessionId,
+          ts: s.lastUserPromptAt,
+        })),
+      ).toEqual(
+        jsRes.sessions.map((s) => ({
+          id: s.sessionId,
+          ts: s.lastUserPromptAt,
+        })),
+      );
+      if (hasHelper) {
+        expect(spawnCount).toBe(1);
+        expect(nativeOkKeys.size).toBe(3);
+      }
+
+      // Repeat call after sidecars are written must NOT spawn Rust again.
+      resetSessionTranscriptIndexCacheForTest();
+      clearPersistedSessionListCacheForTest();
+      const repeatRes = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { sortBy: 'lastUserPromptAt', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(repeatRes.sessions.map((s) => s.sessionId)).toEqual(
+        rustRes.sessions.map((s) => s.sessionId),
+      );
+      if (hasHelper) {
+        expect(spawnCount).toBe(1);
+      }
+    } finally {
+      resetSessionPromptTimeScannerCacheForTesting();
+      if (prevMinFiles === undefined) {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+      } else {
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = prevMinFiles;
+      }
+      if (prevMinBytes === undefined) {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      } else {
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = prevMinBytes;
+      }
+      if (prevDisable === undefined) {
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      } else {
+        process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisable;
+      }
+    }
+  });
+
+  it.each(['exit-1-mid-stream', 'malformed-frame-mid-stream'] as const)(
+    'falls back to JS and preserves page order when native batch fails mid-page (%s)',
+    async (failureMode) => {
+      if (!resolveSessionScanner()) return;
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      await fs.mkdir(chats, { recursive: true });
+      const fixtures = [
+        {
+          sid: '00000000-0000-4000-8000-000000000971',
+          ts: '2026-06-02T01:00:00.000Z',
+          mtime: new Date('2026-06-02T05:00:00.000Z'),
+        },
+        {
+          sid: '00000000-0000-4000-8000-000000000972',
+          ts: '2026-06-02T03:00:00.000Z',
+          mtime: new Date('2026-06-02T04:00:00.000Z'),
+        },
+        {
+          sid: '00000000-0000-4000-8000-000000000973',
+          ts: '2026-06-02T02:00:00.000Z',
+          mtime: new Date('2026-06-02T06:00:00.000Z'),
+        },
+      ];
+      const fileContents = new Map<string, string>();
+      for (const f of fixtures) {
+        const fp = path.join(chats, `${f.sid}.jsonl`);
+        const content = `${JSON.stringify({
+          uuid: `u-${f.sid}`,
+          parentUuid: null,
+          sessionId: f.sid,
+          timestamp: f.ts,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `Prompt ${f.sid}` }] },
+          cwd: workspaceCwd,
+        })}\n`;
+        fileContents.set(fp, content);
+        await fs.writeFile(fp, content);
+        await fs.utimes(fp, f.mtime, f.mtime);
+      }
+
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => []),
+      } as unknown as AcpSessionBridge;
+
+      const prevMinFiles = process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+      const prevMinBytes = process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      const prevDisable = process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      let spawnCount = 0;
+      let killedMidStream = false;
+      try {
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = '2';
+        process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+        resetSessionTranscriptIndexCacheForTest();
+        clearPersistedSessionListCacheForTest();
+        resetSessionPromptTimeScannerCacheForTesting();
+
+        setSessionPromptTimeScanSpawnForTesting((() => {
+          spawnCount += 1;
+          const child = new EventEmitter() as EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            kill: ReturnType<typeof vi.fn>;
+          };
+          child.stdin = new PassThrough();
+          child.stdout = new PassThrough();
+          child.kill = vi.fn(() => {
+            killedMidStream = true;
+            return true;
+          });
+          let stdinText = '';
+          child.stdin.on('data', (chunk: Buffer) => {
+            stdinText += chunk.toString('utf8');
+          });
+          child.stdin.on('end', () => {
+            const firstReqLine = stdinText
+              .split('\n')
+              .map((l) => l.trim())
+              .find((l) => l.length > 0);
+            const firstReq = JSON.parse(firstReqLine!) as {
+              key: string;
+              expectedSessionId: string;
+            };
+            const firstContent = fileContents.get(firstReq.key)!;
+            const firstFixture = fixtures.find(
+              (f) => f.sid === firstReq.expectedSessionId,
+            )!;
+            child.stdout.write('{"version":1,"type":"header"}\n');
+            child.stdout.write(
+              `${JSON.stringify({
+                type: 'result',
+                key: firstReq.key,
+                status: 'ok',
+                lastUserPromptAt: firstFixture.ts,
+                leafUuid: `u-${firstFixture.sid}`,
+                firstRecordOwner: {
+                  sessionId: firstFixture.sid,
+                  cwd: workspaceCwd,
+                },
+                prefixSha256: crypto
+                  .createHash('sha256')
+                  .update(firstContent)
+                  .digest('hex'),
+                prefixUuidBloom: buildPromptUuidBloom(
+                  [`u-${firstFixture.sid}`],
+                  1,
+                ),
+                estimatedBytes: 1024,
+              })}\n`,
+            );
+            if (failureMode === 'malformed-frame-mid-stream') {
+              child.stdout.end('{malformed-json\n');
+              queueMicrotask(() => child.emit('close', 0, null));
+            } else {
+              child.stdout.end();
+              queueMicrotask(() => child.emit('close', 1, null));
+            }
+          });
+          return child;
+        }) as unknown as SessionPromptTimeScanSpawn);
+
+        const res = await listWorkspaceSessionsForResponse(
+          bridge,
+          workspaceCwd,
+          { sortBy: 'lastUserPromptAt', size: 20 },
+          { runtimeBaseDir, allowSidecarWrite: false },
+        );
+
+        expect(res.sessions.map((s) => s.sessionId)).toEqual([
+          fixtures[1]!.sid,
+          fixtures[2]!.sid,
+          fixtures[0]!.sid,
+        ]);
+        expect(res.sessions.map((s) => s.lastUserPromptAt)).toEqual([
+          fixtures[1]!.ts,
+          fixtures[2]!.ts,
+          fixtures[0]!.ts,
+        ]);
+        // Failed batched sessions must fall back straight to JS via wasIncluded
+        // without spawning replacement single-file helpers or retiring the binary.
+        expect(spawnCount).toBe(1);
+        expect(killedMidStream).toBe(
+          failureMode === 'malformed-frame-mid-stream',
+        );
+        expect(hasRustPromptTimeScanHelper()).toBe(true);
+      } finally {
+        resetSessionPromptTimeScannerCacheForTesting();
+        if (prevMinFiles === undefined) {
+          delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'];
+        } else {
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_FILES'] = prevMinFiles;
+        }
+        if (prevMinBytes === undefined) {
+          delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+        } else {
+          process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = prevMinBytes;
+        }
+        if (prevDisable === undefined) {
+          delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+        } else {
+          process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = prevDisable;
+        }
+      }
+    },
+  );
 });

@@ -90,7 +90,7 @@ vi.mock('./serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
-vi.mock('./utils/startupProfiler.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/startupProfiler.js', () => ({
   initStartupProfiler: mocks.initStartupProfiler,
 }));
 
