@@ -554,4 +554,41 @@ class ManagedAcpStoreTest {
         assertThat(store.completeControlRequest(perm2.id(), "s1", "{}")).isTrue();
         assertThat(store.completeControlRequest(nextNew.id(), "s3", "{}")).isTrue();
     }
+
+    @Test
+    void reservesAndCompletesAllP2aQwenVendorMethodsUnderSchemaConstraint() {
+        String id = store.createConnection(tenant, false);
+        String hash = ManagedAcpStore.hash(id);
+        int rpcId = 100;
+        for (String method : ManagedAcpFrames.QWEN_VENDOR_METHODS) {
+            var reservation = store.reserveControlPending(hash, Integer.toString(rpcId++), method,
+                    method.startsWith("_qwen/session/") ? "s1" : null, null, null);
+            assertThat(store.completeControlRequest(reservation.id(),
+                    method.startsWith("_qwen/session/") ? "s1" : null, "{\"ok\":true}")).isTrue();
+        }
+        assertThat(store.listControlRequestsFrom(hash, 1L))
+                .extracting(ManagedAcpStore.ControlRequest::method)
+                .containsExactlyElementsOf(ManagedAcpFrames.QWEN_VENDOR_METHODS);
+    }
+
+    @Test
+    void touchControlRequestRenewsGmtModifiedWhilePendingAndFailsOnceSettled() {
+        String id = store.createConnection(tenant, false);
+        String hash = ManagedAcpStore.hash(id);
+        var pending = store.reserveControlPending(hash, "201", "_qwen/sessions/archive", null, null, null);
+        jdbc.update("UPDATE ma_acp_control_request SET gmt_modified = gmt_modified - 5000 WHERE id = ?",
+                pending.id());
+        long aged = store.listControlRequestsFrom(hash, pending.id()).get(0).gmtModified();
+
+        assertThat(store.touchControlRequest(pending.id())).isTrue();
+        long renewed = store.listControlRequestsFrom(hash, pending.id()).get(0).gmtModified();
+        assertThat(renewed).isGreaterThan(aged);
+
+        assertThat(store.failControlRequest(pending.id(), 500, "acp_request_failed", "timed out")).isTrue();
+        assertThat(store.touchControlRequest(pending.id())).isFalse();
+
+        var completed = store.reserveControlPending(hash, "202", "_qwen/sessions/delete", null, null, null);
+        assertThat(store.completeControlRequest(completed.id(), null, "{\"removed\":[]}")).isTrue();
+        assertThat(store.touchControlRequest(completed.id())).isFalse();
+    }
 }

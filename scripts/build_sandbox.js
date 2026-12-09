@@ -31,6 +31,10 @@ import os from 'node:os';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
 import cliPkgJson from '../packages/cli/package.json' with { type: 'json' };
+import {
+  BUILDER_TARBALL_COPY_LINE,
+  RUNTIME_STAGE_MARKER,
+} from './build_sandbox_markers.js';
 
 const argv = yargs(hideBin(process.argv))
   .option('s', {
@@ -152,10 +156,6 @@ function printCapturedBuildOutput(error) {
 const isWindows = os.platform() === 'win32';
 const shellToUse = isWindows ? 'powershell.exe' : '/bin/bash';
 
-const BUILDER_TARBALL_COPY_LINE =
-  'COPY --from=builder /home/node/app/dist/*.tgz /tmp/';
-const RUNTIME_STAGE_MARKER = '# Runtime stage';
-
 function preparePrebuiltContext(dockerfile) {
   if (os.platform() !== 'linux') {
     throw new Error(
@@ -197,11 +197,11 @@ function preparePrebuiltContext(dockerfile) {
     console.log('packing prebuilt tarballs...');
     execFileSync('npm', ['pack', '--pack-destination', stagingDir], {
       cwd: distDir,
-      stdio: 'ignore',
+      stdio: 'inherit',
     });
     execFileSync('npm', ['pack', '--pack-destination', stagingDir], {
       cwd: nativeDir,
-      stdio: 'ignore',
+      stdio: 'inherit',
     });
     const stagedDockerfile = join(stagingDir, 'Dockerfile');
     writeFileSync(

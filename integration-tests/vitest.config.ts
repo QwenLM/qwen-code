@@ -28,6 +28,13 @@ const isContainerSandbox = sandboxMode === 'docker' || sandboxMode === 'podman';
 // host-process harnesses, or already describe.skipIf under container sandboxes.
 // Excluding them here avoids both redundant host-only execution and ~70s of
 // serial Vitest module collection on Docker/Podman CI lanes.
+//
+// Keep honest: this list is hand-maintained and its failure mode is silent — a
+// suite that needs the container but matches an entry is removed from the
+// Docker/Podman lane and the job still passes. Re-derive it by listing the
+// suites that force QWEN_SANDBOX='false' /
+// InteractiveSession({ inheritEnv: false }) and diffing them against
+// `git ls-files 'integration-tests/**/*.test.ts'`.
 const containerSandboxExcludes = isContainerSandbox
   ? [
       '**/interactive/mods-*.test.ts',

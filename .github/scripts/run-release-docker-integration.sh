@@ -170,6 +170,9 @@ if [ "$image_inspect_status" -ne 0 ]; then
   prebuilt_args=()
   if [ "$(uname -s)" = 'Linux' ] && [ -f scripts/build_sandbox.js ] && grep -q -- "'prebuilt'" scripts/build_sandbox.js; then
     prebuilt_args=(--prebuilt)
+    echo "sandbox image build: reusing host dist via --prebuilt"
+  else
+    echo "::notice::sandbox image build: --prebuilt unavailable on this ref/host; using the full in-Docker build"
   fi
   # See e2e.yml: closing the lock descriptors in the child keeps a descendant
   # that outlives this job from holding the lock.

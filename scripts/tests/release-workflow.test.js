@@ -6033,7 +6033,6 @@ describe('release lane runner routing', () => {
       'npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-',
     );
   });
-
   it('passes the runner environment to integration test configuration', () => {
     for (const [name, expectedSteps] of [
       ['integration_none', 1],

@@ -18,7 +18,7 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
-import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { matchesIfNoneMatch } from './if-none-match.js';
 import {
   getPersistedSessionListCacheVersions,
@@ -234,17 +234,17 @@ function getChatsDirForContext(
   );
 }
 
-/**
- * Checks whether a conditional `GET .../sessions` request with `If-None-Match`
- * can be answered immediately with `304 Not Modified` without scanning or
- * rebuilding the session list.
- */
-export async function tryFastSessionListNotModified(
+interface FastEtagCheckResult {
+  etag?: string;
+  orgStamp?: string;
+}
+
+async function checkFastSessionListNotModified(
   ifNoneMatch: string | undefined,
   ctx: SessionListEtagContext,
-): Promise<string | undefined> {
-  if (!ifNoneMatch) return undefined;
-  if (!ctx.usePersisted) return undefined;
+): Promise<FastEtagCheckResult> {
+  if (!ifNoneMatch) return {};
+  if (!ctx.usePersisted) return {};
 
   const archiveState = ctx.options.archiveState ?? 'active';
   const resolvedRuntimeBaseDir = new Storage(
@@ -258,7 +258,36 @@ export async function tryFastSessionListNotModified(
   );
   const record = fastEtagEntries.get(cacheKey);
   if (!record || !matchesIfNoneMatch(ifNoneMatch, record.etag)) {
-    return undefined;
+    return {};
+  }
+
+  // Check synchronous in-memory live state first so live-session misses avoid
+  // unnecessary org-store and chats-directory stat syscalls.
+  const liveFingerprint = computeLiveFingerprint(
+    ctx.bridge,
+    ctx.workspaceCwd,
+    ctx.mergeLive,
+    ctx.liveOnly,
+    archiveState,
+    record.pageSessionIds,
+  );
+  if (
+    liveFingerprint === undefined ||
+    liveFingerprint !== record.liveFingerprint
+  ) {
+    return {};
+  }
+
+  // Check org store before peeking chats/ so organized-view misses skip
+  // chats/ stat in tryFast and reuse this orgStamp during capture.
+  const orgStamp = await readOrgStamp(
+    ctx.workspaceCwd,
+    resolvedRuntimeBaseDir,
+    ctx.options.view,
+    ctx.signal,
+  );
+  if (orgStamp !== record.orgStamp) {
+    return { orgStamp };
   }
 
   const chatsDir = getChatsDirForContext(
@@ -282,52 +311,43 @@ export async function tryFastSessionListNotModified(
     fresh.contentVersion !== record.persistedContentVersion ||
     fresh.sidecarVersion !== record.persistedSidecarVersion
   ) {
-    return undefined;
+    return { orgStamp };
   }
   if (
     !fresh.hasHealthyWatcher &&
     Date.now() - record.recordedAt >= UNWATCHED_ETAG_MAX_AGE_MS
   ) {
-    return undefined;
-  }
-  const orgStamp = await readOrgStamp(
-    ctx.workspaceCwd,
-    resolvedRuntimeBaseDir,
-    ctx.options.view,
-    ctx.signal,
-  );
-  if (orgStamp !== record.orgStamp) return undefined;
-
-  const liveFingerprint = computeLiveFingerprint(
-    ctx.bridge,
-    ctx.workspaceCwd,
-    ctx.mergeLive,
-    ctx.liveOnly,
-    archiveState,
-    record.pageSessionIds,
-  );
-  if (
-    liveFingerprint === undefined ||
-    liveFingerprint !== record.liveFingerprint
-  ) {
-    return undefined;
+    return { orgStamp };
   }
 
   if (
     record.worktreeTargets.length > 0 &&
     !(await worktreeTargetsStillMatch(record.worktreeTargets, ctx.signal))
   ) {
-    return undefined;
+    return { orgStamp };
   }
 
   // Refresh LRU recency.
   fastEtagEntries.delete(cacheKey);
   fastEtagEntries.set(cacheKey, record);
-  return record.etag;
+  return { etag: record.etag, orgStamp };
+}
+
+/**
+ * Checks whether a conditional `GET .../sessions` request with `If-None-Match`
+ * can be answered immediately with `304 Not Modified` without scanning or
+ * rebuilding the session list.
+ */
+export async function tryFastSessionListNotModified(
+  ifNoneMatch: string | undefined,
+  ctx: SessionListEtagContext,
+): Promise<string | undefined> {
+  return (await checkFastSessionListNotModified(ifNoneMatch, ctx)).etag;
 }
 
 export async function captureSessionListEtagBefore(
   ctx: SessionListEtagContext,
+  prefetchedOrgStamp?: string,
 ): Promise<SessionListEtagCapture> {
   const archiveState = ctx.options.archiveState ?? 'active';
   const resolvedRuntimeBaseDir = new Storage(
@@ -340,12 +360,13 @@ export async function captureSessionListEtagBefore(
     archiveState,
   );
   const orgStampBefore = ctx.usePersisted
-    ? await readOrgStamp(
+    ? (prefetchedOrgStamp ??
+      (await readOrgStamp(
         ctx.workspaceCwd,
         resolvedRuntimeBaseDir,
         ctx.options.view,
         ctx.signal,
-      )
+      )))
     : 'none';
   return {
     cacheKey,
@@ -494,16 +515,16 @@ export async function sendSessionListWithEtag(
   runPersisted: <T>(fn: () => Promise<T>) => Promise<T>,
 ): Promise<void> {
   const ifNoneMatch = req.header('if-none-match');
-  const fastEtag = await tryFastSessionListNotModified(ifNoneMatch, ctx);
+  const fastCheck = await checkFastSessionListNotModified(ifNoneMatch, ctx);
   ctx.signal?.throwIfAborted();
   if (res.destroyed) return;
-  if (fastEtag !== undefined) {
-    res.setHeader('ETag', fastEtag);
+  if (fastCheck.etag !== undefined) {
+    res.setHeader('ETag', fastCheck.etag);
     res.status(304).end();
     return;
   }
 
-  const capture = await captureSessionListEtagBefore(ctx);
+  const capture = await captureSessionListEtagBefore(ctx, fastCheck.orgStamp);
   ctx.signal?.throwIfAborted();
   let observedLiveSessions: readonly BridgeSessionSummary[] | undefined;
   let observedCatalogVersions:

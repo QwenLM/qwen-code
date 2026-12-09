@@ -17,6 +17,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  BUILDER_TARBALL_COPY_LINE,
+  RUNTIME_STAGE_MARKER,
+} from '../build_sandbox_markers.js';
 
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -216,6 +220,42 @@ describe.skipIf(os.platform() === 'win32')(
         }
       } finally {
         rmSync(emptyWorkspace, { recursive: true, force: true });
+      }
+    });
+
+    it('pins the Dockerfile markers the --prebuilt path slices on', () => {
+      const dockerfile = readFileSync(
+        path.join(repoRoot, 'Dockerfile'),
+        'utf8',
+      );
+      expect(dockerfile.split(RUNTIME_STAGE_MARKER)).toHaveLength(2);
+      const runtimeStage = dockerfile.slice(
+        dockerfile.indexOf(RUNTIME_STAGE_MARKER),
+      );
+      // The --prebuilt build context holds only the staged Dockerfile and the
+      // two tarballs, so the runtime stage's COPY/ADD inventory must be exactly
+      // this one builder-sourced tarball copy: a second COPY --from=builder
+      // would reference the absent builder stage and fail the release build.
+      expect(
+        runtimeStage
+          .split('\n')
+          .filter((line) => /^\s*(COPY|ADD)\s/i.test(line)),
+      ).toEqual([BUILDER_TARBALL_COPY_LINE]);
+      // The staged slice must also carry the ARG/ENV declarations the runtime
+      // stage depends on: hoisting a default above the marker (e.g. keeping a
+      // bare `ARG SANDBOX_NAME` in the stage) would ship an image with SANDBOX
+      // unset while this COPY/ADD pin stays green.
+      for (const decl of [
+        'ARG SANDBOX_NAME="qwen-code-sandbox"',
+        'ARG CLI_VERSION_ARG',
+        'ARG APT_MIRROR=',
+        'ARG NPM_CONFIG_REGISTRY=',
+        'ENV SANDBOX="$SANDBOX_NAME"',
+        'ENV CLI_VERSION=$CLI_VERSION_ARG',
+        'ENV NPM_CONFIG_PREFIX=/usr/local/share/npm-global',
+        'ENV PATH=$PATH:/usr/local/share/npm-global/bin',
+      ]) {
+        expect(runtimeStage).toContain(decl);
       }
     });
   },

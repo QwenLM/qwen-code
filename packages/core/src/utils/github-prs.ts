@@ -925,8 +925,107 @@ export interface FetchGitHubPullRequestsOptions {
    * (504); branch-mapping consumers like PR backfill don't need it.
    */
   slim?: boolean;
+  /**
+   * `[HOST/]OWNER/REPO` to list instead of the repository `cwd` resolves.
+   * A workspace that is not a checkout (an ops or docs directory) resolves
+   * no repository at all, so its caller names the one the bindings belong
+   * to. With this set the child runs in `cwd` even when no git root exists.
+   */
+  repo?: string;
   /** Cancels the in-flight `gh` subprocess and waits for it to be reaped. */
   signal?: AbortSignal;
+}
+
+/**
+ * `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
+ * A bound PR on an Enterprise host must keep that host: a bare owner/repo
+ * would resolve on github.com (or GH_HOST) and could answer with a foreign
+ * same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
+ * (optionally :port) prefix — never a URL, whitespace, or a leading '-'
+ * (mirroring isSafeLogRange) so a crafted value can never introduce flags.
+ * The host must be dotted or carry a port so `owner/repo/extra` can never
+ * pass as host-qualified. Shared by every wrapper that takes a caller-sent
+ * repository so the argv gate cannot drift between them.
+ */
+export function isSafeGhRepoArg(repo: string): boolean {
+  return (
+    !repo.startsWith('-') &&
+    (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
+      /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
+        repo,
+      ))
+  );
+}
+
+/**
+ * The host a validated `[HOST/]OWNER/REPO` slug names, or `undefined` when the
+ * slug is hostless (gh resolves it against github.com or GH_HOST) or malformed.
+ * A route applies the host trust gate only to a slug that actually names an
+ * endpoint, so a malformed slug still gets the argv gate's own error rather
+ * than a host refusal.
+ *
+ * Returned in the exact endpoint spelling (`canonicalGhRepoHost`) that both the
+ * trust gate and `canonicalGhRepoArg` use — lowercased, default `:443` elided,
+ * non-default port kept, and `www.` folded ONLY for `www.github.com` — so gate
+ * and spawn cannot diverge. A shape the argv gate accepts but `new URL` rejects
+ * (invalid punycode, port above 65535) still returns the lowercased raw token
+ * so the trust gate compares and refuses it rather than treating it as hostless.
+ */
+export function ghRepoArgHost(repo: string): string | undefined {
+  if (!isSafeGhRepoArg(repo)) return undefined;
+  const parts = repo.split('/');
+  if (parts.length !== 3) return undefined;
+  return canonicalGhRepoHost(parts[0]!);
+}
+
+/**
+ * The slug with its host in canonical endpoint spelling (`canonicalGhRepoHost`),
+ * or `undefined` for a hostless or malformed slug (which the caller passes
+ * through unchanged). gh builds its API base from the selector's host verbatim,
+ * so an explicit default port reaches `https://github.com:443/api/graphql` and
+ * GitHub answers 422; the canonical spelling names the same endpoint and works.
+ * A non-default port and an enterprise `www.` prefix survive, since each names
+ * a distinct endpoint.
+ */
+export function canonicalGhRepoArg(repo: string): string | undefined {
+  const host = ghRepoArgHost(repo);
+  if (host === undefined) return undefined;
+  const parts = repo.split('/');
+  return `${host}/${parts[1]}/${parts[2]}`;
+}
+
+/**
+ * The host as an ENDPOINT, not as a comparison identity: lowercased, default
+ * port elided, and `www.` folded only for `github.com`. Both the host trust
+ * gate (`isAllowedPrSelectorHost`) and every `gh` selector builder use this
+ * spelling so an apex trust entry (`ghe.corp.example`) can never authorise a
+ * `www.` enterprise endpoint (`www.ghe.corp.example`) — where `gh api
+ * --hostname` would dial the `www.` host verbatim and present
+ * `GH_ENTERPRISE_TOKEN` to an endpoint no trust source named. `www.github.com`
+ * is the same site as the apex, so it still folds.
+ */
+export function canonicalGhRepoHost(hostToken: string): string {
+  let host: string;
+  try {
+    const parsed = new URL(`https://${hostToken}`);
+    // Reject anything beyond a bare host[:port] token (e.g. userinfo smuggling
+    // like `evil@github.com` whose `parsed.host` would silently be `github.com`).
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return hostToken.toLowerCase();
+    }
+    host = parsed.host.toLowerCase();
+  } catch {
+    // Shapes `new URL` rejects still name a host; the trust gate refuses them
+    // separately. Keep the token rather than inventing an endpoint.
+    host = hostToken.toLowerCase();
+  }
+  return host === 'www.github.com' ? 'github.com' : host;
 }
 
 /**
@@ -969,22 +1068,18 @@ function runGhPrList(
     Math.max(options.limit ?? GITHUB_PR_LIST_LIMIT, 1),
     1000,
   );
-  return runGh(
-    [
-      'pr',
-      'list',
-      '--state',
-      options.state ?? 'open',
-      '--limit',
-      String(limit),
-      '--json',
-      options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
-    ],
-    gitRoot,
-    env,
-    GH_TIMEOUT_MS,
-    options.signal,
-  );
+  const args = [
+    'pr',
+    'list',
+    '--state',
+    options.state ?? 'open',
+    '--limit',
+    String(limit),
+    '--json',
+    options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
+  ];
+  if (options.repo !== undefined) args.push('--repo', options.repo);
+  return runGh(args, gitRoot, env, GH_TIMEOUT_MS, options.signal);
 }
 
 /** Shared by the sibling `gh` wrappers (PR issues); stays thin on purpose. */
@@ -1030,14 +1125,27 @@ export function ghErrorMessage(
  * `gh auth` login applies; returns a discriminated union instead of throwing
  * so route layers can map each failure mode to a distinct wire code. The
  * optional `env` supplies workspace credentials (e.g. GH_TOKEN / GH_CONFIG_DIR)
- * while the denylist still strips repository selectors.
+ * while the denylist still strips repository selectors. `options.repo` names
+ * the repository explicitly for callers whose workspace resolves none.
  */
 export async function fetchGitHubPullRequests(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
   options?: FetchGitHubPullRequestsOptions,
 ): Promise<FetchGitHubPullRequestsResult> {
-  const gitRoot = findGitRoot(cwd);
+  const repo = options?.repo;
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  // An explicit repository needs no checkout: gh resolves `--repo` itself, so
+  // a workspace outside any git repository still lists it. Without one the
+  // pre-existing not_a_repo answer stands.
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
 
   let stdout: string;
@@ -1513,9 +1621,11 @@ export function parseGhPrFiles(stdout: string): GitHubPullRequestFiles {
  * resolved in the repository containing `cwd` (the session's git cwd). A bound
  * PR may belong to a different repository than the session's checkout, so
  * callers pass its `owner/repo` as `repo` to resolve the number there instead
- * of silently reading a same-numbered local PR. Returns a discriminated union
- * mirroring the sibling PR helpers so route layers can map each failure mode to
- * a distinct wire code.
+ * of silently reading a same-numbered local PR. An explicit `repo` needs no
+ * checkout either, exactly as in the sibling list and issues wrappers, so a
+ * workspace that is not a git repository can still read a named repository's
+ * files. Returns a discriminated union mirroring the sibling PR helpers so
+ * route layers can map each failure mode to a distinct wire code.
  */
 export async function fetchGitHubPullRequestFiles(
   cwd: string,
@@ -1523,37 +1633,21 @@ export async function fetchGitHubPullRequestFiles(
   env?: Readonly<Record<string, string | undefined>>,
   repo?: string,
 ): Promise<FetchGitHubPullRequestFilesResult> {
-  const gitRoot = findGitRoot(cwd);
+  if (repo !== undefined && !isSafeGhRepoArg(repo)) {
+    return {
+      kind: 'failed',
+      message: 'invalid pull request repository',
+      reason: 'invalid_repo',
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
+  const gitRoot =
+    findGitRoot(cwd) ?? (repo !== undefined && existsSync(cwd) ? cwd : null);
   if (!gitRoot) return { kind: 'not_a_repo' };
   if (!Number.isInteger(number) || number <= 0) {
     return {
       kind: 'failed',
       message: 'invalid pull request number',
-      gitRoot,
-    };
-  }
-  // `repo` reaches `gh --repo` argv in its documented [HOST/]OWNER/REPO form.
-  // A bound PR on an Enterprise host must keep that host: a bare owner/repo
-  // would resolve on github.com (or GH_HOST) and could answer with a foreign
-  // same-numbered PR. Accept a plain owner/repo or a bare dotted hostname
-  // (optionally :port) prefix — never a URL, whitespace, or a leading '-'
-  // (mirroring isSafeLogRange) so a crafted value can never introduce flags.
-  // The host must be dotted or carry a port so `owner/repo/extra` can never
-  // pass as host-qualified.
-  if (
-    repo !== undefined &&
-    (repo.startsWith('-') ||
-      !(
-        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ||
-        /^(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::\d+)?|[A-Za-z0-9-]+:\d+)\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(
-          repo,
-        )
-      ))
-  ) {
-    return {
-      kind: 'failed',
-      message: 'invalid pull request repository',
-      reason: 'invalid_repo',
       gitRoot,
     };
   }
