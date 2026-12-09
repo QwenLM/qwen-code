@@ -101,24 +101,44 @@ describe('workspace-settings boundary', () => {
   });
 
   it('loads env for the root and a plain subdirectory, and skips it for a worktree', () => {
-    loadSessionSettings(root, root);
-    expect(loadSettingsCached).toHaveBeenLastCalledWith(root);
+    // A sentinel return: a helper that dropped the loader's result would
+    // otherwise ship green. `toHaveBeenCalledTimes(1)` also catches an extra
+    // unsuppressed probe load before the boundary decision, which
+    // `toHaveBeenLastCalledWith` alone cannot see.
+    const sentinel = { merged: { SENTINEL: 'cached' } } as never;
+    loadSettingsCached.mockReturnValue(sentinel);
 
-    loadSessionSettings(root, sub);
-    expect(loadSettingsCached).toHaveBeenLastCalledWith(sub);
+    loadSettingsCached.mockClear();
+    expect(loadSessionSettings(root, root)).toBe(sentinel);
+    expect(loadSettingsCached).toHaveBeenCalledTimes(1);
+    expect(loadSettingsCached).toHaveBeenCalledWith(root);
 
-    loadSessionSettings(root, worktree);
-    expect(loadSettingsCached).toHaveBeenLastCalledWith(worktree, {
+    loadSettingsCached.mockClear();
+    expect(loadSessionSettings(root, sub)).toBe(sentinel);
+    expect(loadSettingsCached).toHaveBeenCalledTimes(1);
+    expect(loadSettingsCached).toHaveBeenCalledWith(sub);
+
+    loadSettingsCached.mockClear();
+    expect(loadSessionSettings(root, worktree)).toBe(sentinel);
+    expect(loadSettingsCached).toHaveBeenCalledTimes(1);
+    expect(loadSettingsCached).toHaveBeenCalledWith(worktree, {
       skipLoadEnvironment: true,
     });
   });
 
   it('applies the same boundary to the uncached read', () => {
-    loadFreshSettingsForWorkspace(root, sub);
-    expect(loadSettings).toHaveBeenLastCalledWith(sub);
+    const sentinel = { merged: { SENTINEL: 'fresh' } } as never;
+    loadSettings.mockReturnValue(sentinel);
 
-    loadFreshSettingsForWorkspace(root, worktree);
-    expect(loadSettings).toHaveBeenLastCalledWith(worktree, {
+    loadSettings.mockClear();
+    expect(loadFreshSettingsForWorkspace(root, sub)).toBe(sentinel);
+    expect(loadSettings).toHaveBeenCalledTimes(1);
+    expect(loadSettings).toHaveBeenCalledWith(sub);
+
+    loadSettings.mockClear();
+    expect(loadFreshSettingsForWorkspace(root, worktree)).toBe(sentinel);
+    expect(loadSettings).toHaveBeenCalledTimes(1);
+    expect(loadSettings).toHaveBeenCalledWith(worktree, {
       consumeCorruptionEnvVars: true,
       skipLoadEnvironment: true,
     });
@@ -143,20 +163,30 @@ describe('workspace-settings boundary', () => {
   });
 
   it.each([
-    ['cached load', (dir: string) => loadSessionSettings(root, dir)],
+    ['cached load', 'load', (dir: string) => loadSessionSettings(root, dir)],
     [
       'uncached load',
+      'load',
       (dir: string) => loadFreshSettingsForWorkspace(root, dir),
     ],
-    ['reload', (dir: string) => reloadWorkspaceEnvironment(root, dir, {})],
+    [
+      'reload',
+      'reload',
+      (dir: string) => reloadWorkspaceEnvironment(root, dir, {}),
+    ],
   ])(
     'says so when a %s is suppressed for a foreign workspace',
-    (_name, run) => {
+    (_name, verb, run) => {
+      debugLines.length = 0;
       run(worktree);
+      // Pin the action verb and the daemon-root tail too: a substring-only
+      // check would pass with the wrong action or the wrong root.
       expect(
         debugLines.some(
           (l) =>
-            l.includes('skipped for foreign workspace') && l.includes(worktree),
+            l.includes(`env ${verb} skipped for foreign workspace`) &&
+            l.includes(worktree) &&
+            l.includes(`(daemon workspace ${root})`),
         ),
       ).toBe(true);
     },
