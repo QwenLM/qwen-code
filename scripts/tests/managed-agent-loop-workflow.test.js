@@ -57,6 +57,7 @@ describe('Managed loop CI coverage', () => {
         'packages/cli/**',
         'packages/core/**',
         'packages/sdk-typescript/**',
+        'packages/serve/**',
         'pnpm-lock.yaml',
         'scripts/tests/managed-agent-loop-workflow.test.js',
       ].sort(),

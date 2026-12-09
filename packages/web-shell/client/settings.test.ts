@@ -178,6 +178,7 @@ describe('settings presentation aliases', () => {
       'builtin:local-control',
       'builtin:connections',
       'builtin:archived-sessions',
+      'builtin:desktop-conversations',
       'builtin:model-management',
     ]) {
       expect(WEB_SHELL_SETTING_ITEM_IDS).toContain(id);

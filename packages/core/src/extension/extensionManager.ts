@@ -2395,6 +2395,50 @@ export class ExtensionManager {
     )) as PreparedExtensionMutation;
   }
 
+  /**
+   * Stage a replacement for a local installation whose original archive may
+   * have been removed. Keep the installed source identity so the store can
+   * preserve workspace activations and settings during the update.
+   */
+  async prepareLocalArchiveUpdate(options: {
+    extension: Extension;
+    archivePath: string;
+    archiveSha256: string;
+    signal?: AbortSignal;
+  }): Promise<PreparedExtensionMutation> {
+    const { extension, archivePath, signal } = options;
+    const installMetadata = this.loadInstallMetadata(extension.path);
+    if (
+      installMetadata?.type !== 'local' ||
+      !path.isAbsolute(archivePath) ||
+      !isSupportedArchivePath(archivePath)
+    ) {
+      throw new ExtensionNotUpdatableError(extension.name);
+    }
+    const previousConfig = this.loadExtensionConfig({
+      extensionDir: extension.path,
+    });
+    if (
+      !previousConfig ||
+      previousConfig.version !== extension.version ||
+      getExtensionId(previousConfig, installMetadata) !== extension.id
+    ) {
+      throw new Error('Installed extension changed before preparation.');
+    }
+    return (await this.installExtensionInternal(
+      { ...installMetadata, archiveSha256: options.archiveSha256 },
+      undefined,
+      undefined,
+      undefined,
+      previousConfig,
+      { scope: 'user' },
+      signal,
+      true,
+      false,
+      archivePath,
+    )) as PreparedExtensionMutation;
+  }
+
   async prepareExtensionUpdate(
     options: PrepareExtensionUpdateOptions,
   ): Promise<
@@ -2480,6 +2524,16 @@ export class ExtensionManager {
           getExtensionId(previousExtensionConfig, installMetadata)
         ]?.artifactGeneration ?? 0)
       : undefined;
+    // Recheck the version after capturing the generation that guards commit.
+    if (
+      previousExtensionConfig &&
+      localSourcePathOverride &&
+      this.loadExtensionConfig({
+        extensionDir: path.join(this.configDir, previousExtensionConfig.name),
+      })?.version !== previousExtensionConfig.version
+    ) {
+      throw new Error('Installed extension changed during preparation.');
+    }
     let newExtensionConfig: ExtensionConfig | null = null;
     let localSourcePath: string | undefined;
     let tempDir: string | undefined;

@@ -140,8 +140,7 @@ import {
 import { createCronGateRunner } from '../services/cron-gate.js';
 import {
   MemoryPressureMonitor,
-  DEFAULT_PRESSURE_CONFIG,
-  validateMemoryPressureConfig,
+  loadMemoryPressureConfig,
   type MemoryPressureConfig,
 } from '../services/memoryPressureMonitor.js';
 import { findGitRoot } from '../utils/gitUtils.js';
@@ -481,7 +480,6 @@ import { CommitAttributionService } from '../services/commitAttribution.js';
 import { isSafeModeEnv } from '../utils/safe-mode.js';
 
 const gitCoAuthorLogger = createDebugLogger('GIT_CO_AUTHOR');
-const memoryPressureConfigLogger = createDebugLogger('MEMORY_PRESSURE');
 
 const MEMORY_CONTEXT_WARNING_RATIO = 0.15;
 
@@ -934,6 +932,8 @@ export type ExtensionOriginSource =
 export type ExtensionNetworkPolicy = 'public';
 
 export interface ExtensionInstallMetadata {
+  /** SHA-256 of the verified replacement ZIP. The original source identifies the installation. */
+  archiveSha256?: string;
   source: string;
   type:
     | 'git'
@@ -1131,6 +1131,12 @@ export interface ConfigParameters {
   embeddingModel?: string;
   sandbox?: SandboxConfig;
   targetDir: string;
+  /**
+   * Optional workspace root that anchors session storage (transcripts,
+   * sidecars, runtime status, session service) when `targetDir` starts in an
+   * isolated checkout such as a daemon worktree. Defaults to `targetDir`.
+   */
+  storageTargetDir?: string;
   /**
    * Internal host-only bootstrap mode for a managed workspace whose exact
    * directory is bound after session registration. It is not a user setting.
@@ -1837,44 +1843,6 @@ function normalizeConfigOutputFormat(
   }
 }
 
-function loadMemoryPressureConfig(): MemoryPressureConfig {
-  const config: MemoryPressureConfig = { ...DEFAULT_PRESSURE_CONFIG };
-
-  try {
-    config.softPressureRatio = readMemoryPressureRatioEnv(
-      'QWEN_MEMORY_PRESSURE_SOFT',
-      config.softPressureRatio,
-    );
-    config.hardPressureRatio = readMemoryPressureRatioEnv(
-      'QWEN_MEMORY_PRESSURE_HARD',
-      config.hardPressureRatio,
-    );
-    config.criticalRatio = readMemoryPressureRatioEnv(
-      'QWEN_MEMORY_PRESSURE_CRITICAL',
-      config.criticalRatio,
-    );
-
-    const enableGC = process.env['QWEN_MEMORY_ENABLE_GC'];
-    if (
-      enableGC &&
-      ['0', 'false', 'off', 'no'].includes(enableGC.trim().toLowerCase())
-    ) {
-      config.enableExplicitGC = false;
-    }
-
-    validateMemoryPressureConfig(config);
-  } catch (err) {
-    const fallbackMsg =
-      '[QWEN] WARNING: Invalid memory pressure config; using defaults. ' +
-      `Error: ${getErrorMessage(err)}`;
-    process.stderr.write(`${fallbackMsg}\n`);
-    memoryPressureConfigLogger.warn(fallbackMsg);
-    return { ...DEFAULT_PRESSURE_CONFIG };
-  }
-
-  return config;
-}
-
 /** Default sub-agent nesting cap (1-based levels). */
 export const DEFAULT_MAX_SUBAGENT_DEPTH = 5;
 /** Ceiling for the nesting cap — catches typos the way maxToolCalls' does. */
@@ -2275,19 +2243,6 @@ export function bareDisablementBlocksQualifiedGrantWarnings(
     );
   }
   return warnings;
-}
-
-function readMemoryPressureRatioEnv(envName: string, fallback: number): number {
-  const raw = process.env[envName];
-  if (!raw) {
-    return fallback;
-  }
-
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`${envName} must be a finite number`);
-  }
-  return parsed;
 }
 
 /**
@@ -3461,6 +3416,9 @@ export class Config {
   private readonly approvalModeChangeListeners = new Set<
     (mode: ApprovalMode, prePlanMode: ApprovalMode | undefined) => void
   >();
+  // True on the Config that first claimed the process-global
+  // QWEN_CODE_SESSION_ID slot; only it may rotate that env in startNewSession.
+  private readonly ownsSessionEnvSlot: boolean = false;
   // True on the Config that claimed the process-global QWEN_CODE_MODEL slot
   // (first in this process); gates the global write in publishModelEnv so no
   // other instance updates it. Per-session publishing is not gated on it.
@@ -3503,6 +3461,7 @@ export class Config {
     if (!sessionEnvClaimed && process.env) {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
       sessionEnvClaimed = true;
+      this.ownsSessionEnvSlot = true;
     }
     this.sessionData = params.sessionData;
     this.sessionRestoreProjectionSource = params.sessionRestoreProjectionSource;
@@ -3526,9 +3485,15 @@ export class Config {
     this.fileSystemService = new StandardFileSystemService();
     this.sandbox = params.sandbox;
     this.targetDir = path.resolve(params.targetDir);
+    const workspaceAnchorDir = params.storageTargetDir
+      ? path.resolve(params.storageTargetDir)
+      : this.targetDir;
     this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
-    this.plansDir = Storage.getPlansDir(this.targetDir, params.plansDirectory);
+    this.plansDir = Storage.getPlansDir(
+      workspaceAnchorDir,
+      params.plansDirectory,
+    );
     this.explicitIncludeDirectories = Array.from(
       new Set(params.includeDirectories ?? []),
     );
@@ -3922,7 +3887,7 @@ export class Config {
     this.jsonSchema = params.jsonSchema;
     this.inputFile = params.inputFile;
     this.defaultFileEncoding = params.defaultFileEncoding;
-    this.storage = new Storage(this.targetDir, this.sessionRuntimeBaseDir);
+    this.storage = new Storage(workspaceAnchorDir, this.sessionRuntimeBaseDir);
     // Publish the project dir a subprocess needs to find this session's harness
     // records. It is derived from the session's *launch* cwd, so a subprocess
     // that has `cd`-ed elsewhere — which the /review skill explicitly does, into
@@ -4069,7 +4034,7 @@ export class Config {
       );
     }
     this.extensionManager = new ExtensionManager({
-      workspaceDir: this.targetDir,
+      workspaceDir: workspaceAnchorDir,
       enabledExtensionOverrides: this.overrideExtensions,
       isWorkspaceTrusted: this.isTrustedFolder(),
       locale: params.locale,
@@ -5054,7 +5019,8 @@ export class Config {
           // subdir, not the repo root) always early-returned and the
           // sweep was permanently a no-op. Fast-bail still happens, just
           // against the *correct* directory.
-          const root = findGitRoot(this.targetDir) ?? this.targetDir;
+          const anchorRoot = this.storage.getProjectRoot();
+          const root = findGitRoot(anchorRoot) ?? anchorRoot;
           const worktreeRoot = this.getWorktreeRoot();
           const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
           try {
@@ -6859,17 +6825,25 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
-    // Unconditional: startNewSession is only called on the canonical Config
-    // instance (the one that already claimed via sessionEnvClaimed), so this
-    // correctly updates the env var to reflect the new active session.
-    if (process.env) {
+    // Only the Config that claimed the process-global slot outside any daemon
+    // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
+    // sessions resolve their id via `sessionIdContext` so rotating one session
+    // must not clobber the process-wide fallback seen by sibling sessions.
+    if (
+      this.ownsSessionEnvSlot &&
+      process.env &&
+      sessionIdContext.getStore() === undefined
+    ) {
       process.env['QWEN_CODE_SESSION_ID'] = this.sessionId;
     }
-    // Re-key the per-session model registry onto the new session id. Without
-    // this the entry stays keyed on the outgoing id, so after /clear (or
-    // /reset, /new, /resume) a non-owner Config's subprocesses resolve the
-    // model by the new id, miss, and fall back to another session's value.
-    // Drop the orphaned entry too — shutdown only unregisters the current id.
+    // Re-key the per-session project-dir and model registries onto the new
+    // session id, else after /clear (/reset, /new, /resume) subprocesses of a
+    // non-owner Config miss and fall back to a sibling's values. Drop the
+    // orphaned entries too: shutdown only unregisters the current id.
+    if (this.sessionProjectDirRegistered) {
+      unregisterSessionProjectDir(previousSessionId);
+      registerSessionProjectDir(this.sessionId, this.storage.getProjectDir());
+    }
     unregisterSessionModel(previousSessionId);
     this.publishModelEnv();
     this.sessionData = sessionData;
@@ -7944,10 +7918,11 @@ export class Config {
 
   /**
    * Return a higher-priority static DashScope knob that shadows the current
-   * global effort on the tiered-effort Qwen families (qwen3.8-max, the
-   * invitation-only latest-series previews, and qwen4), so interactive
-   * callers can report the effective outcome instead of confirming a tier
-   * that will not reach the wire. The provider resolves extra_body before
+   * global effort on the tiered-effort Qwen families — whatever
+   * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
+   * overrides it — so interactive callers can report the effective outcome
+   * instead of confirming a tier that will not reach the wire. The provider
+   * resolves extra_body before
    * samplingParams before the unified reasoning setting; same-layer explicit
    * effort still wins budget.
    */
@@ -10860,11 +10835,13 @@ export class Config {
   private getPlansAnchorTargetDir(): string {
     // The canonical Config owns `plansDirectoryConfigured`; a derived
     // Config that owns it is its own anchor. Otherwise walk the prototype
-    // chain to the plans-owning base.
+    // chain to the plans-owning base. Use `storage.getProjectRoot()` so a
+    // session started directly in a worktree keeps its plans anchored to
+    // the admission workspace (`storageTargetDir ?? targetDir`).
     if (
       Object.prototype.hasOwnProperty.call(this, 'plansDirectoryConfigured')
     ) {
-      return this.targetDir;
+      return this.storage.getProjectRoot();
     }
     let current: object | null = Object.getPrototypeOf(this);
     while (current !== null && current !== Config.prototype) {
@@ -10874,11 +10851,11 @@ export class Config {
           'plansDirectoryConfigured',
         )
       ) {
-        return (current as Config).targetDir;
+        return (current as Config).storage.getProjectRoot();
       }
       current = Object.getPrototypeOf(current);
     }
-    return this.targetDir;
+    return this.storage.getProjectRoot();
   }
 
   private assertPlansDirWithinTargetDir(): void {
@@ -11344,7 +11321,7 @@ export class Config {
   getCronScheduler(): CronScheduler {
     if (!this.cronScheduler) {
       this.cronScheduler = new CronScheduler(
-        this.getProjectRoot(),
+        this.storage.getProjectRoot(),
         this.getCronRecurringMaxAgeDays() * 24 * 60 * 60 * 1000,
         // Gates run with this session's cwd, environment and permission
         // state — in the daemon that is the ACP child's, not the daemon's.

@@ -133,6 +133,7 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AtSignIcon,
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -412,6 +413,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -2221,6 +2224,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2446,6 +2450,19 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -4018,7 +4035,10 @@ export const ChatEditor = memo(
         <AddMenu
           simpleMode={isSimple}
           onOpenChange={(open) => {
-            if (open) core.closeSlashMenu();
+            if (open) {
+              core.closeSlashMenu();
+              if (isMobile) core.closeAtMenu();
+            }
           }}
           key={JSON.stringify([
             addMenuScopeKey ?? sessionId,
@@ -5410,6 +5430,7 @@ export const ChatEditor = memo(
                 anchorRef={containerRef}
                 panelRef={atPanelRef}
                 compact={compactOverlays}
+                mobile={Boolean(core.mobileComposer)}
                 onSelect={core.selectAtCompletion}
                 onAccept={core.acceptAtCompletion}
                 onBack={() => {
@@ -5500,6 +5521,20 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.insertAt')}
+                    aria-haspopup="listbox"
+                    aria-expanded={hasAtMenu}
+                    title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.pressEditingKey('at')}
+                  >
+                    <AtSignIcon aria-hidden="true" />
+                  </button>
                   {/* Beside the Up/Down recall keys: the Add drawer buries
                       this below every attachment and reference page, which
                       is too deep for the only entry to past prompts. */}
@@ -5553,6 +5588,7 @@ export const ChatEditor = memo(
                         onClick={() => {
                           clearSlashPanelPointerState();
                           core.closeSlashMenu();
+                          core.closeAtMenu();
                           core.mobileComposer?.textareaRef.current?.blur();
                         }}
                       >
@@ -5573,6 +5609,7 @@ export const ChatEditor = memo(
                           textarea?.selectionEnd ?? 0,
                         ];
                         core.closeSlashMenu();
+                        core.closeAtMenu();
                         setExpandedEditor(true);
                       }}
                     >

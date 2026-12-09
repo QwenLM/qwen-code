@@ -20,12 +20,9 @@ import {
   type RefObject,
 } from 'react';
 import { useI18n } from '../i18n';
+import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { Button } from './ui/button';
-
-function followupKey(text: string): string {
-  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
-}
 
 export interface FollowupSuggestionsProps {
   readonly suggestions: readonly string[];
@@ -169,25 +166,27 @@ export function useFollowupTranscriptTail({
         typeof document !== 'undefined' &&
           document.activeElement?.closest?.('[data-web-shell-followup-chip]'),
       );
-      editorRef.current?.selectFollowupChip(text, onCommitFollowup);
-      if (fromKeyboardFocus) editorRef.current?.focus();
+      const submitted = editorRef.current?.selectFollowupChip(
+        text,
+        onCommitFollowup,
+      );
+      if (fromKeyboardFocus && submitted !== false) editorRef.current?.focus();
     },
     [editorRef, onCommitFollowup],
   );
+  const effectiveDisabled = hasFollowups && disabled;
   const tailContent = useMemo(() => {
-    if (!leadingTail && !hasFollowups) return undefined;
+    if (!hasFollowups) return leadingTail ?? undefined;
     return (
       <>
         {leadingTail}
-        {hasFollowups ? (
-          <FollowupSuggestions
-            suggestions={suggestions ?? []}
-            disabled={disabled}
-            onSelect={onSelect}
-          />
-        ) : null}
+        <FollowupSuggestions
+          suggestions={suggestions ?? []}
+          disabled={effectiveDisabled}
+          onSelect={onSelect}
+        />
       </>
     );
-  }, [leadingTail, hasFollowups, suggestions, disabled, onSelect]);
+  }, [leadingTail, hasFollowups, suggestions, effectiveDisabled, onSelect]);
   return { tailContent, tailKey: leadingTailKey };
 }

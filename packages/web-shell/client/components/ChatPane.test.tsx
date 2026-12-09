@@ -3689,6 +3689,76 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
   });
 
+  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'blocked-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
+    render();
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs'],
+      }),
+    );
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      );
+    expect(chips()).toHaveLength(2);
+    expect(chips().every((chip) => !chip.disabled)).toBe(true);
+
+    act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
+    expect(chips().every((chip) => chip.disabled)).toBe(true);
+
+    act(() => latestChatEditorProps.onSubmitBlockedChange?.(false));
+    expect(chips().every((chip) => !chip.disabled)).toBe(true);
+  });
+
+  it('hides follow-up suggestions in readOnly panes', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'ro-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
+    render({ readOnly: true });
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs'],
+      }),
+    );
+    expect(
+      container!.querySelector('[data-web-shell-followup-chips]'),
+    ).toBeNull();
+    expect(
+      container!.querySelectorAll('[data-web-shell-followup-chip]'),
+    ).toHaveLength(0);
+  });
+
   it('surfaces a connection-loss banner when the pane connection drops', () => {
     connectionState.error = 'socket closed';
     render();

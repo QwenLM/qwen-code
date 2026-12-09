@@ -7,6 +7,7 @@
 import {
   CompressionStatus,
   isCompressionFailureStatus,
+  type ChatCompressionInfo,
 } from '@qwen-code/qwen-code-core/core/turn.js';
 import { t } from '../../i18n/index.js';
 
@@ -103,5 +104,37 @@ export function getCompressionFailureStatusText(
       ...options,
       isPending: false,
     }) || t('Failed to compress chat history.')
+  );
+}
+
+export function formatChatCompressionNotice(
+  info: ChatCompressionInfo | null,
+  model: string,
+): string {
+  // Mark estimated counts so they aren't confused with API-reported figures.
+  const formatCount = (count?: number, isEstimated?: boolean) =>
+    count === undefined
+      ? 'unknown'
+      : formatCompressionTokenCount(count, isEstimated);
+  const original = formatCount(
+    info?.originalTokenCount,
+    info?.originalTokenCountIsEstimated,
+  );
+  const next = formatCount(info?.newTokenCount, info?.newTokenCountIsEstimated);
+  if (info?.strategy === 'notes') {
+    return `Started a new context from local notes (${original} to ${next} tokens). Earlier evidence remains available in session history.`;
+  }
+
+  const reason =
+    info?.triggerReason === 'image_overflow'
+      ? `accumulated enough tool screenshots to trigger compaction for ${model}`
+      : info?.triggerReason === 'payload_overflow'
+        ? `exceeded the endpoint request-body limit for ${model}`
+        : `approached the input token limit for ${model}`;
+  const warning = info?.warning ? `\n⚠️ ${info.warning}` : '';
+  return (
+    `IMPORTANT: This conversation ${reason}. ` +
+    `A compressed context will be sent for future messages (compressed from: ${original} to ${next} tokens).` +
+    warning
   );
 }

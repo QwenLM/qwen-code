@@ -1408,6 +1408,7 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.caretDown',
   'composerMobile.caretRight',
   'composerMobile.insertSlash',
+  'composerMobile.insertAt',
   'composerMobile.collapseComposer',
   'composerMobile.expandComposer',
   'composerMobile.expandComposerWithDraft',
@@ -1595,6 +1596,27 @@ describe('PR attention catalog parity', () => {
     }
     // Non-vacuity floor: all 8 parameterized PR attention keys were exercised.
     expect(interpolatedKeyCount).toBe(8);
+  });
+
+  it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
+    const expectedPendingLabels = {
+      en: 'Checks pending',
+      'zh-CN': '检查待完成',
+      'zh-TW': '檢查待完成',
+      ru: 'Проверки ожидаются',
+      ar: 'الفحوصات معلقة',
+    } as const;
+    for (const [language, expected] of Object.entries(expectedPendingLabels)) {
+      const sidebarLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('sidebar.sessionPrCiPending');
+      const dialogLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('githubPrs.checksPending');
+      expect(sidebarLabel).toBe(expected);
+      expect(dialogLabel).toBe(expected);
+      expect(sidebarLabel).toBe(dialogLabel);
+    }
   });
 });
 
@@ -1957,9 +1979,11 @@ const BACKGROUND_ROUND_KEYS = [
 
 describe('background rounds catalog parity', () => {
   it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
-    for (const key of BACKGROUND_ROUND_KEYS) {
+    for (const key of [...BACKGROUND_ROUND_KEYS, 'askUser.recommended']) {
       const vars =
-        key.endsWith('expand') || key.endsWith('collapse')
+        key === 'askUser.recommended' ||
+        key.endsWith('expand') ||
+        key.endsWith('collapse')
           ? undefined
           : { count: 20 };
       const en = getTranslator('en')(key, vars);
