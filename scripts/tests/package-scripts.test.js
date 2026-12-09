@@ -3011,6 +3011,7 @@ describe('package scripts', () => {
     expect(serveFastPathStep).toContain("DEV: 'true'");
     expect(serveFastPathStep).toContain('npm run bundle');
     expect(serveFastPathStep).not.toContain('npm run build');
+    expect(serveFastPathStep).not.toContain('scripts/build.js');
     expect(serveFastPathStep).toContain(
       'node scripts/check-serve-fast-path-bundle.js',
     );
