@@ -896,6 +896,37 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     await getGitIgnoredPaths(repo, ['keep.ts'], envPrefix);
     await getGitIgnoredPaths(repo, ['keep.ts'], envPrefix);
     expect(exec.mock.calls.length).toBe(callsBeforePrefix + 2);
+
+    // Same-line quoted subsection containing `]` (`[includeIf "onbranch:br]"]
+    // path = <cfg>`) must not truncate at the quoted `]`.
+    const bracketBranch = 'feat-br]';
+    git('symbolic-ref', 'HEAD', `refs/heads/${bracketBranch}`);
+    const bracketHome = path.join(directory, 'home-bracket');
+    await fs.mkdir(bracketHome);
+    const bracketExcludes = path.join(bracketHome, 'bracket-excludes');
+    const bracketCfg = path.join(bracketHome, 'bracket.gitconfig');
+    await fs.writeFile(bracketExcludes, '*.x\n');
+    await fs.writeFile(
+      bracketCfg,
+      `[core]\nexcludesFile = ${bracketExcludes}\n`,
+    );
+    await fs.writeFile(
+      path.join(bracketHome, '.gitconfig'),
+      `[includeIf "onbranch:${bracketBranch}"] path = ${bracketCfg}\n`,
+    );
+    const envBracket = { ...process.env, HOME: bracketHome };
+    const callsBeforeBracket = exec.mock.calls.length;
+    expect(await getGitIgnoredPaths(repo, ['a.x', 'b.y'], envBracket)).toEqual([
+      'a.x',
+    ]);
+    expect(exec.mock.calls.length).toBe(callsBeforeBracket + 1);
+
+    await fs.writeFile(bracketExcludes, '*.x\n*.y\n');
+    expect(await getGitIgnoredPaths(repo, ['a.x', 'b.y'], envBracket)).toEqual([
+      'a.x',
+      'b.y',
+    ]);
+    expect(exec.mock.calls.length).toBe(callsBeforeBracket + 2);
   });
 
   it('does not cache aborted queries and re-queries after TTL expiration', async () => {
