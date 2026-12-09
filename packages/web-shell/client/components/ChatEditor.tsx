@@ -129,6 +129,11 @@ import {
 } from './GitBranchIndicator';
 import { GitModePopover, type SessionGitIntent } from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
+import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
+import {
+  ComposerVoiceControls,
+  useComposerVoiceBridge,
+} from './composer/ComposerVoiceControls';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
@@ -340,6 +345,7 @@ interface ChatEditorProps {
   showChatWidthToggle?: boolean;
   visibleToolbarActions?: readonly ComposerToolbarAction[];
   liveVoicePortalContainer?: HTMLElement | null;
+  collapsedVoice?: CollapsedComposerVoiceBridge;
   /**
    * Where the composer's context chips (workspace selector, git branch) land.
    * `toolbar` (default) keeps both in the composer toolbar. `below` moves both
@@ -2179,6 +2185,7 @@ export const ChatEditor = memo(
       showChatWidthToggle = true,
       visibleToolbarActions,
       liveVoicePortalContainer,
+      collapsedVoice,
       contextChipPlacement = 'toolbar',
       tokenCount = 0,
       contextWindow = 0,
@@ -2986,19 +2993,6 @@ export const ChatEditor = memo(
     const VoiceButtonComponent = composerIntegrations?.VoiceButton;
     const LiveVoiceButtonComponent = composerIntegrations?.LiveVoiceButton;
 
-    const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
-    const [liveVoiceSupported, setLiveVoiceSupported] = useState(false);
-    useEffect(() => {
-      if (!VoiceButtonComponent) {
-        setVoiceActive(false);
-      }
-    }, [VoiceButtonComponent]);
-    useEffect(() => {
-      if (!LiveVoiceButtonComponent) {
-        setLiveVoiceOpen(false);
-        setLiveVoiceSupported(false);
-      }
-    }, [LiveVoiceButtonComponent]);
     useEffect(() => {
       setExpandedEditor(false);
     }, [sessionId, atWorkspaceCwd, disabled]);
@@ -3015,56 +3009,6 @@ export const ChatEditor = memo(
     const toolbarMeasurementsRef = useRef<HTMLDivElement>(null);
     const widthToggleRef = useRef<HTMLButtonElement>(null);
     const [widthToggleFits, setWidthToggleFits] = useState(false);
-    const pendingVoiceInsertRef = useRef<{
-      text: string;
-      sessionId: string | undefined;
-      workspaceCwd: string | undefined;
-    } | null>(null);
-    const insertVoiceText = useCallback(
-      (text: string) => {
-        const existing = getComposerText();
-        const sep = existing && !/\s$/.test(existing) ? ' ' : '';
-        insertComposerText(`${sep}${text} `);
-        focusComposer();
-      },
-      [getComposerText, insertComposerText, focusComposer],
-    );
-    const insertVoiceTextRef = useRef(insertVoiceText);
-    // Capture snapshots onInsert; use current state and reveal the editor
-    // before insertion triggers focus and textarea sizing.
-    insertVoiceTextRef.current = (text) => {
-      if (isSimple && voiceActive) {
-        pendingVoiceInsertRef.current = {
-          text,
-          sessionId,
-          workspaceCwd: atWorkspaceCwd,
-        };
-        setVoiceActive(false);
-      } else {
-        insertVoiceText(text);
-      }
-    };
-    // A send must include the active dictation: finalize the capture and
-    // insert its transcript before the submit reads the draft. Insert
-    // directly rather than through the deferred simple-mode path — the
-    // submit follows in the same continuation, so there is no review step
-    // that needs the editor revealed first.
-    prepareVoiceSubmitRef.current = async () => {
-      const text = await voiceButtonRef.current?.flush();
-      const trimmed = text?.trim();
-      if (trimmed) insertVoiceText(trimmed);
-    };
-    useLayoutEffect(() => {
-      const pending = pendingVoiceInsertRef.current;
-      if (voiceActive || !pending) return;
-      pendingVoiceInsertRef.current = null;
-      if (
-        pending.sessionId === sessionId &&
-        pending.workspaceCwd === atWorkspaceCwd
-      ) {
-        insertVoiceText(pending.text);
-      }
-    }, [voiceActive, sessionId, atWorkspaceCwd, insertVoiceText]);
     const [toolbarLabelVisibility, setToolbarLabelVisibility] = useState({
       workspaceSelect: false,
       workspace: false,
@@ -3169,6 +3113,24 @@ export const ChatEditor = memo(
       if (!visibleActionSet) return true;
       return visibleActionSet.has(action);
     };
+    const showVoiceToolbarAction = showToolbarAction('voice');
+    const voiceBridge = useComposerVoiceBridge({
+      VoiceButtonComponent,
+      LiveVoiceButtonComponent,
+      voiceActive,
+      setVoiceActive,
+      voiceButtonRef,
+      prepareVoiceSubmitRef,
+      getComposerText,
+      insertComposerText,
+      focusComposer,
+      submitComposerText: core.submitText,
+      isSimple,
+      sessionId,
+      atWorkspaceCwd,
+      showVoiceToolbarAction,
+      collapsedVoice,
+    });
     // A host with no details surface — the embedded side-task pane, which
     // already lives inside the right panel — keeps the transcript snapshot as
     // its only way to read the breakdown, and only that case advertises it.
@@ -4065,12 +4027,8 @@ export const ChatEditor = memo(
                     core.focus();
                   },
                   shellMode: core.shellMode,
-                  onLiveVoice:
-                    liveVoiceSupported &&
-                    Boolean(LiveVoiceButtonComponent) &&
-                    showToolbarAction('voice')
-                      ? () => setLiveVoiceOpen(true)
-                      : undefined,
+                  onLiveVoice: voiceBridge.onMobileLiveVoice,
+                  onPrepareLiveVoice: voiceBridge.onPrepareMobileLiveVoice,
                 }
               : undefined
           }
@@ -4800,51 +4758,50 @@ export const ChatEditor = memo(
               )}
             {!isSimple && toolbarSecondary}
             {modeToggle}
-            {showToolbarAction('voice') &&
+            {showVoiceToolbarAction &&
               (LiveVoiceButtonComponent || VoiceButtonComponent) && (
-                <>
-                  {LiveVoiceButtonComponent && (
-                    <LiveVoiceButtonComponent
-                      portalContainer={liveVoicePortalContainer}
-                      hideInactiveTrigger={
-                        isSimple || (isMobile && Boolean(showAddMenuAction))
-                      }
-                      open={liveVoiceOpen}
-                      onOpenChange={setLiveVoiceOpen}
-                      onSupportedChange={setLiveVoiceSupported}
-                      onRequestFocusFallback={() => {
-                        containerRef.current
-                          ?.querySelector<HTMLButtonElement>(
-                            '[data-testid="composer-add-menu-trigger"]',
-                          )
-                          ?.focus();
-                      }}
-                    />
-                  )}
-                  {VoiceButtonComponent && (
-                    <span
-                      data-web-shell-simple-voice={isSimple ? '' : undefined}
-                      hidden={
-                        isSimple &&
-                        (core.hasContent || isRunning || composerPreparing) &&
-                        !voiceActive
-                      }
-                      style={{
-                        // Inline display must not override [hidden] in simple mode.
-                        display: !isSimple ? 'contents' : undefined,
-                      }}
-                    >
-                      <VoiceButtonComponent
-                        ref={voiceButtonRef}
-                        disabled={disabled}
-                        onActiveChange={setVoiceActive}
-                        target={voiceTarget}
-                        statusRevision={voiceStatusRevision}
-                        onInsert={(text) => insertVoiceTextRef.current(text)}
-                      />
-                    </span>
-                  )}
-                </>
+                <ComposerVoiceControls
+                  LiveVoiceButtonComponent={LiveVoiceButtonComponent}
+                  VoiceButtonComponent={VoiceButtonComponent}
+                  liveVoiceRef={voiceBridge.liveVoiceRef}
+                  voiceButtonRef={voiceButtonRef}
+                  liveVoicePortalContainer={liveVoicePortalContainer}
+                  liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
+                  hideInactiveLiveTrigger={
+                    isSimple || (isMobile && Boolean(showAddMenuAction))
+                  }
+                  liveVoiceOpen={voiceBridge.liveVoiceOpen}
+                  onLiveVoiceOpenChange={voiceBridge.setLiveVoiceOpen}
+                  onLiveVoiceSupportedChange={voiceBridge.setLiveVoiceSupported}
+                  onLiveVoiceActiveChange={voiceBridge.setLiveVoiceActive}
+                  onLiveRequestFocusFallback={() => {
+                    containerRef.current
+                      ?.querySelector<HTMLButtonElement>(
+                        '[data-testid="composer-add-menu-trigger"]',
+                      )
+                      ?.focus();
+                  }}
+                  isSimple={isSimple}
+                  hideSimpleVoice={
+                    isSimple &&
+                    (core.hasContent || isRunning || composerPreparing) &&
+                    !voiceActive
+                  }
+                  disabled={disabled}
+                  onVoiceActiveChange={setVoiceActive}
+                  onVoiceAvailableChange={voiceBridge.setVoiceAvailable}
+                  voiceTarget={voiceTarget}
+                  voiceStatusRevision={voiceStatusRevision}
+                  voicePortalContainer={voiceBridge.voicePortalContainer}
+                  sessionKey={sessionId}
+                  onCollapsedVoiceSend={core.submitText}
+                  onCollapsedVoiceSendTranscript={
+                    voiceBridge.onSendCollapsedVoiceTranscript
+                  }
+                  submitBlocked={core.submitBlocked}
+                  submitLoading={submitLoading}
+                  onInsertVoice={voiceBridge.onInsertVoice}
+                />
               )}
             {(isMobile || isSimple) &&
               isRunning &&
