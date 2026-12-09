@@ -2219,15 +2219,17 @@ describe('release workflow', () => {
   });
 
   it('keeps the dist producer ahead of the pack step', () => {
-    // Pack hardcodes the repo-root `dist`, which only exists as a side
-    // effect of check:serve-fast-path-bundle (the check runs the esbuild
-    // bundle with outdir dist; scripts/build.js never writes it). The
-    // dependency must stay documented and ordered: moving the check after
-    // Pack, or dropping it, leaves tar without the bundle outputs.
+    // Pack hardcodes the repo-root `dist`, which is produced by the bundle step
+    // inside Check Serve Fast Path Bundle (scripts/build.js never writes root
+    // dist). Build Project must run once ahead of it so the check reuses the
+    // full workspace build instead of running a duplicate --cli-only build, and
+    // Pack must stay after it so tar receives the bundle outputs.
     const names = releaseYaml.jobs.quality_build.steps.map((step) => step.name);
+    const build = names.indexOf('Build Project');
     const producer = names.indexOf('Check Serve Fast Path Bundle');
     const pack = names.indexOf('Pack Build Outputs');
-    expect(producer).toBeGreaterThanOrEqual(0);
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(producer).toBeGreaterThan(build);
     expect(pack).toBeGreaterThan(producer);
     expect(workflow).toContain(
       '# This materializes the repo-root dist packed below.',
