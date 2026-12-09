@@ -10,8 +10,12 @@ import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isValidSessionPrMergeStateStatus,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  type SessionPrCommentActivity,
+  type SessionPrMergeStateStatus,
+  type SessionPrReviewDecision,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
@@ -21,10 +25,6 @@ import {
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
 import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
-import type {
-  SessionPrCommentActivity,
-  SessionPrReviewDecision,
-} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
 export type PrTransitionType =
   | 'ci_failure'
@@ -68,13 +68,17 @@ export interface PrWatchState {
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
+  isDraft?: boolean;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
   failingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
@@ -315,6 +319,9 @@ export function parsePrWatchState(
   if (state.headSha !== undefined && !isNonEmptyString(state.headSha)) {
     return null;
   }
+  if (state.isDraft !== undefined && typeof state.isDraft !== 'boolean') {
+    return null;
+  }
   if (
     state.checks !== undefined &&
     state.checks !== 'passing' &&
@@ -336,6 +343,12 @@ export function parsePrWatchState(
     state.mergeableObserved !== 'mergeable' &&
     state.mergeableObserved !== 'conflicting' &&
     state.mergeableObserved !== 'unknown'
+  ) {
+    return null;
+  }
+  if (
+    state.mergeStateStatus !== undefined &&
+    !isValidSessionPrMergeStateStatus(state.mergeStateStatus)
   ) {
     return null;
   }
@@ -369,6 +382,22 @@ export function parsePrWatchState(
   if (
     state.latestComment !== undefined &&
     !isCommentActivity(state.latestComment)
+  ) {
+    return null;
+  }
+  if (
+    state.unresolvedReviewThreads !== undefined &&
+    (typeof state.unresolvedReviewThreads !== 'number' ||
+      !Number.isInteger(state.unresolvedReviewThreads) ||
+      state.unresolvedReviewThreads <= 0 ||
+      state.unresolvedReviewThreads > 10_000)
+  ) {
+    return null;
+  }
+  if (
+    state.unresolvedReviewThreadsTruncated !== undefined &&
+    (state.unresolvedReviewThreadsTruncated !== true ||
+      state.unresolvedReviewThreads === undefined)
   ) {
     return null;
   }
@@ -418,6 +447,7 @@ export function parsePrWatchState(
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.isDraft !== undefined ? { isDraft: state.isDraft } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
       ? { failingChecks: [...state.failingChecks] }
@@ -432,8 +462,20 @@ export function parsePrWatchState(
     ...(state.mergeableObserved !== undefined
       ? { mergeableObserved: state.mergeableObserved }
       : {}),
+    ...(state.mergeStateStatus !== undefined
+      ? { mergeStateStatus: state.mergeStateStatus }
+      : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
+      : {}),
+    ...(state.unresolvedReviewThreads !== undefined
+      ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
+      : {}),
+    ...(state.unresolvedReviewThreadsTruncated !== undefined
+      ? {
+          unresolvedReviewThreadsTruncated:
+            state.unresolvedReviewThreadsTruncated,
+        }
       : {}),
     ...(state.ciFired !== undefined ? { ciFired: [...state.ciFired] } : {}),
     ...(state.delivered !== undefined

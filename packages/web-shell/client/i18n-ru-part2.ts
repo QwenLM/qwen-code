@@ -273,6 +273,7 @@ export const RU_PART2: Record<
   'composerMobile.caretDown': 'Курсор вниз',
   'composerMobile.caretRight': 'Курсор вправо',
   'composerMobile.insertSlash': 'Вставить слэш',
+  'composerMobile.insertAt': 'Вставить @',
   'composerMobile.stop': 'Стоп',
   'composerMobile.attachments': (v) => `Вложения/изображения: ${v?.count ?? 0}`,
   'composerAdd.emptyState': 'Здесь нет доступных действий добавления',

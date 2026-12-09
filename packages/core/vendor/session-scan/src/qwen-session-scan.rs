@@ -7,6 +7,7 @@
 // malformed, or race-mutated file is marked `"fallback"` so TypeScript runs the
 // authoritative legacy reader without semantic drift.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -30,7 +31,8 @@ const MIN_PREFIX_CHUNK_SIZE: u64 = 64;
 const MAX_PREFIX_CHUNK_SIZE: u64 = 64 * 1024 * 1024;
 const DEFAULT_MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const DEFAULT_MAX_RETAINED_BYTES: usize = 128 * 1024 * 1024;
-const ARTIFACT_READ_BUF_SIZE: usize = 64 * 1024;
+const ARTIFACT_READ_BUF_SIZE: usize = 256 * 1024;
+const ARTIFACT_JS_STREAM_CHUNK_BYTES: u64 = 64 * 1024;
 #[cfg(unix)]
 const ARTIFACT_SINGLE_FILE_MT_MIN_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
@@ -577,6 +579,36 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    /// Parses a JSON string as a borrowed slice when it contains no escapes,
+    /// otherwise falls back to allocating via `parse_string`.
+    fn parse_str_cow(&mut self) -> Result<Cow<'a, str>, ()> {
+        self.skip_ws();
+        if self.peek() != Some(b'"') {
+            return Err(());
+        }
+        let open_pos = self.i;
+        self.i += 1;
+        let start = self.i;
+        let mut scan = start;
+        while scan < self.b.len() {
+            let c = self.b[scan];
+            if c == b'"' {
+                let s = std::str::from_utf8(&self.b[start..scan]).map_err(|_| ())?;
+                self.i = scan + 1;
+                return Ok(Cow::Borrowed(s));
+            }
+            if c == b'\\' {
+                self.i = open_pos;
+                return self.parse_string().map(Cow::Owned);
+            }
+            if c < 0x20 {
+                return Err(());
+            }
+            scan += 1;
+        }
+        Err(())
+    }
+
     /// Parses a JSON object key as a borrowed slice when it contains no escapes,
     /// otherwise falls back to allocating.
     fn parse_key(&mut self) -> Result<String, ()> {
@@ -603,6 +635,7 @@ struct SystemPayloadFields {
     engine: Option<String>,
     has_display_text: bool,
     display_text: Option<String>,
+    has_input_annotations: bool,
 }
 
 #[derive(Default)]
@@ -678,6 +711,15 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                     out.display_text = None;
                     p.skip_value(2)?;
                 }
+            }
+            "inputAnnotations" => {
+                let start = p.i;
+                p.skip_value(2)?;
+                let annotations = &p.b[start..p.i];
+                out.has_input_annotations = annotations.starts_with(b"[")
+                    && annotations[1..annotations.len() - 1]
+                        .iter()
+                        .any(|byte| !byte.is_ascii_whitespace());
             }
             _ => p.skip_value(2)?,
         }
@@ -1193,6 +1235,10 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<Option<String>, ()> 
         if rec.system_payload.has_display_text {
             if let Some(ref dt) = rec.system_payload.display_text {
                 if !dt.is_empty() {
+                    // The TypeScript catalog reader projects annotated prompt labels.
+                    if rec.system_payload.has_input_annotations {
+                        return Err(());
+                    }
                     return Ok(Some(cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)));
                 }
             }
@@ -5308,6 +5354,56 @@ fn has_zero_byte(x: u64) -> bool {
 }
 
 #[inline(always)]
+fn find_byte_swar(b: &[u8], mut i: usize, target: u8) -> Option<usize> {
+    let mask = u64::from_ne_bytes([target; 8]);
+    let len = b.len();
+    while i + 8 <= len {
+        let chunk = u64::from_ne_bytes([
+            b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7],
+        ]);
+        if has_zero_byte(chunk ^ mask) {
+            break;
+        }
+        i += 8;
+    }
+    while i < len {
+        if b[i] == target {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[inline(always)]
+fn find_quote_backslash_or_e2(b: &[u8], mut i: usize) -> usize {
+    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222; // b'"'
+    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C; // b'\\'
+    const E2_MASK: u64 = 0xE2E2_E2E2_E2E2_E2E2; // UTF-8 lead byte for U+2028/U+2029
+    let len = b.len();
+    while i + 8 <= len {
+        let chunk = u64::from_ne_bytes([
+            b[i], b[i + 1], b[i + 2], b[i + 3], b[i + 4], b[i + 5], b[i + 6], b[i + 7],
+        ]);
+        if has_zero_byte(chunk ^ QUOTE_MASK)
+            || has_zero_byte(chunk ^ SLASH_MASK)
+            || has_zero_byte(chunk ^ E2_MASK)
+        {
+            break;
+        }
+        i += 8;
+    }
+    while i < len {
+        let c = b[i];
+        if c == b'"' || c == b'\\' || c == 0xE2 {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+#[inline(always)]
 fn find_quote_or_backslash(b: &[u8], mut i: usize) -> usize {
     const QUOTE_MASK: u64 = 0x2222_2222_2222_2222; // b'"'
     const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C; // b'\\'
@@ -6249,13 +6345,13 @@ fn contains_bytes_anchored(hay: &[u8], needle: &[u8], anchor_idx: usize) -> bool
     let mut pos = anchor_idx;
     let limit = hay.len() - tail_after;
     while pos < limit {
-        match hay[pos..limit].iter().position(|&b| b == anchor) {
-            Some(rel) => {
-                let start = pos + rel - anchor_idx;
+        match find_byte_swar(&hay[..limit], pos, anchor) {
+            Some(idx) => {
+                let start = idx - anchor_idx;
                 if &hay[start..start + nlen] == needle {
                     return true;
                 }
-                pos = pos + rel + 1;
+                pos = idx + 1;
             }
             None => return false,
         }
@@ -6268,9 +6364,8 @@ fn has_unicode_line_sep(bytes: &[u8]) -> bool {
     let mut pos = 0usize;
     let len = bytes.len();
     while pos + 2 < len {
-        match bytes[pos..len - 2].iter().position(|&b| b == 0xE2) {
-            Some(rel) => {
-                let idx = pos + rel;
+        match find_byte_swar(&bytes[..len - 2], pos, 0xE2) {
+            Some(idx) => {
                 if bytes[idx + 1] == 0x80 && (bytes[idx + 2] == 0xA8 || bytes[idx + 2] == 0xA9) {
                     return true;
                 }
@@ -6445,7 +6540,7 @@ enum ForkCheck {
 /// string `"forkedFrom"` quoted inside a tool output. Glued or malformed lines
 /// fall back so JS recovery stays authoritative.
 fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
-    if !contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 2) {
+    if !contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
         return ForkCheck::Clean;
     }
     if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
@@ -6630,17 +6725,25 @@ struct ParsedUsageLine {
     ui_event: Option<ParsedUiTelemetryEvent>,
 }
 
-/// Verifies a non-telemetry JSON object line in a single SWAR-accelerated pass
-/// without building a DOM, rejecting glued objects (`}{`), escaped top-level
-/// keys, escaped `subtype` values, or duplicate top-level `"timestamp"`.
-/// Returns the top-level `timestamp` (JSON.parse semantics, for the end
-/// timestamp) plus `row_ts_differs`: whether a `"timestamp"` substring precedes
-/// the top-level key (or exists with no top-level key), i.e. whether the JS
-/// first-raw-match row time can differ and must be read via
-/// `first_timestamp_field`. When false, the top-level value IS the first match,
-/// so the common line skips the extra raw scan. Fork rows are already filtered
-/// by `line_fork_check` in `scan_one_usage_file`.
-fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool), ()> {
+const FORK_PARSE_UTF8_BOUND: usize = 64 * 1024 * 3;
+
+#[derive(Debug, PartialEq)]
+enum FastUsageLine {
+    NonTelemetry {
+        top_timestamp: Option<String>,
+        row_ts_differs: bool,
+    },
+    NeedsTelemetry,
+    Forked,
+}
+
+/// Verifies a transcript JSON object line in a single SWAR-accelerated pass
+/// without building a DOM, combining raw `U+2028`/`U+2029` detection,
+/// top-level `forkedFrom` detection (for lines exceeding JS's 64 KiB UTF-16
+/// `parseLineTolerant` threshold), top-level `subtype: "ui_telemetry"` routing,
+/// glued-object (`}{`) rejection, escaped top-level key rejection, and
+/// top-level `"timestamp"` extraction.
+fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUsageLine, ()> {
     if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
         return Err(());
     }
@@ -6651,6 +6754,8 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
     let mut expect_key = true;
     let mut top_timestamp: Option<String> = None;
     let mut row_ts_differs = false;
+    let mut seen_subtype = false;
+    let mut seen_top_forked = false;
 
     while i < len {
         let c = trimmed[i];
@@ -6661,13 +6766,24 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
             let mut has_escape = false;
             let mut closed = false;
             while i < len {
-                i = find_quote_or_backslash(trimmed, i);
+                i = find_quote_backslash_or_e2(trimmed, i);
                 if i >= len {
                     break;
                 }
-                if trimmed[i] == b'"' {
+                let ch = trimmed[i];
+                if ch == b'"' {
                     closed = true;
                     break;
+                }
+                if ch == 0xE2 {
+                    if i + 2 < len
+                        && trimmed[i + 1] == 0x80
+                        && (trimmed[i + 2] == 0xA8 || trimmed[i + 2] == 0xA9)
+                    {
+                        return Err(());
+                    }
+                    i += 1;
+                    continue;
                 }
                 has_escape = true;
                 i += 2;
@@ -6709,6 +6825,10 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
                     i = p.i;
                     continue;
                 } else if key == b"subtype" {
+                    if seen_subtype {
+                        return Err(());
+                    }
+                    seen_subtype = true;
                     let mut p = JsonParser {
                         b: trimmed,
                         i,
@@ -6719,8 +6839,12 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
                     if p.peek() == Some(b'"') {
                         let val_start = p.i;
                         p.skip_string()?;
-                        if trimmed[val_start..p.i].contains(&b'\\') {
+                        let raw_val = &trimmed[val_start..p.i];
+                        if raw_val.contains(&b'\\') || has_unicode_line_sep(raw_val) {
                             return Err(());
+                        }
+                        if raw_val == b"\"ui_telemetry\"" {
+                            return Ok(FastUsageLine::NeedsTelemetry);
                         }
                         p.skip_ws();
                         if !matches!(p.peek(), Some(b',') | Some(b'}')) {
@@ -6729,25 +6853,44 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
                         i = p.i;
                         continue;
                     }
+                } else if check_top_forked && key == b"forkedFrom" {
+                    let mut before = token_start;
+                    while before > 0 && matches!(trimmed[before - 1], b' ' | b'\t') {
+                        before -= 1;
+                    }
+                    let mut after = i;
+                    while after < len && matches!(trimmed[after], b' ' | b'\t') {
+                        after += 1;
+                    }
+                    if before > 0
+                        && matches!(trimmed[before - 1], b'{' | b',')
+                        && after < len
+                        && trimmed[after] == b':'
+                    {
+                        seen_top_forked = true;
+                    } else {
+                        return Err(());
+                    }
                 }
-            } else if brace_depth == 1
-                && bracket_depth == 0
-                && !has_escape
-                && &trimmed[str_start..str_end] == b"timestamp"
-            {
-                // Corrupt depth-1 `"timestamp":` appearing where no key is
-                // expected (e.g. missing comma after a previous value): JS
-                // `extractLastTopLevelTimestamp` still matches depth-1
-                // `"timestamp":`, so fall back to preserve parity.
-                let mut k = i;
-                while k < len && matches!(trimmed[k], b' ' | b'\t') {
-                    k += 1;
-                }
-                if k < len && trimmed[k] == b':' {
-                    return Err(());
+            } else if brace_depth == 1 && bracket_depth == 0 && !has_escape {
+                let key = &trimmed[str_start..str_end];
+                if key == b"timestamp" || (check_top_forked && key == b"forkedFrom") {
+                    // Corrupt depth-1 `"timestamp":` or `"forkedFrom":`
+                    // appearing where no key is expected (e.g. missing comma):
+                    // JS raw scanners still match it, so fall back for parity.
+                    let mut k = i;
+                    while k < len && matches!(trimmed[k], b' ' | b'\t') {
+                        k += 1;
+                    }
+                    if k < len && trimmed[k] == b':' {
+                        return Err(());
+                    }
                 }
             }
             continue;
+        }
+        if c >= 0x80 {
+            return Err(());
         }
         match c {
             b'{' => {
@@ -6761,9 +6904,12 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
                     if bracket_depth != 0 || i != len {
                         return Err(());
                     }
+                    if seen_top_forked {
+                        return Ok(FastUsageLine::Forked);
+                    }
                     if top_timestamp.is_none() {
                         row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
-                    } else if row_ts_differs && trimmed.len() <= 64 * 1024 * 3 {
+                    } else if row_ts_differs && trimmed.len() <= FORK_PARSE_UTF8_BOUND {
                         // When a nested `"timestamp"` precedes the top-level
                         // one and the line can fall within JS's 64 KiB UTF-16
                         // parse threshold (at most 3 UTF-8 bytes per UTF-16
@@ -6775,7 +6921,10 @@ fn scan_non_telemetry_usage_line(trimmed: &[u8]) -> Result<(Option<String>, bool
                         vp.skip_value(0)?;
                         vp.ensure_eof()?;
                     }
-                    return Ok((top_timestamp, row_ts_differs));
+                    return Ok(FastUsageLine::NonTelemetry {
+                        top_timestamp,
+                        row_ts_differs,
+                    });
                 }
             }
             b'[' => {
@@ -6951,6 +7100,7 @@ struct FileUsageAccum {
     lines_added: f64,
     lines_removed: f64,
     exec_ids_overflowed: bool,
+    seen_exec_id_events: usize,
     request_execution_ids: HashSet<String>,
     successful_request_execution_ids: HashSet<String>,
     post_run_api_events: Vec<PostRunApiEvent>,
@@ -7044,6 +7194,7 @@ struct ParsedUiTelemetryEvent {
     event_name: Option<String>,
     event_timestamp: Option<String>,
     execution_id: Option<String>,
+    has_non_empty_execution_id: bool,
     model: Option<String>,
     duration_ms: Option<f64>,
     input_token_count: Option<f64>,
@@ -7078,10 +7229,10 @@ fn parse_tool_metadata_lines(p: &mut JsonParser<'_>) -> Result<(Option<f64>, Opt
     let mut removed: Option<f64> = None;
     let mut seen_removed = false;
     loop {
-        let key = p.parse_key()?;
+        let key = p.parse_str_cow()?;
         p.expect_byte(b':')?;
         p.skip_ws();
-        match key.as_str() {
+        match key.as_ref() {
             "model_added_lines" => {
                 if seen_added {
                     return Err(());
@@ -7119,7 +7270,10 @@ fn parse_tool_metadata_lines(p: &mut JsonParser<'_>) -> Result<(Option<f64>, Opt
     Ok((added, removed))
 }
 
-fn parse_ui_event_object(p: &mut JsonParser<'_>) -> Result<Option<ParsedUiTelemetryEvent>, ()> {
+fn parse_ui_event_object(
+    p: &mut JsonParser<'_>,
+    need_execution_id: bool,
+) -> Result<Option<ParsedUiTelemetryEvent>, ()> {
     p.skip_ws();
     if p.peek() != Some(b'{') {
         p.skip_value(2)?;
@@ -7133,12 +7287,13 @@ fn parse_ui_event_object(p: &mut JsonParser<'_>) -> Result<Option<ParsedUiTeleme
     }
     let mut ev = ParsedUiTelemetryEvent::default();
     let mut seen_mask: u32 = 0;
+    let mut is_lifecycle = false;
 
     loop {
-        let key = p.parse_key()?;
+        let key = p.parse_str_cow()?;
         p.expect_byte(b':')?;
         p.skip_ws();
-        let bit: u32 = match key.as_str() {
+        let bit: u32 = match key.as_ref() {
             "event.name" => 1 << 0,
             "event.timestamp" => 1 << 1,
             "execution_id" => 1 << 2,
@@ -7161,101 +7316,120 @@ fn parse_ui_event_object(p: &mut JsonParser<'_>) -> Result<Option<ParsedUiTeleme
             seen_mask |= bit;
         }
 
-        match key.as_str() {
-            "event.name" => {
-                if p.peek() == Some(b'"') {
-                    ev.event_name = Some(p.parse_string()?);
-                } else {
-                    p.skip_value(3)?;
+        if is_lifecycle {
+            p.skip_value(3)?;
+        } else {
+            match key.as_ref() {
+                "event.name" => {
+                    if p.peek() == Some(b'"') {
+                        let name = p.parse_str_cow()?;
+                        if matches!(
+                            name.as_ref(),
+                            "request_lifecycle" | "tool_lifecycle" | "hook_lifecycle"
+                        ) {
+                            is_lifecycle = true;
+                        } else {
+                            ev.event_name = Some(name.into_owned());
+                        }
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "event.timestamp" => {
-                if p.peek() == Some(b'"') {
-                    ev.event_timestamp = Some(p.parse_string()?);
-                } else if p.b[p.i..].starts_with(b"null") {
-                    p.i += 4;
-                } else {
-                    return Err(());
+                "event.timestamp" => {
+                    if p.peek() == Some(b'"') {
+                        ev.event_timestamp = Some(p.parse_string()?);
+                    } else if p.b[p.i..].starts_with(b"null") {
+                        p.i += 4;
+                    } else {
+                        return Err(());
+                    }
                 }
-            }
-            "execution_id" => {
-                if p.peek() == Some(b'"') {
-                    ev.execution_id = Some(p.parse_string()?);
-                } else if p.b[p.i..].starts_with(b"null") {
-                    p.i += 4;
-                } else {
-                    return Err(());
+                "execution_id" => {
+                    if p.peek() == Some(b'"') {
+                        if need_execution_id {
+                            let s = p.parse_string()?;
+                            ev.has_non_empty_execution_id = !s.is_empty();
+                            ev.execution_id = Some(s);
+                        } else {
+                            let s = p.parse_str_cow()?;
+                            ev.has_non_empty_execution_id = !s.is_empty();
+                        }
+                    } else if p.b[p.i..].starts_with(b"null") {
+                        p.i += 4;
+                    } else {
+                        return Err(());
+                    }
                 }
-            }
-            "model" => {
-                if p.peek() == Some(b'"') {
-                    ev.model = Some(p.parse_string()?);
-                } else {
-                    p.skip_value(3)?;
+                "model" => {
+                    if p.peek() == Some(b'"') {
+                        ev.model = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "duration_ms" => {
-                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
-                    ev.duration_ms = Some(p.parse_number_f64()?);
-                } else {
-                    p.skip_value(3)?;
+                "duration_ms" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.duration_ms = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "input_token_count" => {
-                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
-                    ev.input_token_count = Some(p.parse_number_f64()?);
-                } else {
-                    p.skip_value(3)?;
+                "input_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.input_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "output_token_count" => {
-                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
-                    ev.output_token_count = Some(p.parse_number_f64()?);
-                } else {
-                    p.skip_value(3)?;
+                "output_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.output_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "cached_content_token_count" => {
-                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
-                    ev.cached_content_token_count = Some(p.parse_number_f64()?);
-                } else {
-                    p.skip_value(3)?;
+                "cached_content_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.cached_content_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "thoughts_token_count" => {
-                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
-                    ev.thoughts_token_count = Some(p.parse_number_f64()?);
-                } else {
-                    p.skip_value(3)?;
+                "thoughts_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.thoughts_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "total_token_count" => {
-                if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
-                    ev.total_token_count = Some(p.parse_number_f64()?);
-                } else {
-                    p.skip_value(3)?;
+                "total_token_count" => {
+                    if matches!(p.peek(), Some(b'-' | b'0'..=b'9')) {
+                        ev.total_token_count = Some(p.parse_number_f64()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "function_name" => {
-                if p.peek() == Some(b'"') {
-                    ev.function_name = Some(p.parse_string()?);
-                } else {
-                    p.skip_value(3)?;
+                "function_name" => {
+                    if p.peek() == Some(b'"') {
+                        ev.function_name = Some(p.parse_string()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
-            }
-            "success" => {
-                if matches!(p.peek(), Some(b't' | b'f')) {
-                    ev.success = Some(p.parse_bool()?);
-                } else {
-                    p.skip_value(3)?;
+                "success" => {
+                    if matches!(p.peek(), Some(b't' | b'f')) {
+                        ev.success = Some(p.parse_bool()?);
+                    } else {
+                        p.skip_value(3)?;
+                    }
                 }
+                "metadata" => {
+                    let (added, removed) = parse_tool_metadata_lines(p)?;
+                    ev.model_added_lines = added;
+                    ev.model_removed_lines = removed;
+                }
+                _ => p.skip_value(3)?,
             }
-            "metadata" => {
-                let (added, removed) = parse_tool_metadata_lines(p)?;
-                ev.model_added_lines = added;
-                ev.model_removed_lines = removed;
-            }
-            _ => p.skip_value(3)?,
         }
         p.skip_ws();
         match p.peek() {
@@ -7267,14 +7441,20 @@ fn parse_ui_event_object(p: &mut JsonParser<'_>) -> Result<Option<ParsedUiTeleme
             _ => return Err(()),
         }
     }
+    if is_lifecycle {
+        return Ok(None);
+    }
     Ok(Some(ev))
 }
 
 /// Returns the top-level `timestamp`, the parsed `uiEvent` (when this is a
 /// `system/ui_telemetry` row), and `row_ts_differs` (see
-/// `scan_non_telemetry_usage_line`). Fork rows are pre-filtered by
+/// `scan_usage_line_fast`). Fork rows are pre-filtered by
 /// `line_fork_check`; an escaped top-level `forkedFrom` key still errs here.
-fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
+fn parse_usage_telemetry_line(
+    trimmed: &[u8],
+    need_execution_id: bool,
+) -> Result<ParsedUsageLine, ()> {
     let mut p = JsonParser::new(trimmed);
     p.expect_byte(b'{')?;
     p.skip_ws();
@@ -7288,9 +7468,9 @@ fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
         });
     }
 
-    let mut rec_type: Option<String> = None;
+    let mut is_system_type = false;
     let mut seen_type = false;
-    let mut subtype: Option<String> = None;
+    let mut is_ui_telemetry_subtype = false;
     let mut seen_subtype = false;
     let mut timestamp: Option<String> = None;
     let mut seen_timestamp = false;
@@ -7301,11 +7481,11 @@ fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
     loop {
         p.skip_ws();
         let key_start = p.i;
-        let key = p.parse_key()?;
+        let key = p.parse_str_cow()?;
         let key_escaped = trimmed[key_start..p.i].contains(&b'\\');
         p.expect_byte(b':')?;
         p.skip_ws();
-        match key.as_str() {
+        match key.as_ref() {
             "forkedFrom" => return Err(()),
             "type" => {
                 if seen_type || key_escaped {
@@ -7313,7 +7493,7 @@ fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
                 }
                 seen_type = true;
                 if p.peek() == Some(b'"') {
-                    rec_type = Some(p.parse_string()?);
+                    is_system_type = p.parse_str_cow()?.as_ref() == "system";
                 } else {
                     p.skip_value(1)?;
                 }
@@ -7324,7 +7504,7 @@ fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
                 }
                 seen_subtype = true;
                 if p.peek() == Some(b'"') {
-                    subtype = Some(p.parse_string()?);
+                    is_ui_telemetry_subtype = p.parse_str_cow()?.as_ref() == "ui_telemetry";
                 } else {
                     p.skip_value(1)?;
                 }
@@ -7354,15 +7534,15 @@ fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
                     } else {
                         let mut seen_ui_event = false;
                         loop {
-                            let sk = p.parse_key()?;
+                            let sk = p.parse_str_cow()?;
                             p.expect_byte(b':')?;
                             p.skip_ws();
-                            if sk == "uiEvent" {
+                            if sk.as_ref() == "uiEvent" {
                                 if seen_ui_event {
                                     return Err(());
                                 }
                                 seen_ui_event = true;
-                                ui_event = parse_ui_event_object(&mut p)?;
+                                ui_event = parse_ui_event_object(&mut p, need_execution_id)?;
                             } else {
                                 p.skip_value(2)?;
                             }
@@ -7400,13 +7580,21 @@ fn parse_usage_telemetry_line(trimmed: &[u8]) -> Result<ParsedUsageLine, ()> {
     } else {
         contains_bytes_anchored(trimmed, b"\"timestamp\"", 3)
     };
-    let is_ui_telemetry =
-        rec_type.as_deref() == Some("system") && subtype.as_deref() == Some("ui_telemetry");
+    let is_ui_telemetry = is_system_type && is_ui_telemetry_subtype;
     Ok(ParsedUsageLine {
         top_timestamp: timestamp,
         row_ts_differs,
         ui_event: if is_ui_telemetry { ui_event } else { None },
     })
+}
+
+struct UsageFileMeta {
+    path: String,
+    is_regular_entry: bool,
+    size: u64,
+    mtime_ms: f64,
+    mtime_secs: i64,
+    mtime_nanos: i64,
 }
 
 enum UsageFileResult {
@@ -7416,6 +7604,7 @@ enum UsageFileResult {
         end_timestamp: Option<String>,
         last_ts_fallback: Option<String>,
         accum: FileUsageAccum,
+        omit_exec_ids: bool,
     },
     Empty {
         idx: usize,
@@ -7433,6 +7622,7 @@ fn apply_ui_telemetry_event(
     ev: ParsedUiTelemetryEvent,
     row_time: Option<i64>,
     after_ms: Option<i64>,
+    collect_exec_ids: bool,
 ) -> Result<(), ()> {
     let event_name = ev.event_name.as_deref().unwrap_or("");
     if matches!(
@@ -7487,7 +7677,14 @@ fn apply_ui_telemetry_event(
                 }
             }
 
-            accum.record_execution_id(ev.execution_id.as_deref(), true);
+            if collect_exec_ids {
+                accum.record_execution_id(ev.execution_id.as_deref(), true);
+            } else if ev.has_non_empty_execution_id {
+                accum.seen_exec_id_events += 1;
+                if accum.seen_exec_id_events > MAX_TRACKED_EXECUTION_IDS {
+                    return Err(());
+                }
+            }
             if !accum.models.contains_key(&model) {
                 accum.model_order.push(model.clone());
             }
@@ -7534,7 +7731,14 @@ fn apply_ui_telemetry_event(
                 }
             }
 
-            accum.record_execution_id(ev.execution_id.as_deref(), false);
+            if collect_exec_ids {
+                accum.record_execution_id(ev.execution_id.as_deref(), false);
+            } else if ev.has_non_empty_execution_id {
+                accum.seen_exec_id_events += 1;
+                if accum.seen_exec_id_events > MAX_TRACKED_EXECUTION_IDS {
+                    return Err(());
+                }
+            }
             if !accum.models.contains_key(&model) {
                 accum.model_order.push(model.clone());
             }
@@ -7614,6 +7818,9 @@ fn scan_one_usage_file(
     idx: usize,
     path_str: &str,
     after_ms: Option<i64>,
+    omit_exec_ids_default: bool,
+    force_keep_exec_ids: bool,
+    keep_exec_id_sessions: Option<&HashSet<String>>,
     stop: &AtomicBool,
     scratch: &mut UsageWorkerScratch,
 ) -> UsageFileResult {
@@ -7624,6 +7831,7 @@ fn scan_one_usage_file(
     };
 
     let mut header: Option<UsageHeader> = None;
+    let mut collect_exec_ids = !omit_exec_ids_default || force_keep_exec_ids;
     let mut accum = FileUsageAccum::default();
     let mut last_line_ts: Option<String> = None;
     let mut last_ts_fallback: Option<String> = None;
@@ -7632,49 +7840,103 @@ fn scan_one_usage_file(
 
     let process_line = |line_bytes: &[u8],
                         header: &mut Option<UsageHeader>,
+                        collect_exec_ids: &mut bool,
                         accum: &mut FileUsageAccum,
                         last_line_ts: &mut Option<String>,
                         last_ts_fallback: &mut Option<String>|
      -> Result<bool, ()> {
-        if has_unicode_line_sep(line_bytes) {
-            return Err(());
-        }
-        let Some(trimmed) = trim_js_line_bytes(line_bytes) else {
-            return Ok(true);
+        let fast_object_bounds = line_bytes.len() >= 2
+            && line_bytes[0] == b'{'
+            && line_bytes[line_bytes.len() - 1] == b'}';
+        let trimmed = if fast_object_bounds {
+            line_bytes
+        } else {
+            if has_unicode_line_sep(line_bytes) {
+                return Err(());
+            }
+            match trim_js_line_bytes(line_bytes) {
+                Some(t) => t,
+                None => return Ok(true),
+            }
         };
-
-        // JS retainTranscriptRows drops a row only when `forkedFrom` is a raw
-        // top-level key; skip exactly that row and keep scanning the file.
-        match line_fork_check(trimmed) {
-            ForkCheck::Forked => return Ok(true),
-            ForkCheck::Fallback => return Err(()),
-            ForkCheck::Clean => {}
-        }
 
         let is_first = header.is_none();
-        if is_first {
+        let parsed = if is_first {
+            if fast_object_bounds && has_unicode_line_sep(trimmed) {
+                return Err(());
+            }
+            match line_fork_check(trimmed) {
+                ForkCheck::Forked => return Ok(true),
+                ForkCheck::Fallback => return Err(()),
+                ForkCheck::Clean => {}
+            }
             match parse_usage_header_line(trimmed)? {
-                Some(h) => *header = Some(h),
+                Some(h) => {
+                    if !*collect_exec_ids
+                        && keep_exec_id_sessions
+                            .is_some_and(|set| set.contains(h.session_id.as_str()))
+                    {
+                        *collect_exec_ids = true;
+                    }
+                    *header = Some(h);
+                }
                 None => return Ok(false),
             }
-        }
-
-        let has_telemetry = contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3);
-        // `parsed.top_timestamp` is the top-level timestamp (JSON.parse semantics)
-        // used for the end timestamp. The row time is JS extractJsonStringField's
-        // first raw match, which equals `top_timestamp` unless a nested
-        // `"timestamp"` precedes the top-level key; only then is the extra raw
-        // scan needed.
-        let parsed = if has_telemetry {
-            parse_usage_telemetry_line(trimmed)?
+            let need_execution_id = *collect_exec_ids || after_ms.is_some();
+            if contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3) {
+                parse_usage_telemetry_line(trimmed, need_execution_id)?
+            } else {
+                match scan_usage_line_fast(trimmed, false)? {
+                    FastUsageLine::NonTelemetry {
+                        top_timestamp,
+                        row_ts_differs,
+                    } => ParsedUsageLine {
+                        top_timestamp,
+                        row_ts_differs,
+                        ui_event: None,
+                    },
+                    FastUsageLine::NeedsTelemetry => {
+                        parse_usage_telemetry_line(trimmed, need_execution_id)?
+                    }
+                    FastUsageLine::Forked => return Ok(true),
+                }
+            }
         } else {
-            let (top_timestamp, row_ts_differs) = scan_non_telemetry_usage_line(trimmed)?;
-            ParsedUsageLine {
-                top_timestamp,
-                row_ts_differs,
-                ui_event: None,
+            let check_top_forked = if trimmed.len() <= FORK_PARSE_UTF8_BOUND {
+                if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
+                    if fast_object_bounds && has_unicode_line_sep(trimmed) {
+                        return Err(());
+                    }
+                    match line_fork_check(trimmed) {
+                        ForkCheck::Forked => return Ok(true),
+                        ForkCheck::Fallback => return Err(()),
+                        ForkCheck::Clean => {}
+                    }
+                }
+                false
+            } else {
+                true
+            };
+            match scan_usage_line_fast(trimmed, check_top_forked)? {
+                FastUsageLine::Forked => return Ok(true),
+                FastUsageLine::NonTelemetry {
+                    top_timestamp,
+                    row_ts_differs,
+                } => ParsedUsageLine {
+                    top_timestamp,
+                    row_ts_differs,
+                    ui_event: None,
+                },
+                FastUsageLine::NeedsTelemetry => {
+                    if fast_object_bounds && has_unicode_line_sep(trimmed) {
+                        return Err(());
+                    }
+                    let need_execution_id = *collect_exec_ids || after_ms.is_some();
+                    parse_usage_telemetry_line(trimmed, need_execution_id)?
+                }
             }
         };
+
         // Borrow `parsed.top_timestamp` on the common path so we only clone it
         // once (into `*last_ts_fallback`) and move the original into
         // `*last_line_ts`, avoiding an extra per-line allocation. When
@@ -7711,7 +7973,7 @@ fn scan_one_usage_file(
         *last_line_ts = parsed.top_timestamp;
 
         if let Some(ev) = parsed.ui_event {
-            apply_ui_telemetry_event(accum, ev, row_time, after_ms)?;
+            apply_ui_telemetry_event(accum, ev, row_time, after_ms, *collect_exec_ids)?;
         }
         Ok(true)
     };
@@ -7753,6 +8015,7 @@ fn scan_one_usage_file(
                 match process_line(
                     line_slice,
                     &mut header,
+                    &mut collect_exec_ids,
                     &mut accum,
                     &mut last_line_ts,
                     &mut last_ts_fallback,
@@ -7784,6 +8047,7 @@ fn scan_one_usage_file(
         match process_line(
             &scratch.line_buf,
             &mut header,
+            &mut collect_exec_ids,
             &mut accum,
             &mut last_line_ts,
             &mut last_ts_fallback,
@@ -7805,26 +8069,55 @@ fn scan_one_usage_file(
                 end_timestamp: last_line_ts,
                 last_ts_fallback,
                 accum,
+                omit_exec_ids: !collect_exec_ids,
             }
         }
         None => UsageFileResult::Empty { idx },
     }
 }
 
-fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Result<()> {
+fn write_usage_meta_fields<W: Write>(w: &mut W, meta: &UsageFileMeta) -> io::Result<()> {
+    w.write_all(b",\"path\":")?;
+    write_json_str(w, &meta.path)?;
+    write!(
+        w,
+        ",\"reg\":{},\"size\":{},\"mtimeMs\":",
+        meta.is_regular_entry, meta.size
+    )?;
+    if meta.mtime_ms.is_finite() {
+        write_json_f64(w, meta.mtime_ms)?;
+    } else {
+        w.write_all(b"0")?;
+    }
+    write!(w, ",\"ms\":{},\"mn\":{}", meta.mtime_secs, meta.mtime_nanos)
+}
+
+fn write_usage_file_result<W: Write>(
+    w: &mut W,
+    res: &UsageFileResult,
+    meta: Option<&UsageFileMeta>,
+) -> io::Result<()> {
     match res {
         UsageFileResult::Empty { idx } => {
-            write!(w, "{{\"type\":\"file\",\"idx\":{},\"status\":\"empty\"}}\n", idx)
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"empty\"}\n")
         }
         UsageFileResult::Skip { idx } => {
-            write!(w, "{{\"type\":\"file\",\"idx\":{},\"status\":\"skip\"}}\n", idx)
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"skip\"}\n")
         }
         UsageFileResult::Fallback { idx } => {
-            write!(
-                w,
-                "{{\"type\":\"file\",\"idx\":{},\"status\":\"fallback\"}}\n",
-                idx
-            )
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"fallback\"}\n")
         }
         UsageFileResult::Ok {
             idx,
@@ -7832,12 +8125,13 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
             end_timestamp,
             last_ts_fallback,
             accum,
+            omit_exec_ids,
         } => {
-            write!(
-                w,
-                "{{\"type\":\"file\",\"idx\":{},\"status\":\"ok\",\"sessionId\":",
-                idx
-            )?;
+            write!(w, "{{\"type\":\"file\",\"idx\":{}", idx)?;
+            if let Some(m) = meta {
+                write_usage_meta_fields(w, m)?;
+            }
+            w.write_all(b",\"status\":\"ok\",\"sessionId\":")?;
             write_json_str(w, &header.session_id)?;
             w.write_all(b",\"cwd\":")?;
             write_json_str(w, &header.cwd)?;
@@ -7934,7 +8228,12 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
             write_json_f64(w, accum.lines_removed)?;
             w.write_all(b"]")?;
 
-            if !accum.exec_ids_overflowed && !accum.request_execution_ids.is_empty() {
+            if *omit_exec_ids {
+                w.write_all(b",\"executionIdsOmitted\":true")?;
+                if accum.seen_exec_id_events > 0 {
+                    w.write_all(b",\"hasRequestExecutionIds\":true")?;
+                }
+            } else if !accum.exec_ids_overflowed && !accum.request_execution_ids.is_empty() {
                 let mut ids: Vec<&str> = accum
                     .request_execution_ids
                     .iter()
@@ -7949,22 +8248,41 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
                     write_json_str(w, id)?;
                 }
                 w.write_all(b"]")?;
-            }
-            if !accum.exec_ids_overflowed && !accum.successful_request_execution_ids.is_empty() {
-                let mut ids: Vec<&str> = accum
-                    .successful_request_execution_ids
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect();
-                ids.sort_unstable();
-                w.write_all(b",\"successfulRequestExecutionIds\":[")?;
-                for (ii, id) in ids.iter().enumerate() {
-                    if ii > 0 {
-                        w.write_all(b",")?;
+                let succ_len = accum.successful_request_execution_ids.len();
+                if succ_len == ids.len() {
+                    w.write_all(b",\"allExecutionIdsSuccessful\":true")?;
+                } else if succ_len > 0 {
+                    let failed_len = ids.len() - succ_len;
+                    if failed_len < succ_len {
+                        w.write_all(b",\"failedRequestExecutionIds\":[")?;
+                        let mut first = true;
+                        for id in &ids {
+                            if !accum.successful_request_execution_ids.contains(*id) {
+                                if !first {
+                                    w.write_all(b",")?;
+                                }
+                                first = false;
+                                write_json_str(w, id)?;
+                            }
+                        }
+                        w.write_all(b"]")?;
+                    } else {
+                        let mut succ_ids: Vec<&str> = accum
+                            .successful_request_execution_ids
+                            .iter()
+                            .map(|s| s.as_str())
+                            .collect();
+                        succ_ids.sort_unstable();
+                        w.write_all(b",\"successfulRequestExecutionIds\":[")?;
+                        for (ii, id) in succ_ids.iter().enumerate() {
+                            if ii > 0 {
+                                w.write_all(b",")?;
+                            }
+                            write_json_str(w, id)?;
+                        }
+                        w.write_all(b"]")?;
                     }
-                    write_json_str(w, id)?;
                 }
-                w.write_all(b"]")?;
             }
             if !accum.post_run_api_events.is_empty() {
                 w.write_all(b",\"postRunApiEvents\":[")?;
@@ -7997,34 +8315,572 @@ fn write_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Re
     }
 }
 
-fn emit_usage_file_result<W: Write>(w: &mut W, res: &UsageFileResult) -> io::Result<()> {
-    write_usage_file_result(w, res)?;
+fn emit_usage_file_result<W: Write>(
+    w: &mut W,
+    res: &UsageFileResult,
+    meta: Option<&UsageFileMeta>,
+) -> io::Result<()> {
+    write_usage_file_result(w, res, meta)?;
     w.flush()
 }
 
-fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
-    if !files_stdin {
-        eprintln!("summarize-usage requires --files-stdin");
-        std::process::exit(2);
-    }
-    let mut stdin_buf = String::new();
-    io::stdin().read_to_string(&mut stdin_buf)?;
-    let mut inputs: Vec<(&str, Option<i64>)> = Vec::new();
+enum CachedMtime {
+    Exact { secs: i64, nanos: i64 },
+    Ms(f64),
+}
+
+struct CachedFingerprint {
+    size: u64,
+    mtime: CachedMtime,
+}
+
+#[derive(Default)]
+struct UsageDiscoveryManifest {
+    selected_sessions: HashSet<String>,
+    keep_exec_id_sessions: HashSet<String>,
+    deferred_sessions: HashSet<String>,
+    exempt_paths: HashSet<String>,
+    after_ms_by_path: HashMap<String, i64>,
+    cached_fingerprints: HashMap<String, CachedFingerprint>,
+}
+
+fn parse_usage_discovery_manifest(stdin_buf: &str) -> UsageDiscoveryManifest {
+    let mut manifest = UsageDiscoveryManifest::default();
     for line in stdin_buf
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .filter(|l| !l.is_empty())
     {
-        match line.split_once('\t') {
-            Some((p, after_str)) => {
+        let mut parts = line.split('\t');
+        let Some(tag) = parts.next() else {
+            continue;
+        };
+        match tag {
+            "S" => {
+                if let Some(sid) = parts.next() {
+                    if !sid.is_empty() {
+                        manifest.selected_sessions.insert(sid.to_string());
+                    }
+                }
+            }
+            "K" => {
+                if let Some(sid) = parts.next() {
+                    if !sid.is_empty() {
+                        manifest.keep_exec_id_sessions.insert(sid.to_string());
+                    }
+                }
+            }
+            "D" => {
+                if let Some(sid) = parts.next() {
+                    if !sid.is_empty() {
+                        manifest.deferred_sessions.insert(sid.to_string());
+                    }
+                }
+            }
+            "E" => {
+                if let Some(p) = parts.next() {
+                    if !p.is_empty() {
+                        manifest.exempt_paths.insert(p.to_string());
+                    }
+                }
+            }
+            "A" => {
+                let (Some(p), Some(after_str)) = (parts.next(), parts.next()) else {
+                    eprintln!("invalid A manifest row");
+                    std::process::exit(2);
+                };
+                let Ok(after_val) = after_str.parse::<i64>() else {
+                    eprintln!("invalid afterMs in manifest: {}", after_str);
+                    std::process::exit(2);
+                };
+                manifest.after_ms_by_path.insert(p.to_string(), after_val);
+            }
+            "C" => {
+                let (Some(p), Some(size_str), Some(t1)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    eprintln!("invalid C manifest row");
+                    std::process::exit(2);
+                };
+                let Ok(size) = size_str.parse::<u64>() else {
+                    eprintln!("invalid size in manifest: {}", size_str);
+                    std::process::exit(2);
+                };
+                let mtime = match parts.next() {
+                    Some(t2) => {
+                        let (Ok(secs), Ok(nanos)) = (t1.parse::<i64>(), t2.parse::<i64>()) else {
+                            eprintln!("invalid exact mtime in manifest");
+                            std::process::exit(2);
+                        };
+                        CachedMtime::Exact { secs, nanos }
+                    }
+                    None => {
+                        let Ok(ms) = t1.parse::<f64>() else {
+                            eprintln!("invalid mtimeMs in manifest: {}", t1);
+                            std::process::exit(2);
+                        };
+                        if !ms.is_finite() {
+                            eprintln!("non-finite mtimeMs in manifest: {}", t1);
+                            std::process::exit(2);
+                        }
+                        CachedMtime::Ms(ms)
+                    }
+                };
+                manifest
+                    .cached_fingerprints
+                    .insert(p.to_string(), CachedFingerprint { size, mtime });
+            }
+            _ => {
+                eprintln!("unknown manifest tag: {}", tag);
+                std::process::exit(2);
+            }
+        }
+    }
+    manifest
+}
+
+fn meta_mtime_ms(meta: &fs::Metadata, stamp: &FileStamp) -> f64 {
+    #[cfg(unix)]
+    {
+        let _ = meta;
+        (stamp.mtime_secs as f64) * 1000.0 + (stamp.mtime_nanos as f64) / 1_000_000.0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stamp;
+        meta.modified().ok().map(system_time_to_ms).unwrap_or(0.0)
+    }
+}
+
+enum DiscoveredRawEntry {
+    File {
+        session_id: String,
+        meta: UsageFileMeta,
+    },
+    NonRegular {
+        path: String,
+        is_regular_entry: bool,
+    },
+    StatErr {
+        path: String,
+        is_regular_entry: bool,
+        err: String,
+    },
+}
+
+enum DiscoveredChatsDir {
+    Ok(Vec<DiscoveredRawEntry>),
+    Err { dir: String, err: String },
+    NonUtf8,
+}
+
+fn cmd_summarize_usage_projects_dir(
+    projects_dir: &str,
+    since_ms: Option<f64>,
+    omit_execution_ids: bool,
+    manifest_stdin: bool,
+    threads: usize,
+) -> io::Result<()> {
+    let manifest = if manifest_stdin {
+        let mut stdin_buf = String::new();
+        io::stdin().read_to_string(&mut stdin_buf)?;
+        parse_usage_discovery_manifest(&stdin_buf)
+    } else {
+        UsageDiscoveryManifest::default()
+    };
+
+    let proj_entries = fs::read_dir(projects_dir)?;
+    let mut proj_dirs: Vec<PathBuf> = Vec::new();
+    for entry_res in proj_entries {
+        let entry = entry_res?;
+        proj_dirs.push(entry.path());
+    }
+    proj_dirs.sort_unstable_by(|a, b| a.file_name().cmp(&b.file_name()));
+
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    {
+        let mut guard = out.lock().unwrap();
+        if let Err(e) = guard
+            .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
+            .and_then(|()| guard.flush())
+        {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+
+    let dir_count = proj_dirs.len();
+    let dir_results: Vec<Mutex<Option<DiscoveredChatsDir>>> =
+        (0..dir_count).map(|_| Mutex::new(None)).collect();
+    let next_dir = AtomicUsize::new(0);
+    let disc_workers = threads.max(1).min(dir_count.max(1));
+
+    thread::scope(|s| {
+        for _ in 0..disc_workers {
+            let proj_dirs_ref = &proj_dirs;
+            let dir_results_ref = &dir_results;
+            let next_dir_ref = &next_dir;
+            let selected_ref = &manifest.selected_sessions;
+            s.spawn(move || loop {
+                let d_idx = next_dir_ref.fetch_add(1, Ordering::Relaxed);
+                if d_idx >= dir_count {
+                    break;
+                }
+                let chats_dir = proj_dirs_ref[d_idx].join("chats");
+                let Some(chats_dir_str) = chats_dir.to_str() else {
+                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
+                    continue;
+                };
+                let read_res = match fs::read_dir(&chats_dir) {
+                    Ok(rd) => rd,
+                    Err(e) => {
+                        *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Err {
+                            dir: chats_dir_str.to_string(),
+                            err: e.to_string(),
+                        });
+                        continue;
+                    }
+                };
+                let mut entries: Vec<DiscoveredRawEntry> = Vec::new();
+                let mut non_utf8 = false;
+                for ent_res in read_res {
+                    let ent = match ent_res {
+                        Ok(e) => e,
+                        Err(_) => continue,
+                    };
+                    let os_name = ent.file_name();
+                    let Some(name) = os_name.to_str() else {
+                        non_utf8 = true;
+                        break;
+                    };
+                    if !name.ends_with(".jsonl") || name.ends_with(".ledger.jsonl") {
+                        continue;
+                    }
+                    let file_session_id = &name[..name.len() - 6];
+                    if !selected_ref.is_empty() && !selected_ref.contains(file_session_id) {
+                        continue;
+                    }
+                    let file_path = chats_dir.join(name);
+                    let Some(path_str) = file_path.to_str() else {
+                        non_utf8 = true;
+                        break;
+                    };
+                    let is_regular_entry =
+                        ent.file_type().map(|ft| ft.is_file()).unwrap_or(false);
+                    match fs::metadata(&file_path) {
+                        Ok(meta) => {
+                            if !meta.is_file() {
+                                entries.push(DiscoveredRawEntry::NonRegular {
+                                    path: path_str.to_string(),
+                                    is_regular_entry,
+                                });
+                            } else {
+                                let stamp = file_stamp(&meta);
+                                let mtime_ms = meta_mtime_ms(&meta, &stamp);
+                                entries.push(DiscoveredRawEntry::File {
+                                    session_id: file_session_id.to_string(),
+                                    meta: UsageFileMeta {
+                                        path: path_str.to_string(),
+                                        is_regular_entry,
+                                        size: stamp.size,
+                                        mtime_ms,
+                                        mtime_secs: stamp.mtime_secs,
+                                        mtime_nanos: stamp.mtime_nanos,
+                                    },
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            entries.push(DiscoveredRawEntry::StatErr {
+                                path: path_str.to_string(),
+                                is_regular_entry,
+                                err: e.to_string(),
+                            });
+                        }
+                    }
+                }
+                if non_utf8 {
+                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::NonUtf8);
+                } else {
+                    entries.sort_unstable_by(|a, b| {
+                        let pa = match a {
+                            DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
+                            DiscoveredRawEntry::NonRegular { path, .. }
+                            | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
+                        };
+                        let pb = match b {
+                            DiscoveredRawEntry::File { meta, .. } => meta.path.as_str(),
+                            DiscoveredRawEntry::NonRegular { path, .. }
+                            | DiscoveredRawEntry::StatErr { path, .. } => path.as_str(),
+                        };
+                        pa.cmp(pb)
+                    });
+                    *dir_results_ref[d_idx].lock().unwrap() = Some(DiscoveredChatsDir::Ok(entries));
+                }
+            });
+        }
+    });
+
+    // Flatten in deterministic directory order and count paths per sessionId so
+    // duplicate-session transcripts keep execution IDs automatically.
+    let mut flat_entries: Vec<DiscoveredRawEntry> = Vec::new();
+    let mut dir_errors: Vec<(String, String)> = Vec::new();
+    let mut session_path_counts: HashMap<String, usize> = HashMap::new();
+    for slot in dir_results {
+        match slot.into_inner().unwrap() {
+            Some(DiscoveredChatsDir::NonUtf8) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "non-utf8 path under projectsDir",
+                ));
+            }
+            Some(DiscoveredChatsDir::Err { dir, err }) => {
+                dir_errors.push((dir, err));
+            }
+            Some(DiscoveredChatsDir::Ok(entries)) => {
+                for entry in entries {
+                    if let DiscoveredRawEntry::File { ref session_id, .. } = entry {
+                        *session_path_counts.entry(session_id.clone()).or_insert(0) += 1;
+                    }
+                    flat_entries.push(entry);
+                }
+            }
+            None => {}
+        }
+    }
+
+    struct ScanTask {
+        idx: usize,
+        meta: UsageFileMeta,
+        after_ms: Option<i64>,
+        force_keep_exec_ids: bool,
+    }
+
+    let total_discovered = flat_entries.len();
+    let mut scan_tasks: Vec<ScanTask> = Vec::new();
+    {
+        let mut guard = out.lock().unwrap();
+        let emit_discovery_res: io::Result<()> = (|| {
+            for (dir, err) in &dir_errors {
+                guard.write_all(b"{\"type\":\"dir_err\",\"dir\":")?;
+                write_json_str(&mut *guard, dir)?;
+                guard.write_all(b",\"err\":")?;
+                write_json_str(&mut *guard, err)?;
+                guard.write_all(b"}\n")?;
+            }
+            for (idx, entry) in flat_entries.into_iter().enumerate() {
+                match entry {
+                    DiscoveredRawEntry::StatErr {
+                        path,
+                        is_regular_entry,
+                        err,
+                    } => {
+                        write!(guard, "{{\"type\":\"disc\",\"idx\":{},\"path\":", idx)?;
+                        write_json_str(&mut *guard, &path)?;
+                        write!(guard, ",\"reg\":{},\"st\":\"stat_err\",\"err\":", is_regular_entry)?;
+                        write_json_str(&mut *guard, &err)?;
+                        guard.write_all(b"}\n")?;
+                    }
+                    DiscoveredRawEntry::NonRegular {
+                        path,
+                        is_regular_entry,
+                    } => {
+                        write!(guard, "{{\"type\":\"disc\",\"idx\":{},\"path\":", idx)?;
+                        write_json_str(&mut *guard, &path)?;
+                        write!(
+                            guard,
+                            ",\"reg\":{},\"st\":\"non_regular\"}}\n",
+                            is_regular_entry
+                        )?;
+                    }
+                    DiscoveredRawEntry::File { session_id, meta } => {
+                        let outside_window = since_ms.is_some_and(|s| meta.mtime_ms < s)
+                            && !manifest.exempt_paths.contains(&meta.path);
+                        if outside_window {
+                            write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
+                            write_usage_meta_fields(&mut *guard, &meta)?;
+                            guard.write_all(b",\"st\":\"old\"}\n")?;
+                            continue;
+                        }
+                        if manifest.deferred_sessions.contains(&session_id) {
+                            write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
+                            write_usage_meta_fields(&mut *guard, &meta)?;
+                            guard.write_all(b",\"st\":\"deferred\"}\n")?;
+                            continue;
+                        }
+                        if let Some(fp) = manifest.cached_fingerprints.get(&meta.path) {
+                            let mtime_match = match fp.mtime {
+                                CachedMtime::Exact { secs, nanos } => {
+                                    meta.mtime_secs == secs && meta.mtime_nanos == nanos
+                                }
+                                CachedMtime::Ms(ms) => meta.mtime_ms == ms,
+                            };
+                            if fp.size == meta.size && mtime_match {
+                                write!(guard, "{{\"type\":\"disc\",\"idx\":{}", idx)?;
+                                write_usage_meta_fields(&mut *guard, &meta)?;
+                                guard.write_all(b",\"st\":\"unchanged\"}\n")?;
+                                continue;
+                            }
+                        }
+                        let after_ms = manifest.after_ms_by_path.get(&meta.path).copied();
+                        let force_keep_exec_ids = !omit_execution_ids
+                            || session_path_counts.get(&session_id).copied().unwrap_or(0) > 1
+                            || manifest.keep_exec_id_sessions.contains(&session_id);
+                        scan_tasks.push(ScanTask {
+                            idx,
+                            meta,
+                            after_ms,
+                            force_keep_exec_ids,
+                        });
+                    }
+                }
+            }
+            guard.flush()
+        })();
+        if let Err(e) = emit_discovery_res {
+            if e.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e);
+        }
+    }
+
+    let task_count = scan_tasks.len();
+    let next_task = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
+    let scan_workers = threads.max(1).min(task_count.max(1));
+
+    if task_count > 0 {
+        thread::scope(|s| {
+            for _ in 0..scan_workers {
+                let tasks_ref = &scan_tasks;
+                let next_ref = &next_task;
+                let stop_ref = &stop;
+                let out_ref = &out;
+                let err_ref = &write_error;
+                let keep_ref = &manifest.keep_exec_id_sessions;
+                s.spawn(move || {
+                    let mut scratch = UsageWorkerScratch::new();
+                    loop {
+                        if stop_ref.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let ti = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if ti >= task_count {
+                            break;
+                        }
+                        let task = &tasks_ref[ti];
+                        let res = scan_one_usage_file(
+                            task.idx,
+                            &task.meta.path,
+                            task.after_ms,
+                            omit_execution_ids,
+                            task.force_keep_exec_ids,
+                            Some(keep_ref),
+                            stop_ref,
+                            &mut scratch,
+                        );
+                        if stop_ref.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut guard = out_ref.lock().unwrap();
+                        if let Err(e) =
+                            emit_usage_file_result(&mut *guard, &res, Some(&task.meta))
+                        {
+                            stop_ref.store(true, Ordering::Relaxed);
+                            if e.kind() != io::ErrorKind::BrokenPipe {
+                                let mut eg = err_ref.lock().unwrap();
+                                if eg.is_none() {
+                                    *eg = Some(e);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    if let Some(err) = write_error.into_inner().unwrap() {
+        return Err(err);
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut guard = out.lock().unwrap();
+    if let Err(e) = write!(
+        guard,
+        "{{\"type\":\"done\",\"discovered\":{}}}\n",
+        total_discovered
+    )
+    .and_then(|()| guard.flush())
+    {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn cmd_summarize_usage(
+    threads: usize,
+    files_stdin: bool,
+    projects_dir: Option<&str>,
+    since_ms: Option<f64>,
+    omit_execution_ids: bool,
+    manifest_stdin: bool,
+) -> io::Result<()> {
+    if let Some(dir) = projects_dir {
+        if files_stdin {
+            eprintln!("summarize-usage cannot combine --projects-dir with --files-stdin");
+            std::process::exit(2);
+        }
+        return cmd_summarize_usage_projects_dir(
+            dir,
+            since_ms,
+            omit_execution_ids,
+            manifest_stdin,
+            threads,
+        );
+    }
+    if !files_stdin {
+        eprintln!("summarize-usage requires --files-stdin or --projects-dir");
+        std::process::exit(2);
+    }
+    let mut stdin_buf = String::new();
+    io::stdin().read_to_string(&mut stdin_buf)?;
+    let mut inputs: Vec<(&str, Option<i64>, bool)> = Vec::new();
+    for line in stdin_buf
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+    {
+        let mut parts = line.split('\t');
+        let p = parts.next().unwrap_or("");
+        let after_ms = match parts.next() {
+            None | Some("") => None,
+            Some(after_str) => {
                 let Ok(after_val) = after_str.parse::<i64>() else {
                     eprintln!("invalid afterMs on stdin: {}", after_str);
                     std::process::exit(2);
                 };
-                inputs.push((p, Some(after_val)));
+                Some(after_val)
             }
-            None => inputs.push((line, None)),
-        }
+        };
+        let force_keep_ids = match parts.next() {
+            None | Some("") => false,
+            Some("k") => true,
+            Some(other) => {
+                eprintln!("invalid file flag on stdin: {}", other);
+                std::process::exit(2);
+            }
+        };
+        inputs.push((p, after_ms, force_keep_ids));
     }
 
     let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
@@ -8064,13 +8920,22 @@ fn cmd_summarize_usage(threads: usize, files_stdin: bool) -> io::Result<()> {
                     if idx >= total {
                         break;
                     }
-                    let (path_str, after_ms) = inputs_ref[idx];
-                    let res = scan_one_usage_file(idx, path_str, after_ms, stop_ref, &mut scratch);
+                    let (path_str, after_ms, force_keep_ids) = inputs_ref[idx];
+                    let res = scan_one_usage_file(
+                        idx,
+                        path_str,
+                        after_ms,
+                        omit_execution_ids,
+                        force_keep_ids,
+                        None,
+                        stop_ref,
+                        &mut scratch,
+                    );
                     if stop_ref.load(Ordering::Relaxed) {
                         break;
                     }
                     let mut guard = out_ref.lock().unwrap();
-                    if let Err(e) = emit_usage_file_result(&mut *guard, &res) {
+                    if let Err(e) = emit_usage_file_result(&mut *guard, &res, None) {
                         stop_ref.store(true, Ordering::Relaxed);
                         if e.kind() != io::ErrorKind::BrokenPipe {
                             let mut eg = err_ref.lock().unwrap();
@@ -9238,6 +10103,683 @@ fn cmd_aggregate_token_ledger(
 
 // ---------- Cold session artifact library scanner (`scan-artifacts`) ----------
 
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))
+))]
+#[inline(always)]
+fn zero_byte_mask(x: u64) -> u64 {
+    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))
+))]
+#[inline]
+fn find_lf_swar(b: &[u8]) -> Option<usize> {
+    const LF_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+    let len = b.len();
+    let mut i = 0usize;
+    while i + 8 <= len {
+        let chunk = u64::from_le_bytes([
+            b[i],
+            b[i + 1],
+            b[i + 2],
+            b[i + 3],
+            b[i + 4],
+            b[i + 5],
+            b[i + 6],
+            b[i + 7],
+        ]);
+        let hit = zero_byte_mask(chunk ^ LF_MASK);
+        if hit != 0 {
+            return Some(i + (hit.trailing_zeros() >> 3) as usize);
+        }
+        i += 8;
+    }
+    while i < len {
+        if b[i] == b'\n' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+#[inline(always)]
+fn find_lf_fast(b: &[u8]) -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        let len = b.len();
+        let ptr = b.as_ptr();
+        let nl = _mm_set1_epi8(b'\n' as i8);
+        let mut i = 0usize;
+        while i + 32 <= len {
+            let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            let v1 = _mm_loadu_si128(ptr.add(i + 16) as *const __m128i);
+            let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(v0, nl)) as u32;
+            let m1 = _mm_movemask_epi8(_mm_cmpeq_epi8(v1, nl)) as u32;
+            let m = m0 | (m1 << 16);
+            if m != 0 {
+                return Some(i + m.trailing_zeros() as usize);
+            }
+            i += 32;
+        }
+        while i + 16 <= len {
+            let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            let m0 = _mm_movemask_epi8(_mm_cmpeq_epi8(v0, nl)) as u32;
+            if m0 != 0 {
+                return Some(i + m0.trailing_zeros() as usize);
+            }
+            i += 16;
+        }
+        while i < len {
+            if *ptr.add(i) == b'\n' {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    unsafe {
+        use std::arch::aarch64::*;
+        let len = b.len();
+        let ptr = b.as_ptr();
+        let nl = vdupq_n_u8(b'\n');
+        let mut i = 0usize;
+        while i + 16 <= len {
+            let v = vld1q_u8(ptr.add(i));
+            let eq = vceqq_u8(v, nl);
+            if vmaxvq_u8(eq) != 0 {
+                let mask = vget_lane_u64(
+                    vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)),
+                    0,
+                );
+                return Some(i + (mask.trailing_zeros() >> 2) as usize);
+            }
+            i += 16;
+        }
+        while i < len {
+            if *ptr.add(i) == b'\n' {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )))]
+    {
+        find_lf_swar(b)
+    }
+}
+
+// Strict RFC 3629 multi-byte UTF-8 validator for a single lead byte >= 0x80.
+#[inline(never)]
+fn a_validate_utf8_char(b: &[u8], i: usize) -> Option<usize> {
+    let c0 = b[i];
+    if c0 < 0xC2 {
+        return None;
+    }
+    if c0 < 0xE0 {
+        if i + 1 < b.len() && (b[i + 1] & 0xC0) == 0x80 {
+            return Some(i + 2);
+        }
+        return None;
+    }
+    if c0 < 0xF0 {
+        if i + 2 >= b.len() {
+            return None;
+        }
+        let c1 = b[i + 1];
+        let c2 = b[i + 2];
+        if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 {
+            return None;
+        }
+        if (c0 == 0xE0 && c1 < 0xA0) || (c0 == 0xED && c1 >= 0xA0) {
+            return None;
+        }
+        return Some(i + 3);
+    }
+    if c0 <= 0xF4 {
+        if i + 3 >= b.len() {
+            return None;
+        }
+        let c1 = b[i + 1];
+        let c2 = b[i + 2];
+        let c3 = b[i + 3];
+        if (c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80 {
+            return None;
+        }
+        if (c0 == 0xF0 && c1 < 0x90) || (c0 == 0xF4 && c1 >= 0x90) {
+            return None;
+        }
+        return Some(i + 4);
+    }
+    None
+}
+
+#[inline(always)]
+fn a_advance_escape(b: &[u8], backslash_idx: usize) -> Option<usize> {
+    let i = backslash_idx + 1;
+    let len = b.len();
+    if i >= len {
+        return None;
+    }
+    match b[i] {
+        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Some(i + 1),
+        b'u' => {
+            if i + 4 >= len {
+                return None;
+            }
+            if !b[i + 1].is_ascii_hexdigit()
+                || !b[i + 2].is_ascii_hexdigit()
+                || !b[i + 3].is_ascii_hexdigit()
+                || !b[i + 4].is_ascii_hexdigit()
+            {
+                return None;
+            }
+            Some(i + 5)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))
+))]
+#[inline]
+fn a_scan_str_strict_utf8_swar(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
+    const QUOTE_MASK: u64 = 0x2222_2222_2222_2222;
+    const SLASH_MASK: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+    const CTRL_MASK: u64 = 0xE0E0_E0E0_E0E0_E0E0;
+    const HIGH_BIT_MASK: u64 = 0x8080_8080_8080_8080;
+
+    let len = b.len();
+    if i >= len || b[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    let mut has_escape = false;
+    while i + 8 <= len {
+        let chunk = u64::from_le_bytes([
+            b[i],
+            b[i + 1],
+            b[i + 2],
+            b[i + 3],
+            b[i + 4],
+            b[i + 5],
+            b[i + 6],
+            b[i + 7],
+        ]);
+        let hit = zero_byte_mask(chunk ^ QUOTE_MASK)
+            | zero_byte_mask(chunk ^ SLASH_MASK)
+            | zero_byte_mask(chunk & CTRL_MASK)
+            | (chunk & HIGH_BIT_MASK);
+        if hit == 0 {
+            i += 8;
+            continue;
+        }
+        i += (hit.trailing_zeros() >> 3) as usize;
+        let c = b[i];
+        if c == b'"' {
+            return Some((i + 1, has_escape));
+        }
+        if c == b'\\' {
+            has_escape = true;
+            i = a_advance_escape(b, i)?;
+            continue;
+        }
+        if c >= 0x80 {
+            i = a_validate_utf8_char(b, i)?;
+            continue;
+        }
+        return None;
+    }
+    while i < len {
+        let c = b[i];
+        if c == b'"' {
+            return Some((i + 1, has_escape));
+        }
+        if c == b'\\' {
+            has_escape = true;
+            i = a_advance_escape(b, i)?;
+            continue;
+        }
+        if c < 0x20 {
+            return None;
+        }
+        if c >= 0x80 {
+            i = a_validate_utf8_char(b, i)?;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+// Cold continuation for JSON strings that span beyond the first 16 bytes,
+// contain escapes, or contain non-ASCII UTF-8 bytes.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn a_scan_str_strict_utf8_slow_x64(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
+    unsafe {
+        use std::arch::x86_64::*;
+        let len = b.len();
+        let mut has_escape = false;
+        let ptr = b.as_ptr();
+        let v_quote = _mm_set1_epi8(b'"' as i8);
+        let v_slash = _mm_set1_epi8(b'\\' as i8);
+        let v_space = _mm_set1_epi8(0x20);
+        while i + 16 <= len {
+            let v = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            let m = _mm_movemask_epi8(_mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(v, v_quote), _mm_cmpeq_epi8(v, v_slash)),
+                _mm_cmplt_epi8(v, v_space),
+            )) as u32;
+            if m == 0 {
+                i += 16;
+                while i + 32 <= len {
+                    let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+                    let v1 = _mm_loadu_si128(ptr.add(i + 16) as *const __m128i);
+                    let m0 = _mm_movemask_epi8(_mm_or_si128(
+                        _mm_or_si128(_mm_cmpeq_epi8(v0, v_quote), _mm_cmpeq_epi8(v0, v_slash)),
+                        _mm_cmplt_epi8(v0, v_space),
+                    )) as u32;
+                    if m0 != 0 {
+                        i += m0.trailing_zeros() as usize;
+                        break;
+                    }
+                    let m1 = _mm_movemask_epi8(_mm_or_si128(
+                        _mm_or_si128(_mm_cmpeq_epi8(v1, v_quote), _mm_cmpeq_epi8(v1, v_slash)),
+                        _mm_cmplt_epi8(v1, v_space),
+                    )) as u32;
+                    if m1 != 0 {
+                        i += 16 + m1.trailing_zeros() as usize;
+                        break;
+                    }
+                    i += 32;
+                }
+                if i + 16 > len {
+                    break;
+                }
+                let c = *ptr.add(i);
+                if c == b'"' {
+                    return Some((i + 1, has_escape));
+                }
+                if c != b'\\' && (0x20..0x80).contains(&c) {
+                    continue;
+                }
+            } else {
+                i += m.trailing_zeros() as usize;
+            }
+            let c = *ptr.add(i);
+            if c == b'"' {
+                return Some((i + 1, has_escape));
+            }
+            if c == b'\\' {
+                has_escape = true;
+                i = a_advance_escape(b, i)?;
+                continue;
+            }
+            if c >= 0x80 {
+                i = a_validate_utf8_char(b, i)?;
+                continue;
+            }
+            return None;
+        }
+        while i < len {
+            let c = *ptr.add(i);
+            if c == b'"' {
+                return Some((i + 1, has_escape));
+            }
+            if c == b'\\' {
+                has_escape = true;
+                i = a_advance_escape(b, i)?;
+                continue;
+            }
+            if c < 0x20 {
+                return None;
+            }
+            if c >= 0x80 {
+                i = a_validate_utf8_char(b, i)?;
+                continue;
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
+// Strict RFC 8259 JSON string scanner fused with RFC 3629 UTF-8 validation.
+// Returns `Some((end_after_closing_quote, has_escape))` iff `b[i..end]` is a
+// valid JSON string AND valid UTF-8.
+#[inline(always)]
+fn a_scan_str_strict_utf8(b: &[u8], mut i: usize) -> Option<(usize, bool)> {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        let len = b.len();
+        if i >= len || b[i] != b'"' {
+            return None;
+        }
+        i += 1;
+        if i + 16 <= len {
+            let ptr = b.as_ptr();
+            let v = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+            // Signed `< 0x20` catches BOTH control bytes [0x00..=0x1F] AND non-ASCII [0x80..=0xFF].
+            let m = _mm_movemask_epi8(_mm_or_si128(
+                _mm_or_si128(
+                    _mm_cmpeq_epi8(v, _mm_set1_epi8(b'"' as i8)),
+                    _mm_cmpeq_epi8(v, _mm_set1_epi8(b'\\' as i8)),
+                ),
+                _mm_cmplt_epi8(v, _mm_set1_epi8(0x20)),
+            )) as u32;
+            if m != 0 {
+                let off = m.trailing_zeros() as usize;
+                let idx = i + off;
+                if *ptr.add(idx) == b'"' {
+                    return Some((idx + 1, false));
+                }
+                return a_scan_str_strict_utf8_slow_x64(b, idx);
+            }
+            return a_scan_str_strict_utf8_slow_x64(b, i + 16);
+        }
+        a_scan_str_strict_utf8_slow_x64(b, i)
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    unsafe {
+        use std::arch::aarch64::*;
+        let len = b.len();
+        if i >= len || b[i] != b'"' {
+            return None;
+        }
+        i += 1;
+        let mut has_escape = false;
+        let ptr = b.as_ptr();
+        let v_quote = vdupq_n_u8(b'"');
+        let v_slash = vdupq_n_u8(b'\\');
+        let v_space = vdupq_n_u8(0x20);
+        let v_high = vdupq_n_u8(0x80);
+        while i + 16 <= len {
+            let v = vld1q_u8(ptr.add(i));
+            let hit = vorrq_u8(
+                vorrq_u8(vceqq_u8(v, v_quote), vceqq_u8(v, v_slash)),
+                vorrq_u8(vcltq_u8(v, v_space), vcgeq_u8(v, v_high)),
+            );
+            if vmaxvq_u8(hit) == 0 {
+                i += 16;
+                continue;
+            }
+            let mask = vget_lane_u64(
+                vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(hit), 4)),
+                0,
+            );
+            i += (mask.trailing_zeros() >> 2) as usize;
+            let c = *ptr.add(i);
+            if c == b'"' {
+                return Some((i + 1, has_escape));
+            }
+            if c == b'\\' {
+                has_escape = true;
+                i = a_advance_escape(b, i)?;
+                continue;
+            }
+            if c >= 0x80 {
+                i = a_validate_utf8_char(b, i)?;
+                continue;
+            }
+            return None;
+        }
+        while i < len {
+            let c = *ptr.add(i);
+            if c == b'"' {
+                return Some((i + 1, has_escape));
+            }
+            if c == b'\\' {
+                has_escape = true;
+                i = a_advance_escape(b, i)?;
+                continue;
+            }
+            if c < 0x20 {
+                return None;
+            }
+            if c >= 0x80 {
+                i = a_validate_utf8_char(b, i)?;
+                continue;
+            }
+            i += 1;
+        }
+        None
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )))]
+    {
+        let _ = &mut i;
+        a_scan_str_strict_utf8_swar(b, i)
+    }
+}
+
+// Strict iterative RFC 8259 JSON value validator fused with UTF-8 validation.
+// Uses a stack-allocated 256-bit container stack and compact-JSON fast paths.
+#[inline]
+fn a_skip_val_strict_utf8(b: &[u8], mut i: usize) -> Option<usize> {
+    let len = b.len();
+    let mut stack = [0u64; 4]; // bit = 1 for object, 0 for array
+    let mut depth: usize = 0;
+    let mut in_obj = false;
+
+    'val: loop {
+        if i >= len {
+            return None;
+        }
+        let mut c = b[i];
+        if c <= b' ' {
+            i = p_skip_ws(b, i);
+            if i >= len {
+                return None;
+            }
+            c = b[i];
+        }
+        match c {
+            b'"' => {
+                let (end, _) = a_scan_str_strict_utf8(b, i)?;
+                i = end;
+            }
+            b'{' => {
+                if depth >= 256 {
+                    return None;
+                }
+                i += 1;
+                if i < len && b[i] <= b' ' {
+                    i = p_skip_ws(b, i);
+                }
+                if i >= len {
+                    return None;
+                }
+                if b[i] == b'}' {
+                    i += 1;
+                } else {
+                    stack[depth >> 6] |= 1u64 << (depth & 63);
+                    depth += 1;
+                    in_obj = true;
+                    let (ke, _) = a_scan_str_strict_utf8(b, i)?;
+                    i = ke;
+                    if i < len && b[i] == b':' {
+                        i += 1;
+                    } else {
+                        i = p_skip_ws(b, i);
+                        if i >= len || b[i] != b':' {
+                            return None;
+                        }
+                        i += 1;
+                    }
+                    if i < len && b[i] == b'"' {
+                        let (ve, _) = a_scan_str_strict_utf8(b, i)?;
+                        i = ve;
+                    } else {
+                        continue 'val;
+                    }
+                }
+            }
+            b'[' => {
+                if depth >= 256 {
+                    return None;
+                }
+                i += 1;
+                if i < len && b[i] <= b' ' {
+                    i = p_skip_ws(b, i);
+                }
+                if i >= len {
+                    return None;
+                }
+                if b[i] == b']' {
+                    i += 1;
+                } else {
+                    stack[depth >> 6] &= !(1u64 << (depth & 63));
+                    depth += 1;
+                    in_obj = false;
+                    continue 'val;
+                }
+            }
+            b'0'..=b'9' | b'-' => {
+                i = p_scan_number_strict(b, i)?;
+            }
+            b't' => {
+                if b.get(i..i + 4) == Some(b"true") {
+                    i += 4;
+                } else {
+                    return None;
+                }
+            }
+            b'f' => {
+                if b.get(i..i + 5) == Some(b"false") {
+                    i += 5;
+                } else {
+                    return None;
+                }
+            }
+            b'n' => {
+                if b.get(i..i + 4) == Some(b"null") {
+                    i += 4;
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+
+        loop {
+            if depth == 0 {
+                return Some(i);
+            }
+            if i >= len {
+                return None;
+            }
+            let mut ch = b[i];
+            if ch <= b' ' {
+                i = p_skip_ws(b, i);
+                if i >= len {
+                    return None;
+                }
+                ch = b[i];
+            }
+            if in_obj {
+                if ch == b',' {
+                    i += 1;
+                    if i < len && b[i] == b'"' {
+                        let (ke, _) = a_scan_str_strict_utf8(b, i)?;
+                        i = ke;
+                    } else {
+                        i = p_skip_ws(b, i);
+                        let (ke, _) = a_scan_str_strict_utf8(b, i)?;
+                        i = ke;
+                    }
+                    if i < len && b[i] == b':' {
+                        i += 1;
+                    } else {
+                        i = p_skip_ws(b, i);
+                        if i >= len || b[i] != b':' {
+                            return None;
+                        }
+                        i += 1;
+                    }
+                    if i < len && b[i] == b'"' {
+                        let (ve, _) = a_scan_str_strict_utf8(b, i)?;
+                        i = ve;
+                        continue;
+                    }
+                    continue 'val;
+                } else if ch == b'}' {
+                    depth -= 1;
+                    i += 1;
+                    if depth > 0 {
+                        let top = depth - 1;
+                        in_obj = (stack[top >> 6] >> (top & 63)) & 1 != 0;
+                    }
+                } else {
+                    return None;
+                }
+            } else if ch == b',' {
+                i += 1;
+                continue 'val;
+            } else if ch == b']' {
+                depth -= 1;
+                i += 1;
+                if depth > 0 {
+                    let top = depth - 1;
+                    in_obj = (stack[top >> 6] >> (top & 63)) & 1 != 0;
+                }
+            } else {
+                return None;
+            }
+        }
+    }
+}
+
+// Reproduces the exact `measuredBytes` reported by Node's 64 KiB chunked
+// `fs.createReadStream` reader when a physical line exceeds `max_line_bytes`,
+// allowing larger OS read buffers without changing error semantics.
+#[inline]
+fn first_exceed_64k_boundary(line_file_start: u64, max_line_bytes: usize) -> u64 {
+    let threshold = line_file_start.saturating_add(max_line_bytes as u64);
+    (threshold / ARTIFACT_JS_STREAM_CHUNK_BYTES)
+        .saturating_add(1)
+        .saturating_mul(ARTIFACT_JS_STREAM_CHUNK_BYTES)
+}
+
+#[inline]
+fn exact_64k_line_too_large_measured(
+    line_file_start: u64,
+    observed_end_off: u64,
+    max_line_bytes: usize,
+) -> usize {
+    let first_boundary = first_exceed_64k_boundary(line_file_start, max_line_bytes);
+    let trigger_off = observed_end_off.min(first_boundary);
+    (trigger_off.saturating_sub(line_file_start)) as usize
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ArtifactRecordRole {
     ConversationNonSystem,
@@ -9270,12 +10812,84 @@ impl ArtifactRecordRole {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ArenaStr {
+    offset: u32,
+    len: u32,
+}
+
+impl ArenaStr {
+    const NONE: Self = Self { offset: 0, len: 0 };
+
+    #[inline(always)]
+    fn slice(self, buf: &str) -> &str {
+        let start = self.offset as usize;
+        &buf[start..start + self.len as usize]
+    }
+
+    #[inline(always)]
+    fn opt_slice(self, buf: &str) -> Option<&str> {
+        if self.len == 0 {
+            None
+        } else {
+            Some(self.slice(buf))
+        }
+    }
+}
+
 struct ArtifactLeanRecord {
-    uuid: Box<str>,
-    parent_uuid: Option<Box<str>>,
+    uuid: ArenaStr,
+    parent_uuid: ArenaStr, // len == 0 encodes None (empty parentUuid always falls back)
     role: ArtifactRecordRole,
     retained_delta: usize,
-    raw_artifact: Option<String>,
+    raw_artifact: Option<Vec<u8>>,
+}
+
+struct ArtifactRecordArena {
+    bytes: String,
+    records: Vec<ArtifactLeanRecord>,
+}
+
+impl ArtifactRecordArena {
+    fn new() -> Self {
+        Self {
+            bytes: String::new(),
+            records: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push_str(&mut self, s: &str) -> Option<ArenaStr> {
+        let offset = u32::try_from(self.bytes.len()).ok()?;
+        let len = u32::try_from(s.len()).ok()?;
+        offset.checked_add(len)?;
+        self.bytes.push_str(s);
+        Some(ArenaStr { offset, len })
+    }
+}
+
+struct ArtifactScanScratch {
+    read_buf: Vec<u8>,
+    pending: Vec<u8>,
+    extra_keys: Vec<(usize, usize)>,
+}
+
+impl ArtifactScanScratch {
+    fn new() -> Self {
+        Self {
+            read_buf: vec![0u8; ARTIFACT_READ_BUF_SIZE],
+            pending: Vec::new(),
+            extra_keys: Vec::new(),
+        }
+    }
+
+    fn reset_for_next_file(&mut self) {
+        self.pending.clear();
+        if self.pending.capacity() > ARTIFACT_READ_BUF_SIZE {
+            self.pending.shrink_to(ARTIFACT_READ_BUF_SIZE);
+        }
+        self.extra_keys.clear();
+    }
 }
 
 struct ArtifactFirstMeta {
@@ -9297,7 +10911,7 @@ enum FileArtifactOutcome {
         first_cwd: Option<String>,
         first_version: Option<String>,
         artifact_parent_uuid: Option<String>,
-        artifact_records: Vec<String>,
+        artifact_records: Vec<Vec<u8>>,
     },
     Empty,
     LineTooLarge(usize),
@@ -9318,7 +10932,7 @@ enum ArtifactPartitionStop {
 
 #[cfg(unix)]
 struct ArtifactPartitionResult {
-    records: Vec<ArtifactLeanRecord>,
+    arena: ArtifactRecordArena,
     first_meta: Option<ArtifactFirstMeta>,
     stop: ArtifactPartitionStop,
     truncated: bool,
@@ -9332,24 +10946,42 @@ struct BatchMemoryBudget<'a> {
 struct BatchWorkerGuard<'a> {
     budget: &'a BatchMemoryBudget<'a>,
     held_bytes: usize,
+    pending_local: usize,
+    batch_quantum: usize,
 }
 
 impl<'a> BatchWorkerGuard<'a> {
-    fn enter(budget: &'a BatchMemoryBudget<'a>) -> Self {
+    fn enter(budget: &'a BatchMemoryBudget<'a>, max_retained_bytes: usize) -> Self {
         budget.active_workers.fetch_add(1, Ordering::Relaxed);
         Self {
             budget,
             held_bytes: 0,
+            pending_local: 0,
+            batch_quantum: (max_retained_bytes / 32).clamp(1, 64 * 1024),
         }
     }
 
+    #[inline(always)]
     fn try_reserve(&mut self, delta: usize, max_retained_bytes: usize) -> bool {
+        self.pending_local = self.pending_local.saturating_add(delta);
+        if self.pending_local < self.batch_quantum {
+            return true;
+        }
+        self.flush_and_check(max_retained_bytes)
+    }
+
+    fn flush_and_check(&mut self, max_retained_bytes: usize) -> bool {
+        let flush = self.pending_local;
+        if flush == 0 {
+            return true;
+        }
+        self.pending_local = 0;
         let prev = self
             .budget
             .global_retained
-            .fetch_add(delta, Ordering::Relaxed);
-        self.held_bytes += delta;
-        let after = prev.saturating_add(delta);
+            .fetch_add(flush, Ordering::Relaxed);
+        self.held_bytes = self.held_bytes.saturating_add(flush);
+        let after = prev.saturating_add(flush);
         if after > max_retained_bytes && self.budget.active_workers.load(Ordering::Relaxed) > 1 {
             return false;
         }
@@ -9423,13 +11055,13 @@ impl<'a> BorrowedOrOwnedStr<'a> {
     }
 }
 
-fn a_decode_json_str_cow(raw: &[u8]) -> Option<BorrowedOrOwnedStr<'_>> {
+#[inline]
+fn a_decode_json_str_cow_known(raw: &[u8], has_escape: bool) -> Option<BorrowedOrOwnedStr<'_>> {
     if raw.len() < 2 || raw[0] != b'"' || raw[raw.len() - 1] != b'"' {
         return None;
     }
-    let inner = &raw[1..raw.len() - 1];
-    if !inner.contains(&b'\\') {
-        let s = std::str::from_utf8(inner).ok()?;
+    if !has_escape {
+        let s = std::str::from_utf8(&raw[1..raw.len() - 1]).ok()?;
         return Some(BorrowedOrOwnedStr::Borrowed(s));
     }
     a_decode_json_str(raw).map(BorrowedOrOwnedStr::Owned)
@@ -9490,71 +11122,361 @@ fn parse_artifact_scan_request_line(line: &[u8]) -> Result<ArtifactScanRequest, 
     })
 }
 
+// Computes the UTF-16 code-unit length of a byte slice already validated as
+// RFC 3629 UTF-8 by the fused scanner, avoiding a second UTF-8 validation pass.
+#[inline]
+fn a_utf16_len_validated_utf8(b: &[u8]) -> usize {
+    if b.is_ascii() {
+        return b.len();
+    }
+    let mut u16_len = 0usize;
+    for &byte in b {
+        if (byte & 0xC0) != 0x80 {
+            u16_len += 1 + usize::from(byte >= 0xF0);
+        }
+    }
+    u16_len
+}
+
+#[inline]
+fn a_trim_json_ws(mut b: &[u8]) -> &[u8] {
+    while let Some(&first) = b.first() {
+        if matches!(first, b' ' | b'\t' | b'\r' | b'\n') {
+            b = &b[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = b.last() {
+        if matches!(last, b' ' | b'\t' | b'\r' | b'\n') {
+            b = &b[..b.len() - 1];
+        } else {
+            break;
+        }
+    }
+    b
+}
+
+const ARTIFACT_KEY_UUID: u32 = 1 << 0;
+const ARTIFACT_KEY_PARENT_UUID: u32 = 1 << 1;
+const ARTIFACT_KEY_SESSION_ID: u32 = 1 << 2;
+const ARTIFACT_KEY_TYPE: u32 = 1 << 3;
+const ARTIFACT_KEY_SUBTYPE: u32 = 1 << 4;
+const ARTIFACT_KEY_TIMESTAMP: u32 = 1 << 5;
+const ARTIFACT_KEY_CWD: u32 = 1 << 6;
+const ARTIFACT_KEY_VERSION: u32 = 1 << 7;
+const ARTIFACT_KEY_PROVENANCE: u32 = 1 << 8;
+const ARTIFACT_KEY_GIT_BRANCH: u32 = 1 << 9;
+const ARTIFACT_KEY_SYSTEM_PAYLOAD: u32 = 1 << 10;
+const ARTIFACT_KEY_MESSAGE: u32 = 1 << 11;
+const ARTIFACT_KEY_TOOL_CALL_RESULT: u32 = 1 << 12;
+const ARTIFACT_KEY_BACKGROUND_TURN: u32 = 1 << 13;
+const ARTIFACT_KEY_MODEL: u32 = 1 << 14;
+const ARTIFACT_KEY_USAGE_METADATA: u32 = 1 << 15;
+const ARTIFACT_KEY_CONTEXT_WINDOW_SIZE: u32 = 1 << 16;
+const ARTIFACT_KEY_PROMPT_ID: u32 = 1 << 17;
+const ARTIFACT_KEY_EXECUTION_CONTEXT: u32 = 1 << 18;
+const ARTIFACT_KEY_DAEMON_PROMPT_ID: u32 = 1 << 19;
+
+#[inline(always)]
+fn artifact_known_key_bit(key: &[u8]) -> u32 {
+    match key.len() {
+        3 => if key == b"cwd" { ARTIFACT_KEY_CWD } else { 0 },
+        4 => match key {
+            b"uuid" => ARTIFACT_KEY_UUID,
+            b"type" => ARTIFACT_KEY_TYPE,
+            _ => 0,
+        },
+        5 => if key == b"model" { ARTIFACT_KEY_MODEL } else { 0 },
+        7 => match key {
+            b"subtype" => ARTIFACT_KEY_SUBTYPE,
+            b"version" => ARTIFACT_KEY_VERSION,
+            b"message" => ARTIFACT_KEY_MESSAGE,
+            _ => 0,
+        },
+        8 => if key == b"promptId" { ARTIFACT_KEY_PROMPT_ID } else { 0 },
+        9 => match key {
+            b"sessionId" => ARTIFACT_KEY_SESSION_ID,
+            b"timestamp" => ARTIFACT_KEY_TIMESTAMP,
+            b"gitBranch" => ARTIFACT_KEY_GIT_BRANCH,
+            _ => 0,
+        },
+        10 => match key {
+            b"parentUuid" => ARTIFACT_KEY_PARENT_UUID,
+            b"provenance" => ARTIFACT_KEY_PROVENANCE,
+            _ => 0,
+        },
+        13 => match key {
+            b"systemPayload" => ARTIFACT_KEY_SYSTEM_PAYLOAD,
+            b"usageMetadata" => ARTIFACT_KEY_USAGE_METADATA,
+            _ => 0,
+        },
+        14 => match key {
+            b"toolCallResult" => ARTIFACT_KEY_TOOL_CALL_RESULT,
+            b"backgroundTurn" => ARTIFACT_KEY_BACKGROUND_TURN,
+            b"daemonPromptId" => ARTIFACT_KEY_DAEMON_PROMPT_ID,
+            _ => 0,
+        },
+        16 => if key == b"executionContext" { ARTIFACT_KEY_EXECUTION_CONTEXT } else { 0 },
+        17 => if key == b"contextWindowSize" { ARTIFACT_KEY_CONTEXT_WINDOW_SIZE } else { 0 },
+        _ => 0,
+    }
+}
+
 fn parse_artifact_physical_line(
     trimmed_cr: &[u8],
     expected_session_id: &str,
     expected_session_id_u16: usize,
     capture_first_meta: bool,
-    stack: &mut Vec<bool>,
+    extra_keys: &mut Vec<(usize, usize)>,
+    arena: &mut ArtifactRecordArena,
 ) -> ParsedArtifactLine {
-    let Ok(line_str) = std::str::from_utf8(trimmed_cr) else {
-        return ParsedArtifactLine::Fallback;
-    };
     let ascii_trimmed = trim_ascii(trimmed_cr);
     if ascii_trimmed.is_empty() {
         return ParsedArtifactLine::Blank;
     }
     if !(ascii_trimmed[0] == b'{' && ascii_trimmed[ascii_trimmed.len() - 1] == b'}') {
+        let Ok(line_str) = std::str::from_utf8(trimmed_cr) else {
+            return ParsedArtifactLine::Fallback;
+        };
         if line_str.trim_matches(is_js_whitespace).is_empty() {
             return ParsedArtifactLine::Blank;
         }
         return ParsedArtifactLine::Fallback;
     }
 
-    let mut local_members: Vec<(&[u8], &[u8])> = Vec::with_capacity(16);
-    if p_parse_object_members_with_stack(trimmed_cr, &mut local_members, stack).is_none() {
+    let len = trimmed_cr.len();
+    let mut i = if trimmed_cr[0] == b'{' {
+        0
+    } else {
+        p_skip_ws(trimmed_cr, 0)
+    };
+    if i >= len || trimmed_cr[i] != b'{' {
+        return ParsedArtifactLine::Fallback;
+    }
+    i += 1;
+    if i < len && trimmed_cr[i] <= b' ' {
+        i = p_skip_ws(trimmed_cr, i);
+    }
+    if i >= len || trimmed_cr[i] == b'}' {
         return ParsedArtifactLine::Fallback;
     }
 
-    let mut uuid_raw: Option<&[u8]> = None;
-    let mut parent_raw: Option<&[u8]> = None;
-    let mut sid_raw: Option<&[u8]> = None;
-    let mut type_raw: Option<&[u8]> = None;
-    let mut subtype_raw: Option<&[u8]> = None;
-    let mut ts_raw: Option<&[u8]> = None;
-    let mut cwd_raw: Option<&[u8]> = None;
-    let mut version_raw: Option<&[u8]> = None;
+    extra_keys.clear();
+    let mut seen_known: u32 = 0;
+    let mut seen_extra: Option<HashSet<&[u8]>> = None;
 
-    for &(k, v) in &local_members {
-        match k {
-            b"uuid" => uuid_raw = Some(v),
-            b"parentUuid" => parent_raw = Some(v),
-            b"sessionId" => sid_raw = Some(v),
-            b"type" => type_raw = Some(v),
-            b"subtype" => subtype_raw = Some(v),
-            b"timestamp" => ts_raw = Some(v),
-            b"cwd" if capture_first_meta => cwd_raw = Some(v),
-            b"version" if capture_first_meta => version_raw = Some(v),
-            _ => {}
+    let mut uuid_raw: Option<(&[u8], bool)> = None;
+    let mut parent_raw: Option<Option<(&[u8], bool)>> = None;
+    let mut has_valid_sid = false;
+    let mut type_info: Option<(bool, usize)> = None; // (is_system, type_u16)
+    let mut subtype_raw: Option<(&[u8], bool)> = None;
+    let mut ts_raw: Option<(&[u8], bool)> = None;
+    let mut cwd_raw: Option<(&[u8], bool)> = None;
+    let mut version_raw: Option<(&[u8], bool)> = None;
+
+    loop {
+        let Some((ke, key_has_esc)) = a_scan_str_strict_utf8(trimmed_cr, i) else {
+            return ParsedArtifactLine::Fallback;
+        };
+        if key_has_esc {
+            return ParsedArtifactLine::Fallback;
+        }
+        let ks = i + 1;
+        let ke_inner = ke - 1;
+        let key = &trimmed_cr[ks..ke_inner];
+        let known_bit = artifact_known_key_bit(key);
+        if known_bit != 0 {
+            if seen_known & known_bit != 0 {
+                return ParsedArtifactLine::Fallback;
+            }
+            seen_known |= known_bit;
+        } else if let Some(ref mut set) = seen_extra {
+            if !set.insert(key) {
+                return ParsedArtifactLine::Fallback;
+            }
+        } else if extra_keys.len() >= 16 {
+            let mut set = HashSet::with_capacity(extra_keys.len() * 2);
+            for &(es, ee) in extra_keys.iter() {
+                set.insert(&trimmed_cr[es..ee]);
+            }
+            if !set.insert(key) {
+                return ParsedArtifactLine::Fallback;
+            }
+            seen_extra = Some(set);
+        } else {
+            if extra_keys
+                .iter()
+                .any(|&(es, ee)| &trimmed_cr[es..ee] == key)
+            {
+                return ParsedArtifactLine::Fallback;
+            }
+            extra_keys.push((ks, ke_inner));
+        }
+
+        i = ke;
+        if i < len && trimmed_cr[i] == b':' {
+            i += 1;
+        } else {
+            i = p_skip_ws(trimmed_cr, i);
+            if i >= len || trimmed_cr[i] != b':' {
+                return ParsedArtifactLine::Fallback;
+            }
+            i += 1;
+        }
+        if i < len && trimmed_cr[i] <= b' ' {
+            i = p_skip_ws(trimmed_cr, i);
+        }
+        if i >= len {
+            return ParsedArtifactLine::Fallback;
+        }
+        let vs = i;
+
+        let ve = match known_bit {
+            ARTIFACT_KEY_UUID => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                if end - vs <= 2 {
+                    return ParsedArtifactLine::Fallback;
+                }
+                uuid_raw = Some((&trimmed_cr[vs..end], has_esc));
+                end
+            }
+            ARTIFACT_KEY_PARENT_UUID => {
+                if trimmed_cr[vs] == b'"' {
+                    let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                        return ParsedArtifactLine::Fallback;
+                    };
+                    if end - vs <= 2 {
+                        return ParsedArtifactLine::Fallback;
+                    }
+                    parent_raw = Some(Some((&trimmed_cr[vs..end], has_esc)));
+                    end
+                } else if trimmed_cr.get(vs..vs + 4) == Some(b"null") {
+                    parent_raw = Some(None);
+                    vs + 4
+                } else {
+                    return ParsedArtifactLine::Fallback;
+                }
+            }
+            ARTIFACT_KEY_SESSION_ID => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                if !has_esc {
+                    if &trimmed_cr[vs + 1..end - 1] != expected_session_id.as_bytes() {
+                        return ParsedArtifactLine::Fallback;
+                    }
+                } else {
+                    let Some(decoded) = a_decode_json_str(&trimmed_cr[vs..end]) else {
+                        return ParsedArtifactLine::Fallback;
+                    };
+                    if decoded != expected_session_id {
+                        return ParsedArtifactLine::Fallback;
+                    }
+                }
+                has_valid_sid = true;
+                end
+            }
+            ARTIFACT_KEY_TYPE => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                let info = if !has_esc {
+                    match &trimmed_cr[vs + 1..end - 1] {
+                        b"user" => (false, 4),
+                        b"assistant" => (false, 9),
+                        b"tool_result" => (false, 11),
+                        b"system" => (true, 6),
+                        _ => return ParsedArtifactLine::Fallback,
+                    }
+                } else {
+                    let Some(decoded) = a_decode_json_str(&trimmed_cr[vs..end]) else {
+                        return ParsedArtifactLine::Fallback;
+                    };
+                    match decoded.as_str() {
+                        "user" => (false, 4),
+                        "assistant" => (false, 9),
+                        "tool_result" => (false, 11),
+                        "system" => (true, 6),
+                        _ => return ParsedArtifactLine::Fallback,
+                    }
+                };
+                type_info = Some(info);
+                end
+            }
+            ARTIFACT_KEY_SUBTYPE => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                subtype_raw = Some((&trimmed_cr[vs..end], has_esc));
+                end
+            }
+            ARTIFACT_KEY_TIMESTAMP => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                ts_raw = Some((&trimmed_cr[vs..end], has_esc));
+                end
+            }
+            ARTIFACT_KEY_CWD if capture_first_meta => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                cwd_raw = Some((&trimmed_cr[vs..end], has_esc));
+                end
+            }
+            ARTIFACT_KEY_VERSION if capture_first_meta => {
+                let Some((end, has_esc)) = a_scan_str_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                version_raw = Some((&trimmed_cr[vs..end], has_esc));
+                end
+            }
+            _ => {
+                let Some(end) = a_skip_val_strict_utf8(trimmed_cr, vs) else {
+                    return ParsedArtifactLine::Fallback;
+                };
+                end
+            }
+        };
+
+        i = ve;
+        if i < len && trimmed_cr[i] <= b' ' {
+            i = p_skip_ws(trimmed_cr, i);
+        }
+        if i >= len {
+            return ParsedArtifactLine::Fallback;
+        }
+        match trimmed_cr[i] {
+            b',' => {
+                i += 1;
+                if i < len && trimmed_cr[i] <= b' ' {
+                    i = p_skip_ws(trimmed_cr, i);
+                }
+            }
+            b'}' => {
+                if p_skip_ws(trimmed_cr, i + 1) != len {
+                    return ParsedArtifactLine::Fallback;
+                }
+                break;
+            }
+            _ => return ParsedArtifactLine::Fallback,
         }
     }
 
-    // Validate sessionId strictly matches expected_session_id.
-    let Some(sid_v) = sid_raw else {
-        return ParsedArtifactLine::Fallback;
-    };
-    let Some(sid_cow) = a_decode_json_str_cow(sid_v) else {
-        return ParsedArtifactLine::Fallback;
-    };
-    if sid_cow.as_str() != expected_session_id {
+    if !has_valid_sid {
         return ParsedArtifactLine::Fallback;
     }
-
-    // Validate uuid (non-empty string).
-    let Some(uuid_v) = uuid_raw else {
+    let Some((is_system, type_u16)) = type_info else {
         return ParsedArtifactLine::Fallback;
     };
-    let Some(uuid_cow) = a_decode_json_str_cow(uuid_v) else {
+
+    let Some((uuid_slice, uuid_esc)) = uuid_raw else {
+        return ParsedArtifactLine::Fallback;
+    };
+    let Some(uuid_cow) = a_decode_json_str_cow_known(uuid_slice, uuid_esc) else {
         return ParsedArtifactLine::Fallback;
     };
     let uuid_str = uuid_cow.as_str();
@@ -9563,42 +11485,26 @@ fn parse_artifact_physical_line(
     }
     let uuid_u16 = a_utf16_len(uuid_str);
 
-    // Validate parentUuid (null or non-empty string; empty string falls back to JS).
-    let Some(parent_v) = parent_raw else {
+    let Some(parent_entry) = parent_raw else {
         return ParsedArtifactLine::Fallback;
     };
-    let (parent_uuid, parent_u16): (Option<Box<str>>, usize) = if parent_v == b"null" {
-        (None, 0)
-    } else {
-        let Some(p_cow) = a_decode_json_str_cow(parent_v) else {
-            return ParsedArtifactLine::Fallback;
-        };
-        let p_str = p_cow.as_str();
-        if p_str.is_empty() {
-            return ParsedArtifactLine::Fallback;
+    let (parent_cow, parent_u16) = match parent_entry {
+        None => (None, 0usize),
+        Some((p_slice, p_esc)) => {
+            let Some(p_cow) = a_decode_json_str_cow_known(p_slice, p_esc) else {
+                return ParsedArtifactLine::Fallback;
+            };
+            let p_str = p_cow.as_str();
+            if p_str.is_empty() {
+                return ParsedArtifactLine::Fallback;
+            }
+            let u16_len = a_utf16_len(p_str);
+            (Some(p_cow), u16_len)
         }
-        let u16_len = a_utf16_len(p_str);
-        (Some(p_str.into()), u16_len)
     };
 
-    // Validate type against the 4 known TranscriptRecordType values.
-    let Some(type_v) = type_raw else {
-        return ParsedArtifactLine::Fallback;
-    };
-    let Some(type_cow) = a_decode_json_str_cow(type_v) else {
-        return ParsedArtifactLine::Fallback;
-    };
-    let type_str = type_cow.as_str();
-    let is_system = match type_str {
-        "user" | "assistant" | "tool_result" => false,
-        "system" => true,
-        _ => return ParsedArtifactLine::Fallback,
-    };
-    let type_u16 = type_str.len(); // all 4 valid types are pure ASCII
-
-    // Validate optional subtype (if present, must be a string).
-    let (subtype_u16, role) = if let Some(sub_v) = subtype_raw {
-        let Some(sub_cow) = a_decode_json_str_cow(sub_v) else {
+    let (subtype_u16, role) = if let Some((sub_slice, sub_esc)) = subtype_raw {
+        let Some(sub_cow) = a_decode_json_str_cow_known(sub_slice, sub_esc) else {
             return ParsedArtifactLine::Fallback;
         };
         let sub_str = sub_cow.as_str();
@@ -9633,9 +11539,8 @@ fn parse_artifact_physical_line(
         (0usize, role)
     };
 
-    // Validate optional timestamp (if present, must be a string).
-    let ts_u16 = if let Some(ts_v) = ts_raw {
-        let Some(ts_cow) = a_decode_json_str_cow(ts_v) else {
+    let ts_u16 = if let Some((ts_slice, ts_esc)) = ts_raw {
+        let Some(ts_cow) = a_decode_json_str_cow_known(ts_slice, ts_esc) else {
             return ParsedArtifactLine::Fallback;
         };
         a_utf16_len(ts_cow.as_str())
@@ -9643,19 +11548,18 @@ fn parse_artifact_physical_line(
         0usize
     };
 
-    // Capture firstRecordMeta on the first record in the file/partition.
     let first_meta = if capture_first_meta {
         let cwd = match cwd_raw {
             None => None,
-            Some(v) => match a_decode_json_str(v) {
-                Some(s) => Some(s),
+            Some((v, has_esc)) => match a_decode_json_str_cow_known(v, has_esc) {
+                Some(s) => Some(s.as_str().to_string()),
                 None => return ParsedArtifactLine::Fallback,
             },
         };
         let version = match version_raw {
             None => None,
-            Some(v) => match a_decode_json_str(v) {
-                Some(s) => Some(s),
+            Some((v, has_esc)) => match a_decode_json_str_cow_known(v, has_esc) {
+                Some(s) => Some(s.as_str().to_string()),
                 None => return ParsedArtifactLine::Fallback,
             },
         };
@@ -9669,10 +11573,13 @@ fn parse_artifact_physical_line(
         if trimmed_cr.contains(&b'\r') || trimmed_cr.contains(&b'\n') {
             return ParsedArtifactLine::Fallback;
         }
-        let delta = 256usize.saturating_add(a_utf16_len(line_str).saturating_mul(2));
-        let clean = line_str
-            .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
-            .to_string();
+        // Every byte of `trimmed_cr` has already been validated as strict RFC 3629 UTF-8
+        // (ASCII structural tokens/whitespace + fused UTF-8 string scans above), so count
+        // UTF-16 code units and trim JSON whitespace directly on bytes without re-validating.
+        let delta = 256usize.saturating_add(
+            a_utf16_len_validated_utf8(trimmed_cr).saturating_mul(2),
+        );
+        let clean = a_trim_json_ws(trimmed_cr).to_vec();
         (delta, Some(clean))
     } else {
         let fields_u16 = uuid_u16
@@ -9685,10 +11592,21 @@ fn parse_artifact_physical_line(
         (delta, None)
     };
 
+    let Some(uuid_arena) = arena.push_str(uuid_str) else {
+        return ParsedArtifactLine::Fallback;
+    };
+    let parent_arena = match parent_cow {
+        None => ArenaStr::NONE,
+        Some(p_cow) => match arena.push_str(p_cow.as_str()) {
+            Some(s) => s,
+            None => return ParsedArtifactLine::Fallback,
+        },
+    };
+
     ParsedArtifactLine::Record(
         ArtifactLeanRecord {
-            uuid: uuid_str.into(),
-            parent_uuid,
+            uuid: uuid_arena,
+            parent_uuid: parent_arena,
             role,
             retained_delta,
             raw_artifact,
@@ -9705,45 +11623,51 @@ fn scan_artifact_range_sequential(
     max_retained_bytes: usize,
     stop: &AtomicBool,
     mut worker_guard: Option<&mut BatchWorkerGuard<'_>>,
-) -> Result<(Vec<ArtifactLeanRecord>, Option<ArtifactFirstMeta>), FileArtifactOutcome> {
+    scratch: &mut ArtifactScanScratch,
+) -> Result<(ArtifactRecordArena, Option<ArtifactFirstMeta>), FileArtifactOutcome> {
     if file.seek(SeekFrom::Start(0)).is_err() {
         return Err(FileArtifactOutcome::Fallback);
     }
+    scratch.reset_for_next_file();
     let sid_u16 = a_utf16_len(expected_session_id);
-    let mut buf = vec![0u8; ARTIFACT_READ_BUF_SIZE];
-    let mut pending: Vec<u8> = Vec::new();
-    let mut records: Vec<ArtifactLeanRecord> = Vec::new();
+    let mut arena = ArtifactRecordArena::new();
     let mut first_meta: Option<ArtifactFirstMeta> = None;
     let mut retained_bytes: usize = 0;
     let mut remaining = expected_size;
-    let mut stack: Vec<bool> = Vec::with_capacity(32);
+    let mut file_pos: u64 = 0;
+    let mut line_file_start: u64 = 0;
 
     while remaining > 0 {
         if stop.load(Ordering::Relaxed) {
             return Err(FileArtifactOutcome::Fallback);
         }
         let to_read = (remaining as usize).min(ARTIFACT_READ_BUF_SIZE);
-        let n = match file.read(&mut buf[..to_read]) {
+        let n = match file.read(&mut scratch.read_buf[..to_read]) {
             Ok(0) => return Err(FileArtifactOutcome::Changed),
             Ok(n) => n,
             Err(_) => return Err(FileArtifactOutcome::Fallback),
         };
+        let chunk_file_start = file_pos;
+        file_pos += n as u64;
         remaining -= n as u64;
-        let chunk = &buf[..n];
+        let chunk = &scratch.read_buf[..n];
         let mut line_start = 0usize;
         while line_start < chunk.len() {
-            let Some(rel_nl) = chunk[line_start..].iter().position(|&b| b == b'\n') else {
+            let Some(rel_nl) = find_lf_fast(&chunk[line_start..]) else {
                 break;
             };
             let line_end = line_start + rel_nl;
+            let nl_file_off = chunk_file_start + line_end as u64;
             let current = &chunk[line_start..line_end];
-            let total_line_len = pending.len() + current.len();
+            let total_line_len = scratch.pending.len() + current.len();
             if total_line_len > max_line_bytes {
-                return Err(FileArtifactOutcome::LineTooLarge(total_line_len));
+                return Err(FileArtifactOutcome::LineTooLarge(
+                    exact_64k_line_too_large_measured(line_file_start, nl_file_off, max_line_bytes),
+                ));
             }
-            let raw_line: &[u8] = if !pending.is_empty() {
-                pending.extend_from_slice(current);
-                &pending
+            let raw_line: &[u8] = if !scratch.pending.is_empty() {
+                scratch.pending.extend_from_slice(current);
+                &scratch.pending
             } else {
                 current
             };
@@ -9757,7 +11681,8 @@ fn scan_artifact_range_sequential(
                 expected_session_id,
                 sid_u16,
                 first_meta.is_none(),
-                &mut stack,
+                &mut scratch.extra_keys,
+                &mut arena,
             ) {
                 ParsedArtifactLine::Blank => {}
                 ParsedArtifactLine::Fallback => return Err(FileArtifactOutcome::Fallback),
@@ -9774,34 +11699,45 @@ fn scan_artifact_range_sequential(
                             return Err(FileArtifactOutcome::Deferred);
                         }
                     }
-                    records.push(rec);
+                    arena.records.push(rec);
                 }
             }
-            pending.clear();
+            scratch.pending.clear();
             line_start = line_end + 1;
+            line_file_start = nl_file_off + 1;
         }
         if line_start < chunk.len() {
             let tail = &chunk[line_start..];
-            let next_pending = pending.len() + tail.len();
+            let next_pending = scratch.pending.len() + tail.len();
             if next_pending > max_line_bytes {
-                return Err(FileArtifactOutcome::LineTooLarge(next_pending));
+                let first_boundary = first_exceed_64k_boundary(line_file_start, max_line_bytes);
+                if file_pos >= first_boundary || remaining == 0 {
+                    return Err(FileArtifactOutcome::LineTooLarge(
+                        exact_64k_line_too_large_measured(
+                            line_file_start,
+                            file_pos,
+                            max_line_bytes,
+                        ),
+                    ));
+                }
             }
-            pending.extend_from_slice(tail);
+            scratch.pending.extend_from_slice(tail);
         }
     }
 
-    if !pending.is_empty() {
-        let trimmed_cr = if pending.last() == Some(&b'\r') {
-            &pending[..pending.len() - 1]
+    if !scratch.pending.is_empty() {
+        let trimmed_cr = if scratch.pending.last() == Some(&b'\r') {
+            &scratch.pending[..scratch.pending.len() - 1]
         } else {
-            &pending
+            &scratch.pending
         };
         match parse_artifact_physical_line(
             trimmed_cr,
             expected_session_id,
             sid_u16,
             first_meta.is_none(),
-            &mut stack,
+            &mut scratch.extra_keys,
+            &mut arena,
         ) {
             ParsedArtifactLine::Blank => {}
             ParsedArtifactLine::Fallback => return Err(FileArtifactOutcome::Fallback),
@@ -9818,12 +11754,18 @@ fn scan_artifact_range_sequential(
                         return Err(FileArtifactOutcome::Deferred);
                     }
                 }
-                records.push(rec);
+                arena.records.push(rec);
             }
         }
     }
 
-    Ok((records, first_meta))
+    if let Some(ref mut guard) = worker_guard {
+        if !guard.flush_and_check(max_retained_bytes) {
+            return Err(FileArtifactOutcome::Deferred);
+        }
+    }
+
+    Ok((arena, first_meta))
 }
 
 #[cfg(unix)]
@@ -9842,7 +11784,7 @@ fn find_next_newline_bounded(
         if n == 0 {
             return Ok(None);
         }
-        if let Some(rel) = buf[..n].iter().position(|&b| b == b'\n') {
+        if let Some(rel) = find_lf_fast(&buf[..n]) {
             return Ok(Some(pos + rel as u64));
         }
         pos += n as u64;
@@ -9863,17 +11805,18 @@ fn scan_artifact_partition_unix(
     shared_retained: &AtomicUsize,
     stop: &AtomicBool,
 ) -> ArtifactPartitionResult {
-    let mut buf = vec![0u8; ARTIFACT_READ_BUF_SIZE];
-    let mut pending: Vec<u8> = Vec::new();
-    let mut records: Vec<ArtifactLeanRecord> = Vec::new();
+    let mut scratch = ArtifactScanScratch::new();
+    let mut arena = ArtifactRecordArena::new();
     let mut first_meta: Option<ArtifactFirstMeta> = None;
     let mut pos = part_start;
-    let mut stack: Vec<bool> = Vec::with_capacity(32);
+    let mut line_file_start = part_start;
+    let shared_quantum = (max_retained_bytes / 32).clamp(1, 64 * 1024);
+    let mut local_shared_pending: usize = 0;
 
     while pos < part_end {
         if stop.load(Ordering::Relaxed) {
             return ArtifactPartitionResult {
-                records,
+                arena,
                 first_meta,
                 stop: ArtifactPartitionStop::Fallback,
                 truncated: false,
@@ -9881,20 +11824,17 @@ fn scan_artifact_partition_unix(
         }
         if shared_retained.load(Ordering::Relaxed) > max_retained_bytes {
             return ArtifactPartitionResult {
-                records,
+                arena,
                 first_meta,
                 stop: ArtifactPartitionStop::None,
                 truncated: true,
             };
         }
-        // Align chunk reads to the global 64 KiB grid so cross-chunk max_line_bytes
-        // reports match sequential streaming byte-for-byte.
-        let chunk_rem = ARTIFACT_READ_BUF_SIZE - (pos as usize % ARTIFACT_READ_BUF_SIZE);
-        let to_read = ((part_end - pos) as usize).min(chunk_rem);
-        let n = match pread_at_unix(file, pos, &mut buf[..to_read]) {
+        let to_read = ((part_end - pos) as usize).min(ARTIFACT_READ_BUF_SIZE);
+        let n = match pread_at_unix(file, pos, &mut scratch.read_buf[..to_read]) {
             Ok(0) => {
                 return ArtifactPartitionResult {
-                    records,
+                    arena,
                     first_meta,
                     stop: ArtifactPartitionStop::Fallback,
                     truncated: false,
@@ -9903,34 +11843,42 @@ fn scan_artifact_partition_unix(
             Ok(n) => n,
             Err(_) => {
                 return ArtifactPartitionResult {
-                    records,
+                    arena,
                     first_meta,
                     stop: ArtifactPartitionStop::Fallback,
                     truncated: false,
                 };
             }
         };
+        let chunk_file_start = pos;
         pos += n as u64;
-        let chunk = &buf[..n];
+        let chunk = &scratch.read_buf[..n];
         let mut line_start = 0usize;
         while line_start < chunk.len() {
-            let Some(rel_nl) = chunk[line_start..].iter().position(|&b| b == b'\n') else {
+            let Some(rel_nl) = find_lf_fast(&chunk[line_start..]) else {
                 break;
             };
             let line_end = line_start + rel_nl;
+            let nl_file_off = chunk_file_start + line_end as u64;
             let current = &chunk[line_start..line_end];
-            let total_line_len = pending.len() + current.len();
+            let total_line_len = scratch.pending.len() + current.len();
             if total_line_len > max_line_bytes {
                 return ArtifactPartitionResult {
-                    records,
+                    arena,
                     first_meta,
-                    stop: ArtifactPartitionStop::LineTooLarge(total_line_len),
+                    stop: ArtifactPartitionStop::LineTooLarge(
+                        exact_64k_line_too_large_measured(
+                            line_file_start,
+                            nl_file_off,
+                            max_line_bytes,
+                        ),
+                    ),
                     truncated: false,
                 };
             }
-            let raw_line: &[u8] = if !pending.is_empty() {
-                pending.extend_from_slice(current);
-                &pending
+            let raw_line: &[u8] = if !scratch.pending.is_empty() {
+                scratch.pending.extend_from_slice(current);
+                &scratch.pending
             } else {
                 current
             };
@@ -9944,12 +11892,13 @@ fn scan_artifact_partition_unix(
                 expected_session_id,
                 sid_u16,
                 is_first_partition && first_meta.is_none(),
-                &mut stack,
+                &mut scratch.extra_keys,
+                &mut arena,
             ) {
                 ParsedArtifactLine::Blank => {}
                 ParsedArtifactLine::Fallback => {
                     return ArtifactPartitionResult {
-                        records,
+                        arena,
                         first_meta,
                         stop: ArtifactPartitionStop::Fallback,
                         truncated: false,
@@ -9960,54 +11909,70 @@ fn scan_artifact_partition_unix(
                         first_meta = fm;
                     }
                     let delta = rec.retained_delta;
-                    let prev_shared = shared_retained.fetch_add(delta, Ordering::Relaxed);
-                    records.push(rec);
-                    if prev_shared.saturating_add(delta) > max_retained_bytes {
-                        // Global shared budget exceeded; stop immediately to cap RSS.
-                        return ArtifactPartitionResult {
-                            records,
-                            first_meta,
-                            stop: ArtifactPartitionStop::None,
-                            truncated: true,
-                        };
+                    arena.records.push(rec);
+                    local_shared_pending = local_shared_pending.saturating_add(delta);
+                    if local_shared_pending >= shared_quantum {
+                        let flush = local_shared_pending;
+                        local_shared_pending = 0;
+                        let prev_shared = shared_retained.fetch_add(flush, Ordering::Relaxed);
+                        if prev_shared.saturating_add(flush) > max_retained_bytes {
+                            // Global shared budget exceeded; stop immediately to cap RSS.
+                            return ArtifactPartitionResult {
+                                arena,
+                                first_meta,
+                                stop: ArtifactPartitionStop::None,
+                                truncated: true,
+                            };
+                        }
                     }
                 }
             }
-            pending.clear();
+            scratch.pending.clear();
             line_start = line_end + 1;
+            line_file_start = nl_file_off + 1;
         }
         if line_start < chunk.len() {
             let tail = &chunk[line_start..];
-            let next_pending = pending.len() + tail.len();
+            let next_pending = scratch.pending.len() + tail.len();
             if next_pending > max_line_bytes {
-                return ArtifactPartitionResult {
-                    records,
-                    first_meta,
-                    stop: ArtifactPartitionStop::LineTooLarge(next_pending),
-                    truncated: false,
-                };
+                let first_boundary = first_exceed_64k_boundary(line_file_start, max_line_bytes);
+                if pos >= first_boundary || pos >= part_end {
+                    return ArtifactPartitionResult {
+                        arena,
+                        first_meta,
+                        stop: ArtifactPartitionStop::LineTooLarge(
+                            exact_64k_line_too_large_measured(
+                                line_file_start,
+                                pos,
+                                max_line_bytes,
+                            ),
+                        ),
+                        truncated: false,
+                    };
+                }
             }
-            pending.extend_from_slice(tail);
+            scratch.pending.extend_from_slice(tail);
         }
     }
 
-    if !pending.is_empty() {
-        let trimmed_cr = if pending.last() == Some(&b'\r') {
-            &pending[..pending.len() - 1]
+    if !scratch.pending.is_empty() {
+        let trimmed_cr = if scratch.pending.last() == Some(&b'\r') {
+            &scratch.pending[..scratch.pending.len() - 1]
         } else {
-            &pending
+            &scratch.pending
         };
         match parse_artifact_physical_line(
             trimmed_cr,
             expected_session_id,
             sid_u16,
             is_first_partition && first_meta.is_none(),
-            &mut stack,
+            &mut scratch.extra_keys,
+            &mut arena,
         ) {
             ParsedArtifactLine::Blank => {}
             ParsedArtifactLine::Fallback => {
                 return ArtifactPartitionResult {
-                    records,
+                    arena,
                     first_meta,
                     stop: ArtifactPartitionStop::Fallback,
                     truncated: false,
@@ -10018,22 +11983,26 @@ fn scan_artifact_partition_unix(
                     first_meta = fm;
                 }
                 let delta = rec.retained_delta;
-                let prev_shared = shared_retained.fetch_add(delta, Ordering::Relaxed);
-                records.push(rec);
-                if prev_shared.saturating_add(delta) > max_retained_bytes {
-                    return ArtifactPartitionResult {
-                        records,
-                        first_meta,
-                        stop: ArtifactPartitionStop::None,
-                        truncated: true,
-                    };
-                }
+                arena.records.push(rec);
+                local_shared_pending = local_shared_pending.saturating_add(delta);
             }
         }
     }
 
+    if local_shared_pending > 0 {
+        let prev_shared = shared_retained.fetch_add(local_shared_pending, Ordering::Relaxed);
+        if prev_shared.saturating_add(local_shared_pending) > max_retained_bytes {
+            return ArtifactPartitionResult {
+                arena,
+                first_meta,
+                stop: ArtifactPartitionStop::None,
+                truncated: true,
+            };
+        }
+    }
+
     ArtifactPartitionResult {
-        records,
+        arena,
         first_meta,
         stop: ArtifactPartitionStop::None,
         truncated: false,
@@ -10049,7 +12018,7 @@ fn scan_artifact_single_file_mt_unix(
     max_retained_bytes: usize,
     threads: usize,
     stop: &AtomicBool,
-) -> Option<Result<(Vec<ArtifactLeanRecord>, Option<ArtifactFirstMeta>), FileArtifactOutcome>> {
+) -> Option<Result<(ArtifactRecordArena, Option<ArtifactFirstMeta>), FileArtifactOutcome>> {
     let num_parts = threads.clamp(2, 8);
     let max_probe = (max_line_bytes as u64).saturating_add(ARTIFACT_READ_BUF_SIZE as u64);
     let mut boundaries: Vec<u64> = Vec::with_capacity(num_parts + 1);
@@ -10115,7 +12084,7 @@ fn scan_artifact_single_file_mt_unix(
     // If partition 0 produced no records cleanly (e.g. leading blank lines), fall
     // back to sequential scan so the file's true first record captures first_meta.
     if let Some(first_part) = part_results.first().and_then(|o| o.as_ref()) {
-        if first_part.records.is_empty()
+        if first_part.arena.records.is_empty()
             && matches!(first_part.stop, ArtifactPartitionStop::None)
             && !first_part.truncated
         {
@@ -10124,10 +12093,18 @@ fn scan_artifact_single_file_mt_unix(
     }
 
     let mut total_records = 0usize;
+    let mut total_bytes = 0usize;
     for pr in part_results.iter().flatten() {
-        total_records += pr.records.len();
+        total_records += pr.arena.records.len();
+        total_bytes = match total_bytes.checked_add(pr.arena.bytes.len()) {
+            Some(v) if v <= u32::MAX as usize => v,
+            _ => return Some(Err(FileArtifactOutcome::Fallback)),
+        };
     }
-    let mut all_records = Vec::with_capacity(total_records);
+    let mut merged = ArtifactRecordArena {
+        bytes: String::with_capacity(total_bytes),
+        records: Vec::with_capacity(total_records),
+    };
     let mut first_meta: Option<ArtifactFirstMeta> = None;
     let mut retained_bytes: usize = 0;
 
@@ -10138,12 +12115,18 @@ fn scan_artifact_single_file_mt_unix(
         if idx == 0 {
             first_meta = pr.first_meta;
         }
-        for rec in pr.records {
+        let base_off = merged.bytes.len() as u32;
+        merged.bytes.push_str(&pr.arena.bytes);
+        for mut rec in pr.arena.records {
             retained_bytes = retained_bytes.saturating_add(rec.retained_delta);
             if retained_bytes > max_retained_bytes {
                 return Some(Err(FileArtifactOutcome::RetainedTooLarge(retained_bytes)));
             }
-            all_records.push(rec);
+            rec.uuid.offset += base_off;
+            if rec.parent_uuid.len != 0 {
+                rec.parent_uuid.offset += base_off;
+            }
+            merged.records.push(rec);
         }
         match pr.stop {
             ArtifactPartitionStop::None => {}
@@ -10162,13 +12145,14 @@ fn scan_artifact_single_file_mt_unix(
         }
     }
 
-    Some(Ok((all_records, first_meta)))
+    Some(Ok((merged, first_meta)))
 }
 
 fn finalize_artifact_records(
-    records: Vec<ArtifactLeanRecord>,
+    arena: ArtifactRecordArena,
     first_meta: Option<ArtifactFirstMeta>,
 ) -> FileArtifactOutcome {
+    let ArtifactRecordArena { bytes, records } = arena;
     if records.is_empty() {
         return FileArtifactOutcome::Fallback;
     }
@@ -10209,39 +12193,57 @@ fn finalize_artifact_records(
 
     // Build first_by_uuid map over conversation records (matching prepareTranscriptRecords).
     let mut first_by_uuid: HashMap<&str, usize> = HashMap::with_capacity(records.len());
+    let mut has_dup_conv_uuid = false;
     for (idx, rec) in records.iter().enumerate() {
         if rec.role.is_conversation() {
-            first_by_uuid.entry(rec.uuid.as_ref()).or_insert(idx);
+            match first_by_uuid.entry(rec.uuid.slice(&bytes)) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(idx);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    has_dup_conv_uuid = true;
+                }
+            }
         }
     }
 
     // Walk active chain from leaf to root; any cycle or gap falls back to JS.
-    let mut active_set: HashSet<&str> = HashSet::with_capacity(records.len());
-    let mut active_uuids: Vec<&str> = Vec::with_capacity(records.len());
-    let mut cur: &str = records[leaf_idx].uuid.as_ref();
-    loop {
-        if !active_set.insert(cur) {
+    // Because `first_by_uuid` maps each distinct conversation UUID to a unique
+    // canonical record index, a `Vec<bool>` indexed by canonical index is
+    // isomorphic to a `HashSet<&str>` without hashing twice.
+    let mut is_active_idx = vec![false; records.len()];
+    let mut cur_idx = if !has_dup_conv_uuid {
+        leaf_idx
+    } else {
+        match first_by_uuid.get(records[leaf_idx].uuid.slice(&bytes)) {
+            Some(&idx) => idx,
+            None => return FileArtifactOutcome::Fallback,
+        }
+    };
+    let first_active_canon_idx = loop {
+        if is_active_idx[cur_idx] {
             return FileArtifactOutcome::Fallback;
         }
-        let Some(&idx) = first_by_uuid.get(cur) else {
-            break;
+        is_active_idx[cur_idx] = true;
+        let Some(parent) = records[cur_idx].parent_uuid.opt_slice(&bytes) else {
+            break cur_idx;
         };
-        active_uuids.push(cur);
-        let Some(parent) = records[idx].parent_uuid.as_deref() else {
-            break;
+        let next_idx = if !has_dup_conv_uuid
+            && cur_idx > 0
+            && records[cur_idx - 1].role.is_conversation()
+            && records[cur_idx - 1].uuid.slice(&bytes) == parent
+        {
+            cur_idx - 1
+        } else {
+            let Some(&pidx) = first_by_uuid.get(parent) else {
+                return FileArtifactOutcome::Fallback;
+            };
+            pidx
         };
-        if !first_by_uuid.contains_key(parent) {
-            return FileArtifactOutcome::Fallback;
-        }
-        cur = parent;
-    }
-    active_uuids.reverse();
+        cur_idx = next_idx;
+    };
 
-    if active_uuids.is_empty() && !side_records_only {
-        return FileArtifactOutcome::Fallback;
-    }
-
-    let artifact_parent_uuid = active_uuids.last().map(|s| (*s).to_string());
+    let artifact_parent_uuid = Some(records[leaf_idx].uuid.slice(&bytes).to_string());
 
     if !has_any_artifact {
         return FileArtifactOutcome::Ok {
@@ -10271,17 +12273,24 @@ fn finalize_artifact_records(
         };
     }
 
+    let is_active_uuid = |u: &str| -> bool {
+        first_by_uuid
+            .get(u)
+            .map_or(false, |&idx| is_active_idx[idx])
+    };
+
     // Reject duplicate UUID collisions between active conversation records and artifact records.
     for rec in &records {
-        if rec.role == ArtifactRecordRole::Artifact && active_set.contains(rec.uuid.as_ref()) {
+        if rec.role == ArtifactRecordRole::Artifact && is_active_uuid(rec.uuid.slice(&bytes)) {
             return FileArtifactOutcome::Fallback;
         }
     }
 
     // Mirror selectActiveSideArtifactRecordUuids exactly.
-    let first_active_index = active_uuids
-        .first()
-        .and_then(|first_u| records.iter().position(|r| r.uuid.as_ref() == *first_u));
+    let first_active_uuid = records[first_active_canon_idx].uuid.slice(&bytes);
+    let first_active_index = records
+        .iter()
+        .position(|r| r.uuid.slice(&bytes) == first_active_uuid);
 
     let len = records.len();
     let mut next_active = vec![false; len];
@@ -10292,7 +12301,7 @@ fn finalize_artifact_records(
         next_active[idx] = has_next_active;
         next_blocking[idx] = has_next_blocking;
         let rec = &records[idx];
-        if active_set.contains(rec.uuid.as_ref()) {
+        if is_active_uuid(rec.uuid.slice(&bytes)) {
             has_next_active = true;
             has_next_blocking = false;
         } else if !rec.role.is_non_blocking_when_inactive() {
@@ -10304,8 +12313,9 @@ fn finalize_artifact_records(
     let mut included_side_uuids: HashSet<&str> = HashSet::new();
     let mut previous_active_uuid: Option<&str> = None;
     for (idx, rec) in records.iter().enumerate() {
-        if active_set.contains(rec.uuid.as_ref()) {
-            previous_active_uuid = Some(rec.uuid.as_ref());
+        let rec_uuid = rec.uuid.slice(&bytes);
+        if is_active_uuid(rec_uuid) {
+            previous_active_uuid = Some(rec_uuid);
             continue;
         }
         if rec.role != ArtifactRecordRole::Artifact {
@@ -10313,36 +12323,25 @@ fn finalize_artifact_records(
         }
         let is_in_active_segment =
             !next_blocking[idx] && (next_active[idx] || previous_active_uuid.is_some());
-        if let Some(parent) = rec.parent_uuid.as_deref() {
-            if (active_set.contains(parent) || included_side_uuids.contains(parent))
+        if let Some(parent) = rec.parent_uuid.opt_slice(&bytes) {
+            if (is_active_uuid(parent) || included_side_uuids.contains(parent))
                 && is_in_active_segment
                 && (previous_active_uuid == Some(parent) || included_side_uuids.contains(parent))
             {
-                selected_uuids.insert(rec.uuid.as_ref());
-                included_side_uuids.insert(rec.uuid.as_ref());
+                selected_uuids.insert(rec_uuid);
+                included_side_uuids.insert(rec_uuid);
             }
         } else if first_active_index.map_or(false, |fai| idx < fai) && is_in_active_segment {
-            selected_uuids.insert(rec.uuid.as_ref());
-            included_side_uuids.insert(rec.uuid.as_ref());
+            selected_uuids.insert(rec_uuid);
+            included_side_uuids.insert(rec_uuid);
         }
     }
 
-    let selected_mask: Vec<bool> = records
-        .iter()
-        .map(|rec| {
-            rec.role == ArtifactRecordRole::Artifact && selected_uuids.contains(rec.uuid.as_ref())
-        })
-        .collect();
-    let selected_count = selected_uuids.len();
-    drop(selected_uuids);
-    drop(included_side_uuids);
-    drop(active_uuids);
-    drop(active_set);
-    drop(first_by_uuid);
-
-    let mut artifact_records: Vec<String> = Vec::with_capacity(selected_count);
-    for (rec, keep) in records.into_iter().zip(selected_mask) {
-        if keep {
+    let mut artifact_records: Vec<Vec<u8>> = Vec::with_capacity(selected_uuids.len());
+    for rec in records {
+        if rec.role == ArtifactRecordRole::Artifact
+            && selected_uuids.contains(rec.uuid.slice(&bytes))
+        {
             if let Some(raw) = rec.raw_artifact {
                 artifact_records.push(raw);
             }
@@ -10364,6 +12363,7 @@ fn scan_one_artifact_file(
     single_file_threads: usize,
     stop: &AtomicBool,
     worker_guard: Option<&mut BatchWorkerGuard<'_>>,
+    scratch: &mut ArtifactScanScratch,
 ) -> FileArtifactOutcome {
     let (mut file, fmeta) = match open_regular_nofollow(Path::new(&req.path)) {
         SafeOpen::Opened(f, m) => (f, m),
@@ -10418,6 +12418,7 @@ fn scan_one_artifact_file(
                 max_retained_bytes,
                 stop,
                 worker_guard,
+                scratch,
             ),
         }
     } else {
@@ -10429,6 +12430,7 @@ fn scan_one_artifact_file(
             max_retained_bytes,
             stop,
             worker_guard,
+            scratch,
         )
     };
 
@@ -10441,6 +12443,7 @@ fn scan_one_artifact_file(
         max_retained_bytes,
         stop,
         worker_guard,
+        scratch,
     );
 
     if matches!(scanned, Err(FileArtifactOutcome::Deferred)) {
@@ -10453,7 +12456,7 @@ fn scan_one_artifact_file(
     }
 
     match scanned {
-        Ok((records, first_meta)) => finalize_artifact_records(records, first_meta),
+        Ok((arena, first_meta)) => finalize_artifact_records(arena, first_meta),
         Err(outcome) => outcome,
     }
 }
@@ -10488,7 +12491,7 @@ fn write_artifact_result_line(
                 if idx > 0 {
                     out.write_all(b",")?;
                 }
-                out.write_all(raw.as_bytes())?;
+                out.write_all(raw)?;
             }
             out.write_all(b"]}\n")?;
         }
@@ -10574,6 +12577,7 @@ fn cmd_scan_artifacts(
 
     if requests.len() == 1 {
         let req = &requests[0];
+        let mut scratch = ArtifactScanScratch::new();
         let outcome = scan_one_artifact_file(
             req,
             max_line_bytes,
@@ -10581,6 +12585,7 @@ fn cmd_scan_artifacts(
             threads,
             &stop,
             None,
+            &mut scratch,
         );
         if let Err(e) = write_artifact_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.write_all(b"{\"type\":\"done\"}\n"))
@@ -10620,52 +12625,57 @@ fn cmd_scan_artifacts(
             let deferred_ref = &deferred;
             let out_ref = &out_mutex;
             let err_ref = &write_error;
-            s.spawn(move || loop {
-                if stop_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= total {
-                    break;
-                }
-                let req = &reqs_ref[idx];
-                // Keep the shared-budget reservation alive through finalize,
-                // stdout flush, and outcome drop so concurrent writers cannot
-                // multiply live RSS while waiting on stdout backpressure.
-                let mut worker_guard = BatchWorkerGuard::enter(budget_ref);
-                let outcome = scan_one_artifact_file(
-                    req,
-                    max_line_bytes,
-                    max_retained_bytes,
-                    1,
-                    stop_ref,
-                    Some(&mut worker_guard),
-                );
-                if stop_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                if matches!(outcome, FileArtifactOutcome::Deferred) {
+            s.spawn(move || {
+                let mut scratch = ArtifactScanScratch::new();
+                loop {
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
+                    }
+                    let req = &reqs_ref[idx];
+                    // Keep the shared-budget reservation alive through finalize,
+                    // stdout flush, and outcome drop so concurrent writers cannot
+                    // multiply live RSS while waiting on stdout backpressure.
+                    let mut worker_guard =
+                        BatchWorkerGuard::enter(budget_ref, max_retained_bytes);
+                    let outcome = scan_one_artifact_file(
+                        req,
+                        max_line_bytes,
+                        max_retained_bytes,
+                        1,
+                        stop_ref,
+                        Some(&mut worker_guard),
+                        &mut scratch,
+                    );
+                    if stop_ref.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if matches!(outcome, FileArtifactOutcome::Deferred) {
+                        drop(outcome);
+                        drop(worker_guard);
+                        deferred_ref.lock().unwrap().push(idx);
+                        continue;
+                    }
+                    let mut guard = out_ref.lock().unwrap();
+                    if let Err(e) = write_artifact_result_line(&mut *guard, &req.key, &outcome)
+                        .and_then(|()| guard.flush())
+                    {
+                        stop_ref.store(true, Ordering::Relaxed);
+                        if e.kind() != io::ErrorKind::BrokenPipe {
+                            let mut eg = err_ref.lock().unwrap();
+                            if eg.is_none() {
+                                *eg = Some(e);
+                            }
+                        }
+                        break;
+                    }
+                    drop(guard);
                     drop(outcome);
                     drop(worker_guard);
-                    deferred_ref.lock().unwrap().push(idx);
-                    continue;
                 }
-                let mut guard = out_ref.lock().unwrap();
-                if let Err(e) = write_artifact_result_line(&mut *guard, &req.key, &outcome)
-                    .and_then(|()| guard.flush())
-                {
-                    stop_ref.store(true, Ordering::Relaxed);
-                    if e.kind() != io::ErrorKind::BrokenPipe {
-                        let mut eg = err_ref.lock().unwrap();
-                        if eg.is_none() {
-                            *eg = Some(e);
-                        }
-                    }
-                    break;
-                }
-                drop(guard);
-                drop(outcome);
-                drop(worker_guard);
             });
         }
     });
@@ -10679,13 +12689,21 @@ fn cmd_scan_artifacts(
 
     let mut writer = out_mutex.into_inner().unwrap();
     let deferred_indices = deferred.into_inner().unwrap();
+    let mut deferred_scratch = ArtifactScanScratch::new();
     for idx in deferred_indices {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
         let req = &requests[idx];
-        let outcome =
-            scan_one_artifact_file(req, max_line_bytes, max_retained_bytes, 1, &stop, None);
+        let outcome = scan_one_artifact_file(
+            req,
+            max_line_bytes,
+            max_retained_bytes,
+            1,
+            &stop,
+            None,
+            &mut deferred_scratch,
+        );
         if let Err(e) = write_artifact_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.flush())
         {
@@ -11453,11 +13471,41 @@ fn main() {
     let mut require_trailing_newline = false;
 
     if subcmd == "summarize-usage" || subcmd == "scan-pr-commands" {
+        let mut projects_dir: Option<String> = None;
+        let mut since_ms: Option<f64> = None;
+        let mut omit_execution_ids = false;
+        let mut manifest_stdin = false;
         let mut i = 2usize;
         while i < args.len() {
             match args[i].as_str() {
                 "--files-stdin" => {
                     files_stdin = true;
+                }
+                "--projects-dir" if subcmd == "summarize-usage" => {
+                    i += 1;
+                    let Some(v) = args.get(i) else {
+                        eprintln!("--projects-dir requires a value");
+                        std::process::exit(2);
+                    };
+                    projects_dir = Some(v.clone());
+                }
+                "--since-ms" if subcmd == "summarize-usage" => {
+                    i += 1;
+                    let Some(v) = args.get(i).and_then(|s| s.parse::<f64>().ok()) else {
+                        eprintln!("--since-ms requires a finite number");
+                        std::process::exit(2);
+                    };
+                    if !v.is_finite() {
+                        eprintln!("--since-ms requires a finite number");
+                        std::process::exit(2);
+                    }
+                    since_ms = Some(v);
+                }
+                "--omit-execution-ids" if subcmd == "summarize-usage" => {
+                    omit_execution_ids = true;
+                }
+                "--manifest-stdin" if subcmd == "summarize-usage" => {
+                    manifest_stdin = true;
                 }
                 "--threads" => {
                     i += 1;
@@ -11473,7 +13521,14 @@ fn main() {
             i += 1;
         }
         let res = if subcmd == "summarize-usage" {
-            cmd_summarize_usage(threads, files_stdin)
+            cmd_summarize_usage(
+                threads,
+                files_stdin,
+                projects_dir.as_deref(),
+                since_ms,
+                omit_execution_ids,
+                manifest_stdin,
+            )
         } else {
             cmd_scan_pr_commands(threads, files_stdin)
         };
@@ -11806,11 +13861,12 @@ mod tests {
                 end_timestamp: Some("2026-12-01T10:01:00.000Z".to_string()),
                 last_ts_fallback: Some("2026-12-01T10:01:00.000Z".to_string()),
                 accum: FileUsageAccum::default(),
+                omit_exec_ids: false,
             },
         ];
 
         for res in &fixtures {
-            emit_usage_file_result(&mut buffered, res).unwrap();
+            emit_usage_file_result(&mut buffered, res, None).unwrap();
         }
         drop(buffered);
 
@@ -11978,69 +14034,202 @@ mod tests {
 
     #[test]
     fn non_telemetry_accepts_nested_timestamp_but_keeps_structural_end() {
+        let scan = |b: &[u8]| scan_usage_line_fast(b, false);
         // Common line: top-level ts is the first match -> row_ts_differs = false,
         // so the caller skips the extra raw scan.
         assert_eq!(
-            scan_non_telemetry_usage_line(
-                br#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}"#
-            ),
-            Ok((Some("2026-01-01T00:00:00.000Z".to_string()), false))
+            scan(br#"{"type":"user","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: false,
+            })
         );
         assert_eq!(
-            scan_non_telemetry_usage_line(br#"{"type":"user"}"#),
-            Ok((None, false))
+            scan(br#"{"type":"user"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: None,
+                row_ts_differs: false,
+            })
         );
         // Nested-before-top: accepted; returns the TOP-LEVEL ts for the end
         // timestamp and flags that the raw row time differs.
         assert_eq!(
-            scan_non_telemetry_usage_line(
+            scan(
                 br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z"}"#
             ),
-            Ok((Some("2026-01-01T00:00:00.000Z".to_string()), true))
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: true,
+            })
         );
         // Nested-only (no top-level ts): accepted with None, raw row time differs.
         assert_eq!(
-            scan_non_telemetry_usage_line(
-                br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"}}"#
-            ),
-            Ok((None, true))
+            scan(br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"}}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: None,
+                row_ts_differs: true,
+            })
         );
+        // Top-level subtype: "ui_telemetry" routes straight to telemetry parsing.
+        assert_eq!(
+            scan(br#"{"type":"system","subtype":"ui_telemetry","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NeedsTelemetry)
+        );
+        // Nested "ui_telemetry" string inside non-telemetry payload stays fast.
+        assert_eq!(
+            scan(br#"{"type":"user","text":"mentions \"ui_telemetry\"","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: false,
+            })
+        );
+        // Top-level forkedFrom detected when check_top_forked=true, nested ignored.
+        assert_eq!(
+            scan_usage_line_fast(
+                br#"{"forkedFrom":"parent","type":"user","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+                true
+            ),
+            Ok(FastUsageLine::Forked)
+        );
+        assert_eq!(
+            scan_usage_line_fast(
+                br#"{"payload":{"forkedFrom":"parent"},"timestamp":"2026-01-01T00:00:00.000Z"}"#,
+                true
+            ),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: false,
+            })
+        );
+        // Raw UTF-8 U+2028 / U+2029 inside string triggers fail-closed fallback.
+        assert!(scan("{\"text\":\"a\u{2028}b\",\"timestamp\":\"2026-01-01T00:00:00.000Z\"}".as_bytes()).is_err());
+        assert!(scan("{\"text\":\"a\u{2029}b\",\"timestamp\":\"2026-01-01T00:00:00.000Z\"}".as_bytes()).is_err());
         // Preserved fail-closed rejections.
-        assert!(scan_non_telemetry_usage_line(
+        assert!(scan(
             br#"{"timestamp":"2026-01-01T00:00:00.000Z","timestamp":"2027-01-01T00:00:00.000Z"}"#
         )
         .is_err()); // duplicate top-level timestamp (JSON.parse last-wins divergence)
-        assert!(scan_non_telemetry_usage_line(
+        assert!(scan(
             r#"{"timest\u0061mp":"2026-01-01T00:00:00.000Z"}"#.as_bytes()
         )
         .is_err()); // escaped top-level key
-        assert!(scan_non_telemetry_usage_line(
+        assert!(scan(
             br#"{"timestamp":"2026-01-01T00:00:00.000Z"}{"type":"user"}"#
         )
         .is_err()); // glued objects
         // Corrupt <=64 KiB line with nested-before-top timestamp must fail closed
         // so JS parseLineTolerant decides endTs vs lastTsFallback.
-        assert!(scan_non_telemetry_usage_line(
+        assert!(scan(
             br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z",}"#
         )
         .is_err()); // trailing comma
         // Missing comma before depth-1 `"timestamp":` must fail closed to match
         // JS extractLastTopLevelTimestamp (including after `"subtype"` value).
-        assert!(scan_non_telemetry_usage_line(
+        assert!(scan(
             br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"} "timestamp":"2026-01-01T00:00:00.000Z"}"#
         )
         .is_err());
-        assert!(scan_non_telemetry_usage_line(
+        assert!(scan(
             br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"subtype":"timestamp":"2026-01-01T00:00:00.000Z"}"#
         )
         .is_err());
         // Valid `"subtype":"timestamp",` (followed by `,`, not `:`) stays accepted.
         assert_eq!(
-            scan_non_telemetry_usage_line(
-                br#"{"subtype":"timestamp","timestamp":"2026-01-01T00:00:00.000Z"}"#
-            ),
-            Ok((Some("2026-01-01T00:00:00.000Z".to_string()), true))
+            scan(br#"{"subtype":"timestamp","timestamp":"2026-01-01T00:00:00.000Z"}"#),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("2026-01-01T00:00:00.000Z".to_string()),
+                row_ts_differs: true,
+            })
         );
+    }
+
+    #[test]
+    fn write_usage_file_result_compresses_and_omits_execution_ids() {
+        let render = |accum: FileUsageAccum, omit: bool| -> String {
+            let res = UsageFileResult::Ok {
+                idx: 0,
+                header: UsageHeader {
+                    session_id: "s1".to_string(),
+                    cwd: "/proj".to_string(),
+                    timestamp: Some("2026-12-01T10:00:00.000Z".to_string()),
+                },
+                end_timestamp: Some("2026-12-01T10:01:00.000Z".to_string()),
+                last_ts_fallback: Some("2026-12-01T10:01:00.000Z".to_string()),
+                accum,
+                omit_exec_ids: omit,
+            };
+            let mut buf = Vec::new();
+            write_usage_file_result(&mut buf, &res, None).unwrap();
+            String::from_utf8(buf).unwrap()
+        };
+
+        // All successful -> emits allExecutionIdsSuccessful instead of duplicating IDs.
+        let mut all_ok = FileUsageAccum::default();
+        all_ok.record_execution_id(Some("a"), true);
+        all_ok.record_execution_id(Some("b"), true);
+        let out_ok = render(all_ok, false);
+        assert!(out_ok.contains("\"requestExecutionIds\":[\"a\",\"b\"]"));
+        assert!(out_ok.contains("\"allExecutionIdsSuccessful\":true"));
+        assert!(!out_ok.contains("\"successfulRequestExecutionIds\""));
+        assert!(!out_ok.contains("\"failedRequestExecutionIds\""));
+
+        // Few failures -> emits compact failedRequestExecutionIds delta.
+        let mut few_err = FileUsageAccum::default();
+        few_err.record_execution_id(Some("a"), true);
+        few_err.record_execution_id(Some("b"), true);
+        few_err.record_execution_id(Some("c"), false);
+        let out_few = render(few_err, false);
+        assert!(out_few.contains("\"requestExecutionIds\":[\"a\",\"b\",\"c\"]"));
+        assert!(out_few.contains("\"failedRequestExecutionIds\":[\"c\"]"));
+        assert!(!out_few.contains("\"successfulRequestExecutionIds\""));
+
+        // Majority failures -> emits compact successfulRequestExecutionIds.
+        let mut many_err = FileUsageAccum::default();
+        many_err.record_execution_id(Some("a"), true);
+        many_err.record_execution_id(Some("b"), false);
+        many_err.record_execution_id(Some("c"), false);
+        let out_many = render(many_err, false);
+        assert!(out_many.contains("\"requestExecutionIds\":[\"a\",\"b\",\"c\"]"));
+        assert!(out_many.contains("\"successfulRequestExecutionIds\":[\"a\"]"));
+        assert!(!out_many.contains("\"failedRequestExecutionIds\""));
+
+        // Omitted -> emits executionIdsOmitted flag only, plus 1-bit
+        // hasRequestExecutionIds when at least one non-empty execution_id was seen.
+        let out_omit_empty = render(FileUsageAccum::default(), true);
+        assert!(out_omit_empty.contains("\"executionIdsOmitted\":true"));
+        assert!(!out_omit_empty.contains("\"hasRequestExecutionIds\""));
+        assert!(!out_omit_empty.contains("\"requestExecutionIds\""));
+
+        let mut omit_with_id = FileUsageAccum::default();
+        omit_with_id.seen_exec_id_events = 3;
+        let out_omit_id = render(omit_with_id, true);
+        assert!(out_omit_id.contains("\"executionIdsOmitted\":true"));
+        assert!(out_omit_id.contains("\"hasRequestExecutionIds\":true"));
+        assert!(!out_omit_id.contains("\"requestExecutionIds\""));
+    }
+
+    #[test]
+    fn parse_usage_discovery_manifest_parses_all_directives() {
+        let m = parse_usage_discovery_manifest(
+            "S\tsid-1\nK\tsid-2\nD\tsid-3\nE\t/p/exempt.jsonl\nA\t/p/after.jsonl\t123456\nC\t/p/exact.jsonl\t4096\t1700000000\t123456789\nC\t/p/ms.jsonl\t1024\t1700000000123.5\n",
+        );
+        assert!(m.selected_sessions.contains("sid-1"));
+        assert!(m.keep_exec_id_sessions.contains("sid-2"));
+        assert!(m.deferred_sessions.contains("sid-3"));
+        assert!(m.exempt_paths.contains("/p/exempt.jsonl"));
+        assert_eq!(m.after_ms_by_path.get("/p/after.jsonl"), Some(&123456));
+        let exact = m.cached_fingerprints.get("/p/exact.jsonl").unwrap();
+        assert_eq!(exact.size, 4096);
+        assert!(matches!(
+            exact.mtime,
+            CachedMtime::Exact {
+                secs: 1700000000,
+                nanos: 123456789
+            }
+        ));
+        let ms = m.cached_fingerprints.get("/p/ms.jsonl").unwrap();
+        assert_eq!(ms.size, 1024);
+        assert!(matches!(ms.mtime, CachedMtime::Ms(v) if v == 1700000000123.5));
     }
 
     #[test]
@@ -12218,6 +14407,689 @@ mod tests {
                 );
             }
             _ => panic!("expected Ok with unterminated EOF record"),
+        }
+    }
+
+    #[test]
+    fn artifact_find_lf_fast_and_swar_match_std_position() {
+        for len in 0..=96usize {
+            let base = vec![b'x'; len];
+            assert_eq!(find_lf_fast(&base), None, "no-lf len={len}");
+            assert_eq!(find_lf_swar(&base), None, "no-lf swar len={len}");
+            for pos in 0..len {
+                let mut buf = base.clone();
+                buf[pos] = b'\n';
+                if pos + 7 < len {
+                    buf[pos + 7] = b'\n';
+                }
+                let expected = buf.iter().position(|&b| b == b'\n');
+                assert_eq!(find_lf_fast(&buf), expected, "fast len={len} pos={pos}");
+                assert_eq!(find_lf_swar(&buf), expected, "swar len={len} pos={pos}");
+            }
+        }
+    }
+
+    #[test]
+    fn artifact_validate_utf8_char_matches_std_str_from_utf8() {
+        // Test every lead byte 0x80..=0xFF across 1-, 2-, 3-, and 4-byte shapes.
+        let sample_conts: &[u8] = &[0x00, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0];
+        for lead in 0x80u8..=0xFFu8 {
+            // 1-byte truncated
+            let s1 = [lead];
+            assert_eq!(a_validate_utf8_char(&s1, 0), None);
+            // 2-byte
+            for &c1 in sample_conts {
+                let s2 = [lead, c1];
+                let expected = std::str::from_utf8(&s2).ok().map(|_| 2);
+                assert_eq!(
+                    a_validate_utf8_char(&s2, 0),
+                    expected,
+                    "2-byte {:02X} {:02X}",
+                    lead,
+                    c1
+                );
+            }
+            // 3-byte
+            for &c1 in sample_conts {
+                for &c2 in &[0x7Fu8, 0x80, 0xBF, 0xC0] {
+                    let s3 = [lead, c1, c2];
+                    let std_ok = match std::str::from_utf8(&s3) {
+                        Ok(s) => s.chars().next().map(|ch| ch.len_utf8()),
+                        Err(e) => {
+                            if e.valid_up_to() > 0 {
+                                Some(e.valid_up_to())
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    assert_eq!(
+                        a_validate_utf8_char(&s3, 0),
+                        std_ok,
+                        "3-byte {:02X} {:02X} {:02X}",
+                        lead,
+                        c1,
+                        c2
+                    );
+                }
+            }
+            // 4-byte
+            if (0xF0..=0xF5).contains(&lead) {
+                for &c1 in sample_conts {
+                    for &c2 in &[0x7Fu8, 0x80, 0xBF, 0xC0] {
+                        for &c3 in &[0x7Fu8, 0x80, 0xBF, 0xC0] {
+                            let s4 = [lead, c1, c2, c3];
+                            let expected = std::str::from_utf8(&s4).ok().map(|_| 4);
+                            assert_eq!(
+                                a_validate_utf8_char(&s4, 0),
+                                expected,
+                                "4-byte {:02X} {:02X} {:02X} {:02X}",
+                                lead,
+                                c1,
+                                c2,
+                                c3
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn artifact_scan_str_strict_utf8_matches_p_scan_str_plus_utf8() {
+        let check = |raw: &[u8]| {
+            let expected = p_scan_str_strict(raw, 0).and_then(|(end, esc)| {
+                std::str::from_utf8(&raw[..end]).ok().map(|_| (end, esc))
+            });
+            assert_eq!(
+                a_scan_str_strict_utf8(raw, 0),
+                expected,
+                "fast mismatch for {:?}",
+                raw
+            );
+            assert_eq!(
+                a_scan_str_strict_utf8_swar(raw, 0),
+                expected,
+                "swar mismatch for {:?}",
+                raw
+            );
+        };
+
+        // Sweep plain ASCII lengths 0..=80 across 16B/32B SIMD and 8B SWAR boundaries.
+        for len in 0..=80usize {
+            let mut v = Vec::with_capacity(len + 6);
+            v.push(b'"');
+            v.extend(std::iter::repeat(b'a').take(len));
+            v.push(b'"');
+            v.extend_from_slice(b",\"x\"");
+            check(&v);
+        }
+
+        // Valid and invalid escapes across offsets 0..=40.
+        for pad in [0usize, 1, 7, 14, 15, 16, 17, 30, 31, 32, 33, 40] {
+            for esc in [
+                b"\\\"".as_slice(),
+                b"\\\\",
+                b"\\/",
+                b"\\b",
+                b"\\f",
+                b"\\n",
+                b"\\r",
+                b"\\t",
+                b"\\u0041",
+                b"\\uD83D\\uDE00",
+                b"\\x",
+                b"\\u123",
+                b"\\u123g",
+                b"\\",
+            ] {
+                let mut v = vec![b'"'];
+                v.extend(std::iter::repeat(b'z').take(pad));
+                v.extend_from_slice(esc);
+                v.extend_from_slice(b"tail\"");
+                check(&v);
+            }
+
+            // Unescaped control bytes and valid/invalid UTF-8 at every alignment boundary.
+            for payload in [
+                &[0x00u8][..],
+                &[0x0B],
+                &[0x0C],
+                &[0x1F],
+                &[0x80],
+                &[0xC0, 0x80],
+                &[0xED, 0xA0, 0x80],
+                &[0xF4, 0x90, 0x80, 0x80],
+                &[0xE4, 0xB8], // truncated 3-byte UTF-8 before quote
+                "é".as_bytes(),
+                "中".as_bytes(),
+                "🚀".as_bytes(),
+            ] {
+                let mut v = vec![b'"'];
+                v.extend(std::iter::repeat(b'k').take(pad));
+                v.extend_from_slice(payload);
+                v.extend_from_slice(b"end\"");
+                check(&v);
+            }
+        }
+
+        // Unterminated strings of various lengths.
+        for len in [0usize, 1, 8, 16, 32, 48] {
+            let mut v = vec![b'"'];
+            v.extend(std::iter::repeat(b'q').take(len));
+            check(&v);
+        }
+    }
+
+    #[test]
+    fn artifact_skip_val_strict_utf8_matches_p_skip_val_and_depth_limit() {
+        let check = |raw: &[u8]| {
+            let expected = p_skip_val_strict(raw, 0)
+                .and_then(|end| std::str::from_utf8(&raw[..end]).ok().map(|_| end));
+            assert_eq!(
+                a_skip_val_strict_utf8(raw, 0),
+                expected,
+                "skip_val mismatch for {:?}",
+                raw
+            );
+        };
+
+        for sample in [
+            br#"{}"#.as_slice(),
+            br#"[]"#,
+            br#"{"a":"b","c":123,"d":-0.5e+2,"e":true,"f":false,"g":null,"h":[1,{"k":"v"}]}"#,
+            br#" { "a" : [ 1 , 2 , { "nested" : "ok" } ] } "#,
+            br#"{"files":{"/a/b.ts":{"hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}"#,
+            br#"{"a":1,}"#,
+            br#"[1,]"#,
+            br#"{"a":01}"#,
+            br#"{"a":1.}"#,
+            br#"{"a":1e+}"#,
+            br#"{"a":tru}"#,
+            br#"{"a":fals}"#,
+            br#"{"a":nul}"#,
+            br#"{"a":1"b":2}"#,
+            b"\x0c{\"a\":1}",
+            b"{\"a\":\x0b1}",
+            b"{\"a\":\"ok\x00bad\"}",
+            b"{\"a\":{\"b\":[\"bad\xffutf8\"]}}",
+            "{\"emoji\":\"🚀\",\"cjk\":\"中文\"}".as_bytes(),
+        ] {
+            check(sample);
+        }
+
+        // Exact nesting depth limit 256 (matching p_skip_val_strict_with_stack).
+        for depth in [255usize, 256, 257] {
+            let nested_arr = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+            check(nested_arr.as_bytes());
+            let nested_empty = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+            check(nested_empty.as_bytes());
+            let nested_obj = format!(
+                "{}1{}",
+                "{\"a\":".repeat(depth),
+                "}".repeat(depth)
+            );
+            check(nested_obj.as_bytes());
+        }
+    }
+
+    #[test]
+    fn artifact_exact_64k_line_too_large_matches_chunked_js_reader() {
+        fn simulate_js_64k(
+            line_file_start: u64,
+            line_len: u64,
+            has_nl: bool,
+            max_line_bytes: usize,
+        ) -> Option<usize> {
+            const CHUNK: u64 = 64 * 1024;
+            let nl_off = line_file_start + line_len;
+            let file_end = if has_nl { nl_off + 1 } else { nl_off };
+            let mut pos = (line_file_start / CHUNK) * CHUNK;
+            let mut pending: u64 = 0;
+            while pos < file_end {
+                let chunk_end = (pos + CHUNK).min(file_end);
+                let seg_start = pos.max(line_file_start);
+                if has_nl && nl_off >= seg_start && nl_off < chunk_end {
+                    let total = pending + (nl_off - seg_start);
+                    if total > max_line_bytes as u64 {
+                        return Some(total as usize);
+                    }
+                    return None;
+                }
+                pending += chunk_end - seg_start;
+                if pending > max_line_bytes as u64 {
+                    return Some(pending as usize);
+                }
+                pos = chunk_end;
+            }
+            None
+        }
+
+        for &start in &[0u64, 1, 10, 65535, 65536, 65537, 131071] {
+            for &max_b in &[10usize, 100, 65525, 65535, 65536, 65537, 100_000, 200_000] {
+                for &len in &[
+                    (max_b as u64) + 1,
+                    (max_b as u64) + 100,
+                    65535,
+                    65536,
+                    65537,
+                    131072,
+                    262144,
+                    300_000,
+                ] {
+                    if len <= max_b as u64 {
+                        continue;
+                    }
+                    for &has_nl in &[true, false] {
+                        let expected = simulate_js_64k(start, len, has_nl, max_b).unwrap();
+                        let got = exact_64k_line_too_large_measured(start, start + len, max_b);
+                        assert_eq!(
+                            got, expected,
+                            "start={start} max={max_b} len={len} has_nl={has_nl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn artifact_parse_physical_line_handles_edge_cases_and_unknown_keys() {
+        let sid = "11111111-1111-1111-1111-111111111111";
+        let sid_u16 = a_utf16_len(sid);
+        let mut extra = Vec::new();
+        let mut arena = ArtifactRecordArena::new();
+
+        // 1. Blank lines (ASCII and JS Unicode whitespace).
+        assert!(matches!(
+            parse_artifact_physical_line(b"   \t  ", sid, sid_u16, true, &mut extra, &mut arena),
+            ParsedArtifactLine::Blank
+        ));
+        assert!(matches!(
+            parse_artifact_physical_line(
+                "\u{FEFF}\u{3000}".as_bytes(),
+                sid,
+                sid_u16,
+                true,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Blank
+        ));
+
+        // 2. Leading/trailing form-feed 0x0C around JSON object must fall back (RFC 8259).
+        let valid_obj = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\",\"cwd\":\"/p\",\"version\":\"1\"}}"
+        );
+        let with_ff = format!("\x0c{valid_obj}");
+        assert!(matches!(
+            parse_artifact_physical_line(
+                with_ff.as_bytes(),
+                sid,
+                sid_u16,
+                true,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        // 3. Reversed key order (subtype before type, heavy payload before metadata) + >16 unknown keys.
+        let mut unknown_kvs = String::new();
+        for k in 0..20 {
+            unknown_kvs.push_str(&format!("\"x{k}\":{k},"));
+        }
+        let reordered = format!(
+            "{{{unknown_kvs}\"systemPayload\":{{\"a\":[1,2]}},\"subtype\":\"session_artifact_event\",\"type\":\"system\",\"timestamp\":\"2026-12-01T00:00:00.000Z\",\"sessionId\":\"{sid}\",\"parentUuid\":\"u0\",\"uuid\":\"a1\"}}"
+        );
+        match parse_artifact_physical_line(
+            reordered.as_bytes(),
+            sid,
+            sid_u16,
+            false,
+            &mut extra,
+            &mut arena,
+        ) {
+            ParsedArtifactLine::Record(rec, None) => {
+                assert_eq!(rec.uuid.slice(&arena.bytes), "a1");
+                assert_eq!(rec.parent_uuid.opt_slice(&arena.bytes), Some("u0"));
+                assert!(rec.role == ArtifactRecordRole::Artifact);
+                assert!(rec.raw_artifact.is_some());
+            }
+            _ => panic!("expected Artifact record for reordered line with 20 unknown keys"),
+        }
+
+        // 4. Duplicate unknown key (>16 unknown keys HashSet path) must fall back.
+        let dup_unknown = format!(
+            "{{{unknown_kvs}\"x19\":99,\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\"}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                dup_unknown.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        // 5. Duplicate known key, escaped key, truncated tail, invalid UTF-8 in payload, null cwd on first vs non-first.
+        let null_cwd = format!(
+            "{{\"uuid\":\"u2\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"type\":\"user\",\"cwd\":null,\"version\":null}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                null_cwd.as_bytes(),
+                sid,
+                sid_u16,
+                true,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+        assert!(matches!(
+            parse_artifact_physical_line(
+                null_cwd.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Record(_, None)
+        ));
+
+        let dup_known = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\",\"type\":\"assistant\"}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                dup_known.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        let truncated = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"executionId\":\"58"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                truncated.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        let mut bad_utf8_payload = format!(
+            "{{\"uuid\":\"u1\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"tool_result\",\"toolCallResult\":\""
+        )
+        .into_bytes();
+        bad_utf8_payload.extend_from_slice(&[0xFF, 0xFE, b'"', b'}']);
+        assert!(matches!(
+            parse_artifact_physical_line(
+                &bad_utf8_payload,
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+
+        // 6. Unicode-escaped subtype and lone surrogate rejection.
+        let esc_sub = format!(
+            "{{\"uuid\":\"a2\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"session_artifact_\\u0065vent\"}}"
+        );
+        match parse_artifact_physical_line(
+            esc_sub.as_bytes(),
+            sid,
+            sid_u16,
+            false,
+            &mut extra,
+            &mut arena,
+        ) {
+            ParsedArtifactLine::Record(rec, None) => {
+                assert!(rec.role == ArtifactRecordRole::Artifact);
+            }
+            _ => panic!("expected escaped artifact subtype to parse"),
+        }
+        let lone_surr_uuid = format!(
+            "{{\"uuid\":\"\\uD800\",\"parentUuid\":null,\"sessionId\":\"{sid}\",\"type\":\"user\"}}"
+        );
+        assert!(matches!(
+            parse_artifact_physical_line(
+                lone_surr_uuid.as_bytes(),
+                sid,
+                sid_u16,
+                false,
+                &mut extra,
+                &mut arena
+            ),
+            ParsedArtifactLine::Fallback
+        ));
+    }
+
+    #[test]
+    fn artifact_finalize_handles_linear_dup_cycle_and_pre_root_collision() {
+        let make_arena = |items: &[(&str, Option<&str>, ArtifactRecordRole, Option<&str>)]| {
+            let mut arena = ArtifactRecordArena::new();
+            for &(u, p, role, raw) in items {
+                let uuid = arena.push_str(u).unwrap();
+                let parent_uuid = match p {
+                    Some(ps) => arena.push_str(ps).unwrap(),
+                    None => ArenaStr::NONE,
+                };
+                arena.records.push(ArtifactLeanRecord {
+                    uuid,
+                    parent_uuid,
+                    role,
+                    retained_delta: 256,
+                    raw_artifact: raw.map(|s| s.as_bytes().to_vec()),
+                });
+            }
+            arena
+        };
+
+        // 1. Linear chain without artifacts.
+        let linear = make_arena(&[
+            ("u1", None, ArtifactRecordRole::ConversationNonSystem, None),
+            (
+                "a1",
+                Some("u1"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+        ]);
+        match finalize_artifact_records(linear, None) {
+            FileArtifactOutcome::Ok {
+                artifact_parent_uuid,
+                artifact_records,
+                ..
+            } => {
+                assert_eq!(artifact_parent_uuid.as_deref(), Some("a1"));
+                assert!(artifact_records.is_empty());
+            }
+            _ => panic!("expected Ok for linear chain"),
+        }
+
+        // 2. Duplicate conversation UUID forming cycle (u2 appears after u1 pointing to u1, then earlier u1 points to u2).
+        let dup_cycle = make_arena(&[
+            (
+                "u1",
+                Some("u2"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+            (
+                "u2",
+                Some("u1"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+            (
+                "u2",
+                None,
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+        ]);
+        assert!(matches!(
+            finalize_artifact_records(dup_cycle, None),
+            FileArtifactOutcome::Fallback
+        ));
+
+        // 3. Rewound branch excludes rewound artifact and keeps active artifact.
+        let rewound = make_arena(&[
+            ("u1", None, ArtifactRecordRole::ConversationNonSystem, None),
+            (
+                "a1",
+                Some("u1"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+            (
+                "art-rewound",
+                Some("a1"),
+                ArtifactRecordRole::Artifact,
+                Some("{\"rewound\":true}"),
+            ),
+            (
+                "a2",
+                Some("u1"),
+                ArtifactRecordRole::ConversationNonSystem,
+                None,
+            ),
+            (
+                "art-active",
+                Some("a2"),
+                ArtifactRecordRole::Artifact,
+                Some("{\"active\":true}"),
+            ),
+        ]);
+        match finalize_artifact_records(rewound, None) {
+            FileArtifactOutcome::Ok {
+                artifact_parent_uuid,
+                artifact_records,
+                ..
+            } => {
+                assert_eq!(artifact_parent_uuid.as_deref(), Some("a2"));
+                assert_eq!(artifact_records, vec![b"{\"active\":true}".to_vec()]);
+            }
+            _ => panic!("expected Ok with only active artifact"),
+        }
+
+        // 4. Artifact colliding with active conversation UUID must fall back.
+        let collision = make_arena(&[
+            ("u1", None, ArtifactRecordRole::ConversationNonSystem, None),
+            (
+                "u1",
+                Some("u1"),
+                ArtifactRecordRole::Artifact,
+                Some("{\"bad\":true}"),
+            ),
+        ]);
+        assert!(matches!(
+            finalize_artifact_records(collision, None),
+            FileArtifactOutcome::Fallback
+        ));
+    }
+
+    #[test]
+    fn artifact_utf16_len_validated_utf8_and_trim_match_str() {
+        for sample in [
+            "",
+            "plain ascii",
+            " \t {\"a\":\"hello\"} \t ",
+            "éñü",
+            "中文测试",
+            "🚀🎉𐐷",
+            "mix-é-中-🚀-end",
+            " \t {\"title\":\"🚀中文é\"} \t ",
+        ] {
+            assert_eq!(
+                a_utf16_len_validated_utf8(sample.as_bytes()),
+                a_utf16_len(sample),
+                "utf16 len mismatch for {:?}",
+                sample
+            );
+            assert_eq!(
+                a_trim_json_ws(sample.as_bytes()),
+                sample
+                    .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
+                    .as_bytes(),
+                "trim mismatch for {:?}",
+                sample
+            );
+        }
+
+        // Artifact record with invalid UTF-8 (overlong / lone surrogate / 0xFF) inside its
+        // payload must still fail closed on the single fused scan without a second from_utf8 pass.
+        let sid = "11111111-1111-1111-1111-111111111111";
+        let sid_u16 = a_utf16_len(sid);
+        let mut extra = Vec::new();
+        let mut arena = ArtifactRecordArena::new();
+        for bad_bytes in [
+            &[0xC0u8, 0x80][..],
+            &[0xE0, 0x9F, 0x80],
+            &[0xED, 0xA0, 0x80],
+            &[0xFF],
+        ] {
+            let mut line = format!(
+                "{{\"uuid\":\"art-bad\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"session_artifact_event\",\"systemPayload\":{{\"blob\":\""
+            )
+            .into_bytes();
+            line.extend_from_slice(bad_bytes);
+            line.extend_from_slice(b"\"}}");
+            assert!(matches!(
+                parse_artifact_physical_line(
+                    &line,
+                    sid,
+                    sid_u16,
+                    false,
+                    &mut extra,
+                    &mut arena
+                ),
+                ParsedArtifactLine::Fallback
+            ));
+        }
+
+        // Valid multi-byte UTF-8 artifact line preserves exact bytes and UTF-16 retained_delta.
+        let valid_art = format!(
+            "  {{\"uuid\":\"art-ok\",\"parentUuid\":\"u1\",\"sessionId\":\"{sid}\",\"type\":\"system\",\"subtype\":\"session_artifact_event\",\"systemPayload\":{{\"title\":\"🚀中文é\"}}}}  "
+        );
+        match parse_artifact_physical_line(
+            valid_art.as_bytes(),
+            sid,
+            sid_u16,
+            false,
+            &mut extra,
+            &mut arena,
+        ) {
+            ParsedArtifactLine::Record(rec, None) => {
+                assert_eq!(
+                    rec.retained_delta,
+                    256 + a_utf16_len(&valid_art) * 2
+                );
+                assert_eq!(
+                    rec.raw_artifact.as_deref(),
+                    Some(valid_art.trim().as_bytes())
+                );
+            }
+            _ => panic!("expected valid multi-byte artifact record"),
         }
     }
 }

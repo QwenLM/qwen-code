@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
@@ -42,7 +43,7 @@ final class ManagedStoreAssembly {
             JdbcWorkspaceLifecycleStore lifecycle, JdbcManagedAgentDefinitionStore definitions,
             JdbcSessionWorktreeStore sessionWorktrees,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
-            JdbcJournalPacks journalPacks) {
+            JdbcJournalPacks journalPacks, ManagedTracer tracer) {
         String approvalMode =
                 properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
         String agentRevision = properties.getAgentRevision();
@@ -63,7 +64,7 @@ final class ManagedStoreAssembly {
                             + " characters");
         }
 
-        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper);
+        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer);
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);

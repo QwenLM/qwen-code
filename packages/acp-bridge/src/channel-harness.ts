@@ -119,11 +119,11 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     ci: HarnessChannel,
     context?: string,
   ): Promise<boolean> {
-    ci.isDying = true;
-    options.onChannelTerminationStart?.(ci);
-    cancelIdleTimer(ci);
-    ci.channelLiveness?.stop();
     try {
+      ci.isDying = true;
+      options.onChannelTerminationStart?.(ci);
+      cancelIdleTimer(ci);
+      ci.channelLiveness?.stop();
       await terminateChannel(
         ci.channel,
         initTimeoutMs,
@@ -230,17 +230,22 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     opts?: { ignoreRestoreId?: string },
   ): Promise<void> {
     if (!channelShouldReapWhenIdle(ci) || !hasNoChannelWork(ci, opts)) return;
-    ci.emptyReapPending = false;
-    ci.isDying = true;
-    options.onChannelTerminationStart?.(ci);
-    ci.channelLiveness?.stop();
-    await terminateChannel(
-      ci.channel,
-      initTimeoutMs,
-      'pending empty channel',
-    ).catch(() => {
+    // Best-effort throughout: the synchronous prefix can throw too (same
+    // termination hook as killChannelWithLog), and this runs inside workspace
+    // control / runtime-work settlement where a rejection would escape.
+    try {
+      ci.emptyReapPending = false;
+      ci.isDying = true;
+      options.onChannelTerminationStart?.(ci);
+      ci.channelLiveness?.stop();
+      await terminateChannel(
+        ci.channel,
+        initTimeoutMs,
+        'pending empty channel',
+      );
+    } catch {
       /* best-effort — channel.exited handler still runs */
-    });
+    }
   }
 
   async function withWorkspaceControl<T>(

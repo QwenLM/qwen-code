@@ -68,7 +68,6 @@ import type { FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import type { Content, Part } from '@google/genai';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -82,9 +81,9 @@ import type {
   ChatRecord,
   CustomTitleRecordPayload,
   FileHistorySnapshotRecordPayload,
+  MicrocompactionRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
-  UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
 import {
@@ -171,6 +170,7 @@ export {
   parseSessionCursor,
 };
 import {
+  firstPromptLabelText,
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
   readSessionTitleSidecarAsync,
@@ -2783,42 +2783,14 @@ export class SessionService {
   }
 
   /**
-   * Extracts the first user prompt text from a Content object.
-   */
-  private extractPromptText(message: Content | undefined): string {
-    if (!message?.parts) return '';
-
-    for (const part of message.parts as Part[]) {
-      if ('text' in part) {
-        const textPart = part as { text: string };
-        const text = textPart.text;
-        return this.truncatePromptForDisplay(text);
-      }
-    }
-    return '';
-  }
-
-  /**
    * Finds the first available prompt text by scanning the first N records,
    * preferring user messages. Returns an empty string if none found.
    */
   private extractFirstPromptFromRecords(records: ChatRecord[]): string {
     for (const record of records) {
       if (record.type !== 'user' || record.subtype !== undefined) continue;
-      const payload = record.systemPayload as
-        | UserPromptRecordPayload
-        | undefined;
-      if (payload?.displayText !== undefined) {
-        const displayText = payload.displayText;
-        if (displayText) {
-          return this.truncatePromptForDisplay(displayText);
-        }
-        continue;
-      }
-      const prompt = this.extractPromptText(record.message);
-      if (prompt) {
-        return prompt;
-      }
+      const prompt = firstPromptLabelText(record);
+      if (prompt) return this.truncatePromptForDisplay(prompt);
     }
     return '';
   }
@@ -6960,6 +6932,8 @@ function remapSystemPayloadForFork(
   remappedArtifactIds: Map<string, string>,
 ): ChatRecord['systemPayload'] {
   if (record.type !== 'system') return record.systemPayload;
+  const remapPromptId = (promptId: string) =>
+    remapForkPromptId(promptId, sourceSessionId, newSessionId);
   if (record.subtype === 'chat_compression') {
     const payload = record.systemPayload as
       | { promptIds?: Array<string | null> }
@@ -6968,11 +6942,22 @@ function remapSystemPayloadForFork(
     return {
       ...(payload ?? {}),
       promptIds: payload.promptIds.map((promptId) =>
-        typeof promptId === 'string'
-          ? remapForkPromptId(promptId, sourceSessionId, newSessionId)
-          : promptId,
+        typeof promptId === 'string' ? remapPromptId(promptId) : promptId,
       ),
     } as ChatRecord['systemPayload'];
+  }
+  if (record.subtype === 'microcompaction') {
+    const payload = record.systemPayload as
+      | MicrocompactionRecordPayload
+      | undefined;
+    if (!Array.isArray(payload?.edits)) return record.systemPayload;
+    return {
+      edits: payload.edits.map((edit) =>
+        typeof edit?.promptId === 'string'
+          ? { ...edit, promptId: remapPromptId(edit.promptId) }
+          : edit,
+      ),
+    };
   }
   if (record.subtype === 'file_history_snapshot') {
     return remapFileHistorySnapshotPayload(
@@ -6988,11 +6973,7 @@ function remapSystemPayloadForFork(
     if (typeof payload?.rootAgentPromptId === 'string') {
       payload = {
         ...payload,
-        rootAgentPromptId: remapForkPromptId(
-          payload.rootAgentPromptId,
-          sourceSessionId,
-          newSessionId,
-        ),
+        rootAgentPromptId: remapPromptId(payload.rootAgentPromptId),
       };
     }
     if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
@@ -7036,11 +7017,7 @@ function remapSystemPayloadForFork(
             ? {
                 tool_api_overlap_adjustment: {
                   ...adjustment,
-                  promptId: remapForkPromptId(
-                    adjustment.promptId,
-                    sourceSessionId,
-                    newSessionId,
-                  ),
+                  promptId: remapPromptId(adjustment.promptId),
                 },
               }
             : {}),
