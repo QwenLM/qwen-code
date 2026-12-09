@@ -543,6 +543,67 @@ class QwenHostedHarnessConnectorTest {
         verify(client, never()).submitTurn(any());
     }
 
+    // #19232 A0: event ingest may settle the previous Turn on another
+    // control-plane instance. Only a terminal event from the Harness journal
+    // retires that prompt's marker before the submission; an unproven
+    // outcome keeps it, so the client still probes the Harness.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retiresAPromptTheHarnessJournalSettledBeforeTheNextSubmission(boolean settled) {
+        String previousPrompt = "77777777-7777-4777-8777-777777777777";
+        var client = mock(HostedHarnessClient.class);
+        var capabilities = mock(HostedHarnessCapabilities.class);
+        var attached = mock(HarnessSessionRef.class);
+        when(client.capabilities()).thenReturn(capabilities);
+        when(capabilities.getBootId()).thenReturn(BOOT_ID);
+        when(capabilities.getFeatures()).thenReturn(List.of());
+        when(attached.getHarnessBootId()).thenReturn(BOOT_ID);
+        when(attached.getHarnessSessionId()).thenReturn(SESSION_ID);
+        when(attached.getApprovalMode()).thenReturn("default");
+        when(client.loadSession(any())).thenReturn(attached);
+        when(client.submitTurn(any())).thenReturn(mock(PromptReceipt.class));
+        when(client.activePromptId(SESSION_ID)).thenReturn(previousPrompt);
+        var sessions = mock(AgentStateStore.class);
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenReturn(new SessionRecord("tenant-a", SESSION_ID,
+                "qwen-code", null, null, "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
+                new ContextBinding("tenant-a", "selected-workspace", 1, "storage", ".",
+                        WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1), "default", "hosted-workspace-files/1",
+                null));
+        when(sessions.isHarnessSettledPrompt("tenant-a", SESSION_ID, previousPrompt)).thenReturn(settled);
+        var actions = mock(JdbcManagedActionStore.class);
+        when(actions.approvalMode("tenant-a", SESSION_ID)).thenReturn("default");
+        var settings = properties();
+        settings.getHarness().setWorkspaceFilesEnabled(true);
+        var connector = new QwenHostedHarnessConnector(settings, sessions, mock(JdbcWorkspaceExecutionStore.class),
+                actions);
+        ReflectionTestUtils.setField(connector, "client", client);
+
+        connector.submit("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID, SUBMIT_CONTENT, SUBMIT_DIGEST);
+
+        var order = org.mockito.Mockito.inOrder(client);
+        if (settled) {
+            order.verify(client).observeTerminal(SESSION_ID, previousPrompt);
+        } else {
+            verify(client, never()).observeTerminal(any(), any());
+        }
+        order.verify(client).submitTurn(any());
+
+        // A marker of the prompt being submitted is its own retry, not a stale one.
+        when(client.activePromptId(SESSION_ID)).thenReturn(SUBMIT_PROMPT_ID);
+        connector.submit("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID, SUBMIT_CONTENT, SUBMIT_DIGEST);
+        verify(sessions, never()).isHarnessSettledPrompt("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID);
+    }
+
+    @Test
+    void forwardsAnIngestTerminalThroughTheConnectorContract() {
+        var client = mock(HostedHarnessClient.class);
+        HarnessConnector connector = connector(client);
+
+        connector.observeTerminal("tenant-a", SESSION_ID, BOOT_ID, SUBMIT_PROMPT_ID);
+
+        verify(client).observeTerminal(SESSION_ID, SUBMIT_PROMPT_ID);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void keepsRevisionZeroWireIdentityAcrossCapabilityUpgradeAndForwardsPositiveSnapshots(boolean custom) {

@@ -35,6 +35,7 @@ import {
   type DaemonSessionMonitorTaskStatus,
   type DaemonSessionShellTaskStatus,
   type DaemonSessionStatsStatus,
+  type DaemonSessionSubSessionTaskStatus,
   type DaemonSessionWorkflowTaskStatus,
   type DaemonSettingDescriptor,
   type DaemonWorkspaceVoiceStatus,
@@ -42,9 +43,21 @@ import {
 
 import type { ChatHeaderRenderInfo } from './customization';
 
+import { App } from './App';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
+import {
+  openSessionHref,
+  remotePanelLinkOpener,
+} from './components/messages/session-link';
+import { persistDaemonToken } from './config/daemon';
+import { DaemonTargetProvider } from './config/daemon-target';
+import {
+  forgetRemoteConnection,
+  rememberRemoteConnection,
+} from './config/remote-connections';
+import { cleanupReact, mountReact } from './test/reactHarness';
 
 describe('App session callbacks', () => {
   it('submits the selected isolation when the daemon preflight allows a worktree', async () => {
@@ -4860,6 +4873,125 @@ describe('App session callbacks', () => {
     expect(container.querySelector('button[title="Close"]')).toBeNull();
   });
 
+  it.each(['link', 'chip'] as const)(
+    'uses the resolved remote binding when reopening a session from a %s',
+    async (entryPoint) => {
+      const firstOrigin = 'https://devbox.example';
+      const nextOrigin = 'https://devbox-tunnel.example';
+      const token = 'devbox-token';
+      const workspace = {
+        id: 'ws-b',
+        cwd: '/srv/b',
+        workspaceGeneration: 'generation-b',
+      };
+      const task: DaemonSessionSubSessionTaskStatus = {
+        kind: 'session',
+        id: 'remote-child',
+        sessionId: 'remote-child',
+        workspaceCwd: workspace.cwd,
+        label: 'Remote child',
+        status: 'running',
+        startTime: 1,
+        runtimeMs: 10,
+        byPerson: false,
+        daemonLink: 'devbox',
+        workspaceId: workspace.id,
+        workspaceGeneration: workspace.workspaceGeneration,
+      };
+      const previousHref = window.location.href;
+      const fromLink = entryPoint === 'link';
+      let onlineOrigin = firstOrigin;
+      const lookup = vi.fn<typeof fetch>(async (input, init) => {
+        const url = new URL(String(input), window.location.origin);
+        if (
+          url.origin === onlineOrigin &&
+          url.pathname === '/capabilities' &&
+          new Headers(init?.headers).get('Authorization') === `Bearer ${token}`
+        ) {
+          return Response.json({ features: [], workspaces: [workspace] });
+        }
+        return new Response(null, { status: 503 });
+      });
+      const activeTab = () => {
+        const panel = testState.latestArtifactPanelProps;
+        return panel?.tabs.find((tab) => tab.id === panel.activeTabId);
+      };
+      try {
+        const page = new URL('/', window.location.origin);
+        for (const origin of [firstOrigin, nextOrigin]) {
+          page.searchParams.append('fanout', origin);
+          rememberRemoteConnection(origin);
+          persistDaemonToken(token, origin);
+        }
+        window.history.replaceState(null, '', page);
+        vi.stubGlobal('fetch', lookup);
+        testState.captureArtifactPanelOnly = true;
+        mountReact(
+          <DaemonTargetProvider>
+            <App sidebar={{ enabled: true }} header={{}} />
+          </DaemonTargetProvider>,
+        );
+        await flush();
+
+        const openFromPanel = remotePanelLinkOpener({
+          daemonLink: 'devbox',
+          origin: firstOrigin,
+          workspaceCwd: fromLink ? workspace.cwd : '/srv/other',
+          workspaceGeneration: fromLink
+            ? workspace.workspaceGeneration
+            : 'generation-other',
+        });
+        await act(async () => {
+          const query = new URLSearchParams({ workspace: workspace.cwd });
+          openFromPanel(`qwen-session://${task.sessionId}?${query}`);
+        });
+        expect(activeTab()).toMatchObject({
+          kind: 'session',
+          remote: {
+            origin: firstOrigin,
+            workspaceGeneration: fromLink
+              ? workspace.workspaceGeneration
+              : undefined,
+          },
+        });
+        const previousTabId = activeTab()?.id;
+
+        await act(async () => {
+          if (fromLink) {
+            onlineOrigin = nextOrigin;
+            openSessionHref(
+              'qwen-remote-session://devbox/remote-child?workspace=ws-b&generation=generation-b',
+            );
+          } else {
+            testState.latestTaskChipsOnSelectTask!(task, true);
+          }
+        });
+
+        expect(activeTab()).toMatchObject({
+          kind: 'session',
+          sessionId: task.sessionId,
+          workspaceCwd: workspace.cwd,
+          remote: {
+            origin: onlineOrigin,
+            workspaceGeneration: workspace.workspaceGeneration,
+          },
+        });
+        expect(activeTab()?.id).not.toBe(previousTabId);
+        expect(testState.latestTaskChipsIsTaskOpen?.(task)).toBe(true);
+
+        await act(async () =>
+          testState.latestTaskChipsOnSelectTask!(task, true),
+        );
+        expect(testState.latestTaskChipsIsTaskOpen?.(task)).toBe(false);
+      } finally {
+        cleanupReact();
+        forgetRemoteConnection(firstOrigin);
+        forgetRemoteConnection(nextOrigin);
+        window.history.replaceState(null, '', previousHref);
+      }
+    },
+  );
+
   it('reuses an existing background tab after it is hidden instead of multiplying tabs', async () => {
     const shell: DaemonSessionShellTaskStatus = {
       kind: 'shell',
@@ -7028,13 +7160,13 @@ describe('App session callbacks', () => {
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-tool-1');
   });
 
-  it('loads an out-of-band fork after the floating drawer opens with reduced motion', async () => {
+  it('loads an out-of-band fork after the floating drawer opens under default motion', async () => {
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('prefers-reduced-motion'),
+        matches: false,
         media: query,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
@@ -7092,6 +7224,60 @@ describe('App session callbacks', () => {
       if (drawer) dispatchAnimationEnd(drawer, 'slideFromRight');
       await Promise.resolve();
     });
+    expect(
+      mockWorkspace.client.resolveSubagentSession,
+    ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');
+  });
+
+  it('loads an out-of-band fork immediately in the floating drawer when reduced motion is enabled', async () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    testState.backgroundTasks = [
+      {
+        kind: 'agent',
+        id: 'fork-agent-1',
+        label: 'Review current changes',
+        description: 'Review current changes',
+        status: 'running',
+        startTime: 1,
+        runtimeMs: 10,
+        isBackgrounded: true,
+      },
+    ];
+    const { container } = renderApp();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle environment information"]',
+        )
+        ?.click();
+    });
+    const forkButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="environment-panel"] ul button',
+      ),
+    ).find((button) => button.textContent?.includes('Review current changes'));
+
+    await act(async () => {
+      forkButton?.click();
+      await Promise.resolve();
+    });
+
+    const drawer = document.querySelector<HTMLElement>(
+      '[data-slot="drawer-content"]',
+    );
+    expect(drawer).not.toBeNull();
+    expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 700);
     expect(
       mockWorkspace.client.resolveSubagentSession,
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');
@@ -7242,5 +7428,140 @@ describe('App session callbacks', () => {
       'recover connection',
       expect.objectContaining({ images: undefined }),
     );
+  });
+
+  it('wires App root watch polling through POST /autofix-pr/watches batching and 60s background cadence', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      features: ['autofix_pr_watches', 'autofix_pr_watches_batch'],
+      workspaces: [
+        { id: 'ws-primary', cwd: '/repo/main', primary: true, trusted: true },
+        {
+          id: 'ws-linked',
+          cwd: '/repo/linked',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    };
+    const sharedList = {
+      available: true,
+      root: '/repo/main',
+      watches: [],
+    };
+    mockWorkspaceActions.listAutofixPrWatchesBatch.mockResolvedValue(
+      new Map([
+        ['ws-primary', { ok: true, list: sharedList }],
+        ['ws-linked', { ok: true, list: sharedList }],
+      ]),
+    );
+
+    const { container } = renderApp();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(1);
+    expect(mockWorkspaceActions.listAutofixPrWatchesBatch).toHaveBeenCalledWith(
+      ['ws-primary', 'ws-linked'],
+    );
+    expect(mockWorkspaceActions.listAutofixPrWatches).not.toHaveBeenCalled();
+
+    // In the default chat view, polling runs on the 60s background cadence,
+    // not the 15s active-page cadence.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(2);
+
+    // Switching to PR Watches tightens polling to 15s (0 extra at 14_999ms, +1 at 15_000ms).
+    const openPrWatchesBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-pr-watches"]',
+    );
+    expect(openPrWatchesBtn).not.toBeNull();
+    await act(async () => {
+      openPrWatchesBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const afterPrWatchesOpen =
+      mockWorkspaceActions.listAutofixPrWatchesBatch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterPrWatchesOpen);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterPrWatchesOpen + 1);
+
+    // Switching to Scheduled Tasks also keeps the 15s active cadence.
+    const openScheduledTasksBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-scheduled-tasks"]',
+    );
+    expect(openScheduledTasksBtn).not.toBeNull();
+    await act(async () => {
+      openScheduledTasksBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const afterScheduledOpen =
+      mockWorkspaceActions.listAutofixPrWatchesBatch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterScheduledOpen);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(afterScheduledOpen + 1);
+
+    // While hidden, opening PR Watches must not fire a batch request until visible.
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: true,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    const callsWhenHidden =
+      mockWorkspaceActions.listAutofixPrWatchesBatch.mock.calls.length;
+    await act(async () => {
+      openPrWatchesBtn!.click();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(callsWhenHidden);
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      mockWorkspaceActions.listAutofixPrWatchesBatch,
+    ).toHaveBeenCalledTimes(callsWhenHidden + 1);
   });
 });

@@ -26,6 +26,7 @@ import {
   type ManagedPackageManifest,
   type ManagedPackageSkill,
   type ManagedPackageTarget,
+  type ManagedSubagentApprovalMode,
 } from './managed-package.js';
 import {
   parseManagedMcpRecipe,
@@ -171,7 +172,19 @@ async function inspectDirectory(root: string, target: ManagedPackageTarget) {
   };
   if (Buffer.byteLength(JSON.stringify(inspection)) > 2 * 1024 * 1024)
     invalid('package inspection exceeds its size limit');
-  return { inspection, skills: contributions.skills };
+  const subagentApprovalModes: Record<string, ManagedSubagentApprovalMode> = {};
+  for (const agent of contributions.agents) {
+    if (agent.approvalMode !== undefined) {
+      subagentApprovalModes[agent.name] = agent.approvalMode;
+    }
+  }
+  return {
+    inspection,
+    skills: contributions.skills,
+    ...(Object.keys(subagentApprovalModes).length > 0
+      ? { subagentApprovalModes }
+      : {}),
+  };
 }
 
 export async function inspectManagedPackageArchive(
@@ -242,6 +255,7 @@ export async function prepareManagedPackageImport(
     userInvocable: boolean;
     catalogEntryBytes: number;
   };
+  subagentApprovalModes?: Record<string, ManagedSubagentApprovalMode>;
   byteLength: number;
 }> {
   parseManagedPackageImportMetadata(metadata);
@@ -409,7 +423,7 @@ export async function prepareManagedPackageImport(
         signal: options.signal,
       },
     );
-    const { inspection, skills } = await inspectArchive(
+    const { inspection, skills, subagentApprovalModes } = await inspectArchive(
       prepared.archivePath,
       {
         ...metadata,
@@ -426,6 +440,7 @@ export async function prepareManagedPackageImport(
       ...(metadata.sourceKind === 'skill'
         ? { standaloneSkill: standaloneSkillMetadata(skills[0]) }
         : {}),
+      ...(subagentApprovalModes ? { subagentApprovalModes } : {}),
       byteLength: (await fs.stat(prepared.archivePath)).size,
     };
   } finally {

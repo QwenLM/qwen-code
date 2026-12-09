@@ -9,10 +9,12 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import nodeFs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import express from 'express';
 import supertest from 'supertest';
+import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createHostedHarnessContract,
@@ -596,6 +598,54 @@ describe('Hosted package preparation through signed links', () => {
       },
     }).expect(200);
     expect(inspection.body).toEqual(result.body.inspection);
+  });
+
+  it('includes subagentApprovalModes in linked prepare 201 body for extension packages', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'linked-subagent-'));
+    try {
+      const pkgDir = path.join(tmp, 'pkg');
+      await fs.mkdir(path.join(pkgDir, 'agents'), { recursive: true });
+      await fs.writeFile(
+        path.join(pkgDir, 'qwen-extension.json'),
+        JSON.stringify({ name: 'subagent-mode', version: '1.0.0' }),
+      );
+      await fs.writeFile(
+        path.join(pkgDir, 'agents', 'reviewer.md'),
+        '---\nname: reviewer\ndescription: Review SQL\napprovalMode: auto-edit\n---\nReview SQL.',
+      );
+      const tgzPath = path.join(tmp, 'pkg.tar.gz');
+      await tar.create({ cwd: pkgDir, file: tgzPath, gzip: true }, [
+        'qwen-extension.json',
+        'agents/reviewer.md',
+      ]);
+      const tgzBytes = await fs.readFile(tgzPath);
+      const tgzDigest = createHash('sha256').update(tgzBytes).digest('hex');
+      objects.set('/ext-source', tgzBytes);
+
+      const result = await linked('prepare', {
+        metadata: {
+          ...scope,
+          input: {
+            sourceKind: 'extension',
+            target,
+            sourceDigest: tgzDigest,
+            compilerVersion: 1,
+          },
+        },
+        source: {
+          byteLength: tgzBytes.length,
+          sha256: tgzDigest,
+          url: `${origin}/ext-source`,
+        },
+        archive: { url: `${origin}/ext-archive` },
+      }).expect(201);
+
+      expect(result.body.subagentApprovalModes).toEqual({
+        'subagent-mode:reviewer': 'auto-edit',
+      });
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 
   it('answers a link failure as such, so the preparation can run elsewhere', async () => {

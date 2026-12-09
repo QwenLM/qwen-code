@@ -14,7 +14,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService, type ChatRecord } from '@qwen-code/qwen-code-core';
 import {
   appendPromptLedgerRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   SessionNotFoundError,
@@ -506,7 +506,9 @@ describe('POST /session/:id/load prompt terminals', () => {
       },
     ]);
     // The verdict is persisted, so a later load sees it without redoing work.
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(2);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      2,
+    );
   });
 
   it('omits the field when the session has no ledger', async () => {
@@ -546,7 +548,9 @@ describe('POST /session/:id/load prompt terminals', () => {
     expect(res.status).toBe(200);
     // Still dangling, no terminal to report, and no reconciliation ran.
     expect(res.body.promptTerminals).toBeUndefined();
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('does not reconcile a load while a prompt is active', async () => {
@@ -570,7 +574,9 @@ describe('POST /session/:id/load prompt terminals', () => {
     expect(res.status).toBe(200);
     // The live entry owns the prompt's terminal; the ledger stays untouched.
     expect(res.body.promptTerminals).toBeUndefined();
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 
   it('keeps the resume response free of promptTerminals and appends nothing', async () => {
@@ -595,6 +601,8 @@ describe('POST /session/:id/load prompt terminals', () => {
     // Resume keeps its exact pre-existing response shape: no
     // promptTerminals field and no reconciliation append.
     expect(res.body.promptTerminals).toBeUndefined();
-    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toHaveLength(
+      1,
+    );
   });
 });
