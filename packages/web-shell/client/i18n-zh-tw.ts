@@ -2794,6 +2794,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
+  'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
   'sidebar.sessionPrConflict': '存在衝突',
@@ -2801,6 +2802,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
   'sidebar.sessionPrCiPending': '檢查待完成',
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `${v?.count ?? 0} 則未解決行內留言`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `${v?.count ?? 0}+ 則未解決行內留言`,
+  'sidebar.sessionPrReadyToMerge': '可合併',
+  'sidebar.sessionPrBehindBase': '分支落後於目標分支',
+  'sidebar.sessionPrMergeBlocked': '受合併規則阻擋',
   'sidebar.sessionPrApproved': '已核准',
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待審核',
