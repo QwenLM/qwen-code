@@ -151,63 +151,6 @@ function resolveNpmGlobalConfigPath(): string {
   return output;
 }
 
-const HOST_REPLACE_FLAG = '--replace-registry-host=never';
-
-// npm's `replace-registry-host=npmjs` default rewrites `registry.npmjs.org`
-// tarball URLs onto the top-level registry. A pass-through proxy relies on that
-// rewrite to keep downloads inside the network, so `never` may only be forced
-// when a scoped registry actually routes this scope elsewhere.
-// The install runs in stagingDir, so a relative userconfig must be pinned to
-// the launcher's cwd before either the probe or the install reads it.
-function resolveUserConfigEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  for (const key of ['NPM_CONFIG_USERCONFIG', 'npm_config_userconfig']) {
-    const configured = env[key];
-    if (configured) env[key] = path.resolve(configured);
-  }
-  return env;
-}
-
-function hasScopedQwenRegistry(cwd: string): boolean {
-  const fromEnv = Object.entries(process.env)
-    .find(
-      ([key]) => key.toLowerCase() === 'npm_config_@qwen-code:registry',
-    )?.[1]
-    ?.trim();
-  // An empty env value does not override npmrc, so only a non-empty one settles
-  // the question without asking npm.
-  if (fromEnv) return true;
-  try {
-    const nodePath = getNpmNodePath();
-    const output = execFileSync(
-      nodePath,
-      [
-        getNpmCliPath(nodePath, process.platform),
-        'config',
-        'get',
-        '@qwen-code:registry',
-        // `config get` aborts with ENOWORKSPACES when the cwd resolves inside
-        // an npm workspace, which would silently disable the scoped fix.
-        '--no-workspaces',
-      ],
-      {
-        // npm reads project config from the cwd it runs in, so the probe must
-        // resolve in the install's directory — a project `.npmrc` next to the
-        // CLI is not config the install will ever see.
-        cwd,
-        env: resolveUserConfigEnv({ ...process.env }),
-        encoding: 'utf8',
-        timeout: 10_000,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    ).trim();
-    return output !== '' && output !== 'undefined' && output !== 'null';
-  } catch {
-    // Undeterminable: keep npm's default rewrite rather than rerouting a
-    // mirror the operator configured.
-    return false;
-  }
-}
-
 function readBaseInstallation(bootstrapPath: string): {
   version: string;
   ctimeMs: number;
@@ -499,7 +442,6 @@ export function prepareManagedNpmUpdate(
       // pulls this scope's tarballs back onto the top-level mirror, which 404s
       // while that mirror has not synced the version. Decided here, before the
       // spec, so the `--prefer-online` retry inherits the same choice.
-      ...(hasScopedQwenRegistry(stagingDir) ? [HOST_REPLACE_FLAG] : []),
       `${PACKAGE_NAME}@${version}`,
     ],
   };
@@ -534,22 +476,13 @@ export async function stageManagedNpmUpdate(
   spawnFn: typeof spawn = spawn,
 ): Promise<ManagedNpmUpdate> {
   const update = prepareManagedNpmUpdate(version, bootstrapPath, updateRoot);
-  const env = resolveUserConfigEnv({ ...process.env });
-  let installArgs: readonly string[] = update.installArgs;
+  const env = { ...process.env };
+  for (const key of ['NPM_CONFIG_USERCONFIG', 'npm_config_userconfig']) {
+    const configured = env[key];
+    if (configured) env[key] = path.resolve(configured);
+  }
   try {
-    try {
-      await runNpmInstall(installArgs, update.stagingDir, env, spawnFn);
-    } catch (error) {
-      if (!installArgs.includes(HOST_REPLACE_FLAG)) throw error;
-      // A scoped registry that is itself a pass-through proxy relies on npm's
-      // default rewrite to keep tarballs on that proxy. Retry once without the
-      // override instead of failing closed on an egress-restricted network.
-      debugLogger.warn(
-        `Managed update install failed with ${HOST_REPLACE_FLAG}; retrying once with npm's default registry-host rewrite`,
-      );
-      installArgs = installArgs.filter((arg) => arg !== HOST_REPLACE_FLAG);
-      await runNpmInstall(installArgs, update.stagingDir, env, spawnFn);
-    }
+    await runNpmInstall(update.installArgs, update.stagingDir, env, spawnFn);
     const manifest = await validateInstallation(update.stagingDir, version, {
       requireNativePackage: false,
     });
@@ -565,7 +498,7 @@ export async function stageManagedNpmUpdate(
       // without a root package.json, npm prunes unlisted packages from
       // node_modules when `--no-save` installs a different top-level spec.
       const retryArgs = [
-        ...installArgs.slice(0, -1),
+        ...update.installArgs.slice(0, -1),
         '--prefer-online',
         `${PACKAGE_NAME}@${version}`,
         `${nativeSpec.packageName}@${nativeSpec.version}`,
@@ -574,7 +507,7 @@ export async function stageManagedNpmUpdate(
         await runNpmInstall(retryArgs, update.stagingDir, env, spawnFn);
       } catch (error) {
         throw new Error(
-          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or configure \`@qwen-code:registry=https://registry.npmjs.org\` in ~/.npmrc): ${error instanceof Error ? error.message : String(error)}`,
+          `Platform native package ${nativeSpec.packageName}@${nativeSpec.version} could not be installed (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it by setting \`@qwen-code:registry=https://registry.npmjs.org\` and \`replace-registry-host=never\` in ~/.npmrc): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }

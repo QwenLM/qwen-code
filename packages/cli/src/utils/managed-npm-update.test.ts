@@ -308,7 +308,6 @@ describe('managed npm update', () => {
       '--package-lock=false',
       '--no-audit',
       '--no-fund',
-      '--replace-registry-host=never',
       '@qwen-code/qwen-code@2.0.0',
     ]);
     expect(update.versionDir).toBe(
@@ -316,145 +315,21 @@ describe('managed npm update', () => {
     );
   });
 
-  it('forces host replacement only when a scoped @qwen-code registry is configured', () => {
+  it('never overrides npm registry-host replacement, even with a scoped registry', () => {
     const root = makeTemporaryDirectory();
     const bootstrap = writeBaseInstallation(root);
-    const updateRoot = path.join(root, 'updates');
-    const flag = '--replace-registry-host=never';
-    const argsFor = () =>
-      prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot).installArgs;
-
-    // An empty env value falls back to npmrc, so pin that file too.
-    const emptyConfig = path.join(root, 'no-scoped-npmrc');
-    fs.writeFileSync(emptyConfig, 'registry=https://mirror.example.com/\n');
-    vi.stubEnv('NPM_CONFIG_USERCONFIG', emptyConfig);
-    vi.stubEnv('npm_config_@qwen-code:registry', '');
-    expect(argsFor()).not.toContain(flag);
-
     vi.stubEnv('npm_config_@qwen-code:registry', 'https://registry.npmjs.org/');
-    const scoped = argsFor();
-    expect(scoped).toContain(flag);
-    // Decided before the spec so the --prefer-online retry inherits it.
-    expect(scoped.indexOf(flag)).toBe(scoped.length - 2);
-  });
-
-  it('still forces host replacement when an empty env value falls back to a scoped npmrc', () => {
-    const root = makeTemporaryDirectory();
-    const scopedConfig = path.join(root, 'scoped-npmrc');
-    fs.writeFileSync(
-      scopedConfig,
-      [
-        'registry=https://mirror.example.com/',
-        '@qwen-code:registry=https://registry.npmjs.org/',
-        '',
-      ].join('\n'),
-    );
-    vi.stubEnv('NPM_CONFIG_USERCONFIG', scopedConfig);
-    vi.stubEnv('npm_config_@qwen-code:registry', '');
-
     const update = prepareManagedNpmUpdate(
       '2.0.0',
-      writeBaseInstallation(root),
+      bootstrap,
       path.join(root, 'updates'),
     );
-    expect(update.installArgs).toContain('--replace-registry-host=never');
-  });
-
-  it('reads the scoped registry when the update root sits inside an npm workspace', () => {
-    const root = makeTemporaryDirectory();
-    // QWEN_CODE_MANAGED_NPM_ROOT can point inside a repo; `npm config get`
-    // aborts with ENOWORKSPACES there unless the probe opts out.
-    fs.writeFileSync(
-      path.join(root, 'package.json'),
-      JSON.stringify({
-        name: 'ws-root',
-        private: true,
-        workspaces: ['pkgs/*'],
-      }),
-    );
-    // npm only refuses inside a workspace *member*, not at the workspace root.
-    const memberDir = path.join(root, 'pkgs', 'a');
-    fs.mkdirSync(memberDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(memberDir, 'package.json'),
-      JSON.stringify({ name: 'a', version: '1.0.0' }),
-    );
-    const userConfig = path.join(root, 'scoped-npmrc');
-    fs.writeFileSync(
-      userConfig,
-      [
-        'registry=https://mirror.example.com/',
-        '@qwen-code:registry=https://registry.npmjs.org/',
-        '',
-      ].join('\n'),
-    );
-    vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfig);
-    vi.stubEnv('npm_config_@qwen-code:registry', '');
-
-    const update = prepareManagedNpmUpdate(
-      '2.0.0',
-      writeBaseInstallation(root),
-      path.join(memberDir, 'updates'),
-    );
-    expect(update.installArgs).toContain('--replace-registry-host=never');
-  });
-
-  it('resolves a relative userconfig against the launcher cwd, as the install does', () => {
-    const root = makeTemporaryDirectory();
-    const launcherDir = path.join(root, 'launcher');
-    fs.mkdirSync(path.join(launcherDir, 'config'), { recursive: true });
-    fs.writeFileSync(
-      path.join(launcherDir, 'config', 'npmrc'),
-      [
-        'registry=https://mirror.example.com/',
-        '@qwen-code:registry=https://registry.npmjs.org/',
-        '',
-      ].join('\n'),
-    );
-    vi.stubEnv('NPM_CONFIG_USERCONFIG', 'config/npmrc');
-    vi.stubEnv('npm_config_@qwen-code:registry', '');
-
-    const previousCwd = process.cwd();
-    try {
-      process.chdir(launcherDir);
-      const update = prepareManagedNpmUpdate(
-        '2.0.0',
-        writeBaseInstallation(root),
-        path.join(root, 'updates'),
-      );
-      // stagingDir must not re-relativize the path the install will pin.
-      expect(update.installArgs).toContain('--replace-registry-host=never');
-    } finally {
-      process.chdir(previousCwd);
-    }
-  });
-
-  it('ignores a project npmrc beside the CLI that the install never reads', () => {
-    const root = makeTemporaryDirectory();
-    const projectDir = path.join(root, 'project');
-    fs.mkdirSync(projectDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(projectDir, '.npmrc'),
-      '@qwen-code:registry=https://registry.npmjs.org/\n',
-    );
-    const userConfig = path.join(root, 'mirror-npmrc');
-    fs.writeFileSync(userConfig, 'registry=https://mirror.example.com/\n');
-    vi.stubEnv('NPM_CONFIG_USERCONFIG', userConfig);
-    vi.stubEnv('npm_config_@qwen-code:registry', '');
-
-    const previousCwd = process.cwd();
-    try {
-      process.chdir(projectDir);
-      const update = prepareManagedNpmUpdate(
-        '2.0.0',
-        writeBaseInstallation(root),
-        path.join(root, 'updates'),
-      );
-      // The install runs in stagingDir, which never sees projectDir/.npmrc.
-      expect(update.installArgs).not.toContain('--replace-registry-host=never');
-    } finally {
-      process.chdir(previousCwd);
-    }
+    // The option is host-wide in pacote, so forcing it would reroute every
+    // non-@qwen-code tarball off a pass-through mirror.
+    expect(update.installArgs).not.toContain('--replace-registry-host=never');
+    expect(
+      update.installArgs.some((a) => a.startsWith('--replace-registry-host')),
+    ).toBe(false);
   });
 
   it('activates a verified install without changing running files', async () => {
@@ -737,7 +612,6 @@ describe('managed npm update', () => {
         '--package-lock=false',
         '--no-audit',
         '--no-fund',
-        '--replace-registry-host=never',
         '@qwen-code/qwen-code@2.0.0',
       ],
       expect.objectContaining({
@@ -1106,7 +980,6 @@ describe('managed npm update', () => {
         '--package-lock=false',
         '--no-audit',
         '--no-fund',
-        '--replace-registry-host=never',
         '--prefer-online',
         '@qwen-code/qwen-code@2.0.0',
         `${currentNativePkg}@2.0.0`,
@@ -1148,7 +1021,7 @@ describe('managed npm update', () => {
         ),
       ).rejects.toThrow(
         new RegExp(
-          `${currentNativePkg!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@2\\.0\\.0 could not be installed.*@qwen-code:registry=https://registry\\.npmjs\\.org`,
+          `${currentNativePkg!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@2\\.0\\.0 could not be installed.*@qwen-code:registry=https://registry\\.npmjs\\.org.*replace-registry-host=never`,
         ),
       );
       expect(attempts).toBe(2);
@@ -1396,6 +1269,10 @@ interface RegistryFixture {
   nativeManifest: Record<string, unknown>;
   mainTgz: Buffer;
   nativeTgz: Buffer;
+  depName: string;
+  depManifest: Record<string, unknown>;
+  depTgz: Buffer;
+  depTarballPath: string;
   mainTarballPath: string;
   nativeTarballPath: string;
   packument: (
@@ -1413,9 +1290,12 @@ async function createRegistryFixture(
   const bootstrap = writeBaseInstallation(root);
   const version = '2.0.0';
   const nativeShort = nativePkg.split('/')[1]!;
+  const depName = 'r8-plain-dep';
+  const depManifest = { name: depName, version };
   const mainManifest = {
     name: '@qwen-code/qwen-code',
     version,
+    dependencies: { [depName]: version },
     optionalDependencies: { [nativePkg]: version },
   };
   const nativeManifest = {
@@ -1435,6 +1315,9 @@ async function createRegistryFixture(
   const nativeTgz = await createNpmTarball(root, [
     { path: 'package/package.json', content: JSON.stringify(nativeManifest) },
   ]);
+  const depTgz = await createNpmTarball(root, [
+    { path: 'package/package.json', content: JSON.stringify(depManifest) },
+  ]);
   return {
     root,
     bootstrap,
@@ -1446,6 +1329,10 @@ async function createRegistryFixture(
     nativeManifest,
     mainTgz,
     nativeTgz,
+    depName,
+    depManifest,
+    depTgz,
+    depTarballPath: `/${depName}/-/${depName}-${version}.tgz`,
     mainTarballPath: `/@qwen-code/qwen-code/-/qwen-code-${version}.tgz`,
     nativeTarballPath: `/@qwen-code/${nativeShort}/-/${nativeShort}-${version}.tgz`,
     packument: (manifest, tgz, tarball) =>
@@ -1518,6 +1405,23 @@ function serveRegistry(
       );
       return;
     }
+    if (url === `/${fixture.depName}`) {
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        fixture.packument(
+          fixture.depManifest,
+          fixture.depTgz,
+          `${tarballBaseUrl()}${fixture.depTarballPath}`,
+        ),
+      );
+      return;
+    }
+    if (url === fixture.depTarballPath) {
+      onTarball?.(url);
+      res.setHeader('content-type', 'application/octet-stream');
+      res.end(fixture.depTgz);
+      return;
+    }
     if (url === fixture.mainTarballPath) {
       onTarball?.(url);
       res.setHeader('content-type', 'application/octet-stream');
@@ -1561,32 +1465,37 @@ describe('scoped registry tarball routing with real npm', () => {
   const currentNativePkg = nativePlatformPackageName();
 
   it.skipIf(!currentNativePkg)(
-    'keeps scoped @qwen-code tarballs on the scoped registry when user npmrc forces host replacement',
+    'keeps non-scoped dependencies on a pass-through mirror when a scoped registry is configured',
     async () => {
       scrubNpmEnv();
       const fixture = await createRegistryFixture(currentNativePkg!);
-      const mirrorRequests: string[] = [];
-      const upstreamRequests: string[] = [];
-      const mirror = await listenLoopback((req, res) => {
-        mirrorRequests.push(
-          decodeURIComponent((req.url ?? '/').split('?')[0]!),
-        );
-        res.statusCode = 404;
-        res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ error: 'not synced on the mirror' }));
-      });
-      const upstream = await listenLoopback(
-        serveRegistry(fixture, upstreamRequests, () => upstream.baseUrl),
+      const mirrorTarballs: string[] = [];
+      let egressConnects = 0;
+      const mirror = await listenLoopback(
+        serveRegistry(
+          fixture,
+          [],
+          () => 'https://registry.npmjs.org',
+          (url) => mirrorTarballs.push(url),
+        ),
       );
+      const proxy = await listenLoopback((_req, res) => {
+        res.statusCode = 403;
+        res.end('egress denied');
+      });
+      proxy.server.on('connect', (_req, socket) => {
+        egressConnects += 1;
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      });
       try {
-        // `always` stands in for the default `npmjs` rewrite: both pull the
-        // scoped tarball back onto the top-level mirror, and only the CLI flag
-        // outranks this user setting.
         fixture.useUserConfig([
           `registry=${mirror.baseUrl}`,
-          `@qwen-code:registry=${upstream.baseUrl}`,
-          'replace-registry-host=always',
+          `@qwen-code:registry=${mirror.baseUrl}`,
         ]);
+        vi.stubEnv('HTTPS_PROXY', proxy.baseUrl);
+        vi.stubEnv('HTTP_PROXY', proxy.baseUrl);
+        vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+
         const update = await stageManagedNpmUpdate(
           fixture.version,
           fixture.bootstrap,
@@ -1597,18 +1506,16 @@ describe('scoped registry tarball routing with real npm', () => {
           fixture.version,
           fixture.bootstrap,
         );
-        expect(
-          mirrorRequests.filter(
-            (url) => url.includes('qwen-code') || url.endsWith('.tgz'),
-          ),
-        ).toEqual([]);
-        expect(upstreamRequests).toContain(fixture.nativeTarballPath);
+        // A host-wide `never` would send this non-@qwen-code tarball to the
+        // advertised public host instead of the configured mirror.
+        expect(mirrorTarballs).toContain(fixture.depTarballPath);
+        expect(egressConnects).toBe(0);
         expectNativeInstalled(fixture, update);
       } finally {
-        await closeServers(mirror, upstream);
+        await closeServers(mirror, proxy);
       }
     },
-    60_000,
+    90_000,
   );
 
   it.skipIf(!currentNativePkg)(
@@ -1661,66 +1568,6 @@ describe('scoped registry tarball routing with real npm', () => {
       }
     },
     60_000,
-  );
-
-  it.skipIf(!currentNativePkg)(
-    'retries without the host override when the scoped registry is itself a pass-through proxy',
-    async () => {
-      scrubNpmEnv();
-      const fixture = await createRegistryFixture(currentNativePkg!);
-      const mirrorTarballs: string[] = [];
-      let egressConnects = 0;
-      // The scope points at the proxy itself, so the gate forces `never` and
-      // the first attempt aims at the advertised public host.
-      const mirror = await listenLoopback(
-        serveRegistry(
-          fixture,
-          [],
-          () => 'https://registry.npmjs.org',
-          (url) => mirrorTarballs.push(url),
-        ),
-      );
-      const proxy = await listenLoopback((_req, res) => {
-        res.statusCode = 403;
-        res.end('egress denied');
-      });
-      proxy.server.on('connect', (_req, socket) => {
-        egressConnects += 1;
-        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
-      });
-      try {
-        fixture.useUserConfig([
-          `registry=${mirror.baseUrl}`,
-          `@qwen-code:registry=${mirror.baseUrl}`,
-        ]);
-        vi.stubEnv('HTTPS_PROXY', proxy.baseUrl);
-        vi.stubEnv('HTTP_PROXY', proxy.baseUrl);
-        vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
-
-        const update = await stageManagedNpmUpdate(
-          fixture.version,
-          fixture.bootstrap,
-          fixture.updateRoot,
-        );
-        await activateManagedNpmUpdate(
-          update,
-          fixture.version,
-          fixture.bootstrap,
-        );
-        // First attempt reached for the public host; the retry stayed local.
-        expect(egressConnects).toBeGreaterThan(0);
-        expect(mirrorTarballs).toEqual(
-          expect.arrayContaining([
-            fixture.mainTarballPath,
-            fixture.nativeTarballPath,
-          ]),
-        );
-        expectNativeInstalled(fixture, update);
-      } finally {
-        await closeServers(mirror, proxy);
-      }
-    },
-    90_000,
   );
 
   it.skipIf(!currentNativePkg)(
