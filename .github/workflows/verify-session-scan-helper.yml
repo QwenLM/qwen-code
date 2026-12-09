@@ -673,7 +673,7 @@ jobs:
               assert.deepEqual(peBadTsRecs.map((r) => r.uuid), ["t0", "t1", "t2"], "the malformed-timestamp record must be kept verbatim");
               assert.deepEqual(peBadTsRecs[1].systemPayload, { uiEvent: { "event.name": "badts" } }, "kept malformed-timestamp record must retain its payload");
               assert.equal(peBadTsRecs[2].parentUuid, "t1", "the chain must not be re-stitched around a kept record");
-              
+
               // Index 0 whose subtype is KEPT (not droppable): its payload must survive, so the
               // is_droppable_internal_system conjunct of the strip arm is actually exercised.
               const peKeepFile = path.join(tmp, "export-kept-root.jsonl");
