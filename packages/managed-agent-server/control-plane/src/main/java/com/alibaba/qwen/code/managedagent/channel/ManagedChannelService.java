@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ReceiptRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.RegisterChannelRequest;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ResendResponse;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelDeliveryRepository.ChannelDelivery;
@@ -225,10 +226,10 @@ public class ManagedChannelService {
             // nothing new in the journal. The Harness answers the committed
             // revision when it can; the row alone answers when it cannot.
             try {
-                Map<String, Object> replay = harness.runChannelOperation(
+                Map<String, Object> replay = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(
                         tenantId, binding.sessionId(), submitBody(instance,
                                 event, inputId, kind, senderId, chatId,
-                                threadId));
+                                threadId)));
                 return admission(replay, inputId, binding.sessionId(),
                         routeId);
             } catch (RuntimeException error) {
@@ -238,10 +239,10 @@ public class ManagedChannelService {
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId,
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId,
                     binding.sessionId(), submitBody(instance, event, inputId,
-                            kind, senderId, chatId, threadId));
-        } catch (HarnessFailure error) {
+                            kind, senderId, chatId, threadId)));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         if (routes.admit(tenantId, routeKey, inputId) == null) {
@@ -312,9 +313,9 @@ public class ManagedChannelService {
         }
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, claim.sessionId(),
-                    body);
-        } catch (HarnessFailure error) {
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
+                    body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         String state = deliveryState(result);
@@ -360,9 +361,9 @@ public class ManagedChannelService {
         body.put("deliveryId", deliveryId);
         Map<String, Object> result;
         try {
-            result = harness.runChannelOperation(tenantId, claim.sessionId(),
-                    body);
-        } catch (HarnessFailure error) {
+            result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, claim.sessionId(),
+                    body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
         Map<?, ?> delivery = (Map<?, ?>) result.get("delivery");
@@ -815,8 +816,8 @@ public class ManagedChannelService {
         body.put("operationId", UUID.randomUUID().toString());
         body.put("kind", "claim_delivery");
         body.put("deliveryId", pending.deliveryId());
-        Map<String, Object> result = harness.runChannelOperation(tenantId,
-                pending.sessionId(), body);
+        Map<String, Object> result = HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId,
+                pending.sessionId(), body));
         stepLedger(tenantId, channelId, pending.deliveryId(), "sending",
                 null, observed.claimGeneration());
         Map<?, ?> delivery = (Map<?, ?>) result.get("delivery");
@@ -878,8 +879,8 @@ public class ManagedChannelService {
             body.put("kind", "cancel_delivery");
         }
         try {
-            harness.runChannelOperation(tenantId, pending.sessionId(), body);
-        } catch (HarnessFailure error) {
+            HarnessClaimWait.awaiting(() -> harness.runChannelOperation(tenantId, pending.sessionId(), body));
+        } catch (HarnessFailure | HarnessClaimWait error) {
             throw translate(error);
         }
     }
@@ -1076,7 +1077,7 @@ public class ManagedChannelService {
         }
     }
 
-    static ManagedAgentException translate(HarnessFailure error) {
+    static ManagedAgentException translate(RuntimeException error) {
         if (!(error instanceof HarnessHttpFailure http)) {
             // A generation clash or dropped connection is transient for the
             // adapter: the same retryable envelope an HTTP refusal takes.

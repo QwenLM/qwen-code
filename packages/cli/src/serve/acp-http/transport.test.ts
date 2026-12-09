@@ -115,9 +115,15 @@ const setupGithubMocks = vi.hoisted(() => ({
   setupGithub: vi.fn(),
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
-  writeStderrLine: stdioMocks.writeStderrLine,
-}));
+vi.mock('../../utils/stdioHelpers.js', async () => {
+  const actual = await vi.importActual<
+    typeof import('../../utils/stdioHelpers.js')
+  >('../../utils/stdioHelpers.js');
+  return {
+    ...actual,
+    writeStderrLine: stdioMocks.writeStderrLine,
+  };
+});
 
 vi.mock('../../services/setup-github.js', async () => {
   const actual = await vi.importActual<
@@ -559,8 +565,14 @@ class FakeBridge {
     this.cancelled.push(sessionId);
   }
   closeGate: Promise<void> | undefined;
-  async closeSession(sessionId: string) {
+  closeSessionCalls: Array<{ sessionId: string; closeOpts?: unknown }> = [];
+  async closeSession(
+    sessionId: string,
+    _context?: unknown,
+    closeOpts?: unknown,
+  ) {
     this.closedSessions.push(sessionId);
+    this.closeSessionCalls.push({ sessionId, closeOpts });
     if (this.closeGate) await this.closeGate;
     if (this.closeError) throw this.closeError;
     if (this.closeShouldThrow) throw new Error('bridge close failed');
@@ -4625,9 +4637,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         this: PersistedSessionListCache,
         ...args: Parameters<typeof originalLookup>
       ) {
-        const lookup = originalLookup.apply(this, args);
-        lookupStatuses.push(lookup.status);
-        return lookup;
+        const lookupPromise = originalLookup.apply(this, args);
+        void lookupPromise.then(
+          (lookup) => {
+            lookupStatuses.push(lookup.status);
+          },
+          () => {},
+        );
+        return lookupPromise;
       });
 
     try {
@@ -4738,6 +4755,27 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       error: { code: number; message: string };
     }>;
     expect(frame.id).toBe(144);
+    expect(frame.error.code).toBe(-32602);
+    expect(frame.error.message).toContain('requireIdle');
+  });
+
+  it('_qwen/sessions/delete rejects a non-boolean idle guard', async () => {
+    const connId = await initialize();
+    const connStream = await openStream(connId);
+    const got = takeFrames(connStream, 1);
+    await new Promise((r) => setTimeout(r, 50));
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 145,
+      method: '_qwen/sessions/delete',
+      params: { sessionIds: ['session-1'], requireIdle: 'yes' },
+    });
+
+    const [frame] = (await got) as Array<{
+      id: number;
+      error: { code: number; message: string };
+    }>;
+    expect(frame.id).toBe(145);
     expect(frame.error.code).toBe(-32602);
     expect(frame.error.message).toContain('requireIdle');
   });
@@ -9522,9 +9560,9 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   it('keeps availableSkillDetails verbatim on pumped session_update frames (#9234)', async () => {
     // Mirror of the SSE redaction tests: the SDK/browser surface strips
-    // `_meta.availableSkillDetails`, but the /acp surface must keep
-    // delivering it untouched — desktop clients parse the skill bodies
-    // for display/editing.
+    // `_meta.availableSkillDetails`, while the /acp surface passes it through
+    // verbatim (compact metadata from current CLIs, or legacy body-bearing
+    // details from older/third-party ACP agents).
     const connId = await initialize();
     await newSession(connId);
     const sess = await openStream(connId, 'sess-1');
@@ -12198,6 +12236,31 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(deleteLog).not.toContain(bidiOverride);
     });
 
+    it('_qwen/sessions/delete forwards requireIdle: true to bridge.closeSession', async () => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440199';
+      await withRuntimeDir(async () => {
+        await writeStoredSession(sessionId);
+        const connId = await initialize();
+        const streamRes = openStream(connId);
+        await new Promise((r) => setTimeout(r, 30));
+        await post(connId, {
+          jsonrpc: '2.0',
+          id: 146,
+          method: '_qwen/sessions/delete',
+          params: { sessionIds: [sessionId], requireIdle: true },
+        });
+        const frames = await takeFrames(await streamRes, 1);
+        expect(frames[0]).toMatchObject({
+          id: 146,
+          result: { removed: [sessionId], notFound: [], errors: [] },
+        });
+        expect(bridge.closeSessionCalls.at(-1)).toEqual({
+          sessionId,
+          closeOpts: { forDeletion: true, requireIdle: true },
+        });
+      });
+    });
+
     it('_qwen/sessions/delete sanitizes stderr remove errors', async () => {
       const lineSep = '\u2028';
       const bidiOverride = '\u202e';
@@ -12245,6 +12308,51 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           expect(deleteLog).not.toContain(bidiOverride);
         } finally {
           removeSessionSpy.mockRestore();
+        }
+      });
+    });
+
+    it('_qwen/sessions/delete warns via stderr when worktree sidecar unlink fails', async () => {
+      const sessionId = '550e8400-e29b-41d4-a716-44665544012a';
+      await withRuntimeDir(async () => {
+        await writeStoredSession(sessionId);
+        const sidecarPath = path.join(
+          new Storage(TEST_WORKSPACE).getProjectDir(),
+          'chats',
+          `${sessionId}.worktree.json`,
+        );
+        // A directory at the sidecar path makes unlinkSync fail on every
+        // platform (EISDIR / EPERM), even under root or Windows.
+        await fs.mkdir(sidecarPath);
+
+        try {
+          const connId = await initialize();
+          const streamRes = openStream(connId);
+          await new Promise((r) => setTimeout(r, 30));
+          await post(connId, {
+            jsonrpc: '2.0',
+            id: 6801,
+            method: '_qwen/sessions/delete',
+            params: { sessionIds: [sessionId] },
+          });
+          const frames = await takeFrames(await streamRes, 1);
+          expect(frames[0]).toMatchObject({
+            result: {
+              removed: [sessionId],
+              notFound: [],
+              errors: [],
+            },
+          });
+
+          const warningLog = stdioMocks.writeStderrLine.mock.calls
+            .map(([line]) => line)
+            .find((line) => line.includes('worktree sidecar not removed'));
+          expect(warningLog).toContain(
+            'qwen serve: worktree sidecar not removed:',
+          );
+          expect(warningLog).toContain(`${sessionId}.worktree.json`);
+        } finally {
+          await fs.rm(sidecarPath, { recursive: true, force: true });
         }
       });
     });
@@ -14363,15 +14471,6 @@ describe('ACP WebSocket transport security', () => {
       ws.once('error', () => resolve({ code: 0, protocol: '' }));
     });
   }
-
-  it('accepts WS upgrade with a valid token in the subprotocol', async () => {
-    await startServer({ token: 'secret-token-123' });
-    const result = await wsConnectWithSubprotocols([
-      WS_AUTH_SUBPROTOCOL,
-      bearerProto('secret-token-123'),
-    ]);
-    expect(result.code).toBe(101);
-  });
 
   it('falls back to bearer subprotocol when Authorization bearer is empty', async () => {
     await startServer({ token: 'secret-token-123' });

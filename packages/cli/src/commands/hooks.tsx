@@ -6,7 +6,7 @@
 
 import { commandMetadata } from './command-metadata.js';
 import type { CommandModule } from 'yargs';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('HOOKS_UI');
 

@@ -2,6 +2,7 @@ import type {
   DaemonEvent,
   DaemonSessionShellTaskStatus,
   DaemonSessionWorkflowTaskStatus,
+  SessionAgentRunFrame,
 } from '@qwen-code/sdk/daemon';
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import {
@@ -112,6 +113,138 @@ async function openSession(
   );
   return { daemon, scenario, tasksPolled };
 }
+
+test('selecting a managed run reveals its virtualized card and approves it in the source session', async ({
+  page,
+}, testInfo) => {
+  const events = Array.from({ length: 205 }, (_, turn) => [
+    userTextEvent(`Question ${turn}`, { id: turn * 3 + 1 }),
+    assistantTextEvent(`Answer ${turn}`, { id: turn * 3 + 2 }),
+    turnCompleteEvent(`prompt-${turn}`, { id: turn * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({
+    capabilities: { features: ['session_events', 'agent_collaboration_v1'] },
+    events,
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const review: SessionAgentRunFrame = {
+    type: 'run',
+    sessionId: scenario.sessionId,
+    executionMode: 'managed-host',
+    runId: 'run-review',
+    author: { agentId: 'review', name: 'Reviewer' },
+    status: 'awaiting_approval',
+    activityAt: Date.now(),
+    permission: {
+      requestId: 'review-request',
+      title: 'Read review notes',
+      options: [{ optionId: 'permit', name: 'Allow once', kind: 'allow_once' }],
+    },
+  };
+  const docs: SessionAgentRunFrame = {
+    ...review,
+    runId: 'run-docs',
+    author: { agentId: 'docs', name: 'Docs' },
+    status: 'running',
+    permission: undefined,
+    outputText: Array.from({ length: 40 }, (_, n) => `Section ${n}`).join(
+      '\n\n',
+    ),
+  };
+  const local: SessionAgentRunFrame = {
+    type: 'run',
+    sessionId: scenario.sessionId,
+    runId: 'run-local',
+    author: { agentId: 'local', name: 'Local agent' },
+    status: 'running',
+    activityAt: review.activityAt,
+  };
+  const runsPath = `/agent/sessions/${scenario.sessionId}/runs`;
+  const votePath = `${runsPath}/run-review/permission/review-request`;
+  await page.route('**/workspaces/*/agent/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/session-events')) return route.abort();
+    if (path.endsWith(runsPath)) {
+      return route.fulfill({ json: { frames: [local, review, docs] } });
+    }
+    if (path.endsWith(votePath)) return route.fulfill({ json: {} });
+    return route.fallback();
+  });
+  await page.goto(`/session/${scenario.sessionId}`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const card = list.locator('[data-run-id="run-review"]');
+  await expect(card).toBeAttached();
+  await list.hover();
+  await page.mouse.wheel(0, -100_000);
+  await expect(card).toHaveCount(0);
+
+  const chip = page
+    .getByTestId('composer-task-chips')
+    .locator('[data-kind="session"]');
+  await chip.click();
+  const choices = page.getByTestId('composer-task-open');
+  await expect(choices).toHaveCount(2);
+  await choices.filter({ hasText: 'Reviewer' }).click();
+  await expect(card).toBeFocused();
+  const allow = card.getByRole('radio', { name: /allow once/i });
+  await expect(allow).toBeInViewport();
+  const vote = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname.endsWith(votePath),
+  );
+  await allow.click();
+  expect((await vote).postDataJSON()).toEqual({ optionId: 'permit' });
+  await expect(card).toBeFocused();
+
+  async function recordReply(run: SessionAgentRunFrame, id: number) {
+    await daemon.sendEvent({
+      id,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: `${run.author.name} finished.` },
+          _meta: {
+            source: 'agent_message',
+            qwenDiscreteMessage: true,
+            qwenAgentMessage: {
+              kind: 'agent_message',
+              runId: run.runId,
+              author: run.author,
+              status: 'completed',
+            },
+          },
+        },
+      },
+    });
+  }
+  await recordReply(review, events.length + 1);
+  await expect(card).toHaveCount(0);
+  await expect(chip).toBeFocused();
+
+  await chip.press('Enter');
+  await expect(list.locator('[data-run-id="run-docs"]')).toBeFocused();
+  const localStop = list
+    .locator('[data-run-id="run-local"]')
+    .getByRole('button');
+  await localStop.focus();
+  await recordReply(docs, events.length + 2);
+  await expect(chip).toHaveCount(0);
+  await expect(localStop).toBeFocused();
+  expect(new URL(page.url()).pathname).toBe(`/session/${scenario.sessionId}`);
+});
 
 test('a workflow chip above the composer locates and opens the run', async ({
   page,

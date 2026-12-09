@@ -58,9 +58,9 @@ export function buildWorkflowCommandPrompt(
   return `Run the "${entry.name}" workflow.\n\n${entry.description}${entry.whenToUse ? `\n\n${entry.whenToUse}` : ''}${phases}${schema}\n\nInvoke: Workflow(${invocation})${reference}`;
 }
 
-export function workflowToSkill(
+export function workflowToSkillMetadata(
   entry: WorkflowRegistryEntry,
-  config: Config,
+  projectRoot: string,
 ): WorkflowSkillDefinition {
   return {
     name: entry.name,
@@ -68,7 +68,7 @@ export function workflowToSkill(
     whenToUse: entry.whenToUse,
     hasUserSpecifiedDescription: true,
     location: entry.scriptPath ?? `workflow:${entry.name}`,
-    skillRoot: config.getSessionArtifactProjectRoot(),
+    skillRoot: projectRoot,
     resourceLocation: Object.freeze({
       base: '',
       relativePath: '',
@@ -85,6 +85,15 @@ export function workflowToSkill(
     userInvocable: true,
     disableModelInvocation: entry.disableModelInvocation,
     workflow: entry,
+  };
+}
+
+export function workflowToSkill(
+  entry: WorkflowRegistryEntry,
+  config: Config,
+): WorkflowSkillDefinition {
+  return {
+    ...workflowToSkillMetadata(entry, config.getSessionArtifactProjectRoot()),
     async getBody(args, context?: WorkflowSkillBodyContext) {
       const toolNames =
         context?.toolNames ??

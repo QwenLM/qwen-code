@@ -509,11 +509,14 @@ async function checkoutMatchesCapture(
   };
   await collect();
 
+  // `regularFiles` can have 10^5+ entries on a real checkout; a Set keeps the
+  // membership check O(N) instead of O(N^2) synchronously on the event loop.
+  const regularFileSet = new Set(regularFiles);
   for (const entry of await computeCarriedIdentities(
     worktreePath,
     regularFiles,
   )) {
-    if (entry.hash === null || !regularFiles.includes(entry.path)) {
+    if (entry.hash === null || !regularFileSet.has(entry.path)) {
       throw new Error('Worktree snapshot: contents changed during capture');
     }
     current.set(
@@ -554,7 +557,7 @@ async function checkoutMatchesCapture(
   await tar.t({
     file: snapshotPath,
     strict: true,
-    onReadEntry: (entry) => {
+    onEntry: async (entry) => {
       const rel = canonicalArchiveMemberName(entry.path);
       if (!rel && entry.type !== 'Directory') {
         archiveValid = false;
@@ -568,15 +571,13 @@ async function checkoutMatchesCapture(
       if (entry.type === 'File') {
         const hash = createHash(objectFormat);
         hash.update(`blob ${entry.size}\0`);
-        entry.on('data', (chunk: Buffer) => hash.update(chunk));
-        entry.on('end', () => {
-          captureEntry(
-            rel,
-            `file:${hash.digest('hex')}:${
-              (entry.mode ?? 0) & 0o100 ? '1' : '0'
-            }`,
-          );
-        });
+        for await (const chunk of entry.body) {
+          hash.update(chunk);
+        }
+        captureEntry(
+          rel,
+          `file:${hash.digest('hex')}:${(entry.mode ?? 0) & 0o100 ? '1' : '0'}`,
+        );
       } else if (entry.type === 'SymbolicLink') {
         captureEntry(rel, `symlink:${JSON.stringify(entry.linkpath ?? '')}`);
       } else if (entry.type === 'Link') {

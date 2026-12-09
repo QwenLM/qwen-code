@@ -6,14 +6,16 @@
 
 /**
  * The TUI that `QWEN_E2E_RENDERER` selects, Ink or OpenTUI, runs each
- * scripted scenario twice, with `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced
- * to `0` and to `1` per arm, and the two runs must send the model the same
- * requests and record the same session. Each scenario runs a third time with
- * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set as well, which must match the
- * run on the shared loop. Every arm pins the switches explicitly because the
- * nightly legs export them and InteractiveSession forwards them into the
- * isolated child env. Scenarios with an expected screen message check for it
- * in each run. Full screens repaint on timers and are not compared.
+ * scripted scenario on the shared loop and again with
+ * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set, and the kernel run must send
+ * the model the same requests and record the same session. OpenTUI, which
+ * still has its own loop, runs each scenario a third time with
+ * `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced to `0`, which must match the
+ * run on the shared loop; the Ink TUI always runs the shared loop. Every
+ * arm pins the switches explicitly because the nightly legs export them and
+ * InteractiveSession forwards them into the isolated child env. Scenarios
+ * with an expected screen message check for it in each run. Full screens
+ * repaint on timers and are not compared.
  */
 
 import {
@@ -27,6 +29,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { globSync } from 'glob';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import {
@@ -36,6 +39,7 @@ import {
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
 import { pickE2eRenderer } from '../renderer-matrix.js';
+import { isStandaloneDateReminder } from '../helpers/date-reminder.js';
 import { IS_CONTAINER_SANDBOX, readDebugLogs } from '../test-helper.js';
 import { InteractiveSession } from './interactive-session.js';
 
@@ -295,9 +299,6 @@ const FOREGROUND_SHELL_VOLATILE: Volatile = {
   keys: SHELL_SIZE_VOLATILE_KEYS,
 };
 
-const DATE_REMINDER =
-  /^<system-reminder>\n(?:Today's date is |The date has changed since earlier in this conversation\. )/;
-
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
 
@@ -307,10 +308,6 @@ const userTurns = (messages: JsonObject[]) =>
       message['role'] === 'user' &&
       !JSON.stringify(message['content']).includes('<system-reminder>'),
   ).length;
-
-const isDateReminder = (part: unknown) =>
-  typeof (part as JsonObject)?.['text'] === 'string' &&
-  DATE_REMINDER.test((part as JsonObject)['text'] as string);
 
 /**
  * `dir` is the workspace; `scratch`, which holds it, is the run's home;
@@ -363,7 +360,7 @@ describe('normalize', () => {
         role: 'user',
         content: [
           {
-            text: `<system-reminder>\nThis is the Qwen Code. We are setting up the context for our chat.\nToday's date is ${today}.\n</system-reminder>`,
+            text: `<system-reminder>\nToday's date is ${today}.\nMy operating system is: linux\n</system-reminder>`,
           },
         ],
       },
@@ -384,6 +381,18 @@ describe('normalize', () => {
         '/scratch',
       ),
     );
+  });
+
+  it('preserves startup context when filtering standalone date reminders', () => {
+    const startup = startupContext('Wednesday, November 11, 2026');
+    expect(isStandaloneDateReminder(startup.messages[0].content[0])).toBe(
+      false,
+    );
+    expect(
+      isStandaloneDateReminder({
+        text: "<system-reminder>\nToday's date is Wednesday, November 11, 2026.\n</system-reminder>",
+      }),
+    ).toBe(true);
   });
 
   // The background shell's launch text names its process, whose width the
@@ -487,7 +496,6 @@ describe('normalize', () => {
     // queued-input scenario's sizes move with the pid's width in the same
     // way. These texts cross a multiple of four, which steps both ceilings.
     const shellText = (pid: number, output = 'queue-now') =>
-      `Command: echo ${output} && node -e "setTimeout(() => {}, 5000)"\n` +
       'Directory: (root)\n' +
       `Output (stdout and stderr combined): ${output}\n` +
       'Execution Error: (none)\n' +
@@ -582,7 +590,9 @@ function modelRequests(
             .map((message) => ({
               ...message,
               content: Array.isArray(message['content'])
-                ? message['content'].filter((part) => !isDateReminder(part))
+                ? message['content'].filter(
+                    (part) => !isStandaloneDateReminder(part),
+                  )
                 : message['content'],
             }))
             .filter(
@@ -642,7 +652,10 @@ const hooks = (event: string, script: string) => ({
 
 const renderer = pickE2eRenderer();
 const describeTui = IS_CONTAINER_SANDBOX ? describe.skip : describe;
-const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop parity (experimental.unifiedAgentLoop)`;
+const SUITE =
+  renderer === 'ink'
+    ? 'Ink TUI agent loop parity (experimental.eventBusAgentLoop)'
+    : 'OpenTUI TUI agent loop parity (experimental.unifiedAgentLoop)';
 
 describeTui(SUITE, () => {
   let server: FakeOpenAIServer | undefined;
@@ -1430,17 +1443,19 @@ describeTui(SUITE, () => {
           // Wait for its recorded answer before releasing the helper so the
           // strict transcript comparison has a deterministic causal order.
           return leaderWaiting.promise.then(async () => {
+            // Recorder lock directories can disappear between directory
+            // reads. Select the transcripts without recursing into locks.
             await until(
               () =>
-                files(join(dir, '..', 'runtime'))
-                  .filter(
-                    (file) => file.endsWith('.jsonl') && file.includes('chats'),
-                  )
-                  .some((file) =>
-                    readFileSync(file, 'utf8').includes(
-                      '"text":"Waiting for the helper."',
-                    ),
+                globSync('projects/*/chats/*.jsonl', {
+                  cwd: join(dir, '..', 'runtime'),
+                  absolute: true,
+                  nodir: true,
+                }).some((file) =>
+                  readFileSync(file, 'utf8').includes(
+                    '"text":"Waiting for the helper."',
                   ),
+                ),
               'the leader records its waiting answer',
               HELPER_GATE_BUDGET,
             );
@@ -1558,8 +1573,9 @@ describeTui(SUITE, () => {
         candidate.name === 'a teammate report that starts a teammate turn',
     )!;
     const gateScratch = mkdtempSync(join(tmpdir(), 'qwen-helper-gate-'));
-    const transcript = join(gateScratch, 'runtime', 'chats', 'session.jsonl');
-    mkdirSync(join(gateScratch, 'runtime', 'chats'), { recursive: true });
+    const chats = join(gateScratch, 'runtime', 'projects', 'project', 'chats');
+    const transcript = join(chats, 'session.jsonl');
+    mkdirSync(chats, { recursive: true });
     writeFileSync(transcript, '{}\n');
     const previousWaiting = leaderWaiting;
     leaderWaiting = deferred();
@@ -1603,27 +1619,7 @@ describeTui(SUITE, () => {
   });
 
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
-    const current = await run(scenario, false);
-    const shared = await run(scenario, true);
-    const kernel = await run(scenario, true, true);
-    // Only the run with the setting on sends its rounds on the shared loop.
-    expect(current.sharedRounds).toBe(0);
-    expect(shared.sharedRounds).toBe(scenario.rounds);
-    expect(current.sharedBatches).toBe(0);
-    expect(shared.sharedBatches).toBe(scenario.batches);
-    expect(current.sharedSubagentBatches).toBe(0);
-    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
-    expect(current.kernelRounds).toBe(0);
-    expect(shared.kernelRounds).toBe(0);
-    // Each round also runs on the event-bus kernel, which must send and
-    // record what the shared loop does.
-    expect(kernel.kernelRounds).toBe(scenario.rounds);
-    expect(kernel.sharedRounds).toBe(shared.sharedRounds);
-    expect(kernel.sharedBatches).toBe(shared.sharedBatches);
-    expect(kernel.requests).toEqual(shared.requests);
-    expect(kernel.sideRequests).toEqual(shared.sideRequests);
-    expect(kernel.records).toEqual(shared.records);
-    for (const run of [current, shared, kernel]) {
+    const checkRun = (run: Run) => {
       expect(run.requests).toHaveLength(scenario.requests);
       if (scenario.sideRequests !== undefined)
         expect(run.sideRequests).toHaveLength(scenario.sideRequests);
@@ -1633,8 +1629,34 @@ describeTui(SUITE, () => {
         expect(JSON.stringify(run.records)).toContain(scenario.recorded);
       if (scenario.sent)
         expect(JSON.stringify(run.requests)).toContain(scenario.sent);
-    }
-    if (renderer === 'opentui' && scenario.openTuiSends) {
+    };
+    const shared = await run(scenario, true);
+    const kernel = await run(scenario, true, true);
+    expect(shared.sharedRounds).toBe(scenario.rounds);
+    expect(shared.sharedBatches).toBe(scenario.batches);
+    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+    expect(shared.kernelRounds).toBe(0);
+    // Each round also runs on the event-bus kernel, which must send and
+    // record what the shared loop does.
+    expect(kernel.kernelRounds).toBe(scenario.rounds);
+    expect(kernel.sharedRounds).toBe(shared.sharedRounds);
+    expect(kernel.sharedBatches).toBe(shared.sharedBatches);
+    expect(kernel.requests).toEqual(shared.requests);
+    expect(kernel.sideRequests).toEqual(shared.sideRequests);
+    expect(kernel.records).toEqual(shared.records);
+    checkRun(shared);
+    checkRun(kernel);
+    // The Ink TUI always runs the shared loop; OpenTUI still has its own,
+    // which must send and record what the shared loop does.
+    if (renderer === 'ink') return;
+    const current = await run(scenario, false);
+    expect(current.sharedRounds).toBe(0);
+    expect(current.sharedBatches).toBe(0);
+    // Subagents always run the shared loop, whatever the TUI runs.
+    expect(current.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+    expect(current.kernelRounds).toBe(0);
+    checkRun(current);
+    if (scenario.openTuiSends) {
       expect(JSON.stringify(shared.requests)).toContain(scenario.openTuiSends);
       expect(JSON.stringify(current.requests)).not.toContain(
         scenario.openTuiSends,

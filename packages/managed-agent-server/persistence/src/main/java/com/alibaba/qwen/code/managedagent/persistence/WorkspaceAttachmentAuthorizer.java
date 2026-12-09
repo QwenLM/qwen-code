@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -39,7 +38,7 @@ final class WorkspaceAttachmentAuthorizer {
     void authorizeAttachment(SessionRecord session, boolean cancellation,
             boolean actionResponse, RuntimeLifecycleAuthority authority,
             boolean legacyClose, boolean committedStop) {
-        boolean external = WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile()) && store.isExternal(session.workspace());
+        boolean external = store.externalSession(session);
         if (external && (!"qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null)) {
             throw unavailable();
         }
@@ -62,11 +61,7 @@ final class WorkspaceAttachmentAuthorizer {
         if (!cancellation && !committedStop && authority == null && !legacyClose) {
             requireWorktreeAncestorsReady(jdbc, session.tenantId(), session.sessionId());
         }
-        if (external) {
-            if (!store.isExternal(binding) || !"hosted-workspace-external-files/1".equals(session.toolProfile())) {
-                throw unavailable();
-            }
-        } else {
+        if (!external) {
             WorkspaceStorageKindGuard.requireExecutionAlias(jdbc, binding.getTenantId(), binding.getStorageId());
         }
         // Verdicts per matched row: 0 structural mismatch, 1 refused only by

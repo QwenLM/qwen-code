@@ -118,6 +118,12 @@ public class SessionLifecycleCoordinator {
                     "hosted_session_closing", "hosted_session_open_busy");
     private final AgentStateStore store;
     private WorkspaceLifecycleStore lifecycle;
+    private SessionResourceGcWakeup resourceGcWakeup;
+
+    @Autowired(required = false)
+    public void setSessionResourceGcWakeup(SessionResourceGcWakeup wakeup) {
+        this.resourceGcWakeup = wakeup;
+    }
 
     @Autowired(required = false)
     public void setWorkspaceLifecycleStore(WorkspaceLifecycleStore lifecycle) {
@@ -134,13 +140,13 @@ public class SessionLifecycleCoordinator {
     }
 
     public boolean supportsWorkspaceLifecycle(String profile) {
-        return (WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
                 ? runtimeWarmer.supportsWorkspaceClose(profile) : runtimeWarmer.supportsWorkspaceClose()) && harness.supportsLifecycle(profile);
     }
 
     public boolean supportsWorkspaceLifecycle(SessionRecord session) {
         return session.workspace() != null && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
@@ -307,6 +313,13 @@ public class SessionLifecycleCoordinator {
                 LOG.warn("Managed Session operation was claimed by another"
                                 + " worker tenant={} session={} operation={}",
                         tenantId, sessionId, operationId);
+            } else if (claimed.kind() == OperationKind.DELETE && resourceGcWakeup != null) {
+                try {
+                    resourceGcWakeup.retired(tenantId, sessionId);
+                } catch (RuntimeException failure) {
+                    LOG.warn("Session resource collection wakeup failed tenant={} session={}",
+                            tenantId, sessionId, failure);
+                }
             }
         } catch (RuntimeException error) {
             // A capability digest mismatch lands here too: nothing may be
@@ -765,7 +778,7 @@ public class SessionLifecycleCoordinator {
             lifecycle.requireSettledExecutions(operation);
             JsonNode effects = lifecycle.recoverEffects(operation);
             if (effects == null) {
-                if (!(WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
+                if (!(WorkspaceToolProfiles.isExternal(session.toolProfile())
                         ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()))) {
                     throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_protocol_unavailable");
                 }
@@ -804,7 +817,7 @@ public class SessionLifecycleCoordinator {
                 String profile = session.toolProfile();
                 try {
                     harness.prepareLifecycleResources(operation);
-                    if (WorkspaceToolProfiles.isPublicShell(profile)) {
+                    if (WorkspaceToolProfiles.hasForegroundShell(profile)) {
                         var authority = WorkspaceLifecycleStore.authority(operation);
                         if (store.hasMcpServers(session)) {
                             runtimeWarmer.prepareWorkspaceResources(operation.tenantId(), operation.sessionId(), authority)
@@ -871,8 +884,12 @@ public class SessionLifecycleCoordinator {
                 // The Harness was asked and answered: even when another
                 // server's Harness replied (confirming nothing about the
                 // Session), the close was delivered — a later failure of
-                // this attempt is not "the settle never happened".
-                harnessSettled.set(true);
+                // this attempt is not "the settle never happened". In
+                // pull-only mode a Session without a live holder asks no
+                // Harness, so nothing answered and nothing was delivered.
+                if (answered != null) {
+                    harnessSettled.set(true);
+                }
                 harnessConfirmed = holder != null && holder.equals(answered);
             } else if (holder != null && !bound) {
                 throw new IllegalStateException(

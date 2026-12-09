@@ -15,11 +15,16 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import * as refreshModule from './server/session-pr-refresh.js';
+import {
+  claimPrWatchOwnership,
+  releaseOwnedPrWatch,
+} from './server/pr-watch-store.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
 import * as settingsModule from '../config/settings.js';
+import * as coreRuntime from './core-runtime.js';
 import * as serverModule from './server.js';
 
 // The sibling run-qwen-serve.test.ts mocks the refresh chunk to throw for its
@@ -102,10 +107,11 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     fs.mkdirSync(workspace);
     const stopWatch = vi.fn(async () => {});
     const dispose = vi.fn();
+    const whenIdle = vi.fn(async () => {});
     const drainNow = vi.fn(async () => {});
     const start = vi
       .spyOn(refreshModule, 'startSessionPrRefreshTimer')
-      .mockReturnValue({ dispose, stopWatch, drainNow });
+      .mockReturnValue({ dispose, stopWatch, whenIdle, drainNow });
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
       () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
     );
@@ -136,6 +142,13 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1), {
       timeout: 15_000,
     });
+    // The sweep reports dropped PR snapshots through the daemon log, so the
+    // real entry must hand its logger down; unit suites that pass `daemonLog`
+    // straight into the timer cannot catch a missing forward here.
+    expect(
+      typeof (start.mock.calls[0]?.[0] as { daemonLog?: { warn?: unknown } })
+        ?.daemonLog?.warn,
+    ).toBe('function');
     expect(stopWatch).not.toHaveBeenCalled();
     await handle.close();
     // The event-loop-monitor cleanup disposes and clears the timer handle
@@ -144,10 +157,9 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     expect(stopWatch).toHaveBeenCalledTimes(1);
   });
 
-  it('builds no watch deps when nothing is subscribed', async () => {
-    // Enablement is deps presence. With no operator setting and no hosted
-    // channel alias, both getters must return nothing, or a daemon that was
-    // never configured would still claim the watch directory and spend gh.
+  it('keeps UI observation deps available while disabling drain when nothing is subscribed', async () => {
+    // Observation runs for Web Shell PR attention badges even without prompt
+    // subscriptions, while prompt drain stays strictly disabled.
     vi.unstubAllEnvs();
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pr-watch-off-')),
@@ -163,6 +175,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -195,11 +208,64 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     });
     await vi.waitFor(
       () => {
-        expect(timerOptions?.getPrWatchDeps?.()).toBeUndefined();
+        const watchDeps = timerOptions?.getPrWatchDeps?.();
+        expect(watchDeps).toBeDefined();
+        expect(watchDeps?.drainEnabled).toBe(false);
+        expect(watchDeps?.eventsForHost?.('github.com')?.size ?? 0).toBe(0);
         expect(timerOptions?.getPrDrainDeps?.()).toBeUndefined();
       },
       { timeout: 15_000 },
     );
+  });
+
+  it('does not log a missing-timer warning when refresh is disabled and nothing is subscribed (R1-4)', async () => {
+    vi.unstubAllEnvs();
+    vi.stubEnv('QWEN_SESSION_PR_REFRESH_MINUTES', '0');
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pr-watch-zero-')),
+    );
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(workspace);
+    const warnLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        warnLines.push(String(chunk));
+        return true;
+      });
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+      () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+    try {
+      handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          maxSessions: 1,
+          token: 'secret-token',
+          serveWebShell: false,
+        },
+        {
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+          runtimeStartupTimeoutMs: 0,
+        },
+      );
+      await fetch(`${handle.url}/health`, {
+        headers: { authorization: 'Bearer secret-token' },
+      });
+      await expect(handle.runtimeReady).resolves.toBeUndefined();
+      await new Promise((r) => setTimeout(r, 150));
+      expect(
+        warnLines.some((line) =>
+          line.includes('an effective subscription exists'),
+        ),
+      ).toBe(false);
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 
   it('carries the boot language into both watch seams', async () => {
@@ -221,6 +287,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -335,6 +402,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -494,6 +562,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
         return {
           dispose: vi.fn(),
           stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
         };
       },
@@ -554,6 +623,11 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     // drain keep sharing one lock registry.
     expect(timerOptions?.getPrWatchDeps?.()).toBe(first);
 
+    // Claim the directory before rebuilding into the same watchDir so we prove
+    // a same-directory rebuild does NOT release owner.pid (R4-5).
+    const sameDirClaim = await claimPrWatchOwnership(first!.watchDir);
+    expect(sameDirClaim.kind).toBe('claimed');
+
     // A channel committing later must reach the allowed set — the deps are
     // built before the channels commit at listen, so a one-shot build would
     // freeze the set empty.
@@ -569,6 +643,8 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       { timeout: 15_000 },
     );
     expect(rebuilt).not.toBe(first);
+    expect(rebuilt?.watchDir).toBe(first?.watchDir);
+    expect(fs.existsSync(path.join(first!.watchDir, 'owner.pid'))).toBe(true);
     // Replace, not accumulate: the channel that left the settings must leave
     // the allowed set too. Accumulating is tempting precisely because `locks`
     // IS carried over, and it would keep a decommissioned workspace's GHE host
@@ -600,6 +676,144 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       },
       { timeout: 15_000 },
     );
+    await releaseOwnedPrWatch(first!.watchDir);
+  });
+
+  it('releases the previous pr-watch owner.pid when subscription drops to empty (R3-4)', async () => {
+    vi.unstubAllEnvs();
+    delete process.env['QWEN_SESSION_PR_WATCH_EVENTS'];
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pr-watch-dir-switch-')),
+    );
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        channels: {
+          github: {
+            type: 'github',
+            baseUrl: 'https://switch.fixture.example.com',
+            deliverToBoundSessions: true,
+            prWatchEvents: ['ci_failure'],
+          },
+        },
+      }),
+    );
+    const snapshot: ChannelWorkerSnapshot = {
+      enabled: true,
+      state: 'running',
+      pid: 1234,
+      channels: ['github'],
+    };
+    const worker = {
+      start: vi.fn(),
+      stop: vi.fn().mockResolvedValue(undefined),
+      restart: vi.fn().mockResolvedValue(snapshot),
+      killAllSync: vi.fn(),
+      snapshot: vi.fn(() => snapshot),
+      enqueueWebhookTask: vi.fn(),
+      deliverChannelMessage: vi.fn(),
+    };
+    const factory = vi.fn((opts: CreateChannelWorkerSupervisorOptions) => {
+      worker.start.mockImplementation(async () => {
+        opts.onReady?.(worker.snapshot());
+      });
+      return worker;
+    });
+    let timerOptions:
+      | Parameters<typeof refreshModule.startSessionPrRefreshTimer>[0]
+      | undefined;
+    vi.spyOn(refreshModule, 'startSessionPrRefreshTimer').mockImplementation(
+      (options) => {
+        timerOptions = options;
+        return {
+          dispose: vi.fn(),
+          stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
+          drainNow: vi.fn(async () => {}),
+        };
+      },
+    );
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+      () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        maxSessions: 1,
+        token: 'secret-token',
+        serveWebShell: false,
+        channelSelection: { mode: 'names', names: ['github'] },
+      },
+      {
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
+        trustedWorkspace: true,
+        channelWorkerSupervisorFactory: factory,
+        channelServicePidfile: {
+          readServiceInfo: vi.fn(() => null),
+          writeServeServiceInfo: vi.fn(),
+          reserveServeServiceInfo: vi.fn(),
+          removeServiceInfo: vi.fn(),
+          removeServeServiceInfo: vi.fn(() => true),
+        },
+      },
+    );
+    await fetch(`${handle.url}/health`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    await expect(handle.runtimeReady).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(timerOptions).toBeDefined(), {
+      timeout: 15_000,
+    });
+
+    type WatchDeps = NonNullable<
+      ReturnType<
+        NonNullable<NonNullable<typeof timerOptions>['getPrWatchDeps']>
+      >
+    >;
+    let subscribed: WatchDeps | undefined;
+    await vi.waitFor(
+      () => {
+        subscribed = timerOptions?.getPrWatchDeps?.();
+        expect(subscribed?.drainEnabled).not.toBe(false);
+        expect(timerOptions?.getPrDrainDeps?.()).toBeDefined();
+      },
+      { timeout: 15_000 },
+    );
+    const subscribedDir = subscribed!.watchDir;
+    const claimed = await claimPrWatchOwnership(subscribedDir);
+    expect(claimed.kind).toBe('claimed');
+
+    // Empty subscription -> switches to workspace-scoped pr-watch-ui/<hash> and
+    // releases the previous pr-watch/owner.pid immediately.
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({ channels: { telegram: { type: 'telegram' } } }),
+    );
+    let uiOnly: WatchDeps | undefined;
+    await vi.waitFor(
+      () => {
+        uiOnly = timerOptions?.getPrWatchDeps?.();
+        expect(uiOnly?.watchDir).not.toBe(subscribedDir);
+      },
+      { timeout: 15_000 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(fs.existsSync(path.join(subscribedDir, 'owner.pid'))).toBe(
+          false,
+        );
+      },
+      { timeout: 15_000 },
+    );
+    expect(timerOptions?.getPrDrainDeps?.()).toBeUndefined();
   });
 
   it('installs prWatchDrainNow on the app and forwards to the timer', async () => {
@@ -617,6 +831,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     vi.spyOn(refreshModule, 'startSessionPrRefreshTimer').mockReturnValue({
       dispose: vi.fn(),
       stopWatch: vi.fn(async () => {}),
+      whenIdle: vi.fn(async () => {}),
       drainNow,
     });
     let app: { locals: Record<string, unknown> } | undefined;
@@ -683,5 +898,129 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     } finally {
       process.removeListener('unhandledRejection', onUnhandled);
     }
+  });
+
+  it('enriches daemon event loop stall warnings with in-flight HTTP routes and active background tasks', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-stall-context-')),
+    );
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(workspace);
+
+    let onNewMaxStall: ((maxMs: number) => void) | undefined;
+    vi.spyOn(coreRuntime, 'startEventLoopLagMonitor').mockImplementation(
+      (opts) => {
+        onNewMaxStall = opts?.onNewMaxStall;
+        return {
+          snapshot: () => ({
+            meanMs: 1,
+            p50Ms: 1,
+            p99Ms: 2,
+            maxMs: 2,
+            stallsOver100Ms: 0,
+            stallsOver1000Ms: 0,
+          }),
+          dispose: vi.fn(),
+        };
+      },
+    );
+
+    let timerOptions:
+      | Parameters<typeof refreshModule.startSessionPrRefreshTimer>[0]
+      | undefined;
+    vi.spyOn(refreshModule, 'startSessionPrRefreshTimer').mockImplementation(
+      (opts) => {
+        timerOptions = opts;
+        return {
+          dispose: vi.fn(),
+          stopWatch: vi.fn(async () => {}),
+          whenIdle: vi.fn(async () => {}),
+          drainNow: vi.fn(async () => {}),
+        };
+      },
+    );
+
+    let releasePendingRequest: (() => void) | undefined;
+    let requestArrived: (() => void) | undefined;
+    const arrivedPromise = new Promise<void>((resolve) => {
+      requestArrived = resolve;
+    });
+    const originalCreateServeApp = serverModule.createServeApp;
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation((...args) => {
+      const app = originalCreateServeApp(...args);
+      // Prepend a controlled in-flight route behind the inFlightTracker
+      // middleware by intercepting a test path before 404.
+      app.get('/workspaces/:workspace/git/stall-probe', (_req, res) => {
+        requestArrived?.();
+        new Promise<void>((resolve) => {
+          releasePendingRequest = resolve;
+        }).then(
+          () => {
+            res.status(200).json({ ok: true });
+          },
+          () => {},
+        );
+      });
+      return app;
+    });
+
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+      () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        maxSessions: 1,
+        token: 'secret-token',
+        serveWebShell: false,
+      },
+      {
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
+      },
+    );
+    await fetch(`${handle.url}/health`, {
+      headers: { authorization: 'Bearer secret-token' },
+    });
+    await expect(handle.runtimeReady).resolves.toBeUndefined();
+    await vi.waitFor(() => {
+      expect(onNewMaxStall).toBeTypeOf('function');
+      expect(timerOptions?.daemonLog).toBeDefined();
+      expect(timerOptions?.trackBackgroundTask).toBeTypeOf('function');
+    });
+
+    const warnSpy = vi.spyOn(timerOptions!.daemonLog!, 'warn');
+    const inFlightFetch = fetch(
+      `${handle.url}/workspaces/${encodeURIComponent(workspace)}/git/stall-probe`,
+      { headers: { authorization: 'Bearer secret-token' } },
+    );
+    await arrivedPromise;
+    const endTask = timerOptions!.trackBackgroundTask!('pr-refresh-tick');
+
+    try {
+      onNewMaxStall!(1250.5);
+      expect(warnSpy).toHaveBeenCalledWith('daemon event loop stall detected', {
+        maxMs: 1250.5,
+        inFlightRequests: 1,
+        inFlightRoutes: 'GET /workspaces/:workspace/git/stall-probe',
+        activeTasks: 'pr-refresh-tick',
+      });
+    } finally {
+      endTask();
+      releasePendingRequest?.();
+      await inFlightFetch;
+    }
+
+    warnSpy.mockClear();
+    onNewMaxStall!(2500);
+    expect(warnSpy).toHaveBeenCalledWith('daemon event loop stall detected', {
+      maxMs: 2500,
+      inFlightRequests: 0,
+    });
   });
 });

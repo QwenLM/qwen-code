@@ -1147,7 +1147,6 @@ describe('loadUsageDashboard', () => {
         timestamp,
       );
       expect(sources.records).toHaveLength(1);
-      expect(sources.records).toHaveLength(1);
       expect(sources.records[0]).toMatchObject({
         models: { 'qwen-max': { requests: 1, totalTokens: 100 } },
         tools: { totalCalls: 1 },
@@ -1937,7 +1936,6 @@ describe('loadUsageDashboard', () => {
       );
     }
     const sources = await loadScopedSourcesAt([rootA, rootB], timestamp);
-    expect(sources.records).toHaveLength(1);
     expect(sources.records).toHaveLength(1);
     expect(sources.records[0]).toMatchObject({
       totalLatencyMs: 180,

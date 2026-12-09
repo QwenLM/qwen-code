@@ -670,6 +670,11 @@ describe('SessionAgentOrchestrator', () => {
       clientMessageId: 'm1',
     });
     const runId = runs[0]!.runId;
+    expect(frames.at(-1)).toMatchObject({
+      runId,
+      executionMode: 'managed-host',
+      status: 'queued',
+    });
     const first = await orchestrator.pickupForHost('h1', ['claude']);
     const lease = {
       sessionId: SESSION,
@@ -712,6 +717,8 @@ describe('SessionAgentOrchestrator', () => {
       ok: true,
     });
     expect((await orchestrator.snapshot(SESSION))[0]).toMatchObject({
+      runId,
+      executionMode: 'managed-host',
       status: 'queued',
     });
     const second = await orchestrator.pickupForHost('h1', ['claude']);

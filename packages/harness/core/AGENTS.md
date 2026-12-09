@@ -31,14 +31,15 @@ execution, and agent management.
 - `src/tasks/`, `src/cron/`, and `src/workflows/`: Background task, scheduling,
   and workflow support.
 - `src/messaging/`, `src/protocol/`, and `src/host-action/`: Peer messaging,
-  protocol schemas, and host action correlation.
-- `src/output/` and `src/io/`: Output formatting and stream handling.
+  protocol schemas, and host action correlation/telemetry.
+- `src/telemetry/`, `src/output/`, and `src/io/`: Telemetry contracts and events,
+  output, and stream handling.
 - `src/utils/`: Shared utilities, paths, and persistent diagnostic logging.
 - `src/test-utils/`: Shared test helpers and `TestRig`; not production runtime.
 
-The public facades are `index.ts`, `sessions.ts`, and `plugin-management.ts`.
-Keep their exports and `package.json` subpaths aligned when moving modules.
-Core must not import CLI or Qoder product implementations.
+The public facades are `index.ts`, `sessions.ts`, `telemetry.ts`, and
+`plugin-management.ts`. Keep their exports and `package.json` subpaths aligned
+when moving modules. Core must not import CLI or Qoder product implementations.
 
 ## Logging
 

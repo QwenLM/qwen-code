@@ -10,11 +10,14 @@ import {
   addCronTask,
   annotateCronRunSession,
   appendCronRun,
+  cronTaskDeliveryFields,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   generateCronTaskId,
   getCronFilePath,
+  getCronTaskDeliveries,
   isCronTaskDeletionObservationIntact,
+  MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_TASK_RUNS,
   readCronTasks,
@@ -247,6 +250,87 @@ describe('cronTasksFile', () => {
       },
     ])('rejects malformed delivery metadata %#', async (delivery) => {
       await seedTask({ delivery });
+      await expectInvalidEntry();
+    });
+
+    const configuredChannel = (channelName: string) => ({
+      kind: 'channel' as const,
+      target: { channelName, type: 'chat' as const, id: 'default' },
+    });
+    const feishu = configuredChannel('feishu-project');
+    const dingtalk = configuredChannel('dingtalk');
+    const replacement = configuredChannel('feishu-team');
+
+    it.each([
+      { destinations: [], stored: {} },
+      { destinations: [feishu], stored: { delivery: feishu } },
+      {
+        destinations: [feishu, dingtalk],
+        stored: { deliveries: [feishu, dingtalk] },
+      },
+    ])(
+      'round-trips the canonical destination fields %#',
+      async ({ destinations, stored }) => {
+        const fields = cronTaskDeliveryFields(destinations);
+        expect(fields).toEqual(stored);
+        const task = makeTask(fields);
+        await writeCronTasks(tmpDir, [task]);
+        const [loaded] = await readCronTasks(tmpDir);
+        expect(loaded).toEqual(task);
+        expect(getCronTaskDeliveries(loaded!)).toEqual(destinations);
+      },
+    );
+
+    it.each([
+      { edit: { delivery: replacement }, expected: { delivery: replacement } },
+      {
+        edit: { sessionMode: 'per_run' as const, groupId: 'team' },
+        expected: { sessionMode: 'per_run' as const, groupId: 'team' },
+      },
+    ])(
+      'recovers a single-destination daemon edit %#',
+      async ({ edit, expected }) => {
+        const unrelated = makeTask({ id: 'unrelated' });
+        const edited = makeTask({ deliveries: [feishu, dingtalk], ...edit });
+        await writeCronTasks(tmpDir, [edited, unrelated]);
+
+        const recovered = [makeTask(expected), unrelated];
+        expect(await readCronTasks(tmpDir)).toEqual(recovered);
+
+        const added = makeTask({ id: 'added' });
+        await addCronTask(tmpDir, added);
+        const raw = await fs.readFile(getCronFilePath(tmpDir), 'utf8');
+        expect(JSON.parse(raw)).toEqual([...recovered, added]);
+      },
+    );
+
+    it.each([
+      { deliveries: 'dingtalk' },
+      { deliveries: [] },
+      { deliveries: [feishu] },
+      { delivery: feishu, deliveries: [feishu, feishu] },
+      { delivery: {}, deliveries: [feishu, dingtalk] },
+      { sessionMode: 'per_run', deliveries: [feishu, feishu] },
+      {
+        deliveries: [
+          feishu,
+          { ...feishu, target: { ...feishu.target, id: 'other' } },
+        ],
+      },
+      {
+        deliveries: [
+          feishu,
+          { ...dingtalk, target: { ...dingtalk.target, id: '' } },
+        ],
+      },
+      {
+        deliveries: Array.from(
+          { length: MAX_SCHEDULED_TASK_DELIVERIES + 1 },
+          (_, i) => configuredChannel(String(i)),
+        ),
+      },
+    ])('rejects invalid stored delivery collections %#', async (fields) => {
+      await seedTask(fields);
       await expectInvalidEntry();
     });
 

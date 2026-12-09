@@ -8,6 +8,7 @@
  * @fileoverview TaskStop tool — lets the model stop a background task.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -68,6 +69,11 @@ class TaskStopInvocation extends BaseToolInvocation<
           llmContent:
             `Cancelled paused background agent "${taskId}".\n` +
             `Description: ${desc}`,
+          ...codeModeFields(() => ({
+            task_id: taskId,
+            kind: 'agent',
+            task_status: 'cancelled',
+          })),
           returnDisplay: `Cancelled: ${desc}`,
         };
       }
@@ -85,6 +91,11 @@ class TaskStopInvocation extends BaseToolInvocation<
           `Cancellation requested for background agent "${taskId}". ` +
           `A final task-notification carrying the agent's last result will ` +
           `follow.\nDescription: ${desc}`,
+        ...codeModeFields(() => ({
+          task_id: taskId,
+          kind: 'agent',
+          task_status: 'cancellation_requested',
+        })),
         returnDisplay: `Cancelled: ${desc}`,
       };
     }
@@ -112,6 +123,12 @@ class TaskStopInvocation extends BaseToolInvocation<
           `Final status will be visible via /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter) once the process drains; ` +
           `captured output remains at ${shellEntry.outputPath}.\n` +
           `Command: ${shellEntry.command}`,
+        ...codeModeFields(() => ({
+          task_id: taskId,
+          kind: 'shell',
+          task_status: 'cancellation_requested',
+          output_file: shellEntry.outputPath,
+        })),
         returnDisplay: `Cancelled shell: ${shellEntry.command}`,
       };
     }
@@ -132,6 +149,11 @@ class TaskStopInvocation extends BaseToolInvocation<
           `Monitor "${taskId}" cancelled. ` +
           `Status is visible via /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter).\n` +
           `Command: ${monitorEntry.command}`,
+        ...codeModeFields(() => ({
+          task_id: taskId,
+          kind: 'monitor',
+          task_status: 'cancelled',
+        })),
         returnDisplay: `Cancelled monitor: ${monitorEntry.description}`,
       };
     }
@@ -200,6 +222,11 @@ class TaskStopInvocation extends BaseToolInvocation<
           `unwinds. Status is visible via the ` +
           `interactive Background tasks dialog (focus the footer Background ` +
           `tasks pill, then Enter).`,
+        ...codeModeFields(() => ({
+          task_id: taskId,
+          kind: memoryRecord.taskType,
+          task_status: 'cancellation_requested',
+        })),
         returnDisplay: `Cancelled ${memoryRecord.taskType}: ${taskId}`,
       };
     }
@@ -234,6 +261,8 @@ export class TaskStopTool extends BaseDeclarativeTool<
   TaskStopParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'task_id?: string; kind?: "agent" | "shell" | "monitor" | "dream" | "migration"; task_status?: "cancelled" | "cancellation_requested"; output_file?: string; truncated?: boolean';
   static readonly Name = ToolNames.TASK_STOP;
 
   constructor(private readonly config: Config) {

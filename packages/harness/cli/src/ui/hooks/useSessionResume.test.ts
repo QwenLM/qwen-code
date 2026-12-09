@@ -18,7 +18,7 @@ import type {
 } from '@qwen-code/core';
 import {
   coreEvents,
-  sessionStatsService,
+  uiTelemetryService,
   createUserMessage,
   createAssistantMessage,
   cloneUsage,
@@ -88,7 +88,7 @@ vi.mock('@qwen-code/core', async (importOriginal) => {
     await importOriginal<typeof import('@qwen-code/core')>();
   return {
     ...actual,
-    sessionStatsService: {
+    uiTelemetryService: {
       clear: vi.fn(),
       hydrateFromMessages: vi.fn(),
       getLastPromptTokenCount: vi.fn().mockReturnValue(0),
@@ -637,7 +637,7 @@ describe('useSessionResume', () => {
         undefined,
       );
       expect(mockConfig.setSessionId).toHaveBeenCalledWith('test-123');
-      expect(sessionStatsService.hydrateFromMessages).toHaveBeenCalledWith(
+      expect(uiTelemetryService.hydrateFromMessages).toHaveBeenCalledWith(
         'test-123',
         [],
       );
@@ -974,7 +974,7 @@ describe('useSessionResume', () => {
       expect(mockRefreshContextTokenCount).toHaveBeenCalledOnce();
       expect(loadLatestSessionUsage).not.toHaveBeenCalled();
       expect(
-        sessionStatsService.setLastPromptTokenCount,
+        uiTelemetryService.setLastPromptTokenCount,
       ).not.toHaveBeenCalledWith(1);
     });
 
@@ -994,7 +994,7 @@ describe('useSessionResume', () => {
       });
       expect(restored).toBe(true);
       expect(mockHistoryManager.loadHistoryItems).toHaveBeenCalled();
-      expect(sessionStatsService.setLastPromptTokenCount).toHaveBeenCalledWith(
+      expect(uiTelemetryService.setLastPromptTokenCount).toHaveBeenCalledWith(
         0,
       );
     });
@@ -1029,7 +1029,7 @@ describe('useSessionResume', () => {
       expect(mockHistoryManager.loadHistoryItems).not.toHaveBeenCalled();
       expect(mockReplaceMessages).not.toHaveBeenCalled();
       expect(mockConfig.setSessionId).not.toHaveBeenCalled();
-      expect(sessionStatsService.hydrateFromMessages).not.toHaveBeenCalled();
+      expect(uiTelemetryService.hydrateFromMessages).not.toHaveBeenCalled();
     });
 
     it('should handle empty history arrays', async () => {
@@ -1065,7 +1065,7 @@ describe('useSessionResume', () => {
         worktreeSession: undefined,
       });
       expect(mockConfig.setSessionId).toHaveBeenCalledWith('test-123');
-      expect(sessionStatsService.hydrateFromMessages).toHaveBeenCalledWith(
+      expect(uiTelemetryService.hydrateFromMessages).toHaveBeenCalledWith(
         'test-123',
         [],
       );
@@ -1853,7 +1853,7 @@ describe('useSessionResume', () => {
       });
 
       expect(mockConfig.setSessionId).toHaveBeenCalledWith('auto-resume-123');
-      expect(sessionStatsService.hydrateFromMessages).toHaveBeenCalledWith(
+      expect(uiTelemetryService.hydrateFromMessages).toHaveBeenCalledWith(
         conversation.sessionId,
         toMessages(conversation),
       );

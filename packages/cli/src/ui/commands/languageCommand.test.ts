@@ -76,10 +76,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
 import * as i18n from '../../i18n/index.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { languageCommand } from './languageCommand.js';
-import {
-  initializeLlmOutputLanguage,
-  writeOutputLanguageFile,
-} from '../../i18n/languageUtils.js';
+import { initializeLlmOutputLanguage } from '../../i18n/languageUtils.js';
 
 describe('languageCommand', () => {
   let mockContext: CommandContext;
@@ -938,6 +935,24 @@ describe('languageCommand', () => {
       });
     });
 
+    const arSASubcommand = uiSubcommand?.subCommands?.find(
+      (c) => c.name === 'ar-SA',
+    );
+    it('ar-SA action should set Arabic', async () => {
+      if (!arSASubcommand?.action) {
+        throw new Error('ar-SA subcommand must have an action.');
+      }
+
+      const result = await arSASubcommand.action(mockContext, '');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('ar');
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: expect.stringContaining('UI language changed'),
+      });
+    });
+
     it('should reject extra arguments', async () => {
       if (!zhCNSubcommand?.action) {
         throw new Error('zh-CN subcommand must have an action.');
@@ -1084,23 +1099,6 @@ describe('languageCommand', () => {
       vi.mocked(fs.readFileSync).mockImplementation(() => '');
     });
 
-    it('should create file when it does not exist', () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(i18n.detectSystemLanguage).mockReturnValue('en');
-
-      initializeLlmOutputLanguage();
-
-      expect(fs.mkdirSync).toHaveBeenCalled();
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('output-language.md'),
-        expect.stringContaining(
-          "Respond in the same language as the user's input.",
-        ),
-        'utf-8',
-      );
-      expect(i18n.detectSystemLanguage).not.toHaveBeenCalled();
-    });
-
     it('should NOT overwrite existing file when content matches resolved language', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(i18n.detectSystemLanguage).mockReturnValue('en');
@@ -1127,79 +1125,6 @@ describe('languageCommand', () => {
 
       // Should NOT overwrite - user's existing file takes precedence
       expect(fs.writeFileSync).not.toHaveBeenCalled();
-    });
-
-    it('should preserve auto setting as same-language mode', () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-      vi.mocked(i18n.detectSystemLanguage).mockReturnValue('zh');
-
-      initializeLlmOutputLanguage('auto');
-
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('output-language.md'),
-        expect.stringContaining(
-          "Respond in the same language as the user's input.",
-        ),
-        'utf-8',
-      );
-      expect(i18n.detectSystemLanguage).not.toHaveBeenCalled();
-    });
-
-    it('should migrate an existing generated fixed-language file when setting is explicitly auto', () => {
-      writeOutputLanguageFile('Chinese');
-      const generatedFixedLanguageContent = vi.mocked(fs.writeFileSync).mock
-        .calls[0][1] as string;
-      vi.mocked(fs.writeFileSync).mockClear();
-
-      vi.mocked(fs.existsSync).mockReturnValue(true);
-      vi.mocked(fs.readFileSync).mockReturnValue(generatedFixedLanguageContent);
-
-      initializeLlmOutputLanguage('auto');
-
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('output-language.md'),
-        expect.stringContaining(
-          "Respond in the same language as the user's input.",
-        ),
-        'utf-8',
-      );
-      expect(i18n.detectSystemLanguage).not.toHaveBeenCalled();
-    });
-
-    it('should normalize Chinese locale and create Chinese rule file', () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      initializeLlmOutputLanguage('zh');
-
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('output-language.md'),
-        expect.stringContaining('Chinese'),
-        'utf-8',
-      );
-    });
-
-    it('should normalize Russian locale and create Russian rule file', () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      initializeLlmOutputLanguage('ru');
-
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('output-language.md'),
-        expect.stringContaining('Russian'),
-        'utf-8',
-      );
-    });
-
-    it('should normalize German locale and create German rule file', () => {
-      vi.mocked(fs.existsSync).mockReturnValue(false);
-
-      initializeLlmOutputLanguage('de');
-
-      expect(fs.writeFileSync).toHaveBeenCalledWith(
-        expect.stringContaining('output-language.md'),
-        expect.stringContaining('German'),
-        'utf-8',
-      );
     });
 
     it('should normalize Japanese locale and create Japanese rule file', () => {

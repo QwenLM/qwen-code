@@ -245,19 +245,24 @@ public class WebShellAgentController {
         if (selection == null && worktree != null) {
             throw new ManagedAgentException(400, "unsupported_feature", "Session worktrees require a bound Workspace.");
         }
+        if (selection == null && request.toolProfile() != null) {
+            throw new ManagedAgentException(400, "invalid_tool_profile",
+                    "A requested tool profile requires a bound Workspace.");
+        }
         // The WebShell handlers forward no metadata at all (null in its
         // slot): whatever the client sends is accepted and ignored, so no
         // clientId-only contract is asserted here and immediately
         // discarded. The Session title travels in the title field.
         WebShellAdmission admission = webShell(selection == null
-                ? service.createSession(tenant.tenantId(), tenant.actorId(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         request.idempotencyKey(), request.agentId(), null,
                         request.title(), null, request.input(),
                         SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId())
                 : service.createWorkspaceSession(tenant.tenantId(), tenant.requireActorId(), request.idempotencyKey(),
                         request.agentId(), null, request.title(), null, request.input(), selection,
                         request.approvalMode(), request.planMode(), request.skills(), request.modelId(), request.extensionPins(), worktree,
-                        SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId()));
+                        SessionModelConfig.parse(request.modelConfig()),
+                        request.memoryStoreId(), request.toolProfile()));
         return ResponseEntity.accepted().body(admission);
     }
 

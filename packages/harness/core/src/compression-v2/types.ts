@@ -18,7 +18,7 @@ import type { CompressionTrigger, CompressionUsagePayload } from '../utils/event
 import type { SystemPrompt } from '../prompts/types.js';
 import { PreCompactTrigger } from '../hooks/types.js';
 import type { ForkedAgentCompletion } from '../core/forkedAgent.js';
-
+import type { CompactionRequestTrace } from './compaction-request-trace.js';
 
 export type { CompressionTrigger };
 export type { CompressionRequestModel } from '../core/compact-request-resolver.js';
@@ -121,7 +121,7 @@ export type CompactionFailureReason =
   | 'network_error'
   | 'local_error';
 
-export type SummaryParseReason =
+export type SummaryParseTelemetryReason =
   | 'summary_parse_paired'
   | 'summary_parse_open_only'
   | 'summary_parse_close_only'
@@ -233,6 +233,8 @@ export interface CompressionPipelineInput {
   ) => void;
   /** Forwarded unchanged to the forked request runner. */
   onCompactRequestCompleted?: (completion: ForkedAgentCompletion) => void;
+  /** Passive observation shared by summary forks and their recovery actions. */
+  requestTrace?: CompactionRequestTrace;
   onCompactUsage?: (usage: CompressionUsagePayload) => void;
   config: Config;
   abortSignal?: AbortSignal;
@@ -284,7 +286,7 @@ export interface CompressionPipelineResult {
    */
   compactSummary?: string;
   /** Internal response-shape classification reported through failure_reason. */
-  summaryParseReason?: SummaryParseReason;
+  summaryParseReason?: SummaryParseTelemetryReason;
   /** Internal model identifier to resolve for Pre/PostCompact hook payloads. */
   hookModel?: string;
 }

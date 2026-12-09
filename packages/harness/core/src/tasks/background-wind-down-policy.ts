@@ -10,9 +10,9 @@
  * 不读取任何环境变量。
  */
 export interface BackgroundWindDownPolicy {
-  /** 没有可排续跑后，等待后台任务结束的上限（ms）。0 表示无限等。 */
+  /** print 阶段按后台子 Agent 和主会话普通后台 Bash 的每次执行分别计时；最终收尾阶段在没有可排续跑时计时。0 表示不设此上限。 */
   readonly waitCeilingMs: number;
-  /** 会话关闭的硬界（ms）。缺省表示不设硬界。 */
+  /** 最终收尾阶段的硬上限（ms），从进入该阶段起算。缺省表示不设硬上限。 */
   readonly boundMs?: number;
 }
 

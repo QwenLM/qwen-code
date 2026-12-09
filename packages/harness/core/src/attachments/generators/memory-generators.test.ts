@@ -45,7 +45,7 @@ function makeCtx(): AttachmentToolUseContext {
     readFileState: createFileStateCacheWithSizeLimit(10),
     cwd: '/project',
     loadedNestedMemoryPaths: new Set<string>(),
-    sentSkillNames: new Map(),
+    sentSkillFingerprints: new Map(),
     pendingHookOutputs: [],
     pendingHookAttachments: [],
     postCompactCandidates: null,

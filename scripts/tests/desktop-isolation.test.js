@@ -76,6 +76,30 @@ const stepNamed = (name) =>
   desktopJob.steps.find((step) => step.name === name) ??
   desktopJob.steps.find((step) => String(step.uses ?? '').includes(name));
 
+it('applies the linuxdeploy exclusions on both AppImage release legs', () => {
+  const { steps, strategy } = release.jobs.build;
+  const command = steps.find(
+    (step) => step.name === 'Build desktop installers',
+  ).run;
+  const appImageLegs = strategy.matrix.include.filter((leg) =>
+    leg.tauri_args.includes('--bundles appimage,deb'),
+  );
+
+  expect(appImageLegs.map((leg) => leg.rust_target)).toEqual([
+    'x86_64-unknown-linux-gnu',
+    'aarch64-unknown-linux-gnu',
+  ]);
+  expect(
+    strategy.matrix.include.filter(
+      (leg) => leg.os.startsWith('ubuntu') && leg.rpm === 'false',
+    ),
+  ).toEqual(appImageLegs);
+  expect(command).toContain(
+    `if [ "$RUNNER_OS" = 'Linux' ] && [ '\${{ matrix.rpm }}' = 'false' ]; then\n` +
+      '  bash scripts/run-appimage-build.sh npm run tauri -- build "${args[@]}"',
+  );
+});
+
 describe('desktop rpm build-root dependencies', () => {
   it('checks a versioned EPEL release before installing it', () => {
     const install = release.jobs.build.steps.find(
@@ -285,6 +309,89 @@ describe('desktop isolation guard — nativePrefixes coverage', () => {
   });
 });
 
+describe('desktop rpm clean-container installation', () => {
+  it('installs each delivered RPM in a clean target-distro container before publishing', () => {
+    const verify = release.jobs.verify_rpm_install;
+    expect(verify.needs).toEqual(['prepare', 'build']);
+    expect(verify.if).toBe(
+      "${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.already_published != 'true' }}",
+    );
+    expect(verify['runs-on']).toBe('ubuntu-latest');
+    expect(release.jobs.publish.needs).toContain('verify_rpm_install');
+
+    const legs = verify.strategy.matrix.include.map(
+      ({
+        target,
+        artifact,
+        image,
+        enable_crb: enableCrb,
+        enable_epel: enableEpel,
+      }) => ({
+        target,
+        artifact,
+        image,
+        enableCrb,
+        enableEpel,
+      }),
+    );
+    expect(legs).toEqual([
+      {
+        target: 'Fedora 45',
+        artifact: 'desktop-linux-x64-rpm-fedora44',
+        image:
+          'docker.io/library/fedora@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88',
+        enableCrb: 'false',
+        enableEpel: 'false',
+      },
+      {
+        target: 'CentOS Stream 10',
+        artifact: 'desktop-linux-x64-rpm-rhel10',
+        image:
+          'quay.io/centos/centos@sha256:7425e78c14220527a40d90423349b45de4eeec3edfa42e02c96b2aabbd71f37e',
+        enableCrb: 'true',
+        enableEpel: 'true',
+      },
+    ]);
+    expect(verify.env).toEqual({
+      EPEL_RPM_URL:
+        'https://dl.fedoraproject.org/pub/epel/10/Everything/x86_64/Packages/e/epel-release-10-9.el10_3.noarch.rpm',
+      EPEL_RPM_SHA256:
+        'f567aa5c3cde55f579ba5c41c79df97da692a391efddd14b123a4eec0824fbc0',
+    });
+
+    const download = verify.steps.find((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+    expect(download.with).toEqual({
+      name: '${{ matrix.artifact }}',
+      path: 'rpm',
+    });
+
+    const install = verify.steps.find((step) =>
+      step.name?.startsWith('Install the published RPM in a clean'),
+    );
+    expect(install).toBeDefined();
+    expect(install.run).toContain(
+      "mapfile -t rpms < <(find rpm -maxdepth 1 -type f -name '*.rpm' -print)",
+    );
+    expect(install.run).toContain('docker run --rm');
+    expect(install.run).toContain('--env ENABLE_EPEL=');
+    expect(install.run).toContain(
+      'echo "$EPEL_RPM_SHA256  /tmp/epel-release.rpm" | sha256sum -c -',
+    );
+    expect(install.run).toContain('dnf config-manager --set-enabled crb');
+    expect(install.run).toContain(
+      'dnf install -y --setopt=install_weak_deps=False /rpms/*.rpm',
+    );
+    expect(install.run).toContain('rpm -q qwen-code-desktop');
+    expect(install.run).toContain('test -x /usr/bin/qwen-code-desktop');
+    expect(install.run).toContain(
+      'ldd_output="$(ldd /usr/bin/qwen-code-desktop 2>&1)" || { echo "::error::$ldd_output"; exit 1; }',
+    );
+    expect(install.run).toContain('echo "$ldd_output" | grep -q "not found"');
+  });
+});
+
 describe('desktop_shell CI job — the crate path agrees with itself', () => {
   const filterStep = desktopJob.steps.find((step) => step.id === 'filter');
   const filterRun = String(filterStep?.run ?? '');
@@ -385,6 +492,7 @@ describe('desktop_shell CI job — the crate path agrees with itself', () => {
       'prepare',
       'desktop_shell',
       'build',
+      'verify_rpm_install',
     ]);
     for (const name of ['desktop_shell', 'build', 'publish']) {
       const checkout = release.jobs[name].steps.find((step) =>

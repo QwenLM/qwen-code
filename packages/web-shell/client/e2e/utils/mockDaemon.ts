@@ -110,6 +110,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -2975,6 +2976,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2988,7 +2990,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -3018,7 +3021,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -3062,7 +3067,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {

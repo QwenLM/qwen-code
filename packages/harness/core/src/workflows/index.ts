@@ -26,6 +26,7 @@ export {
   buildWorkflowCommandPrompt,
   isWorkflowSkill,
   getModelVisibleSkillsForTools,
+  workflowToSkillMetadata,
 } from './workflow-skills.js';
 export {
   getProjectWorkflowsDir,

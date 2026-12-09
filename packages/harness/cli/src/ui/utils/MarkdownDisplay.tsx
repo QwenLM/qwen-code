@@ -144,7 +144,7 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
           <RenderCodeBlock
             key={`code-${index}`}
             content={codeToken.text}
-            lang={lang}
+            lang={lang?.trim().split(/\s+/, 1)[0] || null}
             shrinkToContent={shrinkToContent}
             terminalWidth={terminalWidth}
           />

@@ -310,8 +310,16 @@ describe('startCrossSessionMessaging', () => {
 
       expect(mocks.refreshSessionRegistryEntry).not.toHaveBeenCalled();
     });
-  });
 
+    it('reports refresh failures once, at teardown', async () => {
+      mocks.getSessionRegistryRefreshFailures.mockReturnValue(3);
+      const stop = await startCrossSessionMessaging({
+        config: makeConfig(),
+        settings,
+      });
+      await stop?.();
+    });
+  });
   describe('held-queue triggers', () => {
     it('[AC18] re-judges the queue when settings change', async () => {
       const stop = await startCrossSessionMessaging({

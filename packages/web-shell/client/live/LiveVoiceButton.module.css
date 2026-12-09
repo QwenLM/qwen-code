@@ -1,7 +1,11 @@
 .dialog {
   width: min(360px, calc(100vw - 32px));
   gap: 14px;
-  max-height: calc(100dvh - 32px);
+  /* Unlayered module rules beat the dialog primitive's layered max-h, so
+     this cap must subtract the software-keyboard inset itself. */
+  max-height: calc(
+    100dvh - 32px - var(--web-shell-visual-viewport-inset-bottom, 0px)
+  );
   overflow-y: auto;
 }
 

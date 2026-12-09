@@ -4,21 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  AgentTask,
+  Config,
+  MonitorTask,
+  ShellTask,
+  WorkflowSnapshot,
+  WorkflowTask,
+} from '@qwen-code/qwen-code-core';
 import {
   buildBackgroundEntryLabel,
+  MAX_RETAINED_TERMINAL_AGENTS,
+} from '@qwen-code/qwen-code-core/agents/background-tasks.js';
+import {
   getSubagentSessionDir,
   MAX_AGENT_TRACE_NODES,
-  MAX_RETAINED_TERMINAL_AGENTS,
   readAgentMetaAsync,
   sanitizeFilenameComponent,
-  snapshotArgsUnavailable,
-  type AgentTask,
-  type Config,
-  type MonitorTask,
-  type ShellTask,
-  type WorkflowSnapshot,
-  type WorkflowTask,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   nextCronJobFireMs,
   type CronJob,
@@ -145,14 +149,28 @@ function serializeAgentTask(
   };
 }
 
-function serializeShellTask(
-  entry: ShellTask,
+export function serializeShellTask(
+  entry: Pick<
+    ShellTask,
+    | 'id'
+    | 'description'
+    | 'status'
+    | 'startTime'
+    | 'endTime'
+    | 'outputFile'
+    | 'command'
+    | 'cwd'
+    | 'pid'
+    | 'exitCode'
+    | 'error'
+    | 'toolUseId'
+  >,
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
     id: entry.id,
-    label: entry.command,
+    label: entry.description || entry.command,
     description: entry.description,
     status: entry.status,
     startTime: entry.startTime,
@@ -164,6 +182,7 @@ function serializeShellTask(
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
     ...optionalField('error', entry.error),
+    ...optionalField('toolUseId', entry.toolUseId),
   };
 }
 

@@ -115,8 +115,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { appendUnavailableComposerModels } from '../utils/composerModels';
-import { VoiceButton, type VoiceButtonHandle } from '../voice/VoiceButton';
-import { LiveVoiceButton } from '../live/LiveVoiceButton';
+import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
   VoiceWorkspaceTarget,
@@ -127,10 +126,8 @@ import {
   gitBranchAriaLabel,
 } from './GitBranchIndicator';
 import { GitModePopover, type SessionGitIntent } from './GitModePopover';
-import {
-  BranchPickerPopover,
-  type BranchPickerPreservedState,
-} from './BranchPickerPopover';
+import type { BranchPickerPreservedState } from './BranchPickerPopover';
+import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
   ArrowDownIcon,
@@ -311,6 +308,8 @@ interface ChatEditorProps {
   gitModeIntent?: SessionGitIntent;
   /** Callback when the user changes the git mode intent via the composer chip popover. */
   onGitModeIntentChange?: (intent: SessionGitIntent) => void;
+  /** Effective repository-relative worktree root directory (default `.qwen/worktrees`). */
+  gitWorktreeRoot?: string;
   /** Enriched working-tree summary (dirty / ahead-behind / stash / operation). */
   gitStatus?: DaemonWorkspaceGitStatus;
   /** Opens the working-tree Changes dialog; makes the git chip clickable. */
@@ -397,6 +396,11 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
   workspaceFeaturesEnabled?: boolean;
@@ -408,6 +412,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -421,11 +427,13 @@ interface ChatEditorProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
+  composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
+  onCollapseComposer?: () => void;
 }
 
 const CHAT_EDITOR_THEME = {
@@ -503,6 +511,7 @@ function TopComposerTag({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const portalRoot = useWebShellPortalRoot();
+  const { t } = useI18n();
   const hasTooltip = tooltip !== undefined && tooltip !== null;
   const tagContent = (
     <span
@@ -548,7 +557,9 @@ function TopComposerTag({
         <button
           type="button"
           className={styles.tagRemove}
-          aria-label={`Remove ${getComposerTagDisplay(tag)}`}
+          aria-label={t('composer.removeTag', {
+            name: getComposerTagDisplay(tag),
+          })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -1039,7 +1050,7 @@ function ToolbarPopover({
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [submenuOpen, setSubmenuOpen] = useState(false);
   // Touch and narrow viewports have no room beside the popover for the model
@@ -1187,7 +1198,9 @@ function ToolbarPopover({
       enterKeyHint={touchSearchField ? 'search' : undefined}
       onChange={(event) => setSearchQuery(event.target.value)}
       onKeyDown={(event) => {
-        if (!submenu || event.key !== 'ArrowLeft' || searchQuery) return;
+        if (!submenu || searchQuery) return;
+        const closeKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
+        if (event.key !== closeKey) return;
         event.preventDefault();
         returningFromSubmenuRef.current = true;
         setSubmenuOpen(false);
@@ -1432,7 +1445,8 @@ function ToolbarPopover({
                     aria-expanded={submenuOpen}
                     aria-label={submenu.triggerAriaLabel}
                     onKeyDown={(event) => {
-                      if (event.key !== 'ArrowRight') return;
+                      const openKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+                      if (event.key !== openKey) return;
                       event.preventDefault();
                       setSubmenuOpen(true);
                     }}
@@ -1440,11 +1454,14 @@ function ToolbarPopover({
                     <span title={submenu.triggerLabel}>
                       {submenu.triggerLabel}
                     </span>
-                    <ChevronRightIcon aria-hidden="true" />
+                    <ChevronRightIcon
+                      className="rtl:-scale-x-100"
+                      aria-hidden="true"
+                    />
                   </button>
                 </PopoverTrigger>
                 <PopoverContent
-                  side="right"
+                  side={isRtl ? 'left' : 'right'}
                   align="end"
                   alignOffset={-10}
                   sideOffset={15}
@@ -1657,6 +1674,9 @@ function SlashCommandPanel({
   panelRef,
   detailRef,
   compact,
+  mobile,
+  onPanelInteractStart,
+  onPanelInteractEnd,
   onClose,
   onSelect,
   onAccept,
@@ -1670,15 +1690,24 @@ function SlashCommandPanel({
   panelRef: RefObject<HTMLDivElement | null>;
   detailRef: RefObject<HTMLDivElement | null>;
   compact?: boolean;
+  mobile?: boolean;
+  onPanelInteractStart?: () => void;
+  onPanelInteractEnd?: () => void;
   onClose: () => void;
   onSelect: (index: number) => boolean;
   onAccept: (index?: number) => boolean;
 }) {
   const { t } = useI18n();
+  const stacked = Boolean(compact || mobile);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listRef = useRef<HTMLDivElement>(null);
   const hoverAnchorRef = useRef<HTMLButtonElement>(null);
   const [collisionBoundary, setCollisionBoundary] =
     useState<HTMLElement | null>(null);
+  const [viewportMaxHeight, setViewportMaxHeight] = useState<
+    number | undefined
+  >(undefined);
+  const [mobileOverlap, setMobileOverlap] = useState(0);
   const [hoverDetail, setHoverDetail] = useState<{
     label: string;
     extensionName?: string;
@@ -1701,10 +1730,24 @@ function SlashCommandPanel({
   }, [commands]);
 
   useEffect(() => {
-    itemRefs.current[menu.selectedIndex]?.scrollIntoView({
+    const item = itemRefs.current[menu.selectedIndex];
+    if (!item) return;
+    if (mobile) {
+      const list = listRef.current;
+      if (!list || list.clientHeight === 0) return;
+      const listRect = list.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < listRect.top) {
+        list.scrollTop += itemRect.top - listRect.top;
+      } else if (itemRect.bottom > listRect.bottom) {
+        list.scrollTop += itemRect.bottom - listRect.bottom;
+      }
+      return;
+    }
+    item.scrollIntoView({
       block: 'nearest',
     });
-  }, [menu.items, menu.selectedIndex]);
+  }, [menu.items, menu.selectedIndex, mobile]);
 
   useEffect(() => {
     setHoverDetail(null);
@@ -1715,6 +1758,72 @@ function SlashCommandPanel({
       anchorRef.current?.closest<HTMLElement>('[data-web-shell-root]') ?? null,
     );
   }, [anchorRef]);
+
+  const updateViewportMaxHeight = useCallback(() => {
+    if (!mobile) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    const anchor = anchorRef.current;
+    const vv = window.visualViewport;
+    if (!anchor || !vv) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    if (rect.height === 0 && rect.top === 0) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    // The editing-keys row sits between the composer's top edge and the
+    // textarea and is unreachable while the menu is open (any tap outside
+    // the panel closes it), so the panel covers that row instead of leaving
+    // it as dead space above the input.
+    const textarea = anchor.querySelector<HTMLElement>(
+      'textarea[data-web-shell-composer-editor]',
+    );
+    const overlap = textarea
+      ? Math.max(0, textarea.getBoundingClientRect().top - rect.top - 4)
+      : 0;
+    setMobileOverlap((prev) => (prev === overlap ? prev : overlap));
+    // On iOS Safari the virtual keyboard overlays the layout viewport and
+    // shifts visualViewport.offsetTop; cap the menu to the visible room
+    // above its own bottom edge so the top Skills rows stay on screen.
+    const visibleAbove = rect.top + overlap - Math.max(0, vv.offsetTop);
+    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 4));
+    setViewportMaxHeight((prev) => (prev === next ? prev : next));
+  }, [anchorRef, mobile]);
+
+  useLayoutEffect(() => {
+    if (!mobile) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    if (anchorRef.current) {
+      updateViewportMaxHeight();
+    }
+  }, [anchorRef, mobile, updateViewportMaxHeight]);
+
+  useEffect(() => {
+    if (!mobile) return;
+    updateViewportMaxHeight();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateViewportMaxHeight);
+    vv?.addEventListener('scroll', updateViewportMaxHeight);
+    window.addEventListener('resize', updateViewportMaxHeight);
+    const anchor = anchorRef.current;
+    const observer =
+      anchor && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(updateViewportMaxHeight)
+        : null;
+    if (anchor && observer) observer.observe(anchor);
+    return () => {
+      vv?.removeEventListener('resize', updateViewportMaxHeight);
+      vv?.removeEventListener('scroll', updateViewportMaxHeight);
+      window.removeEventListener('resize', updateViewportMaxHeight);
+      observer?.disconnect();
+    };
+  }, [anchorRef, mobile, updateViewportMaxHeight]);
 
   useEffect(() => {
     const preserveImeEscape = (event: KeyboardEvent) => {
@@ -1763,15 +1872,16 @@ function SlashCommandPanel({
           ref={panelRef}
           side="top"
           align="start"
-          alignOffset={compact ? 0 : 16}
-          sideOffset={compact ? 6 : 8}
+          alignOffset={stacked ? 0 : 16}
+          sideOffset={mobile ? -mobileOverlap : stacked ? 6 : 8}
           avoidCollisions={compact}
-          collisionPadding={compact ? 8 : 12}
+          collisionPadding={mobile ? 4 : stacked ? 8 : 12}
           collisionBoundary={collisionBoundary ?? undefined}
           className="duration-0 data-open:animate-none data-closed:animate-none"
           role={menu.items.length > 0 ? 'listbox' : undefined}
           data-web-shell-slash-menu
-          data-web-shell-compact-overlay={compact ? '' : undefined}
+          data-web-shell-compact-overlay={stacked ? '' : undefined}
+          data-web-shell-mobile-slash-menu={mobile ? '' : undefined}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
           onInteractOutside={(event) => {
@@ -1784,7 +1894,18 @@ function SlashCommandPanel({
               event.preventDefault();
             }
           }}
-          onMouseDown={(event) => event.preventDefault()}
+          onPointerDown={() => onPanelInteractStart?.()}
+          onPointerUp={() => onPanelInteractEnd?.()}
+          onPointerCancel={() => onPanelInteractEnd?.()}
+          onTouchStart={() => onPanelInteractStart?.()}
+          onTouchEnd={() => onPanelInteractEnd?.()}
+          onTouchCancel={() => onPanelInteractEnd?.()}
+          onMouseDown={(event) => {
+            onPanelInteractStart?.();
+            event.preventDefault();
+          }}
+          onMouseUp={() => onPanelInteractEnd?.()}
+          onClick={(event) => event.stopPropagation()}
           onMouseLeave={(event) => {
             const nextTarget = event.relatedTarget;
             if (
@@ -1796,7 +1917,16 @@ function SlashCommandPanel({
             setHoverDetail(null);
           }}
         >
-          <div className={styles.slashPanel}>
+          <div
+            className={styles.slashPanel}
+            style={
+              viewportMaxHeight !== undefined
+                ? ({
+                    '--slash-panel-viewport-max-height': `${viewportMaxHeight}px`,
+                  } as CSSProperties)
+                : undefined
+            }
+          >
             {menu.items.length === 0 && (loading || loadError) && (
               <div
                 role="status"
@@ -1807,6 +1937,7 @@ function SlashCommandPanel({
             )}
             <div className={styles.slashPanelBody}>
               <div
+                ref={listRef}
                 className={styles.slashList}
                 onScroll={() => setHoverDetail(null)}
               >
@@ -1852,11 +1983,12 @@ function SlashCommandPanel({
                             : ''
                         }`}
                         onMouseEnter={(event) => {
+                          if (mobile) return;
                           onSelect(index);
                           const detail = item.detail?.trim()
                             ? item.detail
                             : undefined;
-                          if ((!detail && !display.extensionName) || compact) {
+                          if ((!detail && !display.extensionName) || stacked) {
                             setHoverDetail(null);
                             return;
                           }
@@ -1888,6 +2020,11 @@ function SlashCommandPanel({
                           });
                         }}
                         onMouseDown={(event) => {
+                          onPanelInteractStart?.();
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
+                        onClick={(event) => {
                           event.preventDefault();
                           event.stopPropagation();
                           onAccept(index);
@@ -1917,7 +2054,7 @@ function SlashCommandPanel({
         </PopoverContent>
       </Popover>
       <Popover
-        open={!compact && Boolean(hoverDetail)}
+        open={!stacked && Boolean(hoverDetail)}
         onOpenChange={(open) => {
           if (!open) setHoverDetail(null);
         }}
@@ -2023,6 +2160,7 @@ export const ChatEditor = memo(
       gitCwd,
       gitModeIntent,
       onGitModeIntentChange,
+      gitWorktreeRoot,
       gitStatus,
       onOpenGitDiff,
       onOpenCommit,
@@ -2075,6 +2213,7 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
       workspaceFeaturesEnabled = true,
@@ -2084,6 +2223,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2097,10 +2237,12 @@ export const ChatEditor = memo(
       composerTagIcons,
       voiceTarget,
       voiceStatusRevision,
+      composerIntegrations,
       onImageIngestionNotice,
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
+      onCollapseComposer,
     } = props;
 
     const {
@@ -2307,6 +2449,19 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -2818,8 +2973,24 @@ export const ChatEditor = memo(
     const [mobileFocused, setMobileFocused] = useState(false);
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
+    const BranchPickerPopoverComponent =
+      composerIntegrations?.BranchPickerPopover;
+    const VoiceButtonComponent = composerIntegrations?.VoiceButton;
+    const LiveVoiceButtonComponent = composerIntegrations?.LiveVoiceButton;
+
     const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
     const [liveVoiceSupported, setLiveVoiceSupported] = useState(false);
+    useEffect(() => {
+      if (!VoiceButtonComponent) {
+        setVoiceActive(false);
+      }
+    }, [VoiceButtonComponent]);
+    useEffect(() => {
+      if (!LiveVoiceButtonComponent) {
+        setLiveVoiceOpen(false);
+        setLiveVoiceSupported(false);
+      }
+    }, [LiveVoiceButtonComponent]);
     useEffect(() => {
       setExpandedEditor(false);
     }, [sessionId, atWorkspaceCwd, disabled]);
@@ -2912,6 +3083,39 @@ export const ChatEditor = memo(
     }, [onSkillsOpenChange, skillsOpen]);
     const hasAtMenu = Boolean(atMenu);
     const editorViewRef = core.viewRef;
+    const slashPanelPointerActiveRef = useRef(false);
+    const slashPanelPointerTimerRef = useRef<number | null>(null);
+    const clearSlashPanelPointerState = useCallback(() => {
+      if (slashPanelPointerTimerRef.current !== null) {
+        window.clearTimeout(slashPanelPointerTimerRef.current);
+        slashPanelPointerTimerRef.current = null;
+      }
+      slashPanelPointerActiveRef.current = false;
+    }, []);
+    const markSlashPanelPointerStart = useCallback(() => {
+      if (slashPanelPointerTimerRef.current !== null) {
+        window.clearTimeout(slashPanelPointerTimerRef.current);
+        slashPanelPointerTimerRef.current = null;
+      }
+      slashPanelPointerActiveRef.current = true;
+    }, []);
+    const markSlashPanelPointerEnd = useCallback(() => {
+      if (slashPanelPointerTimerRef.current !== null) {
+        window.clearTimeout(slashPanelPointerTimerRef.current);
+      }
+      // iOS Safari can blur the textarea between touchend and synthetic click;
+      // keep the menu open across that brief gap so tapping a skill registers.
+      slashPanelPointerTimerRef.current = window.setTimeout(() => {
+        slashPanelPointerTimerRef.current = null;
+        slashPanelPointerActiveRef.current = false;
+      }, 400);
+    }, []);
+    useEffect(() => {
+      if (!hasSlashMenu) {
+        clearSlashPanelPointerState();
+      }
+    }, [clearSlashPanelPointerState, hasSlashMenu]);
+    useEffect(() => clearSlashPanelPointerState, [clearSlashPanelPointerState]);
 
     useEffect(() => {
       if (!hasSlashMenu && !hasAtMenu) return;
@@ -3277,8 +3481,11 @@ export const ChatEditor = memo(
     const workspaceIndicatorVisible = Boolean(
       workspaceName && showToolbarAction('workspace'),
     );
+    const hasGitBranchControl =
+      Boolean(gitModeIntent && onGitModeIntentChange) ||
+      Boolean(BranchPickerPopoverComponent);
     const gitBranchVisible = Boolean(
-      gitBranch && showToolbarAction('gitBranch'),
+      gitBranch && showToolbarAction('gitBranch') && hasGitBranchControl,
     );
     // Both chips say where the prompt goes rather than how it runs, so a caller
     // can move them out of the toolbar without touching their availability.
@@ -3360,13 +3567,14 @@ export const ChatEditor = memo(
             showDetails={showDetails}
             intent={gitModeIntent}
             onIntentChange={onGitModeIntentChange}
+            worktreeRoot={gitWorktreeRoot}
             open={activeContextMenu === 'git'}
             onOpenChange={(open) => setContextMenuOpen('git', open)}
             draft={gitModeDraft}
             onDraftChange={setGitModeDraft}
           />
-        ) : (
-          <BranchPickerPopover
+        ) : BranchPickerPopoverComponent ? (
+          <BranchPickerPopoverComponent
             open={activeContextMenu === 'branch'}
             onOpenChange={(open) => setContextMenuOpen('branch', open)}
             preservedStateRef={branchPickerPreservedStateRef}
@@ -3394,8 +3602,8 @@ export const ChatEditor = memo(
                 worktree={gitWorktree}
               />
             </button>
-          </BranchPickerPopover>
-        )
+          </BranchPickerPopoverComponent>
+        ) : null
       ) : null;
     const renderGitBranchMeasure = (
       compact: boolean,
@@ -3475,7 +3683,8 @@ export const ChatEditor = memo(
       !isSimple &&
       !mobileVoiceActive &&
       gitBranchVisible &&
-      !(gitModeIntent && onGitModeIntentChange);
+      !(gitModeIntent && onGitModeIntentChange) &&
+      Boolean(BranchPickerPopoverComponent);
 
     useEffect(() => {
       if (activeContextMenu !== 'workspace') setWorkspaceNewSubOpen(false);
@@ -3759,6 +3968,7 @@ export const ChatEditor = memo(
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
+      gitWorktreeRoot,
       gitStatus,
       isRunning,
       modelLabelReady,
@@ -3823,7 +4033,14 @@ export const ChatEditor = memo(
           !core.shellMode)) && (
         <AddMenu
           simpleMode={isSimple}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          onOpenChange={(open) => {
+            if (open) core.closeSlashMenu();
+          }}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
           mobileActions={
@@ -3838,7 +4055,9 @@ export const ChatEditor = memo(
                   },
                   shellMode: core.shellMode,
                   onLiveVoice:
-                    liveVoiceSupported && showToolbarAction('voice')
+                    liveVoiceSupported &&
+                    Boolean(LiveVoiceButtonComponent) &&
+                    showToolbarAction('voice')
                       ? () => setLiveVoiceOpen(true)
                       : undefined,
                 }
@@ -3855,8 +4074,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
@@ -4100,7 +4321,9 @@ export const ChatEditor = memo(
                       </span>
                     </span>
                     {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     )}
                   </button>
                 </TooltipTrigger>
@@ -4124,7 +4347,9 @@ export const ChatEditor = memo(
                     data-disabled={workflowControl.disabled ? '' : undefined}
                   >
                     {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>Workflow</span>
+                      <span className={styles.toolBtnText}>
+                        {t('workflow.title')}
+                      </span>
                     ) : (
                       <span className={styles.toolBtnModeIcon}>
                         <GitBranchIcon />
@@ -4487,11 +4712,24 @@ export const ChatEditor = memo(
               onChange={core.mobileComposer.onChange}
               onCompositionStart={() => core.setComposing(true)}
               onCompositionEnd={() => core.setComposing(false)}
-              onSelect={() => core.resetVerticalColumn()}
-              onFocus={() => setMobileFocused(true)}
-              onBlur={() => {
+              onSelect={(event) => {
+                core.resetVerticalColumn();
+                core.mobileComposer?.onSelect?.(event);
+              }}
+              onKeyDown={core.mobileComposer.onKeyDown}
+              onFocus={() => {
+                clearSlashPanelPointerState();
+                setMobileFocused(true);
+              }}
+              onBlur={(event) => {
                 setMobileFocused(false);
-                core.mobileComposer?.onBlur();
+                const nextTarget = event.relatedTarget;
+                const keepSlashMenu =
+                  slashPanelPointerActiveRef.current ||
+                  (nextTarget instanceof Node &&
+                    (slashPanelRef.current?.contains(nextTarget) ||
+                      slashDetailRef.current?.contains(nextTarget)));
+                core.mobileComposer?.onBlur(event, { keepSlashMenu });
               }}
               placeholder={core.mobileComposer.placeholder}
               disabled={core.disabled}
@@ -4524,91 +4762,79 @@ export const ChatEditor = memo(
             {isMobile &&
               !isSimple &&
               !mobileVoiceActive &&
-              !showAddMenuAction && (
-                <>
-                  <button
-                    type="button"
-                    className={styles.toolBtn}
-                    disabled={disabled}
-                    aria-label={t('composerMobile.history')}
-                    title={t('composerMobile.history')}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      core.searchState.openHistorySearch();
-                    }}
-                  >
-                    <HistoryIcon />
-                  </button>
-                  {shellModeEnabled && (
-                    <button
-                      type="button"
-                      className={styles.toolBtn}
-                      disabled={disabled}
-                      aria-label={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      title={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        core.toggleShellMode();
-                      }}
-                    >
-                      <span aria-hidden="true">!</span>
-                    </button>
+              !showAddMenuAction &&
+              shellModeEnabled && (
+                <button
+                  type="button"
+                  className={styles.toolBtn}
+                  disabled={disabled}
+                  aria-label={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
                   )}
-                </>
+                  title={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
+                  )}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    core.toggleShellMode();
+                  }}
+                >
+                  <span aria-hidden="true">!</span>
+                </button>
               )}
             {!isSimple && toolbarSecondary}
             {modeToggle}
-            {showToolbarAction('voice') && (
-              <>
-                <LiveVoiceButton
-                  portalContainer={liveVoicePortalContainer}
-                  hideInactiveTrigger={
-                    isSimple || (isMobile && Boolean(showAddMenuAction))
-                  }
-                  open={liveVoiceOpen}
-                  onOpenChange={setLiveVoiceOpen}
-                  onSupportedChange={setLiveVoiceSupported}
-                  onRequestFocusFallback={() => {
-                    containerRef.current
-                      ?.querySelector<HTMLButtonElement>(
-                        '[data-testid="composer-add-menu-trigger"]',
-                      )
-                      ?.focus();
-                  }}
-                />
-                <span
-                  data-web-shell-simple-voice={isSimple ? '' : undefined}
-                  hidden={
-                    isSimple &&
-                    (core.hasContent || isRunning || composerPreparing) &&
-                    !voiceActive
-                  }
-                  style={{
-                    // Inline display must not override [hidden] in simple mode.
-                    display: !isSimple ? 'contents' : undefined,
-                  }}
-                >
-                  <VoiceButton
-                    ref={voiceButtonRef}
-                    disabled={disabled}
-                    onActiveChange={setVoiceActive}
-                    target={voiceTarget}
-                    statusRevision={voiceStatusRevision}
-                    onInsert={(text) => insertVoiceTextRef.current(text)}
-                  />
-                </span>
-              </>
-            )}
+            {showToolbarAction('voice') &&
+              (LiveVoiceButtonComponent || VoiceButtonComponent) && (
+                <>
+                  {LiveVoiceButtonComponent && (
+                    <LiveVoiceButtonComponent
+                      portalContainer={liveVoicePortalContainer}
+                      hideInactiveTrigger={
+                        isSimple || (isMobile && Boolean(showAddMenuAction))
+                      }
+                      open={liveVoiceOpen}
+                      onOpenChange={setLiveVoiceOpen}
+                      onSupportedChange={setLiveVoiceSupported}
+                      onRequestFocusFallback={() => {
+                        containerRef.current
+                          ?.querySelector<HTMLButtonElement>(
+                            '[data-testid="composer-add-menu-trigger"]',
+                          )
+                          ?.focus();
+                      }}
+                    />
+                  )}
+                  {VoiceButtonComponent && (
+                    <span
+                      data-web-shell-simple-voice={isSimple ? '' : undefined}
+                      hidden={
+                        isSimple &&
+                        (core.hasContent || isRunning || composerPreparing) &&
+                        !voiceActive
+                      }
+                      style={{
+                        // Inline display must not override [hidden] in simple mode.
+                        display: !isSimple ? 'contents' : undefined,
+                      }}
+                    >
+                      <VoiceButtonComponent
+                        ref={voiceButtonRef}
+                        disabled={disabled}
+                        onActiveChange={setVoiceActive}
+                        target={voiceTarget}
+                        statusRevision={voiceStatusRevision}
+                        onInsert={(text) => insertVoiceTextRef.current(text)}
+                      />
+                    </span>
+                  )}
+                </>
+              )}
             {(isMobile || isSimple) &&
               isRunning &&
               (core.hasContent || voiceActive) && (
@@ -4954,7 +5180,7 @@ export const ChatEditor = memo(
                           if (disabled) return;
                           core.removeImage(i);
                         }}
-                        aria-label="Remove image"
+                        aria-label={t('composer.removeImage')}
                       >
                         <svg
                           width="8"
@@ -5063,7 +5289,7 @@ export const ChatEditor = memo(
                             if (disabled) return;
                             core.removeFile(i);
                           }}
-                          aria-label={`Remove ${title}`}
+                          aria-label={t('composer.removeTag', { name: title })}
                         >
                           <svg
                             width="8"
@@ -5148,6 +5374,7 @@ export const ChatEditor = memo(
                                 {t('editor.pastedTextShowInEditor')}
                                 <ChevronRightIcon
                                   size={12}
+                                  className="rtl:-scale-x-100"
                                   aria-hidden="true"
                                 />
                               </button>
@@ -5182,9 +5409,15 @@ export const ChatEditor = memo(
                 panelRef={slashPanelRef}
                 detailRef={slashDetailRef}
                 compact={compactOverlays}
+                mobile={isMobile}
+                onPanelInteractStart={markSlashPanelPointerStart}
+                onPanelInteractEnd={markSlashPanelPointerEnd}
                 onClose={core.closeSlashMenu}
                 onSelect={core.selectSlashCompletion}
-                onAccept={(index) => core.acceptSlashCompletion(index, true)}
+                onAccept={(index) => {
+                  clearSlashPanelPointerState();
+                  return core.acceptSlashCompletion(index, true);
+                }}
               />
             )}
             {core.atMenu && (
@@ -5283,22 +5516,65 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  {/* Beside the Up/Down recall keys: the Add drawer buries
+                      this below every attachment and reference page, which
+                      is too deep for the only entry to past prompts. */}
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.history')}
+                    title={t('composerMobile.history')}
+                    data-web-shell-mobile-history
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.searchState.openHistorySearch()}
+                  >
+                    <HistoryIcon />
+                  </button>
                   <div className={styles.mobileEditingTail}>
-                    <button
-                      type="button"
-                      className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
-                        mobileFocused ? '' : styles.mobileKeyboardPlaceholder
-                      }`}
-                      disabled={!mobileFocused}
-                      aria-hidden={!mobileFocused}
-                      aria-label={t('composerMobile.hideKeyboard')}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() =>
-                        core.mobileComposer?.textareaRef.current?.blur()
-                      }
-                    >
-                      <KeyboardIcon />
-                    </button>
+                    {!mobileFocused && onCollapseComposer ? (
+                      <button
+                        key="mobile-collapse-composer"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                        aria-label={t('composerMobile.collapseComposer')}
+                        title={t('composerMobile.collapseComposer')}
+                        data-web-shell-mobile-collapse-composer
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          if (searchMode) closeSearch(true, false);
+                          setModeDropdownOpen(false);
+                          setModelDropdownOpen(false);
+                          setActiveContextMenu(null);
+                          setExpandedEditor(false);
+                          onCollapseComposer();
+                        }}
+                      >
+                        <PanelBottomCloseIcon />
+                      </button>
+                    ) : (
+                      <button
+                        key="mobile-hide-keyboard"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
+                          mobileFocused ? '' : styles.mobileKeyboardPlaceholder
+                        }`}
+                        disabled={!mobileFocused}
+                        aria-hidden={!mobileFocused}
+                        aria-label={t('composerMobile.hideKeyboard')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.mobileComposer?.textareaRef.current?.blur();
+                        }}
+                      >
+                        <KeyboardIcon />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
@@ -5312,6 +5588,7 @@ export const ChatEditor = memo(
                           textarea?.selectionStart ?? 0,
                           textarea?.selectionEnd ?? 0,
                         ];
+                        core.closeSlashMenu();
                         setExpandedEditor(true);
                       }}
                     >
@@ -5510,7 +5787,9 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnModeIcon}>
                       <GitBranchIcon />
                     </span>
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                   </span>
                 </>
               )}
@@ -5533,7 +5812,9 @@ export const ChatEditor = memo(
                     data-toolbar-measure="workflow:expanded"
                     className={`${styles.toolBtn} ${styles.planControl}`}
                   >
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                     <Switch
                       size="sm"
                       tabIndex={-1}

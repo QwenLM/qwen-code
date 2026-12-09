@@ -672,19 +672,22 @@ class ManagedTurnCommandOperationTest {
         Admission turn = actionParkableTurn();
         var before = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
 
+        long parkedUntil = jdbc.queryForObject("SELECT wake_seal_parked_until FROM ma_session_head"
+                + " WHERE session_id = ?", Long.class, sessionId);
+
         assertThat(store.parkTurnForAction(TENANT, sessionId, turn.turnId(), OWNER)).isTrue();
 
         var parked = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
         assertThat(parked.errorCode()).isEqualTo(TurnExecutionStore.HARNESS_ACTION_PARKED);
-        assertThat(parked.retryAfter()).isEqualTo(now.get() + 1000);
+        assertThat(parked.retryAfter()).isEqualTo(parkedUntil);
         assertThat(parked.dispatchOwner()).isNull();
         assertThat(parked.dispatchLeaseUntil()).isNull();
         assertThat(parked.retryCount()).isEqualTo(before.retryCount());
         assertThat(parked.consecutiveFailures()).isEqualTo(before.consecutiveFailures());
-        assertThat(store.findDispatchable(now.get(), 10)).noneMatch(row -> row.turnId().equals(turn.turnId()));
+        assertThat(store.findDispatchable(10)).noneMatch(row -> row.turnId().equals(turn.turnId()));
 
-        now.addAndGet(1000);
-        assertThat(store.findDispatchable(now.get(), 10)).anyMatch(row -> row.turnId().equals(turn.turnId()));
+        jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 60000 WHERE turn_id = ?", turn.turnId());
+        assertThat(store.findDispatchable(10)).anyMatch(row -> row.turnId().equals(turn.turnId()));
         var claimed = store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1));
         assertThat(claimed).isPresent();
         assertThat(claimed.orElseThrow().errorCode()).isNull();
@@ -696,15 +699,16 @@ class ManagedTurnCommandOperationTest {
     void anActionParkWhoseCertificateIsDueReleasesTheTurnForImmediateDispatch() {
         Admission turn = actionParkableTurn();
         var before = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        long due = store.databaseNow();
         jdbc.update("UPDATE ma_session_head SET is_wake_pending = 1, wake_seal_background = 1,"
-                + " wake_seal_parked_until = ? WHERE session_id = ?", now.get(), sessionId);
+                + " wake_seal_parked_until = ? WHERE session_id = ?", due, sessionId);
 
         assertThat(store.parkTurnForAction(TENANT, sessionId, turn.turnId(), OWNER)).isTrue();
 
         var parked = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
-        assertThat(parked.retryAfter()).isEqualTo(now.get());
+        assertThat(parked.retryAfter()).isEqualTo(due);
         assertThat(parked.consecutiveFailures()).isEqualTo(before.consecutiveFailures());
-        assertThat(store.findDispatchable(now.get(), 10)).anyMatch(row -> row.turnId().equals(turn.turnId()));
+        assertThat(store.findDispatchable(10)).anyMatch(row -> row.turnId().equals(turn.turnId()));
     }
 
     @Test
@@ -760,7 +764,7 @@ class ManagedTurnCommandOperationTest {
         assertThat(cancelled.status()).isEqualTo("CANCELLING");
         assertThat(cancelled.errorCode()).isNull();
         assertThat(cancelled.retryAfter()).isNull();
-        assertThat(store.findDispatchable(now.get(), 10)).anyMatch(row -> row.turnId().equals(turn.turnId()));
+        assertThat(store.findDispatchable(10)).anyMatch(row -> row.turnId().equals(turn.turnId()));
     }
 
     protected final Admission actionParkableTurn() {
@@ -776,7 +780,7 @@ class ManagedTurnCommandOperationTest {
         jdbc.update("UPDATE ma_session_head SET activation_phase = 'released', wake_seal_revision = 1,"
                         + " wake_seal_parked_prompt_id = ?, wake_seal_parked_until = ?,"
                         + " wake_seal_parked_approval_revision = 0 WHERE session_id = ?",
-                prompt, now.get() + 1000, sessionId);
+                prompt, store.databaseNow() + 60_000, sessionId);
         // Only the columns JdbcManagedActionStore.apply writes for an Action.
         jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,"
                         + "domain,record_id,revision,gmt_create,record_kind,state,action_id,action_version,"

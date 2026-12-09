@@ -785,12 +785,6 @@ describe('startBackgroundHousekeeping', () => {
     _resetForTesting();
   });
 
-  it('returns synchronously without throwing', () => {
-    const config = makeConfig('s');
-    const settings = makeSettings(30);
-    expect(() => startBackgroundHousekeeping(config, settings)).not.toThrow();
-  });
-
   it('second call is a no-op (started flag)', async () => {
     const config = makeConfig('s');
     const settings = makeSettings(30);

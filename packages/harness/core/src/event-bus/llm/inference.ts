@@ -24,6 +24,7 @@ import {
 } from '../../core/model-response-to-query-event.js';
 import type { QueryTurn } from '../../core/query-turn.js';
 import type { TurnStepInput, TurnStepResult } from '../../core/turn-hooks.js';
+import { attachRequestUsageBilling } from '../../services/session-state-usage.js';
 import { extractToolUseBlocks } from './result-assembly.js';
 
 /** SDK 宿主显式指定的请求标签优先；其余子 Agent 必须使用稳定类型标签。 */
@@ -41,6 +42,7 @@ export function withSubagentBusinessSubTask(
 export async function* runModelWithTurnHooks(
   turn: QueryTurn,
   request: ModelStreamRequest,
+  sessionId: string,
   messageCount: number,
   executeModel: () => ReturnType<typeof streamProviderRequest>,
 ): AsyncGenerator<ModelRequestRunnerEvent, ModelRequestOutcome> {
@@ -62,7 +64,12 @@ export async function* runModelWithTurnHooks(
           if (item.done) {
             done = true;
             outcome = item.value;
-            return toTurnStepResult(input, outcome, request.resolution);
+            return toTurnStepResult(
+              input,
+              outcome,
+              request.resolution,
+              sessionId,
+            );
           }
           nativeEvents.add(item.value);
           yield item.value;
@@ -105,12 +112,14 @@ export function toTurnStepResult(
   input: TurnStepInput,
   outcome: ModelRequestOutcome,
   resolution: ModelSelection,
+  sessionId: string,
 ): TurnStepResult {
   const message =
     outcome.kind === 'complete'
       ? outcome.message
       : getDeliveredModelMessage(outcome.message, outcome.delivery);
   const usage = projectModelUsage(message.usage, outcome.requestId);
+  attachRequestUsageBilling(usage, sessionId, outcome.requestId);
   if (outcome.kind === 'complete') {
     annotateContextUsageRatio(
       usage,

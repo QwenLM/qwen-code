@@ -26,6 +26,7 @@ import * as os from 'node:os';
 
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { getExtensionContextFileNames } from './context-files.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
   EXTENSION_SETTINGS_FILENAME,
@@ -35,7 +36,10 @@ import {
   performVariableReplacement,
   replacePluginRootInMarkdown,
 } from './variables.js';
-import { resolveEnvVarsInObject } from '../utils/envVarResolver.js';
+import {
+  resolveEnvVarsInObject,
+  resolveEnvVarsInObjectWithHooks,
+} from '../utils/envVarResolver.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
 import {
   checkForExtensionUpdate,
@@ -461,15 +465,6 @@ function filterMcpConfig(original: MCPServerConfig): MCPServerConfig {
   return Object.freeze(rest);
 }
 
-function getContextFileNames(config: ExtensionConfig): string[] {
-  if (!config.contextFileName || config.contextFileName.length === 0) {
-    return ['QWEN.md'];
-  } else if (!Array.isArray(config.contextFileName)) {
-    return [config.contextFileName];
-  }
-  return config.contextFileName;
-}
-
 async function loadCommandsFromDir(dir: string): Promise<string[]> {
   const globOptions = {
     nodir: true,
@@ -872,7 +867,10 @@ export class ExtensionManager {
     }
     this.turnReaders++;
     try {
-      const release = await this.extensionStore.acquireTurnReader(generation);
+      const release = await this.extensionStore.acquireTurnReader(
+        generation,
+        this.workspaceDir,
+      );
       let held = true;
       return async () => {
         if (!held) return;
@@ -1968,7 +1966,7 @@ export class ExtensionManager {
     });
     let config = loadedManifest.config;
     if (loadedManifest.format === 'qwen') {
-      config = resolveEnvVarsInObject(config);
+      config = resolveEnvVarsInObjectWithHooks(config);
     }
     const extensionId = getExtensionId(config, installMetadata);
     if (loadedManifest.format === 'agent-plugins-v1') {
@@ -2079,7 +2077,9 @@ export class ExtensionManager {
           loadCommandsFromDir(`${effectiveExtensionPath}/commands`).then(
             (commands) => {
               head.extension.commands = commands;
-              head.extension.contextFiles = getContextFileNames(config)
+              head.extension.contextFiles = getExtensionContextFileNames(
+                head.extension,
+              )
                 .map((contextFileName) =>
                   path.join(effectiveExtensionPath, contextFileName),
                 )
@@ -2395,6 +2395,50 @@ export class ExtensionManager {
     )) as PreparedExtensionMutation;
   }
 
+  /**
+   * Stage a replacement for a local installation whose original archive may
+   * have been removed. Keep the installed source identity so the store can
+   * preserve workspace activations and settings during the update.
+   */
+  async prepareLocalArchiveUpdate(options: {
+    extension: Extension;
+    archivePath: string;
+    archiveSha256: string;
+    signal?: AbortSignal;
+  }): Promise<PreparedExtensionMutation> {
+    const { extension, archivePath, signal } = options;
+    const installMetadata = this.loadInstallMetadata(extension.path);
+    if (
+      installMetadata?.type !== 'local' ||
+      !path.isAbsolute(archivePath) ||
+      !isSupportedArchivePath(archivePath)
+    ) {
+      throw new ExtensionNotUpdatableError(extension.name);
+    }
+    const previousConfig = this.loadExtensionConfig({
+      extensionDir: extension.path,
+    });
+    if (
+      !previousConfig ||
+      previousConfig.version !== extension.version ||
+      getExtensionId(previousConfig, installMetadata) !== extension.id
+    ) {
+      throw new Error('Installed extension changed before preparation.');
+    }
+    return (await this.installExtensionInternal(
+      { ...installMetadata, archiveSha256: options.archiveSha256 },
+      undefined,
+      undefined,
+      undefined,
+      previousConfig,
+      { scope: 'user' },
+      signal,
+      true,
+      false,
+      archivePath,
+    )) as PreparedExtensionMutation;
+  }
+
   async prepareExtensionUpdate(
     options: PrepareExtensionUpdateOptions,
   ): Promise<
@@ -2480,6 +2524,16 @@ export class ExtensionManager {
           getExtensionId(previousExtensionConfig, installMetadata)
         ]?.artifactGeneration ?? 0)
       : undefined;
+    // Recheck the version after capturing the generation that guards commit.
+    if (
+      previousExtensionConfig &&
+      localSourcePathOverride &&
+      this.loadExtensionConfig({
+        extensionDir: path.join(this.configDir, previousExtensionConfig.name),
+      })?.version !== previousExtensionConfig.version
+    ) {
+      throw new Error('Installed extension changed during preparation.');
+    }
     let newExtensionConfig: ExtensionConfig | null = null;
     let localSourcePath: string | undefined;
     let tempDir: string | undefined;

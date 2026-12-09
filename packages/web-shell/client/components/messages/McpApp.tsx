@@ -287,6 +287,33 @@ export function GeneratedUiFallback({ display }: { display: McpAppDisplay }) {
   );
 }
 
+/** A card a later version replaced: readable, but nothing runs for it. */
+export function GeneratedUiReplaced({
+  display,
+  replacedBy,
+  onLocate,
+}: {
+  display: McpAppDisplay;
+  /** The tool call id of the card that replaced this one. */
+  replacedBy: string;
+  onLocate?: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.fallback} data-generated-ui-replaced-by={replacedBy}>
+      <GeneratedUiSummary display={display} />
+      <div className={styles.replacedNote}>
+        <span>{t('mcpApp.generatedUi.replaced')}</span>
+        {onLocate && (
+          <Button variant="ghost" size="sm" onClick={onLocate}>
+            {t('mcpApp.generatedUi.goToNewer')}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function McpApp({
   display,
   toolId,

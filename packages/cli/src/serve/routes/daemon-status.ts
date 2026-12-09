@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import type { Application } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
@@ -17,6 +18,7 @@ import {
   buildDaemonStatusResponse,
   type DaemonMetricsBucket,
   type DaemonPerfSnapshot,
+  type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
   parseDaemonStatusDetail,
 } from '../daemon-status.js';
@@ -58,6 +60,7 @@ interface RegisterDaemonStatusRoutesDeps {
   maxChannelControlWorkspaces?: number;
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
+  getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
@@ -104,12 +107,24 @@ export function registerDaemonStatusRoutes(
           maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces,
           getPerfSnapshot: deps.getPerfSnapshot,
           getMetricsSeries: deps.getMetricsSeries,
+          getSlowRoutes: deps.getSlowRoutes,
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,
           getChildHeapPolicySnapshot: deps.getChildHeapPolicySnapshot,
           getCommittedAcpChildCount: deps.getCommittedAcpChildCount,
           childAdmissionEnforced: deps.childAdmissionEnforced,
+          getNativeScannerHealth: () => {
+            const health = inspectSessionScannerHealth();
+            return {
+              available: health.available,
+              disabled: health.disabled,
+              sessionScanShipped: health.sessionScanShipped,
+              ...(health.expectedPackage
+                ? { expectedPackage: health.expectedPackage }
+                : {}),
+            };
+          },
         }),
       );
     } catch (err) {

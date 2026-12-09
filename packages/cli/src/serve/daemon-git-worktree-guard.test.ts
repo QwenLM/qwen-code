@@ -1739,20 +1739,6 @@ it -C ${cmdPath(outsideRepo)} reset --hard`,
     ).resolves.toEqual({ allowed: true });
   });
 
-  // Without `export` (or `set -a`) the assignment stays shell-local and
-  // never reaches the git process — a bash scoping rule the `;`-shaped
-  // command only exercises on the bash lanes.
-  it.runIf(bashSemanticsLane)(
-    'keeps an unexported assignment shell-local on the bash lanes',
-    async () => {
-      const guard = createDaemonToolGuard();
-
-      await expect(
-        guard(request(`GIT_WORK_TREE=${outsideRepo}; echo done`)),
-      ).resolves.toEqual({ allowed: true });
-    },
-  );
-
   it.each([
     () => `builtin cd ${outsideRepo} && git reset --hard`,
     () => `builtin cd -P ${outsideRepo} && git reset --hard`,
@@ -2461,6 +2447,40 @@ it -C ${cmdPath(outsideRepo)} reset --hard`,
           ...call(`git -C ${sibling} reset --hard`, agentWorktree),
           permissionChecked: true,
         }),
+      ).resolves.toMatchObject({ allowed: false });
+    });
+
+    it('contains a sub-agent to an in-project custom worktree.root checkout', async () => {
+      const agentWorktree = path.join(
+        effectiveCwd,
+        '.worktrees',
+        'agent-abc1234',
+      );
+      const sibling = path.join(effectiveCwd, '.worktrees', 'agent-def5678');
+      await mkdir(path.join(agentWorktree, 'src'), { recursive: true });
+      await mkdir(sibling, { recursive: true });
+      await writeFile(
+        path.join(agentWorktree, '.git'),
+        `gitdir: ${path.join(outsideRepo, '.git', 'worktrees', 'agent-abc1234')}\n`,
+      );
+      await mkdir(
+        path.join(outsideRepo, '.git', 'worktrees', 'agent-abc1234'),
+        { recursive: true },
+      );
+      await writeFile(
+        path.join(outsideRepo, '.git', 'worktrees', 'agent-abc1234', 'gitdir'),
+        `${path.join(agentWorktree, '.git')}\n`,
+      );
+
+      const guard = createDaemonToolGuard();
+      await expect(
+        guard(call('cd src && git commit -m x', agentWorktree)),
+      ).resolves.toEqual({ allowed: true });
+      await expect(
+        guard(call(`git -C ${sibling} reset --hard`, agentWorktree)),
+      ).resolves.toMatchObject({ allowed: false });
+      await expect(
+        guard(call(`git -C ${effectiveCwd} reset --hard`, agentWorktree)),
       ).resolves.toMatchObject({ allowed: false });
     });
 

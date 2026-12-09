@@ -33,6 +33,7 @@ import {
   trustAnchor,
   vouchedScanRoots,
   type AutofixPrGateCursor,
+  type AutofixPrSavedWatchOptions,
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
@@ -66,6 +67,9 @@ export interface WatchStatus {
   stopped: 'merged' | 'closed' | null;
   /** The scheduled task `schedule` recorded; null for `--once`. */
   watch: AutofixPrWatchOptions | null;
+  /** Watch settings kept when `cleanup` ended a watch while preserving its
+   * worktree, without the ended `task` id. */
+  lastWatch?: AutofixPrSavedWatchOptions;
   /** A `cleanup` that kept the worktree ended the watch: when and why. */
   ended: { at: string; reason: string } | null;
   needsHuman: NeedsHumanItem[];
@@ -102,7 +106,7 @@ export interface StatusOutcome {
 }
 
 // The name `autofixPrPaths` gives it: no leading zero.
-const STATE_FILE_RE = /^autofix-pr-([1-9]\d*)-state\.json$/;
+export const STATE_FILE_RE = /^autofix-pr-([1-9]\d*)-state\.json$/;
 
 /** The gate cursor of this watch, or null. The cursor outlives a watch
  * (`cleanup` keeps it), so it may be another repository's PR of the same
@@ -173,6 +177,9 @@ export function runStatus(args: {
   /** Whose watches are `thisSession`: by default, the session this runs in
    * (`QWEN_CODE_SESSION_ID`); null for none. */
   session?: string | null;
+  /** Caller already ran {@link vouchedScanRootsAsync} over `roots`; skip
+   * redundant synchronous re-vouching on the daemon event loop. */
+  preVouched?: boolean;
 }): StatusOutcome {
   if (args.pr !== undefined) assertPositiveInteger(args.pr, 'PR number');
   const roots =
@@ -181,7 +188,8 @@ export function runStatus(args: {
   // Only genuine, non-nested worktrees of this clone are read: a watch
   // worktree's own `.qwen/tmp` or a foreign repository at a stale entry must
   // not forge a watch.
-  const scanRoots = vouchedScanRoots(roots);
+  const scanRoots =
+    args.preVouched && args.roots ? roots : vouchedScanRoots(roots);
   const primary = scanRoots[0];
   // The worktree whose `.qwen/tmp` holds each PR's state. Git forbids one
   // branch in two worktrees, so a PR's watch lives in at most one; a stale
@@ -270,6 +278,7 @@ export function runStatus(args: {
         ),
         stopped: cursor?.stopped ?? null,
         watch: state.watch ?? null,
+        ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
         needsHuman: state.needsHuman ?? [],
         // The recorded path goes stale when the clone moves; this one does

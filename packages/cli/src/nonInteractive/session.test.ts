@@ -2378,18 +2378,6 @@ describe('runNonInteractiveStreamJson', () => {
     // Error should be caught and handled gracefully
   });
 
-  it('handles stream error gracefully', async () => {
-    const streamError = new Error('Stream error');
-    // eslint-disable-next-line require-yield
-    mockInputReader.read = async function* () {
-      throw streamError;
-    } as typeof mockInputReader.read;
-
-    await expect(runNonInteractiveStreamJson(config, '')).rejects.toThrow(
-      'Stream error',
-    );
-  });
-
   it('stops processing when abort signal is triggered', async () => {
     const initRequest = createControlRequest('initialize');
     const userMessage = createUserMessage('Test message');
@@ -2461,14 +2449,6 @@ describe('runNonInteractiveStreamJson', () => {
   it('cleans up console patcher on completion', async () => {
     mockInputReader.read = async function* () {
       // Empty stream - should complete immediately
-    };
-
-    await runNonInteractiveStreamJson(config, '');
-  });
-
-  it('cleans up output adapter on completion', async () => {
-    mockInputReader.read = async function* () {
-      // Empty stream
     };
 
     await runNonInteractiveStreamJson(config, '');

@@ -76,9 +76,13 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     }
 
     static void unavailable(BrokerHttpExchange exchange) {
-        sendError(exchange, new RuntimeBrokerException(503,
-                "runtime_broker_unavailable",
-                "Runtime Broker is shutting down.", true));
+        try {
+            sendError(exchange, new RuntimeBrokerException(503,
+                    "runtime_broker_unavailable",
+                    "Runtime Broker is shutting down.", true));
+        } catch (IllegalStateException ignored) {
+            // Tomcat can recycle a response before the broker drains its remaining exchanges.
+        }
     }
 
     @Override
