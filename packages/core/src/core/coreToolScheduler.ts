@@ -4278,6 +4278,7 @@ export class CoreToolScheduler {
             defaultPermission,
             finalPermission,
             pmForcedAsk,
+            pmExplicitAllow,
             pmCtx,
             denyMessage,
             requiresUserInteraction,
@@ -4297,12 +4298,18 @@ export class CoreToolScheduler {
 
           const forceAutoReviewForAllow =
             approvalMode === ApprovalMode.AUTO &&
-            shouldRequireAutoModeReviewForAllow(
+            (await shouldRequireAutoModeReviewForAllow(
               invocation,
               pmCtx,
               canonicalName,
               this.config,
-            );
+              pmExplicitAllow,
+            ));
+          if (
+            this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
+          ) {
+            continue;
+          }
           const confirmationPermission = getEffectivePermissionForConfirmation(
             finalPermission,
             forceAutoReviewForAllow,
@@ -4547,6 +4554,10 @@ export class CoreToolScheduler {
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
+                  pmExplicitAllow,
+                  forceReview:
+                    invocation.requiresAutoReviewOnAllow?.() === true ||
+                    planShellDecision.classification === 'unknown',
                   toolParams,
                   messages,
                   trustedUserAnswers,
@@ -9349,8 +9360,13 @@ export class CoreToolScheduler {
         ) {
           continue;
         }
-        const { finalPermission, pmForcedAsk, pmCtx, requiresUserInteraction } =
-          flowResult;
+        const {
+          finalPermission,
+          pmForcedAsk,
+          pmExplicitAllow,
+          pmCtx,
+          requiresUserInteraction,
+        } = flowResult;
 
         if (requiresUserInteraction) {
           continue;
@@ -9360,12 +9376,20 @@ export class CoreToolScheduler {
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
         const forceAutoReviewForAllow =
           this.config.getApprovalMode() === ApprovalMode.AUTO &&
-          shouldRequireAutoModeReviewForAllow(
+          (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
             pmCtx,
             pendingTool.request.name,
             this.config,
-          );
+            pmExplicitAllow,
+          ));
+        if (!isActive()) return;
+        if (!this.toolCalls.includes(pendingTool)) continue;
+        if (
+          this.cancelPreExecutionIfAborted(pendingTool.request.callId, signal)
+        ) {
+          continue;
+        }
 
         if (finalPermission === 'allow' && forceAutoReviewForAllow) {
           debugLogger.info(
@@ -9391,6 +9415,10 @@ export class CoreToolScheduler {
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
+                  pmExplicitAllow,
+                  forceReview:
+                    pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
+                    true,
                   toolParams,
                   messages,
                   trustedUserAnswers,

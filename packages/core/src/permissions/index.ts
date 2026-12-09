@@ -27,15 +27,19 @@ export {
   type AutoModeOutcome,
   type EvaluateAutoModeInput,
   type PermissionDeniedReason,
-  SAFE_TOOL_ALLOWLIST,
-  isInSafeToolAllowlist,
-  passesAcceptEditsFastPath,
+  isAutoModeProtectedWritePath,
   shouldFirePermissionDeniedForAutoMode,
   shouldClassifyAllShellForAutoMode,
   shouldForceAutoModeReviewForAllow,
   shouldRequireAutoModeReviewForAllow,
   shouldRunAutoModeForCall,
 } from './autoMode.js';
+export {
+  evaluateShellAutoReview,
+  type EvaluateShellAutoReviewInput,
+  type ShellAutoReviewReason,
+  type ShellAutoReviewResult,
+} from './auto-shell-review.js';
 export {
   type AutoModeDenialState,
   type DenialFallbackReason,

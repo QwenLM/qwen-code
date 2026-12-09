@@ -121,6 +121,11 @@ export interface PermissionEvalResult {
    * higher-priority ask rule.
    */
   pmForcedAsk: boolean;
+  /**
+   * `true` when an explicit `allow` rule matched in PermissionManager (as
+   * opposed to a tool's intrinsic or read-only default `'allow'`).
+   */
+  pmExplicitAllow?: boolean;
 }
 
 /**
@@ -136,6 +141,7 @@ export async function evaluatePermissionRules(
 ): Promise<PermissionEvalResult> {
   let finalPermission = defaultPermission;
   let pmForcedAsk = false;
+  let pmExplicitAllow = false;
 
   if (pm && defaultPermission !== 'deny') {
     if (pm.hasRelevantRules(pmCtx)) {
@@ -146,12 +152,16 @@ export async function evaluatePermissionRules(
         // because ask has higher priority. Hide "Always allow" options.
         if (pmDecision === 'ask' && pm.hasMatchingAskRule(pmCtx)) {
           pmForcedAsk = true;
+        } else if (pmDecision === 'allow' && pm.hasMatchingAllowRule?.(pmCtx)) {
+          pmExplicitAllow = true;
         }
       }
     }
   }
 
-  return { finalPermission, pmForcedAsk };
+  return pmExplicitAllow
+    ? { finalPermission, pmForcedAsk, pmExplicitAllow: true }
+    : { finalPermission, pmForcedAsk };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

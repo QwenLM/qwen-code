@@ -1098,36 +1098,28 @@ describe.skipIf(process.platform === 'win32')(
       expect(isHeadRegistered()).toBe(true);
     });
 
-    it('asks for an amend when the call passes no directory, even with HEAD registered', async () => {
-      // `PermissionCheckContext.cwd` is only set when a call passes
-      // `directory`, so this is the shape a plain shell call has. The old
-      // exemption resolved its repository from that cwd and fell back to
-      // `process.cwd()` — in a process hosting several sessions (ACP, daemon)
-      // or worktrees, one repo's registry could exempt another repo's amend.
-      // The guard no longer reads the registry at all (#13570), so registering
-      // HEAD must not change the verdict here.
+    it('routes an amend to AUTO review when the call passes no directory, even with HEAD registered', async () => {
+      // `git commit --amend` is flagged as a dangerous executable by the AUTO
+      // shell review policy regardless of session-commit registration, so it
+      // never takes the shell no-match fast-path.
       await commitAndAssertRegistered();
 
       const realConfig = realConfigIn(ApprovalMode.AUTO);
       expect(realConfig.getTargetDir()).toBe(repoDir);
 
       const decision = await evaluateAutoMode({
-        // No `cwd` on the context — this is the shape a plain shell call has.
         ctx: { toolName: ToolNames.SHELL, command: AMEND_COMMAND },
         pmForcedAsk: false,
         toolParams: {},
         messages: [{ role: 'user', parts: [{ text: USER_PROMPT }] }],
         config: realConfig,
         signal: new AbortController().signal,
-        // Keep the LLM classifier out of it; the assertion is about L5.2.5.
+        // Keep the LLM classifier out of it; reaching skipClassifierReason
+        // proves the amend did not fast-path.
         skipClassifierReason: 'total_denial',
       });
 
-      expect(decision.via).toBe('fallback');
-      if (decision.via === 'fallback') {
-        expect(decision.reason).toBe('safety_check');
-        expect(decision.requiresHumanDecision).toBe(true);
-      }
+      expect(decision).toEqual({ via: 'fallback', reason: 'total_denial' });
     });
 
     it('keeps production abort/signal helpers behind the executor-only mock', () => {

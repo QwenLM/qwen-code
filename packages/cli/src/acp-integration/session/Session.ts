@@ -18560,6 +18560,7 @@ export class Session implements SessionContext {
                   defaultPermission: 'allow' as const,
                   finalPermission: 'allow' as const,
                   pmForcedAsk: false,
+                  pmExplicitAllow: false,
                   pmCtx: buildPermissionCheckContext(
                     policyToolName,
                     toolParams,
@@ -18583,6 +18584,7 @@ export class Session implements SessionContext {
           const {
             finalPermission,
             pmForcedAsk,
+            pmExplicitAllow,
             pmCtx,
             denyMessage,
             requiresUserInteraction,
@@ -18688,12 +18690,16 @@ export class Session implements SessionContext {
           // prompt right after an allow-rule call just worked.
           const forceAutoReviewForAllow =
             approvalMode === ApprovalMode.AUTO &&
-            shouldRequireAutoModeReviewForAllow(
+            (await shouldRequireAutoModeReviewForAllow(
               invocation,
               pmCtx,
               policyToolName,
               this.config,
-            );
+              pmExplicitAllow,
+            ));
+          const autoReviewCancellation =
+            cancelBeforeExecutionIfAborted(toolName);
+          if (autoReviewCancellation) return autoReviewCancellation;
           const confirmationPermission = getEffectivePermissionForConfirmation(
             finalPermission,
             forceAutoReviewForAllow,
@@ -18724,6 +18730,8 @@ export class Session implements SessionContext {
             params: Record<string, unknown>,
             ctx: typeof pmCtx,
             forcedAsk: boolean,
+            explicitAllow?: boolean,
+            forceReview?: boolean,
           ): Promise<
             | {
                 response: Awaited<
@@ -18757,6 +18765,8 @@ export class Session implements SessionContext {
             const decision = await evaluateAutoMode({
               ctx,
               pmForcedAsk: forcedAsk,
+              pmExplicitAllow: explicitAllow,
+              forceReview,
               toolParams: params,
               messages,
               trustedUserAnswers,
@@ -18881,6 +18891,9 @@ export class Session implements SessionContext {
               toolParams,
               pmCtx,
               pmForcedAsk,
+              pmExplicitAllow,
+              invocation.requiresAutoReviewOnAllow?.() === true ||
+                planShellDecision.classification === 'unknown',
             );
             if ('response' in classified) return classified.response;
             const { outcome, denialState } = classified;
@@ -19322,13 +19335,19 @@ export class Session implements SessionContext {
                         replacementFlow.finalPermission === 'allow' &&
                         !(
                           replacementApprovalMode === ApprovalMode.AUTO &&
-                          shouldRequireAutoModeReviewForAllow(
+                          (await shouldRequireAutoModeReviewForAllow(
                             replacement,
                             replacementFlow.pmCtx,
                             policyToolName,
                             this.config,
-                          )
+                            replacementFlow.pmExplicitAllow,
+                          ))
                         );
+                      const replacementReviewCancellation =
+                        cancelBeforeExecutionIfAborted(toolName);
+                      if (replacementReviewCancellation) {
+                        return replacementReviewCancellation;
+                      }
                       hookSuppliedApproval =
                         !replacementAllowed &&
                         needsConfirmation(
@@ -19358,6 +19377,8 @@ export class Session implements SessionContext {
                           replacementParams,
                           replacementFlow.pmCtx,
                           replacementFlow.pmForcedAsk,
+                          replacementFlow.pmExplicitAllow,
+                          replacement.requiresAutoReviewOnAllow?.() === true,
                         );
                         if ('response' in classified) {
                           return classified.response;

@@ -4971,3 +4971,61 @@ describe('matchesRule — param matcher type guards', () => {
     );
   });
 });
+
+describe('PermissionManager.hasMatchingAllowRule', () => {
+  const createPm = (rules: {
+    allow?: string[];
+    ask?: string[];
+    deny?: string[];
+  }) => {
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => rules.allow,
+      getPermissionsAsk: () => rules.ask,
+      getPermissionsDeny: () => rules.deny,
+      getProjectRoot: () => '/repo',
+      getCwd: () => '/repo',
+    });
+    pm.initialize();
+    return pm;
+  };
+
+  it('distinguishes explicit allow rules from default readonly shell allows', async () => {
+    const denyOnlyPm = createPm({ deny: ['Bash(rm *)'] });
+    const echoCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: 'echo safe',
+      cwd: '/repo',
+    };
+    expect(await denyOnlyPm.evaluate(echoCtx)).toBe('allow');
+    expect(denyOnlyPm.hasMatchingAllowRule(echoCtx)).toBe(false);
+
+    const allowPm = createPm({ allow: ['Bash(chmod *)'] });
+    const chmodCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: 'chmod +x script.sh',
+      cwd: '/repo',
+    };
+    expect(await allowPm.evaluate(chmodCtx)).toBe('allow');
+    expect(allowPm.hasMatchingAllowRule(chmodCtx)).toBe(true);
+  });
+
+  it('requires every segment of a compound command to match an allow rule', () => {
+    const partialPm = createPm({ allow: ['Bash(echo *)'] });
+    expect(
+      partialPm.hasMatchingAllowRule({
+        toolName: 'run_shell_command',
+        command: 'echo hi && ls',
+        cwd: '/repo',
+      }),
+    ).toBe(false);
+
+    const fullPm = createPm({ allow: ['Bash(echo *)', 'Bash(ls*)'] });
+    expect(
+      fullPm.hasMatchingAllowRule({
+        toolName: 'run_shell_command',
+        command: 'echo hi && ls -la',
+        cwd: '/repo',
+      }),
+    ).toBe(true);
+  });
+});

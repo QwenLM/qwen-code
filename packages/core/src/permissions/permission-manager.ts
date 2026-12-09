@@ -1982,6 +1982,48 @@ export class PermissionManager {
     return askRules.some((rule) => matches(rule, true));
   }
 
+  /**
+   * Returns true when the invocation is matched by an explicit `allow` rule
+   * (rather than falling through to a tool's default read-only permission).
+   */
+  hasMatchingAllowRule(ctx: PermissionCheckContext): boolean {
+    ctx = this.normalizePermissionContext(ctx);
+    const { toolName, command, cwd } = ctx;
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+
+    if (isShellTool) {
+      const pathCtx: PathMatchContext | undefined =
+        this.config.getProjectRoot && this.config.getCwd
+          ? {
+              projectRoot: this.config.getProjectRoot(),
+              cwd: cwd ?? this.config.getCwd(),
+            }
+          : undefined;
+      const cwdForOps = pathCtx?.cwd ?? process.cwd();
+      const cwdForPartition =
+        pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+      const heredocEntry = this.getHeredocPartitionEntry(
+        command,
+        toolName,
+        cwdForPartition,
+        cwdForOps,
+      );
+      if (heredocEntry.partition) {
+        return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
+      }
+
+      const subCommands = splitCommandForRules(command, toolName);
+      if (subCommands.length > 1) {
+        return subCommands.every(
+          (subCmd) =>
+            this.evaluateSingle({ ...ctx, command: subCmd }) === 'allow',
+        );
+      }
+    }
+
+    return this.evaluateSingle(ctx) === 'allow';
+  }
+
   private hasAskRuleForTool(toolName: string): boolean {
     return [...this.sessionRules.ask, ...this.persistentRules.ask].some(
       (rule) =>
