@@ -3737,6 +3737,48 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(r3[0]?.models['qwen3-coder']?.inputTokens).toBe(2000);
   });
 
+  it('switches a single-directory workspace to native discovery once cachedCountForRoot meets the default 32 threshold', async () => {
+    delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+    const proj = path.join(tmpHome, 'single-large-proj');
+    const ts = '2026-12-08T10:00:00.000Z';
+    for (let i = 0; i < 34; i++) {
+      const sid = `19604000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+      writeSessionTranscript(proj, sid, [
+        makeTranscriptHeader(sid, proj, ts),
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 10,
+          input: 10,
+          output: 5,
+          cached: 0,
+          thoughts: 0,
+          total: 15,
+          executionId: `ex-${i}`,
+        }),
+      ]);
+    }
+
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const readAt = Date.parse('2026-12-09T00:00:00.000Z');
+
+    // Cold load: only 1 project directory (< 32) and 0 cached entries -> Node discovery + --files-stdin
+    const coldRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(coldRecs).toHaveLength(34);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy.mock.calls[0]?.[1]).toContain('--files-stdin');
+    expect(spawnSpy.mock.calls[0]?.[1]).not.toContain('--projects-dir');
+
+    // Warm load: still 1 project directory (< 32), but cachedCountForRoot = 34 (>= 32) -> auto-switches to --projects-dir
+    const warmRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
+    expect(spawnSpy.mock.calls[1]?.[1]).toContain('--projects-dir');
+    expect(warmRecs).toEqual(coldRecs);
+  });
+
   it('distinguishes 10,001 duplicate vs distinct execution IDs under omission and hydrates multi-root future-backed collisions', async () => {
     process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = '0';
     const proj = path.join(tmpHome, 'cap-and-future');
@@ -4691,5 +4733,53 @@ describe('usage-scanner client resilience & schema invariants (binary-independen
       }),
     ).toBeNull();
     expect(exit2Spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects discovery index holes with matching frame counts and unknown header versions without retiring the binary', async () => {
+    // 1. Sparse index hole (idx: 0 and idx: 2) where entriesByIdx.size === discovered (2).
+    // A simple count equality check would falsely accept this stream; the gap check must fail closed.
+    const holeSpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"disc","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"disc","idx":2,"path":"/p/b.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"done","discovered":2}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(holeSpy as unknown as typeof spawn);
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(holeSpy).toHaveBeenCalledTimes(2);
+
+    // 2. Unknown header protocol version (version: 2) fails closed without retiring the binary.
+    const unknownVersionSpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":2,"type":"header"}\n{"type":"done","discovered":0}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(
+      unknownVersionSpy as unknown as typeof spawn,
+    );
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(unknownVersionSpy).toHaveBeenCalledTimes(2);
   });
 });
