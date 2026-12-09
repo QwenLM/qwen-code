@@ -5,7 +5,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { AuthType, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   buildAcpModelOptions,
   getCurrentAcpModelId,

@@ -2063,9 +2063,15 @@ importers:
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
+      undici:
+        specifier: 7.30.2
+        version: 7.30.2
       unified:
         specifier: ^11.0.0
         version: 11.0.5
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
     devDependencies:
       typescript:
         specifier: 5.8.3
