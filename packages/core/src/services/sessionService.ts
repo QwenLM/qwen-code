@@ -85,6 +85,7 @@ import type {
   ChatRecord,
   CustomTitleRecordPayload,
   FileHistorySnapshotRecordPayload,
+  MicrocompactionRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
@@ -6952,6 +6953,8 @@ function remapSystemPayloadForFork(
   remappedArtifactIds: Map<string, string>,
 ): ChatRecord['systemPayload'] {
   if (record.type !== 'system') return record.systemPayload;
+  const remapPromptId = (promptId: string) =>
+    remapForkPromptId(promptId, sourceSessionId, newSessionId);
   if (record.subtype === 'chat_compression') {
     const payload = record.systemPayload as
       | { promptIds?: Array<string | null> }
@@ -6960,11 +6963,22 @@ function remapSystemPayloadForFork(
     return {
       ...(payload ?? {}),
       promptIds: payload.promptIds.map((promptId) =>
-        typeof promptId === 'string'
-          ? remapForkPromptId(promptId, sourceSessionId, newSessionId)
-          : promptId,
+        typeof promptId === 'string' ? remapPromptId(promptId) : promptId,
       ),
     } as ChatRecord['systemPayload'];
+  }
+  if (record.subtype === 'microcompaction') {
+    const payload = record.systemPayload as
+      | MicrocompactionRecordPayload
+      | undefined;
+    if (!Array.isArray(payload?.edits)) return record.systemPayload;
+    return {
+      edits: payload.edits.map((edit) =>
+        typeof edit?.promptId === 'string'
+          ? { ...edit, promptId: remapPromptId(edit.promptId) }
+          : edit,
+      ),
+    };
   }
   if (record.subtype === 'file_history_snapshot') {
     return remapFileHistorySnapshotPayload(
@@ -6980,11 +6994,7 @@ function remapSystemPayloadForFork(
     if (typeof payload?.rootAgentPromptId === 'string') {
       payload = {
         ...payload,
-        rootAgentPromptId: remapForkPromptId(
-          payload.rootAgentPromptId,
-          sourceSessionId,
-          newSessionId,
-        ),
+        rootAgentPromptId: remapPromptId(payload.rootAgentPromptId),
       };
     }
     if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
@@ -7028,11 +7038,7 @@ function remapSystemPayloadForFork(
             ? {
                 tool_api_overlap_adjustment: {
                   ...adjustment,
-                  promptId: remapForkPromptId(
-                    adjustment.promptId,
-                    sourceSessionId,
-                    newSessionId,
-                  ),
+                  promptId: remapPromptId(adjustment.promptId),
                 },
               }
             : {}),
