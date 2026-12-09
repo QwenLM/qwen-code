@@ -10,8 +10,9 @@ type MessageEntry =
 
 export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrConflict': 'Merge conflict',
-  'sidebar.sessionPrCiFailed': 'CI failing',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI failing (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailed': 'Checks failing',
+  'sidebar.sessionPrCiFailedCount': (v) =>
+    `Checks failing (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} more`,
   'sidebar.sessionPrCiPending': 'CI running',
   'sidebar.sessionPrApproved': 'Approved',
@@ -33,8 +34,8 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrConflict': '存在冲突',
-  'sidebar.sessionPrCiFailed': 'CI 失败',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI 失败（${v?.['count'] ?? 0}）`,
+  'sidebar.sessionPrCiFailed': '检查失败',
+  'sidebar.sessionPrCiFailedCount': (v) => `检查失败（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.['count'] ?? 0} 项`,
   'sidebar.sessionPrCiPending': 'CI 运行中',
   'sidebar.sessionPrApproved': '已批准',
@@ -54,8 +55,9 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrConflict': 'Конфликт слияния',
-  'sidebar.sessionPrCiFailed': 'Ошибка CI',
-  'sidebar.sessionPrCiFailedCount': (v) => `Ошибка CI (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailed': 'Проверки не проходят',
+  'sidebar.sessionPrCiFailedCount': (v) =>
+    `Проверки не проходят (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrCiPending': 'CI выполняется',
   'sidebar.sessionPrApproved': 'Одобрено',

@@ -1598,6 +1598,30 @@ describe('PR attention catalog parity', () => {
   });
 });
 
+describe('PR failing-checks label parity', () => {
+  // The generic parity block above only requires a translation to differ from
+  // the key and from English, so any single catalog could drift back to its own
+  // wording while the suite stays green. Pin the exact values and the agreement
+  // with the dialog/autofix surfaces that render the same failing state.
+  it('pins the sidebar failing label to the dialog wording in all five locales', () => {
+    const expected = {
+      en: 'Checks failing',
+      'zh-CN': '检查失败',
+      'zh-TW': '檢查失敗',
+      ru: 'Проверки не проходят',
+      ar: 'الفحوصات فاشلة',
+    } as const;
+    for (const [language, label] of Object.entries(expected)) {
+      const lang = language as keyof typeof expected;
+      expect(getTranslator(lang)('sidebar.sessionPrCiFailed')).toBe(label);
+      expect(getTranslator(lang)('githubPrs.checksFailing')).toBe(label);
+      expect(
+        getTranslator(lang)('sidebar.sessionPrCiFailedCount', { count: 2 }),
+      ).toContain(label);
+    }
+  });
+});
+
 const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.addWatch',
   'autofixPrWatches.resume',

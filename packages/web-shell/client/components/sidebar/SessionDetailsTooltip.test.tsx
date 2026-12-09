@@ -401,7 +401,7 @@ describe('SessionDetailsTooltip', () => {
       ).toContain('Merge conflict');
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
-      ).toContain('CI failing (6)');
+      ).toContain('Checks failing (6)');
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
       ).toContain('CI / unit (+5 more)');
