@@ -377,7 +377,12 @@ const ReviewView: React.FC<ReviewViewProps> = ({
   onSubmit,
   onCancel,
 }) => {
-  const hasUnanswered = questions.some((q) => !answers[q.question]);
+  // Question text is model-supplied and only checked for uniqueness, so it can
+  // be an Object.prototype key. A plain read would report "constructor" as
+  // answered, hide the warning and render a row with no answer.
+  const answerOf = (q: Question): string =>
+    Object.hasOwn(answers, q.question) ? answers[q.question] : '';
+  const hasUnanswered = questions.some((q) => !answerOf(q));
   const [selectedAction, setSelectedAction] = useState<'submit' | 'cancel'>(
     'submit',
   );
@@ -425,7 +430,7 @@ const ReviewView: React.FC<ReviewViewProps> = ({
 
       <Box flexDirection="column">
         {questions
-          .filter((q) => !!answers[q.question])
+          .filter((q) => !!answerOf(q))
           .map((q) => (
             <Box
               key={q.question}
@@ -439,8 +444,10 @@ const ReviewView: React.FC<ReviewViewProps> = ({
                   →{' '}
                   {reviewAnswerDisplay(
                     q,
-                    answers[q.question],
-                    choiceStates[q.question],
+                    answerOf(q),
+                    Object.hasOwn(choiceStates, q.question)
+                      ? choiceStates[q.question]
+                      : undefined,
                   )}
                 </Text>
               </Box>
@@ -1387,7 +1394,13 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         onChat={() => handleChat('')}
         onChatFocusChange={handleChatFocusChange}
         getPreferredEditor={getPreferredEditor}
-        state={choiceStates[currentQuestion.question] ?? EMPTY_CHOICE_STATE}
+        state={
+          // Model-supplied question text can be an Object.prototype key, and a
+          // plain read would hand a prototype member to the view as its state.
+          (Object.hasOwn(choiceStates, currentQuestion.question)
+            ? choiceStates[currentQuestion.question]
+            : undefined) ?? EMPTY_CHOICE_STATE
+        }
         onStateChange={handleChoiceStateChange}
         isLastQuestion={currentQuestionIndex === questions.length - 1}
         onEditingCustomOption={handleEditingCustomOption}

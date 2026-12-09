@@ -444,4 +444,149 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
       ),
     );
   });
+
+  it('renders the Review tab when a question text collides with an Object.prototype key', async () => {
+    // Question text is model-supplied and only checked for uniqueness, so it can
+    // be "constructor". A preview question never dispatches choice state, so the
+    // review row must not read a prototype member off the plain state object.
+    const questions: Question[] = [
+      {
+        question: 'constructor',
+        header: 'Layout',
+        options: [
+          {
+            label: 'Compact',
+            description: 'Dense rows',
+            preview: 'compact preview',
+            recommended: true,
+          },
+          {
+            label: 'Roomy',
+            description: 'Spaced rows',
+            preview: 'roomy preview',
+          },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    writeKey(result.stdin, '\r'); // Q1 preview: pick the recommended option
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r'); // Q2: Redis
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('Compact (Recommended)');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        { constructor: 'Compact', 'Pick a cache?': 'Redis' },
+        { constructor: { preview: 'compact preview' } },
+      ),
+    );
+  });
+
+  it('renders a choice question whose text collides with an Object.prototype key', async () => {
+    // Same prototype-key hazard on the choice path: the view's state prop must
+    // not receive Object.prototype.constructor when no state was dispatched.
+    const questions: Question[] = [
+      {
+        question: 'constructor',
+        header: 'DB',
+        options: [
+          { label: 'PostgreSQL', description: 'Relational', recommended: true },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+    expect(result.lastFrame() ?? '').toContain('PostgreSQL');
+
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    expect(result.lastFrame() ?? '').toContain('Pick a cache?');
+
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('PostgreSQL (Recommended)');
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith({
+        constructor: 'PostgreSQL',
+        'Pick a cache?': 'Redis',
+      }),
+    );
+  });
+
+  it('treats an unanswered prototype-key question as unanswered on Review', async () => {
+    const questions: Question[] = [
+      {
+        question: 'constructor',
+        header: 'DB',
+        options: [
+          { label: 'PostgreSQL', description: 'Relational' },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: false,
+      },
+      {
+        question: 'Pick a cache?',
+        header: 'Cache',
+        options: [{ label: 'Redis', description: 'In-memory' }],
+        multiSelect: false,
+      },
+    ];
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Answer only Q2, then jump to Submit without answering Q1.
+    writeKey(result.stdin, '\t');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\t');
+    await result.waitUntilReady();
+
+    const frame = result.lastFrame() ?? '';
+    expect(frame).toContain('Review your answers:');
+    expect(frame).toContain('You have not answered all questions');
+    expect(frame).not.toContain('constructor');
+  });
 });
