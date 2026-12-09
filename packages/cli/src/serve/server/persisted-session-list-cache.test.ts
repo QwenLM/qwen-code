@@ -18,12 +18,14 @@ import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
+import type { BridgeSessionSummary } from '../acp-session-bridge.js';
 import {
   PersistedSessionListCache,
   isSessionCatalogRelevantFilename,
   type PersistedSessionListLookup,
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
+  type PersistedSessionPromptTimeEntry,
   type WatchSessionListDirectory,
 } from './persisted-session-list-cache.js';
 
@@ -4066,6 +4068,319 @@ describe('PersistedSessionListCache', () => {
       } finally {
         releaseFirstRecheck();
         statSpy?.mockRestore();
+        cache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('reconcile preserves a healthy watched incremental snapshot, marks sessionIds dirty, and discovers new files without a full rescan', async () => {
+      if (process.platform === 'darwin') return;
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-reconcile-'),
+      );
+      const chatsDir = path.join(tempRoot, 'chats');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const sidA = '550e8400-e29b-41d4-a716-446655440301';
+      const sidB = '550e8400-e29b-41d4-a716-446655440302';
+      fs.writeFileSync(path.join(chatsDir, `${sidA}.jsonl`), '{"a":1}\n');
+
+      const onSidecarDirty = vi.fn();
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+        onSidecarDirty,
+      });
+      const promptTimes = new Map<string, PersistedSessionPromptTimeEntry>([
+        [sidA, { value: '2026-08-10T00:00:00.000Z', persisted: true }],
+      ]);
+      const summaryA = {
+        sessionId: sidA,
+        workspaceCwd: '/w',
+        createdAt: '2026-08-10T00:00:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+      } as BridgeSessionSummary;
+      const initialSnap: PersistedSessionListSnapshot = {
+        sessions: [summaryA],
+        summaryById: new Map([[sidA, summaryA]]),
+        storageMetaById: new Map([
+          [sidA, { fileName: `${sidA}.jsonl`, mtimeMs: 1_000 }],
+        ]),
+        promptTimesBySessionId: promptTimes,
+        scanPages: 1,
+        truncated: false,
+        scanDurationMs: 1,
+      };
+      const loader = vi.fn(async () => initialSnap);
+      const refreshFiles = vi.fn(
+        async (
+          files: ReadonlySet<string>,
+          current: PersistedSessionListSnapshot,
+        ) => {
+          const nextSummaryById = new Map(current.summaryById);
+          const nextMeta = new Map(current.storageMetaById ?? []);
+          for (const file of files) {
+            const id = file.replace(/\.jsonl$/, '');
+            nextSummaryById.set(id, {
+              sessionId: id,
+              workspaceCwd: '/w',
+              createdAt: '2026-08-10T00:00:00.000Z',
+              clientCount: 0,
+              hasActivePrompt: false,
+              displayName: `refreshed:${id}`,
+            } as BridgeSessionSummary);
+            nextMeta.set(id, { fileName: file, mtimeMs: 2_000 });
+          }
+          return {
+            ...current,
+            sessions: [...nextSummaryById.values()],
+            summaryById: nextSummaryById,
+            storageMetaById: nextMeta,
+          };
+        },
+      );
+
+      try {
+        const cold = await cache.lookup(SCOPE, loader, {
+          watchDir: chatsDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        await cold.promise;
+        expect(loader).toHaveBeenCalledTimes(1);
+        const beforeVersions = cache.getCurrentVersions(SCOPE);
+        expect(beforeVersions?.hasHealthyWatcher).toBe(true);
+
+        // Add a brand-new transcript on disk AND reconcile with live sidA.
+        fs.writeFileSync(path.join(chatsDir, `${sidB}.jsonl`), '{"b":1}\n');
+        cache.reconcile(SCOPE, { sessionIds: [sidA] });
+
+        expect(onSidecarDirty).toHaveBeenCalledWith(initialSnap, sidA);
+        expect(promptTimes.has(sidA)).toBe(false);
+        expect(cache.getCurrentVersions(SCOPE)).toBeUndefined();
+
+        const next = await cache.lookup(SCOPE, loader, {
+          watchDir: chatsDir,
+          trustHealthyWatcher: true,
+          refreshFiles,
+        });
+        const snap = await next.promise;
+        // Must NOT trigger a full loader rescan; incremental refresh covers both.
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(refreshFiles).toHaveBeenCalledTimes(1);
+        const refreshedSet = refreshFiles.mock.calls[0]?.[0];
+        expect(refreshedSet?.has(`${sidA}.jsonl`)).toBe(true);
+        expect(refreshedSet?.has(`${sidB}.jsonl`)).toBe(true);
+        expect(snap.summaryById?.get(sidA)?.displayName).toBe(
+          `refreshed:${sidA}`,
+        );
+        expect(snap.summaryById?.get(sidB)?.displayName).toBe(
+          `refreshed:${sidB}`,
+        );
+        const afterVersions = cache.getCurrentVersions(SCOPE);
+        expect(afterVersions?.sidecarVersion).toBeGreaterThan(
+          beforeVersions!.sidecarVersion,
+        );
+      } finally {
+        cache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('reconcile falls back to full slot invalidation when unwatched, in-flight, or overflowing dirtyFiles', async () => {
+      // 1. Unwatched slot falls back to full invalidation.
+      const unwatched = new PersistedSessionListCache(2_000, 50_000);
+      const snap1 = snapshot(1);
+      const snap2 = snapshot(2);
+      const unwatchedLoader = vi
+        .fn()
+        .mockResolvedValueOnce(snap1)
+        .mockResolvedValueOnce(snap2);
+      await (
+        await unwatched.lookup(SCOPE, unwatchedLoader)
+      ).promise;
+      unwatched.reconcile(SCOPE, { sessionIds: ['s1'] });
+      const afterUnwatched = await (
+        await unwatched.lookup(SCOPE, unwatchedLoader)
+      ).promise;
+      expect(afterUnwatched).toBe(snap2);
+      expect(unwatchedLoader).toHaveBeenCalledTimes(2);
+      unwatched.clear();
+
+      // 2. In-flight full scan cannot install a stale value after reconcile.
+      const inflightCache = new PersistedSessionListCache(2_000, 50_000);
+      let releaseFirst!: () => void;
+      const firstGate = new Promise<void>((r) => {
+        releaseFirst = r;
+      });
+      const staleSnap = snapshot(1);
+      const freshSnap = snapshot(3);
+      const inflightLoader = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await firstGate;
+          return staleSnap;
+        })
+        .mockResolvedValueOnce(freshSnap);
+      const firstLookup = await inflightCache.lookup(SCOPE, inflightLoader);
+      inflightCache.reconcile(SCOPE);
+      releaseFirst();
+      expect(await firstLookup.promise).toBe(staleSnap);
+      expect(
+        await (
+          await inflightCache.lookup(SCOPE, inflightLoader)
+        ).promise,
+      ).toBe(freshSnap);
+      expect(inflightLoader).toHaveBeenCalledTimes(2);
+      inflightCache.clear();
+
+      // 3. Overflowing sessionIds (>64) falls back to full invalidation on watched slot.
+      if (process.platform === 'darwin') return;
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-reconcile-overflow-'),
+      );
+      const chatsDir = path.join(tempRoot, 'chats');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const overflowCache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+      });
+      const overflowLoader = vi.fn(async () => snapshot(1));
+      try {
+        await (
+          await overflowCache.lookup(SCOPE, overflowLoader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles: async (_files, current) => current,
+          })
+        ).promise;
+        expect(overflowLoader).toHaveBeenCalledTimes(1);
+        const manyIds = Array.from(
+          { length: 65 },
+          (_, i) =>
+            `550e8400-e29b-41d4-a716-44665544${String(i).padStart(4, '0')}`,
+        );
+        overflowCache.reconcile(SCOPE, { sessionIds: manyIds });
+        await (
+          await overflowCache.lookup(SCOPE, overflowLoader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles: async (_files, current) => current,
+          })
+        ).promise;
+        expect(overflowLoader).toHaveBeenCalledTimes(2);
+      } finally {
+        overflowCache.clear();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('reconcile landing while lightweight readdir is in flight is not cleared by the stale readdir', async () => {
+      if (process.platform === 'darwin') return;
+      const tempRoot = fs.mkdtempSync(
+        path.join(tmpdir(), 'qwen-cache-reconcile-race-'),
+      );
+      const chatsDir = path.join(tempRoot, 'chats');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const sidA = '550e8400-e29b-41d4-a716-446655440311';
+      const sidLate = '550e8400-e29b-41d4-a716-446655440312';
+      fs.writeFileSync(path.join(chatsDir, `${sidA}.jsonl`), '{"a":1}\n');
+
+      const cache = new PersistedSessionListCache(2_000, 50_000, {
+        watchedTtlMs: 30_000,
+      });
+      const summaryA = {
+        sessionId: sidA,
+        workspaceCwd: '/w',
+        createdAt: '2026-08-10T00:00:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+      } as BridgeSessionSummary;
+      const initialSnap: PersistedSessionListSnapshot = {
+        sessions: [summaryA],
+        summaryById: new Map([[sidA, summaryA]]),
+        storageMetaById: new Map([
+          [sidA, { fileName: `${sidA}.jsonl`, mtimeMs: 1_000 }],
+        ]),
+        scanPages: 1,
+        truncated: false,
+        scanDurationMs: 1,
+      };
+      const loader = vi.fn(async () => initialSnap);
+      const refreshFiles = vi.fn(
+        async (
+          files: ReadonlySet<string>,
+          current: PersistedSessionListSnapshot,
+        ) => {
+          const nextSummaryById = new Map(current.summaryById);
+          const nextMeta = new Map(current.storageMetaById ?? []);
+          for (const file of files) {
+            const id = file.replace(/\.jsonl$/, '');
+            nextSummaryById.set(id, {
+              sessionId: id,
+              workspaceCwd: '/w',
+              createdAt: '2026-08-10T00:00:00.000Z',
+              clientCount: 0,
+              hasActivePrompt: false,
+            } as BridgeSessionSummary);
+            nextMeta.set(id, { fileName: file, mtimeMs: 2_000 });
+          }
+          return {
+            ...current,
+            sessions: [...nextSummaryById.values()],
+            summaryById: nextSummaryById,
+            storageMetaById: nextMeta,
+          };
+        },
+      );
+
+      let readdirSpy: { mockRestore(): void } | undefined;
+      try {
+        await (
+          await cache.lookup(SCOPE, loader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles,
+          })
+        ).promise;
+
+        // First reconcile arms pendingDirReconcile. Intercept the first
+        // readdir so a second file + reconcile land AFTER the stale directory
+        // listing was captured and BEFORE it resolves.
+        cache.reconcile(SCOPE);
+        const origReaddir = fsPromises.readdir.bind(fsPromises);
+        let intercepted = false;
+        readdirSpy = vi.spyOn(fsPromises, 'readdir').mockImplementation(((
+          dir: Parameters<typeof fsPromises.readdir>[0],
+          options?: Parameters<typeof fsPromises.readdir>[1],
+        ) =>
+          (
+            origReaddir as (
+              d: Parameters<typeof fsPromises.readdir>[0],
+              o?: Parameters<typeof fsPromises.readdir>[1],
+            ) => Promise<unknown>
+          )(dir, options).then((result) => {
+            if (!intercepted && String(dir) === chatsDir) {
+              intercepted = true;
+              fs.writeFileSync(
+                path.join(chatsDir, `${sidLate}.jsonl`),
+                '{"late":1}\n',
+              );
+              cache.reconcile(SCOPE);
+            }
+            return result;
+          })) as typeof fsPromises.readdir);
+
+        const next = await (
+          await cache.lookup(SCOPE, loader, {
+            watchDir: chatsDir,
+            trustHealthyWatcher: true,
+            refreshFiles,
+          })
+        ).promise;
+        expect(intercepted).toBe(true);
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(next.summaryById?.has(sidLate)).toBe(true);
+      } finally {
+        readdirSpy?.mockRestore();
         cache.clear();
         fs.rmSync(tempRoot, { recursive: true, force: true });
       }

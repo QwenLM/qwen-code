@@ -3464,4 +3464,111 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       listSpy.mockRestore();
     }
   });
+
+  it('keeps row sidecars cached past 2s while a healthy filesystem watcher is active and refreshes on sidecar writes or unwatched fallback (issue #19594)', async () => {
+    const sid = '00000000-0000-4000-8000-000000000960';
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chats, { recursive: true });
+    await fs.writeFile(
+      path.join(chats, `${sid}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-item5',
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-06-01T00:01:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'healthy watcher sidecar' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    const sidecarPath = sessionArtifactSummarySidecarPath(chats, sid);
+    expect(writeSessionArtifactSummarySidecar(sidecarPath, 3)).toBe(true);
+
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => []),
+    } as unknown as AcpSessionBridge;
+
+    abortHarness.reads = 0;
+    abortHarness.abortOnRead = Number.MAX_SAFE_INTEGER;
+
+    try {
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(first.sessions[0]?.artifactCount).toBe(3);
+      expect(abortHarness.reads).toBe(1);
+
+      // Wait past the 2s unwatched sidecar TTL without mutating the sidecar.
+      await new Promise((r) => setTimeout(r, 2_100));
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir },
+      );
+      expect(second.sessions[0]?.artifactCount).toBe(3);
+      if (process.platform === 'darwin') {
+        // Unwatched platform still falls back to the 2s TTL.
+        expect(abortHarness.reads).toBe(2);
+      } else {
+        // Healthy watcher avoids re-reading unchanged sidecars every 2s.
+        expect(abortHarness.reads).toBe(1);
+
+        // Mutating the sidecar invalidates the row via watcher immediately.
+        expect(writeSessionArtifactSummarySidecar(sidecarPath, 8)).toBe(true);
+        await vi.waitFor(
+          async () => {
+            const updated = await listWorkspaceSessionsForResponse(
+              bridge,
+              workspaceCwd,
+              { view: 'organized', size: 20 },
+              { runtimeBaseDir },
+            );
+            expect(updated.sessions[0]?.artifactCount).toBe(8);
+          },
+          { timeout: 2_000, interval: 50 },
+        );
+        expect(abortHarness.reads).toBe(2);
+
+        // Positive control for unwatched fallback on non-darwin: when fs.watch
+        // fails to attach, the 2s sidecar TTL fallback remains active.
+        clearPersistedSessionListCacheForTest();
+        const watchFailSpy = vi
+          .spyOn(fsSync, 'watch')
+          .mockImplementation(() => {
+            throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+          });
+        try {
+          abortHarness.reads = 0;
+          const unwatched1 = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(unwatched1.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(1);
+          await new Promise((r) => setTimeout(r, 2_100));
+          const unwatched2 = await listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized', size: 20 },
+            { runtimeBaseDir },
+          );
+          expect(unwatched2.sessions[0]?.artifactCount).toBe(8);
+          expect(abortHarness.reads).toBe(2);
+        } finally {
+          watchFailSpy.mockRestore();
+        }
+      }
+    } finally {
+      abortHarness.abortOnRead = 2;
+    }
+  });
 });

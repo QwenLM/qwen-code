@@ -26,8 +26,6 @@ import {
   readWorktreeSessionMarker,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
-  readSessionArtifactSummarySidecarAsync,
-  readSessionGoalSidecar,
   toSessionPrInfo,
   type SessionArchiveState,
   type SessionGroupPresetColor,
@@ -39,14 +37,15 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  isPromptLedgerTerminalRecord,
-  readPromptLedgerRecordsAsync,
-} from '@qwen-code/acp-bridge/promptLedger';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
+import {
+  enrichArtifactSummaries,
+  enrichGoalSidecars,
+  enrichPromptContinuation,
+} from './session-list-sidecars.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import { preclassifyWorktreeCleanup } from './worktree-orphan-cleanup.js';
@@ -144,6 +143,7 @@ interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
 
 interface CachedCatalogSnapshot extends PersistedSessionListSnapshot {
   revalidateWorktree: boolean;
+  hasHealthyWatcher: boolean;
 }
 
 const persistedSidecarLoads = new WeakMap<
@@ -256,6 +256,30 @@ export function invalidateWorkspaceSessionListCache(
       workspaceCwd: options.workspaceCwd,
       archiveState,
     });
+  }
+}
+
+export interface ReconcileWorkspaceSessionListCacheOptions {
+  runtimeBaseDir: string;
+  workspaceCwd: string;
+  archiveStates: readonly SessionArchiveState[];
+  sessionIds?: readonly string[];
+}
+
+export function reconcileWorkspaceSessionListCache(
+  options: ReconcileWorkspaceSessionListCacheOptions,
+): void {
+  for (const archiveState of options.archiveStates) {
+    persistedSessionListCache.reconcile(
+      {
+        runtimeBaseDir: options.runtimeBaseDir,
+        workspaceCwd: options.workspaceCwd,
+        archiveState,
+      },
+      options.sessionIds !== undefined
+        ? { sessionIds: options.sessionIds }
+        : undefined,
+    );
   }
 }
 
@@ -904,146 +928,6 @@ async function enrichPrSidecars(
   }
 }
 
-/**
- * Enrich persisted session summaries with the restorable artifact count from
- * the summary sidecar so the header entry can show it at click time. Same
- * best-effort pattern as {@link enrichPrSidecars}: a missing or unreadable
- * sidecar is an UNKNOWN count, not zero artifacts, and leaves the field
- * unset. Runs before the live merge; a live entry's own count supersedes it.
- */
-async function enrichArtifactSummaries(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let count: number | undefined;
-    try {
-      const sidecarPath = sessionService.getArtifactSummaryPathForArchiveState(
-        sessionId,
-        archiveState,
-      );
-      // Yield between reads so a cancelled page stops doing work promptly.
-      const sidecar = signal
-        ? await readSessionArtifactSummarySidecarAsync(sidecarPath, { signal })
-        : await readSessionArtifactSummarySidecarAsync(sidecarPath);
-      count = sidecar?.artifactCount;
-    } catch {
-      signal?.throwIfAborted();
-      count = undefined;
-    }
-    if (count !== undefined && count > 0) {
-      bySessionId.set(sessionId, { ...summary, artifactCount: count });
-    }
-  }
-}
-
-/**
- * Enrich persisted session summaries with the goal list projection from
- * sidecar files, so the sidebar marker survives daemon restarts and shows
- * for unloaded/archived sessions the live-only Goals listing cannot see.
- * Same pattern as {@link enrichPrSidecars}; disk-only, no IPC probes. An
- * absent or unreadable sidecar leaves `goal` unset (no marker).
- */
-async function enrichGoalSidecars(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let sidecar: Awaited<ReturnType<typeof readSessionGoalSidecar>>;
-    try {
-      const sidecarPath = sessionService.getGoalSessionPathForArchiveState(
-        sessionId,
-        archiveState,
-      );
-      sidecar = signal
-        ? await readSessionGoalSidecar(sidecarPath, { signal })
-        : await readSessionGoalSidecar(sidecarPath);
-    } catch {
-      signal?.throwIfAborted();
-      sidecar = null;
-    }
-    if (sidecar) {
-      bySessionId.set(sessionId, {
-        ...summary,
-        goal: {
-          status: sidecar.status,
-          objective: sidecar.objective,
-          updatedAt: new Date(sidecar.updatedAt).toISOString(),
-        },
-      });
-    }
-  }
-}
-
-/**
- * Teardown flush codes: `flushPromptTerminals` publishes an `error` terminal
- * with one of these codes for every still-pending prompt when the daemon
- * shuts down, the agent channel exits, or the session is closed/killed. The
- * turn was cut off by teardown, not by a model failure, so the session can
- * offer "Continue execution" on its next load.
- */
-const CONTINUATION_TEARDOWN_CODES = new Set([
-  'daemon_shutdown',
-  'channel_closed',
-  'session_closed',
-  'session_killed',
-]);
-
-/**
- * Only the ledger's last record decides, so a small tail window suffices;
- * the reader drops a torn final line and falls back to the previous record.
- */
-const CONTINUATION_LEDGER_TAIL_BYTES = 4 * 1024;
-
-/**
- * Enrich persisted summaries with prompt-ledger continuation evidence so the
- * sidebar can mark sessions whose latest prompt was cut off mid-flight. Same
- * pattern as {@link enrichPrSidecars}; active sessions only — the ledger path
- * is the active one, and archived conversations are closed. Fail-closed: an
- * unreadable ledger leaves the field absent.
- */
-async function enrichPromptContinuation(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (archiveState !== 'active') return;
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let records: Awaited<ReturnType<typeof readPromptLedgerRecordsAsync>>;
-    try {
-      records = await readPromptLedgerRecordsAsync(
-        sessionService.getPromptLedgerPath(sessionId),
-        {
-          tailBytes: CONTINUATION_LEDGER_TAIL_BYTES,
-          ...(signal ? { signal } : {}),
-        },
-      );
-    } catch {
-      signal?.throwIfAborted();
-      continue;
-    }
-    const last = records[records.length - 1];
-    if (!last) continue;
-    const cutOff = !isPromptLedgerTerminalRecord(last)
-      ? true // dangling admission: no terminal ever landed
-      : last.terminal === 'interrupted' ||
-        (last.terminal === 'error' &&
-          last.code !== undefined &&
-          CONTINUATION_TEARDOWN_CODES.has(last.code));
-    if (cutOff) {
-      bySessionId.set(sessionId, { ...summary, needsContinuation: true });
-    }
-  }
-}
-
 function toSummary(item: {
   sessionId: string;
   cwd: string;
@@ -1385,12 +1269,16 @@ function readPersistedSidecars(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
+  hasHealthyWatcher: boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
+  // With a healthy directory watcher active, onSidecarDirty evicts individual
+  // rows on sidecar changes; only apply the 2s TTL fallback when unwatched.
   const sidecarExpired =
+    !hasHealthyWatcher &&
     cachedLoad !== undefined &&
     cachedLoad.settled &&
     cachedLoad.completedAt !== undefined &&
@@ -1501,6 +1389,7 @@ async function enrichCatalogPage(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
+  hasHealthyWatcher: boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
 ): Promise<void> {
   const selectedIds = new Set(page.map((session) => session.sessionId));
@@ -1527,6 +1416,7 @@ async function enrichCatalogPage(
             archiveState,
             signal,
             revalidateWorktree,
+            hasHealthyWatcher,
             isSessionRetirementFenced,
             getRuntimeRoots,
           ),
@@ -1880,21 +1770,25 @@ async function listAllPersistedSummaries(
 
   const snapshot = await lookup.promise;
   signal?.throwIfAborted();
+  const snapshotContentVersion = snapshot.truncated
+    ? undefined
+    : persistedSessionListCache.getSnapshotContentVersion(snapshot);
+  const currentVersions =
+    snapshotContentVersion !== undefined
+      ? persistedSessionListCache.getCurrentVersions(scope)
+      : undefined;
+  const matchedVersions =
+    snapshotContentVersion !== undefined &&
+    currentVersions !== undefined &&
+    currentVersions.contentVersion === snapshotContentVersion
+      ? currentVersions
+      : undefined;
   if (onCatalogVersionsObserved !== undefined) {
-    const snapshotContentVersion = snapshot.truncated
-      ? undefined
-      : persistedSessionListCache.getSnapshotContentVersion(snapshot);
-    const currentVersions =
-      snapshotContentVersion !== undefined
-        ? persistedSessionListCache.getCurrentVersions(scope)
-        : undefined;
     onCatalogVersionsObserved(
-      snapshotContentVersion !== undefined &&
-        currentVersions !== undefined &&
-        currentVersions.contentVersion === snapshotContentVersion
+      matchedVersions !== undefined
         ? {
-            contentVersion: snapshotContentVersion,
-            sidecarVersion: currentVersions.sidecarVersion,
+            contentVersion: snapshotContentVersion!,
+            sidecarVersion: matchedVersions.sidecarVersion,
           }
         : undefined,
     );
@@ -1924,6 +1818,7 @@ async function listAllPersistedSummaries(
   return {
     ...snapshot,
     revalidateWorktree: lookup.status === 'cache_hit',
+    hasHealthyWatcher: matchedVersions?.hasHealthyWatcher === true,
   };
 }
 
@@ -2325,6 +2220,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
+    persisted.hasHealthyWatcher,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2553,6 +2449,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
+    persisted.hasHealthyWatcher,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2878,6 +2775,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
         archiveState,
         readOptions.signal,
         cachedCatalog.revalidateWorktree,
+        cachedCatalog.hasHealthyWatcher,
         (id) => isBridgeSessionRetirementFenced(bridge, id),
       );
       return {
@@ -2915,6 +2813,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
       archiveState,
       readOptions.signal,
       cachedCatalog.revalidateWorktree,
+      cachedCatalog.hasHealthyWatcher,
       (id) => isBridgeSessionRetirementFenced(bridge, id),
     );
     mergedPage.sort((a, b) => {

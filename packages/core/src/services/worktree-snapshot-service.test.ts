@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -1223,6 +1223,57 @@ describe('worktreeSnapshotService (P6 U1)', () => {
     await expect(select()).resolves.toBeUndefined();
     await fs.writeFile(path.join(snapshotDir, archiveKey), '', 'utf-8');
     await expect(select()).resolves.toBeUndefined();
+  });
+
+  it('skips fs.readdir when archiveKey is explicitly provided and still scans when omitted', async () => {
+    await fs.mkdir(snapshotDir, { recursive: true });
+    const captured = await captureWorktreeSnapshot({
+      worktreePath: worktree,
+      snapshotDir,
+      meta: meta(),
+    });
+    const archiveKey = path.basename(captured.snapshotPath);
+    const readdirSpy = vi.spyOn(fs, 'readdir');
+    try {
+      const direct = await selectWorktreeSnapshot({
+        directory: snapshotDir,
+        sessionId: 'session-snap',
+        slug: 'snap',
+        archiveKey,
+      });
+      expect(direct?.snapshotPath).toBe(captured.snapshotPath);
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      const missing = await selectWorktreeSnapshot({
+        directory: snapshotDir,
+        sessionId: 'session-snap',
+        slug: 'snap',
+        archiveKey: 'session-snap.9999.9999.worktree-snapshot.tar.gz',
+      });
+      expect(missing).toBeUndefined();
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      await expect(
+        selectWorktreeSnapshot({
+          directory: snapshotDir,
+          sessionId: 'session-snap',
+          slug: 'snap',
+          archiveKey: `session-snap.1\0.worktree-snapshot.tar.gz`,
+        }),
+      ).rejects.toThrow('Invalid worktree snapshot archive key');
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      // Positive control: omitting archiveKey still discovers pairs via readdir.
+      const scanned = await selectWorktreeSnapshot({
+        directory: snapshotDir,
+        sessionId: 'session-snap',
+        slug: 'snap',
+      });
+      expect(scanned?.snapshotPath).toBe(captured.snapshotPath);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
   });
 
   it('matches an unchanged sha256 repository', async () => {

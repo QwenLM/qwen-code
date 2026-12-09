@@ -6,9 +6,13 @@
 
 import { createHash } from 'node:crypto';
 import fsPromises from 'node:fs/promises';
+import path from 'node:path';
 import type { Request, Response } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { readWorktreeSessionMarker } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  WORKTREE_SESSION_FILE,
+  readWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   SessionService,
@@ -18,6 +22,7 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
+import { runWithConcurrency } from '../concurrency.js';
 import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
 import { matchesIfNoneMatch } from './if-none-match.js';
 import {
@@ -35,10 +40,38 @@ import {
 
 const MAX_FAST_ETAG_ENTRIES = 256;
 const UNWATCHED_ETAG_MAX_AGE_MS = 2_000;
+const WORKTREE_VALIDATION_CONCURRENCY = 8;
+const COARSE_FS_CLOCK_TICK_MS = 50;
 
-interface WorktreeCheckTarget {
+interface WorktreeMarkerStamp {
+  dev: bigint;
+  ino: bigint;
+  nlink: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+interface ActiveWorktreeCheckTarget {
+  kind: 'active';
   path: string;
   sessionId: string;
+  markerStamp?: WorktreeMarkerStamp;
+}
+
+interface RemovedWorktreeCheckTarget {
+  kind: 'removed';
+  path: string;
+  sessionId: string;
+}
+
+type WorktreeCheckTarget =
+  | ActiveWorktreeCheckTarget
+  | RemovedWorktreeCheckTarget;
+
+interface RemovedWorktreeParentCheck {
+  dir: string;
+  stamp: string;
 }
 
 interface FastEtagRecord {
@@ -49,6 +82,9 @@ interface FastEtagRecord {
   liveFingerprint: string;
   pageSessionIds: readonly string[];
   worktreeTargets: readonly WorktreeCheckTarget[];
+  removedWorktreeParents: readonly RemovedWorktreeParentCheck[];
+  otherChatsDir?: string;
+  otherChatsDirStamp?: string;
   recordedAt: number;
 }
 
@@ -70,6 +106,8 @@ export interface SessionListEtagCapture {
   resolvedRuntimeBaseDir: string;
   archiveState: SessionArchiveState;
   orgStampBefore: string | undefined;
+  otherChatsDir: string | undefined;
+  otherChatsDirStampBefore: string | undefined;
 }
 
 const fastEtagEntries = new Map<string, FastEtagRecord>();
@@ -206,19 +244,168 @@ async function readOrgStamp(
   }
 }
 
-async function worktreeTargetsStillMatch(
-  targets: readonly WorktreeCheckTarget[],
+async function readRegularFileStamp(
+  filePath: string,
+  signal?: AbortSignal,
+): Promise<WorktreeMarkerStamp | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const st = await fsPromises.lstat(filePath, { bigint: true });
+    signal?.throwIfAborted();
+    if (!st.isFile()) return undefined;
+    return {
+      dev: st.dev,
+      ino: st.ino,
+      nlink: st.nlink,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+    };
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+function markerStampsEqual(
+  a: WorktreeMarkerStamp,
+  b: WorktreeMarkerStamp,
+): boolean {
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.nlink === b.nlink &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+function isMarkerStampSettled(
+  stamp: WorktreeMarkerStamp,
+  nowMs: number,
+): boolean {
+  const latestMs = Math.max(
+    Number(stamp.mtimeNs / 1_000_000n),
+    Number(stamp.ctimeNs / 1_000_000n),
+  );
+  return nowMs - latestMs >= COARSE_FS_CLOCK_TICK_MS;
+}
+
+async function isPathAbsent(
+  targetPath: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  for (const target of targets) {
+  signal?.throwIfAborted();
+  try {
+    await fsPromises.lstat(targetPath);
     signal?.throwIfAborted();
-    const ownerSessionId = await readWorktreeSessionMarker(target.path);
+    return false;
+  } catch (error) {
     signal?.throwIfAborted();
-    if (ownerSessionId !== target.sessionId) {
-      return false;
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+async function readDirectoryLstatStamp(
+  dirPath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const st = await fsPromises.lstat(dirPath, { bigint: true });
+    signal?.throwIfAborted();
+    if (!st.isDirectory()) return undefined;
+    return `${st.dev}:${st.ino}:${st.mode}`;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
+    return undefined;
+  }
+}
+
+async function readOptionalDirStamp(
+  dirPath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const st = await fsPromises.lstat(dirPath, { bigint: true });
+    signal?.throwIfAborted();
+    if (!st.isDirectory()) return undefined;
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
+    return undefined;
+  }
+}
+
+async function activeWorktreeTargetStillMatches(
+  target: ActiveWorktreeCheckTarget,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
+  const markerPath = path.join(target.path, WORKTREE_SESSION_FILE);
+  const savedStamp = target.markerStamp;
+  if (savedStamp !== undefined) {
+    const current = await readRegularFileStamp(markerPath, signal);
+    if (current !== undefined && markerStampsEqual(current, savedStamp)) {
+      return true;
+    }
+    target.markerStamp = undefined;
+  }
+  const preStat = await readRegularFileStamp(markerPath, signal);
+  const ownerSessionId = await readWorktreeSessionMarker(target.path);
+  signal?.throwIfAborted();
+  if (ownerSessionId !== target.sessionId) {
+    return false;
+  }
+  if (preStat !== undefined) {
+    const postStat = await readRegularFileStamp(markerPath, signal);
+    if (
+      postStat !== undefined &&
+      markerStampsEqual(preStat, postStat) &&
+      isMarkerStampSettled(postStat, Date.now())
+    ) {
+      target.markerStamp = postStat;
     }
   }
   return true;
+}
+
+async function worktreeTargetsStillMatch(
+  targets: readonly WorktreeCheckTarget[],
+  removedParents: readonly RemovedWorktreeParentCheck[],
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const checks: Array<() => Promise<boolean>> = [];
+  for (const parent of removedParents) {
+    checks.push(
+      async () =>
+        (await readDirectoryLstatStamp(parent.dir, signal)) === parent.stamp,
+    );
+  }
+  for (const target of targets) {
+    if (target.kind === 'removed') {
+      checks.push(() => isPathAbsent(target.path, signal));
+    } else {
+      checks.push(() => activeWorktreeTargetStillMatches(target, signal));
+    }
+  }
+  if (checks.length === 0) return true;
+  let failed = false;
+  await runWithConcurrency(
+    checks,
+    WORKTREE_VALIDATION_CONCURRENCY,
+    async (check) => {
+      const ok = await check();
+      if (!ok) failed = true;
+    },
+    { signal, shouldStop: () => failed },
+  );
+  signal?.throwIfAborted();
+  return !failed;
 }
 
 function getChatsDirForContext(
@@ -320,9 +507,24 @@ async function checkFastSessionListNotModified(
     return { orgStamp };
   }
 
+  if (record.otherChatsDir !== undefined) {
+    const otherStamp = await readOptionalDirStamp(
+      record.otherChatsDir,
+      ctx.signal,
+    );
+    if (otherStamp === undefined || otherStamp !== record.otherChatsDirStamp) {
+      return { orgStamp };
+    }
+  }
+
   if (
-    record.worktreeTargets.length > 0 &&
-    !(await worktreeTargetsStillMatch(record.worktreeTargets, ctx.signal))
+    (record.worktreeTargets.length > 0 ||
+      record.removedWorktreeParents.length > 0) &&
+    !(await worktreeTargetsStillMatch(
+      record.worktreeTargets,
+      record.removedWorktreeParents,
+      ctx.signal,
+    ))
   ) {
     return { orgStamp };
   }
@@ -368,11 +570,26 @@ export async function captureSessionListEtagBefore(
         ctx.signal,
       )))
     : 'none';
+  const otherChatsDir =
+    ctx.usePersisted && archiveState === 'active'
+      ? getChatsDirForContext(
+          ctx.workspaceCwd,
+          resolvedRuntimeBaseDir,
+          'archived',
+          ctx.worktreeRoot,
+        )
+      : undefined;
+  const otherChatsDirStampBefore =
+    otherChatsDir !== undefined
+      ? await readOptionalDirStamp(otherChatsDir, ctx.signal)
+      : undefined;
   return {
     cacheKey,
     resolvedRuntimeBaseDir,
     archiveState,
     orgStampBefore,
+    otherChatsDir,
+    otherChatsDirStampBefore,
   };
 }
 
@@ -409,17 +626,134 @@ export async function recordSessionListResponseEtag(
   if (orgStamp !== capture.orgStampBefore) return;
 
   const worktreeTargets: WorktreeCheckTarget[] = [];
+  const removedSessions: Array<{
+    sessionId: string;
+    path: string;
+    archiveKey: string;
+    canRestore: boolean;
+  }> = [];
   for (const session of result.sessions) {
-    // Removed worktrees derive canRestore from snapshot files outside
-    // chats/, so skip fast-path ETag memoization for pages containing them.
-    if (session.worktree?.worktreeRemoved !== undefined) {
-      return;
-    }
-    if (session.worktree?.path) {
+    const wt = session.worktree;
+    if (!wt) continue;
+    if (wt.worktreeRemoved !== undefined) {
+      if (!wt.path) {
+        fastEtagEntries.delete(capture.cacheKey);
+        return;
+      }
+      removedSessions.push({
+        sessionId: session.sessionId,
+        path: wt.path,
+        archiveKey: wt.worktreeRemoved.archiveKey,
+        canRestore: wt.canRestore === true,
+      });
       worktreeTargets.push({
-        path: session.worktree.path,
+        kind: 'removed',
+        path: wt.path,
         sessionId: session.sessionId,
       });
+    } else if (wt.path) {
+      worktreeTargets.push({
+        kind: 'active',
+        path: wt.path,
+        sessionId: session.sessionId,
+      });
+    }
+  }
+
+  const removedWorktreeParents: RemovedWorktreeParentCheck[] = [];
+  let otherChatsDir: string | undefined;
+  let otherChatsDirStamp: string | undefined;
+  if (removedSessions.length > 0) {
+    const chatsDir = getChatsDirForContext(
+      ctx.workspaceCwd,
+      capture.resolvedRuntimeBaseDir,
+      capture.archiveState,
+      ctx.worktreeRoot,
+    );
+    if (capture.archiveState === 'active') {
+      if (
+        capture.otherChatsDir === undefined ||
+        capture.otherChatsDirStampBefore === undefined
+      ) {
+        fastEtagEntries.delete(capture.cacheKey);
+        return;
+      }
+      const afterOtherStamp = await readOptionalDirStamp(
+        capture.otherChatsDir,
+        ctx.signal,
+      );
+      if (
+        afterOtherStamp === undefined ||
+        afterOtherStamp !== capture.otherChatsDirStampBefore
+      ) {
+        fastEtagEntries.delete(capture.cacheKey);
+        return;
+      }
+      otherChatsDir = capture.otherChatsDir;
+      otherChatsDirStamp = afterOtherStamp;
+    }
+
+    const uniqueParentDirs = [
+      ...new Set(removedSessions.map((entry) => path.dirname(entry.path))),
+    ];
+    let removedValid = true;
+    await runWithConcurrency(
+      uniqueParentDirs,
+      WORKTREE_VALIDATION_CONCURRENCY,
+      async (dir) => {
+        const stamp = await readDirectoryLstatStamp(dir, ctx.signal);
+        if (stamp === undefined) {
+          removedValid = false;
+          return;
+        }
+        removedWorktreeParents.push({ dir, stamp });
+      },
+      { signal: ctx.signal, shouldStop: () => !removedValid },
+    );
+    if (!removedValid) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
+    }
+
+    await runWithConcurrency(
+      removedSessions,
+      WORKTREE_VALIDATION_CONCURRENCY,
+      async (entry) => {
+        if (!(await isPathAbsent(entry.path, ctx.signal))) {
+          removedValid = false;
+          return;
+        }
+        // If active canRestore relies on an interrupted snapshot move in
+        // chats/archive rather than a complete owned pair inside chats/, skip
+        // memoization.
+        if (capture.archiveState === 'active' && entry.canRestore) {
+          if (!entry.archiveKey.endsWith('.tar.gz')) {
+            removedValid = false;
+            return;
+          }
+          const metaKey = `${entry.archiveKey.slice(0, -'.tar.gz'.length)}.json`;
+          const [archiveInChats, metaInChats] = await Promise.all([
+            readRegularFileStamp(
+              path.join(chatsDir, entry.archiveKey),
+              ctx.signal,
+            ),
+            readRegularFileStamp(path.join(chatsDir, metaKey), ctx.signal),
+          ]);
+          if (
+            archiveInChats === undefined ||
+            metaInChats === undefined ||
+            archiveInChats.nlink !== 1n ||
+            metaInChats.nlink !== 1n
+          ) {
+            removedValid = false;
+          }
+        }
+      },
+      { signal: ctx.signal, shouldStop: () => !removedValid },
+    );
+    if (!removedValid) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
     }
   }
 
@@ -453,6 +787,10 @@ export async function recordSessionListResponseEtag(
     liveFingerprint: liveFingerprintWithFence,
     pageSessionIds,
     worktreeTargets,
+    removedWorktreeParents,
+    ...(otherChatsDir !== undefined
+      ? { otherChatsDir, otherChatsDirStamp }
+      : {}),
     recordedAt: Date.now(),
   });
 }

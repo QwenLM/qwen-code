@@ -17,7 +17,7 @@
  * over a recreated HEAD.
  */
 
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import * as tar from 'tar';
@@ -894,6 +894,7 @@ export async function selectWorktreeSnapshot(options: {
   if (
     archiveKey !== undefined &&
     (archiveKey.length === 0 ||
+      archiveKey.includes('\0') ||
       archiveKey.includes('..') ||
       archiveKey.includes('/') ||
       archiveKey.includes('\\') ||
@@ -917,27 +918,31 @@ export async function selectWorktreeSnapshot(options: {
   if (!directoryStat.isDirectory()) {
     throw new Error('Snapshot directory is not a directory');
   }
-  const names = await fs.readdir(options.directory);
-  const prefix = `${options.sessionId}.`;
-  const matchingNames = names.filter(
-    (name) =>
-      name.startsWith(prefix) &&
-      (name.endsWith(archiveSuffix) || name.endsWith(metaSuffix)),
-  );
-  if (archiveKey !== undefined && !matchingNames.includes(archiveKey)) {
-    return undefined;
+  let bases: Set<string>;
+  if (archiveKey !== undefined) {
+    // Known archiveKey identifies one pair directly; avoid an O(N) readdir of chats/.
+    bases = new Set([archiveKey.slice(0, -'.tar.gz'.length)]);
+  } else {
+    const names = await fs.readdir(options.directory);
+    const prefix = `${options.sessionId}.`;
+    const matchingNames = names.filter(
+      (name) =>
+        name.startsWith(prefix) &&
+        (name.endsWith(archiveSuffix) || name.endsWith(metaSuffix)),
+    );
+    bases = new Set(
+      matchingNames.map((name) =>
+        name.endsWith(archiveSuffix)
+          ? name.slice(0, -'.tar.gz'.length)
+          : name.slice(0, -'.json'.length),
+      ),
+    );
   }
-  const bases = new Set(
-    (archiveKey === undefined ? matchingNames : [archiveKey]).map((name) =>
-      name.endsWith(archiveSuffix)
-        ? name.slice(0, -'.tar.gz'.length)
-        : name.slice(0, -'.json'.length),
-    ),
-  );
   const selected: SelectedWorktreeSnapshot[] = [];
   for (const base of [...bases].sort()) {
     const snapshotPath = path.join(options.directory, `${base}.tar.gz`);
     const metaPath = path.join(options.directory, `${base}.json`);
+    let snapshotMtimeNs: bigint | undefined;
     for (const file of [snapshotPath, metaPath]) {
       let stat;
       try {
@@ -959,6 +964,9 @@ export async function selectWorktreeSnapshot(options: {
       if (file === metaPath && stat.size > 64n * 1024n) {
         throw new Error(`Snapshot metadata exceeds 64 KiB: ${file}`);
       }
+      if (file === snapshotPath) {
+        snapshotMtimeNs = stat.mtimeNs;
+      }
     }
     const meta = await readWorktreeSnapshotMeta(metaPath);
     if (
@@ -976,8 +984,12 @@ export async function selectWorktreeSnapshot(options: {
       }
       continue;
     }
-    const mtimeNs = (await fs.lstat(snapshotPath, { bigint: true })).mtimeNs;
-    selected.push({ snapshotPath, metaPath, meta, mtimeNs });
+    selected.push({
+      snapshotPath,
+      metaPath,
+      meta,
+      mtimeNs: snapshotMtimeNs!,
+    });
   }
   selected.sort(
     (a, b) =>

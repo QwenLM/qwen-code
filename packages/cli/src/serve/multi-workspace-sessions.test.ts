@@ -9448,19 +9448,28 @@ describe('workspace session live-state route', () => {
       const ids = (body: { sessions: Array<{ sessionId: string }> }) =>
         body.sessions.map((s) => s.sessionId);
 
+      const reconcileSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'reconcile',
+      );
       const invalidateSpy = vi.spyOn(
         PersistedSessionListCache.prototype,
         'invalidate',
       );
+      const listSessionsSpy = vi.spyOn(
+        SessionService.prototype,
+        'listSessions',
+      );
 
       try {
         // Pin the bridge's first live-state exposure BEFORE the caches fill,
-        // so the invalidation asserted below can only come from the
+        // so the reconcile asserted below can only come from the
         // version-comparison arm — never the first-exposure arm.
         await request(app)
           .get(liveStatePath('secondary-id'))
           .set('Host', host())
           .expect(200);
+        reconcileSpy.mockClear();
         invalidateSpy.mockClear();
 
         // Populate both cache scopes.
@@ -9468,6 +9477,7 @@ describe('workspace session live-state route', () => {
         expect(ids((await organized('&archiveState=archived')).body)).toEqual([
           archivedOne,
         ]);
+        const coldListCalls = listSessionsSpy.mock.calls.length;
 
         // A daemon-observed mutation lands and advances the catalog clock.
         const activeTwo = '550e8400-e29b-41d4-a716-446655440203';
@@ -9489,25 +9499,29 @@ describe('workspace session live-state route', () => {
         await archiveStoredSession(SECONDARY_CWD, archivedTwo);
         secondaryBridge.markSessionCatalogChanged();
 
-        // The live-state exposure invalidates both scopes before answering.
+        // The live-state exposure reconciles both scopes before answering
+        // without wiping a healthy watched catalog cache.
         const live = await request(app)
           .post('/sessions/live-state')
           .set('Host', host())
           .send({ workspaces: ['secondary-id'] })
           .expect(200);
         expect(live.body.workspaces[0].catalogVersion.revision).toBe(1);
-        expect(invalidateSpy).toHaveBeenCalledWith(
+        expect(reconcileSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             workspaceCwd: SECONDARY_CWD,
             archiveState: 'active',
           }),
+          expect.anything(),
         );
-        expect(invalidateSpy).toHaveBeenCalledWith(
+        expect(reconcileSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             workspaceCwd: SECONDARY_CWD,
             archiveState: 'archived',
           }),
+          undefined,
         );
+        expect(invalidateSpy).not.toHaveBeenCalled();
         expect(ids((await organized('')).body).sort()).toEqual([
           activeOne,
           activeTwo,
@@ -9515,14 +9529,21 @@ describe('workspace session live-state route', () => {
         expect(
           ids((await organized('&archiveState=archived')).body).sort(),
         ).toEqual([archivedOne, archivedTwo]);
+        if (process.platform !== 'darwin') {
+          // On watched platforms, live-state reconciliation discovers new files
+          // incrementally without re-running full SessionService.listSessions scans.
+          expect(listSessionsSpy.mock.calls.length).toBe(coldListCalls);
+        }
 
         // An unchanged high-frequency poll must NOT trigger any route-layer
-        // cache invalidation, and both session lists remain accurate.
+        // cache reconcile or invalidation, and both session lists remain accurate.
+        reconcileSpy.mockClear();
         invalidateSpy.mockClear();
         await request(app)
           .get(liveStatePath('secondary-id'))
           .set('Host', host())
           .expect(200);
+        expect(reconcileSpy).not.toHaveBeenCalled();
         expect(invalidateSpy).not.toHaveBeenCalled();
         expect(ids((await organized('')).body).sort()).toEqual([
           activeOne,
@@ -9548,7 +9569,9 @@ describe('workspace session live-state route', () => {
           activeThree,
         ]);
       } finally {
+        reconcileSpy.mockRestore();
         invalidateSpy.mockRestore();
+        listSessionsSpy.mockRestore();
       }
     });
   });
@@ -9584,13 +9607,17 @@ describe('workspace session live-state route', () => {
       const ids = (body: { sessions: Array<{ sessionId: string }> }) =>
         body.sessions.map((s) => s.sessionId);
 
+      const reconcileSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'reconcile',
+      );
       const invalidateSpy = vi.spyOn(
         PersistedSessionListCache.prototype,
         'invalidate',
       );
       try {
         // Deliberately fill both organized scopes BEFORE any live-state request:
-        // the invalidation asserted below can only come from the first-exposure
+        // the reconcile asserted below can only come from the first-exposure
         // arm (no lastExposed entry for this bridge yet), not version comparison.
         expect(ids((await organized('')).body)).toEqual([activeOne]);
         expect(ids((await organized('&archiveState=archived')).body)).toEqual([
@@ -9617,7 +9644,8 @@ describe('workspace session live-state route', () => {
         await archiveStoredSession(SECONDARY_CWD, archivedTwo);
 
         // The revision is unchanged, yet the first exposure must still
-        // invalidate both scopes before answering.
+        // reconcile both scopes before answering.
+        reconcileSpy.mockClear();
         invalidateSpy.mockClear();
         const live = await request(app)
           .get(liveStatePath('secondary-id'))
@@ -9625,18 +9653,21 @@ describe('workspace session live-state route', () => {
           .expect(200);
         expect(live.body.catalogVersion.revision).toBe(0);
         expect(secondaryBridge.getSessionCatalogVersion().revision).toBe(0);
-        expect(invalidateSpy).toHaveBeenCalledWith(
+        expect(reconcileSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             workspaceCwd: SECONDARY_CWD,
             archiveState: 'active',
           }),
+          expect.anything(),
         );
-        expect(invalidateSpy).toHaveBeenCalledWith(
+        expect(reconcileSpy).toHaveBeenCalledWith(
           expect.objectContaining({
             workspaceCwd: SECONDARY_CWD,
             archiveState: 'archived',
           }),
+          undefined,
         );
+        expect(invalidateSpy).not.toHaveBeenCalled();
         expect(ids((await organized('')).body).sort()).toEqual([
           activeOne,
           activeTwo,
@@ -9645,7 +9676,103 @@ describe('workspace session live-state route', () => {
           ids((await organized('&archiveState=archived')).body).sort(),
         ).toEqual([archivedOne, archivedTwo]);
       } finally {
+        reconcileSpy.mockRestore();
         invalidateSpy.mockRestore();
+      }
+    });
+  });
+
+  it('reconciles live and recently-closed session updates without wiping the persisted catalog cache (issue #19594)', async () => {
+    await withRuntimeDir(async () => {
+      const liveSid = '550e8400-e29b-41d4-a716-446655440221';
+      const coldSid = '550e8400-e29b-41d4-a716-446655440222';
+      await writeStoredSession({
+        sessionId: liveSid,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'live session prompt',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      await writeStoredSession({
+        sessionId: coldSid,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:01:00.000Z',
+        prompt: 'cold session prompt',
+        mtime: new Date('2026-07-08T00:01:00.000Z'),
+      });
+
+      const liveSummary = makeSummary(liveSid, SECONDARY_CWD);
+      const { app, secondaryBridge } = makeHarness({
+        secondarySummaries: [liveSummary],
+      });
+
+      const organized = () =>
+        request(app)
+          .get('/workspaces/secondary-id/sessions?view=organized')
+          .set('Host', host())
+          .expect(200);
+
+      const listSessionsSpy = vi.spyOn(
+        SessionService.prototype,
+        'listSessions',
+      );
+      const reconcileSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'reconcile',
+      );
+
+      try {
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+
+        const initial = await organized();
+        expect(
+          initial.body.sessions
+            .map((s: { sessionId: string }) => s.sessionId)
+            .sort(),
+        ).toEqual([liveSid, coldSid]);
+        const scansAfterCold = listSessionsSpy.mock.calls.length;
+
+        // Simulate live session closing right after writing a manual title on
+        // disk: live-state sees liveSid disappear from the bridge while
+        // catalogVersion advances, so reconcile must still include liveSid from
+        // the prior exposure's liveSessionIds and surface its new title without
+        // wiping the persisted catalog cache.
+        const service = new SessionService(SECONDARY_CWD);
+        expect(
+          await service.renameSession(liveSid, 'Updated Before Close'),
+        ).toBe(true);
+        await secondaryBridge.closeSession(liveSid);
+        secondaryBridge.markSessionCatalogChanged();
+
+        reconcileSpy.mockClear();
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        expect(reconcileSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'active',
+          }),
+          expect.objectContaining({
+            sessionIds: expect.arrayContaining([liveSid]),
+          }),
+        );
+
+        const after = await organized();
+        const refreshed = after.body.sessions.find(
+          (s: { sessionId: string }) => s.sessionId === liveSid,
+        );
+        expect(refreshed?.displayName).toBe('Updated Before Close');
+        if (process.platform !== 'darwin') {
+          expect(listSessionsSpy.mock.calls.length).toBe(scansAfterCold);
+        }
+      } finally {
+        listSessionsSpy.mockRestore();
+        reconcileSpy.mockRestore();
       }
     });
   });

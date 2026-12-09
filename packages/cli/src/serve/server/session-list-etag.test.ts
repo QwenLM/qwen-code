@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
@@ -13,6 +14,7 @@ import {
   SessionOrganizationService,
   SessionService,
   Storage,
+  WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
@@ -1139,6 +1141,266 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     } finally {
       statSpy.mockRestore();
       peekSpy.mockRestore();
+    }
+  });
+
+  it('validates worktree markers concurrently on 304 and uses settled lstat stamps on subsequent checks while catching rewrites/removals (issue #19594)', async () => {
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    await fs.mkdir(wtRoot, { recursive: true });
+    const count = 10;
+    const sids: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const sid = `550e8400-e29b-41d4-a716-4466554406${String(i).padStart(2, '0')}`;
+      sids.push(sid);
+      await writeTranscript(sid, `wt ${i}`);
+      const wtPath = path.join(wtRoot, `slug-${i}`);
+      await fs.mkdir(wtPath, { recursive: true });
+      await createWorktreeSessionMarkerExclusive(wtPath, sid);
+      await writeWorktreeSession(path.join(chatsDir, `${sid}.worktree.json`), {
+        slug: `slug-${i}`,
+        worktreePath: wtPath,
+        worktreeBranch: `worktree/slug-${i}`,
+        originalCwd: workspaceCwd,
+        originalBranch: 'main',
+        worktreeBase: '0'.repeat(40),
+        originalHeadCommit: '0'.repeat(40),
+      });
+    }
+    // Let marker timestamps settle past the 50ms coarse FS tick window.
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=50`;
+    const initial = await get(url).expect(200);
+    const etag = initial.headers['etag'] as string;
+    expect(etag).toMatch(/^W\/"sl-/);
+    // Warm past the initial prompt-time sidecar write + coarse clock tick so
+    // fast-path ETag is recorded on a settled catalog snapshot.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Clear and re-record cleanly once prompt-time sidecars have settled so the
+    // very next conditional request exercises the 1st fast-304 pass (cold
+    // markerStamp) and the following one exercises the 2nd pass (cached stamp).
+    clearSessionListEtagCache();
+    const settled = await get(url).expect(200);
+    const settledEtag = settled.headers['etag'] as string;
+
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    const origLstat = fs.lstat;
+    let inFlightLstat = 0;
+    let maxConcurrentLstat = 0;
+    let markerLstatCalls = 0;
+    const lstatSpy = vi
+      .spyOn(fs, 'lstat')
+      .mockImplementation(async (p, ...rest) => {
+        if (String(p).endsWith(WORKTREE_SESSION_FILE)) {
+          markerLstatCalls += 1;
+          inFlightLstat += 1;
+          if (inFlightLstat > maxConcurrentLstat) {
+            maxConcurrentLstat = inFlightLstat;
+          }
+          try {
+            await new Promise((r) => setTimeout(r, 15));
+            return await origLstat(p, ...(rest as []));
+          } finally {
+            inFlightLstat -= 1;
+          }
+        }
+        return origLstat(p, ...(rest as []));
+      });
+
+    try {
+      // First 304 validates concurrently (maxConcurrentLstat > 1), doing preStat
+      // + postStat around readWorktreeSessionMarker (2*count lstats on default
+      // fsPromises) and populates settled marker stamps without calling lookup.
+      await get(url).set('If-None-Match', settledEtag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+      expect(maxConcurrentLstat).toBeGreaterThan(1);
+      expect(markerLstatCalls).toBe(count * 2);
+
+      // Second 304 hits the lstat-stamp fast path: exactly 1 lstat per marker
+      // (no preStat/postStat/readWorktreeSessionMarker round-trip).
+      markerLstatCalls = 0;
+      await get(url).set('If-None-Match', settledEtag).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+      expect(markerLstatCalls).toBe(count);
+
+      // Rewriting a marker file with a foreign session ID must still invalidate
+      // fast 304 immediately even after markerStamp was cached.
+      const mutatedPath = path.join(wtRoot, 'slug-0', WORKTREE_SESSION_FILE);
+      await fs.writeFile(
+        mutatedPath,
+        '550e8400-e29b-41d4-a716-446655449999\n',
+        'utf-8',
+      );
+      const afterRewrite = await get(url)
+        .set('If-None-Match', settledEtag)
+        .expect(200);
+      expect(afterRewrite.headers['etag']).not.toBe(settledEtag);
+    } finally {
+      lstatSpy.mockRestore();
+      lookupSpy.mockRestore();
+    }
+  });
+
+  it('memoizes fast 304 for pages containing removed worktrees and invalidates on snapshot, twin, checkout, or parent-symlink changes (issue #19594)', async () => {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workspaceCwd });
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    await fs.mkdir(wtRoot, { recursive: true });
+    const remSid = '550e8400-e29b-41d4-a716-446655440701';
+    const remArchiveKey = `${remSid}.1700000000000.1234.worktree-snapshot.tar.gz`;
+    const remMetaKey = `${remSid}.1700000000000.1234.worktree-snapshot.json`;
+    const remWtPath = path.join(wtRoot, 'removed-slug');
+    const makeMeta = () =>
+      JSON.stringify({
+        version: 2,
+        sessionId: remSid,
+        slug: 'removed-slug',
+        baseCommit: '0'.repeat(40),
+        headCommit: '0'.repeat(40),
+        branch: '',
+        dirty: { tracked: 0, untracked: 0, deleted: [] },
+        createdAt: 1700000000000,
+      });
+
+    await writeTranscript(remSid, 'removed worktree session');
+    await fs.writeFile(path.join(chatsDir, remArchiveKey), 'fake-tar-gz');
+    await fs.writeFile(path.join(chatsDir, remMetaKey), makeMeta());
+    await writeWorktreeSession(path.join(chatsDir, `${remSid}.worktree.json`), {
+      slug: 'removed-slug',
+      worktreePath: remWtPath,
+      worktreeBranch: 'worktree/removed-slug',
+      originalCwd: workspaceCwd,
+      workspaceCwd,
+      originalBranch: 'main',
+      worktreeBase: '0'.repeat(40),
+      originalHeadCommit: '0'.repeat(40),
+      worktreeRemoved: { archiveKey: remArchiveKey },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const cold = await get(url).expect(200);
+    expect(cold.body.sessions[0]?.worktree?.worktreeRemoved?.archiveKey).toBe(
+      remArchiveKey,
+    );
+    expect(cold.body.sessions[0]?.worktree?.canRestore).toBe(true);
+    const etag1 = cold.headers['etag'] as string;
+    // Settle past the initial prompt-time sidecar write on first cold list.
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag1).expect(304);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const lookupSpy = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+    try {
+      // Steady-state conditional request hits fast 304 without touching lookup.
+      await get(url).set('If-None-Match', etag1).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 1. Creating an archived twin in archived chats flips canRestore false
+      // and must invalidate fast 304.
+      const archivedDir = Storage.runWithResolvedRuntimeBaseDir(
+        runtimeBaseDir,
+        () =>
+          new SessionService(workspaceCwd).getChatsDirForArchiveState(
+            'archived',
+          ),
+      );
+      await fs.mkdir(archivedDir, { recursive: true });
+      await fs.writeFile(path.join(archivedDir, `${remSid}.jsonl`), '{}\n');
+      const afterTwin = await get(url).set('If-None-Match', etag1).expect(200);
+      expect(afterTwin.body.sessions[0]?.worktree?.canRestore).toBe(false);
+      const etag2 = afterTwin.headers['etag'] as string;
+      expect(etag2).not.toBe(etag1);
+
+      // Remove the archived twin, wait past the 50ms coarse FS tick on chats/
+      // (created by mkdir(chats/archive)), and re-warm fast 304.
+      await fs.unlink(path.join(archivedDir, `${remSid}.jsonl`));
+      await new Promise((r) => setTimeout(r, 80));
+      const restoredCanRestore = await get(url)
+        .set('If-None-Match', etag2)
+        .expect(200);
+      expect(restoredCanRestore.body.sessions[0]?.worktree?.canRestore).toBe(
+        true,
+      );
+      const etag3 = restoredCanRestore.headers['etag'] as string;
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag3).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 2. Deleting the snapshot archive in chats/ flips canRestore false and
+      // invalidates fast 304.
+      await fs.unlink(path.join(chatsDir, remArchiveKey));
+      await new Promise((r) => setTimeout(r, 80));
+      const afterSnapshotDelete = await get(url)
+        .set('If-None-Match', etag3)
+        .expect(200);
+      expect(afterSnapshotDelete.body.sessions[0]?.worktree?.canRestore).toBe(
+        false,
+      );
+      const etag4 = afterSnapshotDelete.headers['etag'] as string;
+      // Let lastDirMutationAt recorded during the post-unlink reconcile settle.
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag4).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      // 3. Reappearing directory at worktree.path invalidates fast 304 (even
+      // if the response body happens to stay 304 via full recompute, lookup
+      // must run instead of trusting the stale removed-path fast record).
+      await fs.mkdir(remWtPath, { recursive: true });
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag4);
+      expect(lookupSpy).toHaveBeenCalled();
+      await fs.rm(remWtPath, { recursive: true, force: true });
+
+      // 4. Replacing .qwen/worktrees with a symlink invalidates fast 304.
+      await fs.writeFile(path.join(chatsDir, remArchiveKey), 'fake-tar-gz');
+      await new Promise((r) => setTimeout(r, 80));
+      const beforeSymlink = await get(url).expect(200);
+      expect(beforeSymlink.body.sessions[0]?.worktree?.canRestore).toBe(true);
+      const etag5 = beforeSymlink.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etag5).expect(304);
+      expect(lookupSpy).not.toHaveBeenCalled();
+
+      const gitDirTarget = path.join(workspaceCwd, '.git');
+      await fs.rm(wtRoot, { recursive: true, force: true });
+      await fs.symlink(gitDirTarget, wtRoot);
+      lookupSpy.mockClear();
+      const afterSymlink = await get(url)
+        .set('If-None-Match', etag5)
+        .expect(200);
+      expect(lookupSpy).toHaveBeenCalled();
+      expect(afterSymlink.body.sessions[0]?.worktree?.canRestore).toBe(false);
+
+      // 5. Fail-closed control: when active canRestore relies on an interrupted
+      // two-phase snapshot move (hardlinked twin across chats/archive and chats/),
+      // fast 304 memoization is skipped.
+      await fs.unlink(wtRoot);
+      await fs.mkdir(wtRoot, { recursive: true });
+      await fs.link(
+        path.join(chatsDir, remArchiveKey),
+        path.join(archivedDir, remArchiveKey),
+      );
+      await fs.rename(
+        path.join(chatsDir, remMetaKey),
+        path.join(archivedDir, remMetaKey),
+      );
+      await new Promise((r) => setTimeout(r, 80));
+      const interrupted = await get(url).expect(200);
+      expect(interrupted.body.sessions[0]?.worktree?.canRestore).toBe(true);
+      const etagInterrupted = interrupted.headers['etag'] as string;
+      await new Promise((r) => setTimeout(r, 80));
+      lookupSpy.mockClear();
+      await get(url).set('If-None-Match', etagInterrupted).expect(304);
+      expect(lookupSpy).toHaveBeenCalled();
+    } finally {
+      lookupSpy.mockRestore();
     }
   });
 });
