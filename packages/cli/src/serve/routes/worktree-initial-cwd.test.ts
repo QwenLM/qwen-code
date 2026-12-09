@@ -159,7 +159,7 @@ describe('worktree-initial-cwd helpers', () => {
     expect(reclaimIdleChannel).toHaveBeenCalledWith(currentCandidate);
   });
 
-  it('retires a preheat handle at most once so a repeat caller cannot reclaim a concurrent preheat', async () => {
+  it('registers one reclaim callback when the same preheat handle is retired twice', async () => {
     const preheat = vi.fn(async () => {});
     const reclaimIdleChannel = vi.fn(async () => true);
     const handle = startColdWorktreePreheat({
@@ -177,7 +177,9 @@ describe('worktree-initial-cwd helpers', () => {
       reclaimIdleChannel,
     };
 
-    // Inline worktree-creation failure retires first; the outer catch repeats.
+    // Per-handle idempotency only: a second retire of the SAME handle must not
+    // register a second callback. This says nothing about a concurrent
+    // request's channel — that race is #19590 and is not closed here.
     retireUnusedWorktreePreheat(bridge, handle);
     retireUnusedWorktreePreheat(bridge, handle);
     await handle!.promise;

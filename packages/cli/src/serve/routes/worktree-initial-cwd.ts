@@ -9,6 +9,7 @@ import type {
   AcpSessionBridge,
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
@@ -34,14 +35,15 @@ export interface ColdWorktreePreheatHandle {
 
 /**
  * Failure contract of `GitWorktreeService.removeUserWorktree`: git-level
- * failures RESOLVE `{ success: false, error }` rather than rejecting. Typed
- * here so renaming either field fails typecheck instead of silently disabling
- * failure detection.
+ * failures RESOLVE `{ success: false, error }` rather than rejecting. Derived
+ * from the service so renaming EITHER field fails typecheck — a hand-written
+ * `error?: string` would stay structurally assignable after a rename and
+ * silently degrade every rollback warning to the generic fallback.
  */
-export interface WorktreeRemovalResult {
-  success: boolean;
-  error?: string;
-}
+export type WorktreeRemovalResult = Pick<
+  Awaited<ReturnType<GitWorktreeService['removeUserWorktree']>>,
+  'success' | 'error'
+>;
 
 export interface WorktreeLogTarget {
   slug: string;

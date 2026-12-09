@@ -493,4 +493,48 @@ describe('channel harness ownership', () => {
       await bridge.shutdown();
     }
   });
+
+  it('keeps the draining workspace-control command resolving when the pending-empty reap prefix throws', async () => {
+    let calls = 0;
+    const handle = makeChannel({
+      newSessionImpl: async () => {
+        calls += 1;
+        if (calls === 2) throw new Error('second newSession failed');
+        return { sessionId: `sess-reap-${calls}` };
+      },
+    });
+    let throwOnTermination = false;
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => handle.channel,
+      },
+      (options) =>
+        createChannelHarness({
+          ...options,
+          onChannelTerminationStart: () => {
+            if (throwOnTermination) throw new Error('termination hook threw');
+          },
+        }),
+    );
+
+    try {
+      const first = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      // Failing newSession while the channel still hosts `first` takes the
+      // `emptyReapPending = true` branch instead of registering a teardown.
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A, sessionScope: 'thread' }),
+      ).rejects.toThrow();
+
+      // Arm the throwing hook BEFORE draining: the drain's own settlement is
+      // what reaps the now-empty channel, so its prefix throws inside the
+      // workspace-control command's finally.
+      throwOnTermination = true;
+      await expect(bridge.killSession(first.sessionId)).resolves.not.toThrow();
+    } finally {
+      throwOnTermination = false;
+      await bridge.shutdown();
+    }
+  });
 });
