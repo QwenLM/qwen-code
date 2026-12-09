@@ -1844,7 +1844,7 @@ export class AcpDispatcher {
         { outcome: { outcome: 'cancelled' } } as unknown as Parameters<
           HttpAcpBridge['respondToSessionPermission']
         >[2],
-        clientId !== undefined ? { clientId } : undefined,
+        { clientId, abandonedPermission: true },
       );
       return true;
     } catch (err) {
@@ -6649,7 +6649,10 @@ export class AcpDispatcher {
         vote as unknown as Parameters<
           HttpAcpBridge['respondToSessionPermission']
         >[2],
-        this.sessionCtx(conn, pending.sessionId, fromLoopback),
+        {
+          ...this.sessionCtx(conn, pending.sessionId, fromLoopback),
+          ...('error' in msg ? { abandonedPermission: true as const } : {}),
+        },
       );
       if (pending.backgroundWorkflowApproval) {
         this.dropOwnPendingPermission(conn, pending.bridgeRequestId);

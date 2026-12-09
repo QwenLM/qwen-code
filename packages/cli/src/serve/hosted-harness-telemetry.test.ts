@@ -11,6 +11,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Part } from '@google/genai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { trace, type Span } from '@opentelemetry/api';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 
 const { EXPECTED_TRACEPARENT, activeSpan, sessionTracingSpies } = vi.hoisted(
   () => {
@@ -19,7 +21,12 @@ const { EXPECTED_TRACEPARENT, activeSpan, sessionTracingSpies } = vi.hoisted(
     return {
       EXPECTED_TRACEPARENT: `00-${traceId}-${spanId}-01`,
       activeSpan(traceStateValue?: string): Span {
+        const attributes: Record<string, unknown> = {};
         return {
+          attributes,
+          setAttribute: vi.fn((key: string, value: unknown) => {
+            attributes[key] = value;
+          }),
           spanContext: () => ({
             traceId,
             spanId,
@@ -82,6 +89,7 @@ import {
 } from './hosted-tool-approval.js';
 import { HOSTED_QUESTION_POLICY } from './hosted-user-question.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import { HostedToolSpanTracker } from './hosted-workspace-tool-tracing.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
@@ -366,6 +374,7 @@ describe('Hosted Harness internal trace propagation', () => {
       waiters: HostedApprovalWaiters,
       actionId: string,
     ) => Promise<(() => void) | void>,
+    telemetryConfig?: Config,
   ) {
     const root = await mkdtemp(path.join(tmpdir(), 'hosted-otel-question-'));
     try {
@@ -506,6 +515,9 @@ describe('Hosted Harness internal trace propagation', () => {
         },
         { profile: 'hosted-workspace-files/1' },
       );
+      if (telemetryConfig) {
+        turn.setTelemetryConfig(telemetryConfig);
+      }
 
       const call = {
         name: 'ask_user_question',
@@ -608,6 +620,54 @@ describe('Hosted Harness internal trace propagation', () => {
     );
   });
 
+  it('forwards telemetry config through HostedWorkspaceToolTurn to populate tool span arguments and results', async () => {
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      const enabledConfig = {
+        getTelemetryIncludeSensitiveSpanAttributes: () => true,
+        getTelemetrySensitiveSpanAttributeMaxLength: () => 4096,
+      } as unknown as Config;
+      await runQuestionScenario(
+        'prompt-question-sensitive',
+        'call-question-sensitive',
+        async (session, waiters, actionId) => {
+          const resolved = await resolveHostedAction(
+            session,
+            waiters,
+            actionId,
+            {
+              answers: [{ questionId: 'q1', optionIds: ['q1o1'] }],
+              inputRevision: 1,
+              policyRevision: HOSTED_QUESTION_POLICY,
+            },
+          );
+          expect(resolved.status).toBe(200);
+        },
+        enabledConfig,
+      );
+
+      const endedSpan = sessionTracingSpies.endToolSpan.mock.calls[0]?.[0] as {
+        attributes: Record<string, unknown>;
+      };
+      expect(
+        JSON.parse(
+          endedSpan.attributes['gen_ai.tool.call.arguments'] as string,
+        ),
+      ).toMatchObject({
+        questions: [expect.objectContaining({ header: 'Confirm' })],
+      });
+      expect(
+        JSON.parse(endedSpan.attributes['gen_ai.tool.call.result'] as string),
+      ).toMatchObject({
+        output: expect.stringContaining('Selected q1o1: Yes'),
+      });
+    } finally {
+      sdkInit.mockRestore();
+    }
+  });
+
   it('closes tool span with error when ask_user_question expires and the batch is fully refused', async () => {
     const responses = await runQuestionScenario(
       'prompt-question-2',
@@ -636,5 +696,126 @@ describe('Hosted Harness internal trace propagation', () => {
         error: expect.any(String),
       }),
     );
+  });
+
+  it('records gen_ai tool call arguments and results on tool spans when sensitive attributes are enabled', async () => {
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      const enabledConfig = {
+        getTelemetryIncludeSensitiveSpanAttributes: () => true,
+        getTelemetrySensitiveSpanAttributeMaxLength: () => 4096,
+      } as unknown as Config;
+      const tracker = new HostedToolSpanTracker(() => 'prompt-sensitive-1');
+      tracker.setConfig(enabledConfig);
+
+      const call = {
+        callId: 'call-sensitive-1',
+        name: 'run_shell_command',
+        args: { command: 'echo hi' },
+        isClientInitiated: false,
+        prompt_id: 'prompt-sensitive-1',
+      };
+      await tracker.runExecution(
+        call,
+        new AbortController().signal,
+        async () => undefined,
+        () => [
+          {
+            functionResponse: {
+              id: 'call-sensitive-1',
+              name: 'run_shell_command',
+              response: { output: 'hi\n', executionStatus: 'success' },
+            },
+          },
+        ],
+      );
+
+      const endedSpan = sessionTracingSpies.endToolSpan.mock.calls[0]?.[0] as {
+        attributes: Record<string, unknown>;
+      };
+      expect(
+        JSON.parse(
+          endedSpan.attributes['gen_ai.tool.call.arguments'] as string,
+        ),
+      ).toEqual({ command: 'echo hi' });
+      expect(
+        JSON.parse(endedSpan.attributes['gen_ai.tool.call.result'] as string),
+      ).toEqual({ output: 'hi\n', executionStatus: 'success' });
+
+      sessionTracingSpies.endToolSpan.mockClear();
+      const disabledConfig = {
+        getTelemetryIncludeSensitiveSpanAttributes: () => false,
+        getTelemetrySensitiveSpanAttributeMaxLength: () => 4096,
+      } as unknown as Config;
+      tracker.setConfig(disabledConfig);
+
+      await tracker.runExecution(
+        { ...call, callId: 'call-sensitive-2' },
+        new AbortController().signal,
+        async () => undefined,
+        () => [
+          {
+            functionResponse: {
+              id: 'call-sensitive-2',
+              name: 'run_shell_command',
+              response: { output: 'secret', executionStatus: 'success' },
+            },
+          },
+        ],
+      );
+
+      const disabledSpan = sessionTracingSpies.endToolSpan.mock
+        .calls[0]?.[0] as { attributes: Record<string, unknown> };
+      expect(
+        disabledSpan.attributes['gen_ai.tool.call.arguments'],
+      ).toBeUndefined();
+      expect(
+        disabledSpan.attributes['gen_ai.tool.call.result'],
+      ).toBeUndefined();
+    } finally {
+      sdkInit.mockRestore();
+    }
+  });
+
+  it('records gen_ai.tool.call.arguments during approval wait even when execution never starts', async () => {
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      const enabledConfig = {
+        getTelemetryIncludeSensitiveSpanAttributes: () => true,
+        getTelemetrySensitiveSpanAttributeMaxLength: () => 4096,
+      } as unknown as Config;
+      const tracker = new HostedToolSpanTracker(() => 'prompt-blocked-1');
+      tracker.setConfig(enabledConfig);
+
+      const call = {
+        callId: 'call-blocked-1',
+        name: 'run_shell_command',
+        args: { command: 'rm -rf /tmp/demo' },
+      };
+      await tracker.runBlockedOnUser(call, async (setDecision) => {
+        setDecision('cancel');
+      });
+      tracker.finishToolSpan(call.callId, {
+        success: false,
+        cancelled: false,
+        error: 'denied',
+      });
+
+      const endedSpan = sessionTracingSpies.endToolSpan.mock.calls[0]?.[0] as {
+        attributes: Record<string, unknown>;
+      };
+      expect(
+        JSON.parse(
+          endedSpan.attributes['gen_ai.tool.call.arguments'] as string,
+        ),
+      ).toEqual({ command: 'rm -rf /tmp/demo' });
+      expect(endedSpan.attributes['gen_ai.tool.call.result']).toBeUndefined();
+    } finally {
+      sdkInit.mockRestore();
+    }
   });
 });

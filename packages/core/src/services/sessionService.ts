@@ -24,6 +24,10 @@ import {
   setArtifactLibraryRetainedRecordsHookForTest,
   type PrefetchedArtifactScanIdentity,
 } from './session-artifact-scanner.js';
+import type {
+  PrefetchedPromptTimeIdentity,
+  PromptTimeScanLimits,
+} from './session-prompt-time-scanner.js';
 import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
@@ -234,6 +238,17 @@ export {
   markApiHistoryPrompt,
   type BuildApiHistoryOptions,
 } from './session-api-history.js';
+import {
+  runStreamSessionForExport,
+  type ProjectedExportHeader,
+  type StreamSessionForExportOptions,
+  type StreamSessionForExportOutcome,
+} from './session-export-scanner.js';
+export type {
+  ProjectedExportHeader,
+  StreamSessionForExportOptions,
+  StreamSessionForExportOutcome,
+};
 import {
   getResumeTokenCounts,
   type ResumeTokenCounts,
@@ -3653,6 +3668,23 @@ export class SessionService {
     };
   }
 
+  getPromptTimeScanLimits(): PromptTimeScanLimits {
+    return this.transcriptReader.getPromptTimeScanLimits();
+  }
+
+  async resolveColdPromptTimeScanCandidate(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: { preferCache?: boolean; signal?: AbortSignal } = {},
+  ): Promise<PrefetchedPromptTimeIdentity | undefined> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    return this.transcriptReader.resolveColdPromptTimeScanCandidate(
+      sessionId,
+      archiveState,
+      options,
+    );
+  }
+
   async getLastUserPromptAt(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
@@ -4628,6 +4660,29 @@ export class SessionService {
       return undefined;
     }
     return this.loadSessionFromState(sessionId, 'archived', options, stats);
+  }
+
+  /**
+   * Streams active-branch records for export through the native projection
+   * helper without materializing the raw transcript in V8 heap. Returns
+   * `{ status: 'fallback' }` whenever the caller should fall back to
+   * {@link loadSession} / {@link loadArchivedSession}.
+   */
+  async streamSessionForExport(
+    sessionId: string,
+    options: StreamSessionForExportOptions,
+  ): Promise<StreamSessionForExportOutcome> {
+    const filePath = this.getSessionFilePath(sessionId, options.archiveState);
+    return runStreamSessionForExport({
+      sessionId,
+      filePath,
+      options,
+      readArchiveIdentity: (p) => readSessionArchiveReadIdentity(p, false),
+      verifyArchiveIdentity: (p, id) =>
+        assertSessionArchiveReadIdentity(p, id, false),
+      belongsToCurrentProject: (sid, cwd, signal) =>
+        this.sessionBelongsToCurrentProject(sid, cwd, signal),
+    });
   }
 
   private async loadSessionFromState(
