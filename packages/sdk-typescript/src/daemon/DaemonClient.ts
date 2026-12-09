@@ -648,6 +648,7 @@ export interface DaemonClientOptions {
    * Optional pre-fetched `/capabilities` snapshot used to seed initial
    * capability preflight and session-restore timeout caches without blocking
    * construction or preventing subsequent live `capabilities()` reads.
+   * A feature absent from the snapshot is checked against the live daemon.
    */
   initialCapabilities?: DaemonCapabilities;
 }
@@ -1550,7 +1551,7 @@ export class DaemonClient {
   async capabilities(): Promise<DaemonCapabilities> {
     const cache = this.capabilitiesCache;
     const generation = ++cache.capabilitiesGeneration;
-    const attachmentGeneration = cache.attachmentCapabilitiesGeneration;
+    const attachmentGeneration = ++cache.attachmentCapabilitiesGeneration;
     cache.capabilityFeatures = undefined;
     const request = this.fetchWithTimeout(
       `${this.baseUrl}/capabilities`,
@@ -1560,7 +1561,9 @@ export class DaemonClient {
         return (await res.json()) as DaemonCapabilities;
       },
     );
-    cache.capabilitiesRequest = request;
+    if (generation === cache.capabilitiesGeneration) {
+      cache.capabilitiesRequest = request;
+    }
     try {
       const capabilities = await request;
       applyCapabilitiesCacheUpdate(
@@ -1633,14 +1636,18 @@ export class DaemonClient {
       while (
         cache.capabilitiesRequest ||
         !cache.capabilityFeatures ||
-        cache.capabilityFeatures.expiresAt <= Date.now()
+        cache.capabilityFeatures.expiresAt <= Date.now() ||
+        (cache.capabilityFeatures.fromSnapshot &&
+          !cache.capabilityFeatures.features.has(capability))
       ) {
-        const request = cache.capabilitiesRequest ?? this.capabilities();
-        const generation = cache.capabilitiesGeneration;
+        const pending = cache.capabilitiesRequest;
+        // A new request advances the generation before invoking the fetch hook.
+        const generation = cache.capabilitiesGeneration + (pending ? 0 : 1);
+        const request = pending ?? this.capabilities();
         try {
           await request;
         } catch (error) {
-          if (generation === cache.capabilitiesGeneration) throw error;
+          if (cache.capabilitiesGeneration <= generation) throw error;
         }
       }
       supported = cache.capabilityFeatures.features.has(capability);
@@ -5488,34 +5495,37 @@ export class DaemonClient {
     ) {
       return cache.attachmentCapabilities.chunked;
     }
-    if (!cache.attachmentCapabilitiesRequest) {
-      const generation = cache.attachmentCapabilitiesGeneration;
-      const request = this.fetchWithTimeout(
-        `${this.baseUrl}/capabilities`,
-        { headers: this.headers() },
-        async (res) => {
-          if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
-          const parsed = parseAttachmentChunkCapability(await res.json());
-          if (generation === cache.attachmentCapabilitiesGeneration) {
-            cache.attachmentCapabilities = parsed;
-          }
-          return parsed.chunked;
-        },
-        undefined,
-        'rest',
+    if (cache.attachmentCapabilitiesRequest) {
+      return waitForAttachmentRequest(
+        cache.attachmentCapabilitiesRequest,
+        signal,
       );
-      cache.attachmentCapabilitiesRequest = request;
-      const clearRequest = () => {
-        if (cache.attachmentCapabilitiesRequest === request) {
-          cache.attachmentCapabilitiesRequest = undefined;
-        }
-      };
-      void request.then(clearRequest, clearRequest);
     }
-    return waitForAttachmentRequest(
-      cache.attachmentCapabilitiesRequest,
-      signal,
+    const generation = ++cache.attachmentCapabilitiesGeneration;
+    const request = this.fetchWithTimeout(
+      `${this.baseUrl}/capabilities`,
+      { headers: this.headers() },
+      async (res) => {
+        if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
+        const parsed = parseAttachmentChunkCapability(await res.json());
+        if (generation === cache.attachmentCapabilitiesGeneration) {
+          cache.attachmentCapabilities = parsed;
+        }
+        return parsed.chunked;
+      },
+      undefined,
+      'rest',
     );
+    if (generation === cache.attachmentCapabilitiesGeneration) {
+      cache.attachmentCapabilitiesRequest = request;
+    }
+    const clearRequest = () => {
+      if (cache.attachmentCapabilitiesRequest === request) {
+        cache.attachmentCapabilitiesRequest = undefined;
+      }
+    };
+    void request.then(clearRequest, clearRequest);
+    return waitForAttachmentRequest(request, signal);
   }
 
   private async acquireAttachmentUpload(

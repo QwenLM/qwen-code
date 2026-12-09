@@ -151,7 +151,8 @@ function isUsableInitialCapabilities(
           entry['id'].trim().length > 0 &&
           typeof entry['cwd'] === 'string' &&
           entry['cwd'].trim().length > 0 &&
-          typeof entry['primary'] === 'boolean'
+          typeof entry['primary'] === 'boolean' &&
+          typeof entry['trusted'] === 'boolean'
         );
       })
     );
@@ -205,9 +206,10 @@ export function DaemonWorkspaceProvider({
     }
     const nextNormalizedBaseUrl = normalizeCapabilitiesBaseUrl(baseUrl);
     const seed = initialCapabilitiesRef.current;
-    const normalizedSeedBaseUrl = seed
-      ? normalizeCapabilitiesBaseUrl(seed.baseUrl)
-      : '';
+    const normalizedSeedBaseUrl =
+      typeof seed?.baseUrl === 'string'
+        ? normalizeCapabilitiesBaseUrl(seed.baseUrl)
+        : '';
     const matchedSeed =
       seed &&
       nextNormalizedBaseUrl.length > 0 &&

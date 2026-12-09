@@ -154,7 +154,9 @@ it('forwards initialCapabilities through the public provider wrapper', async () 
       mode: 'native' as const,
       features: ['health', 'capabilities'],
       modelServices: [],
-      workspaces: [{ id: 'ws-1', cwd: '/workspace', primary: true }],
+      workspaces: [
+        { id: 'ws-1', cwd: '/workspace', primary: true, trusted: true },
+      ],
     },
   };
   render(

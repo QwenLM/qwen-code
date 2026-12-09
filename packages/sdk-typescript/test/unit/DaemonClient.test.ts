@@ -1219,9 +1219,14 @@ describe('DaemonClient', () => {
               'session_last_user_prompt_sort',
             ],
             modelServices: [],
-            limits: { sessionRestoreTimeoutMs: 60_000 },
+            limits: { sessionRestoreTimeoutMs: 20_000 },
             workspaces: [
-              { id: 'primary', cwd: '/work/primary', primary: true },
+              {
+                id: 'primary',
+                cwd: '/work/primary',
+                primary: true,
+                trusted: true,
+              },
             ],
           },
         });
@@ -1238,9 +1243,10 @@ describe('DaemonClient', () => {
             ],
           })
           .catch((error: unknown) => error);
-        await vi.advanceTimersByTimeAsync(139_999);
+        await vi.advanceTimersByTimeAsync(59_999);
         expect(signal?.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
+        expect(signal?.aborted).toBe(true);
         expect(await recovery).toMatchObject({ name: 'TimeoutError' });
         expect(
           calls.filter(({ url }) => url.endsWith('/capabilities')),
@@ -1294,9 +1300,14 @@ describe('DaemonClient', () => {
       ).toHaveLength(1);
     });
 
-    it('updates seeded caches via seedCapabilities and ignores malformed updates', async () => {
+    it('checks live capabilities for missing seeded features and ignores malformed updates', async () => {
       const { fetch, calls } = recordingFetch(() =>
-        jsonResponse(500, { error: 'should not fetch' }),
+        jsonResponse(200, {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['health', 'capabilities', 'session_source_metadata'],
+          modelServices: [],
+        }),
       );
       const client = new DaemonClient({
         baseUrl: 'http://daemon',
@@ -1310,8 +1321,12 @@ describe('DaemonClient', () => {
       });
 
       await expect(
+        client.requireCapability('session_source_metadata'),
+      ).resolves.toBeUndefined();
+      await expect(
         client.requireCapability('session_last_user_prompt_sort'),
       ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+      expect(calls).toHaveLength(1);
 
       client.seedCapabilities({
         v: 1,
@@ -1332,7 +1347,67 @@ describe('DaemonClient', () => {
       await expect(
         client.requireCapability('session_last_user_prompt_sort'),
       ).resolves.toBeUndefined();
-      expect(calls).toHaveLength(0);
+      expect(calls).toHaveLength(1);
+    });
+
+    it.each(['during', 'after'] as const)(
+      'keeps seeded capabilities and the restore budget when seeded %s request dispatch',
+      async (timing) => {
+        const snapshot: DaemonCapabilities = {
+          v: 1,
+          mode: 'http-bridge',
+          features: [
+            'session_source_metadata',
+            'session_attachment_chunk_upload',
+          ],
+          modelServices: [],
+          limits: { sessionRestoreTimeoutMs: 20_000 },
+        };
+        const olderResponse = Promise.withResolvers<Response>();
+        const { fetch, calls } = recordingFetch(() => {
+          if (timing === 'during') client.seedCapabilities(snapshot);
+          return olderResponse.promise;
+        });
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const olderRequest = client.capabilities();
+        if (timing === 'after') client.seedCapabilities(snapshot);
+        olderResponse.resolve(
+          jsonResponse(200, {
+            ...snapshot,
+            features: [],
+            limits: { sessionRestoreTimeoutMs: 80_000 },
+          }),
+        );
+        await olderRequest;
+
+        const cache = client['capabilitiesCache'];
+        // A stranded request makes feature preflight loop indefinitely.
+        expect(cache.capabilitiesRequest).toBeUndefined();
+        expect(cache.cachedSessionRestoreTimeoutMs).toBe(20_000);
+        expect(cache.attachmentCapabilities?.chunked).toBe(true);
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).resolves.toBeUndefined();
+        expect(calls).toHaveLength(1);
+      },
+    );
+
+    it('continues preflight when a seed supersedes a failing fetch during dispatch', async () => {
+      const { fetch, calls } = recordingFetch(() => {
+        client.seedCapabilities({
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_source_metadata'],
+          modelServices: [],
+        });
+        return jsonResponse(503, { error: 'superseded' });
+      });
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client.requireCapability('session_source_metadata'),
+      ).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
     });
   });
 

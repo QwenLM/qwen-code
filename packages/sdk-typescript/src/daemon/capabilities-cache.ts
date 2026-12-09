@@ -17,7 +17,9 @@ export interface CapabilitiesCacheUpdate {
 
 export interface CapabilitiesCacheState {
   cachedSessionRestoreTimeoutMs: number | undefined;
-  capabilityFeatures?: { features: Set<string>; expiresAt: number };
+  capabilityFeatures?: CapabilitiesCacheUpdate['capabilityFeatures'] & {
+    fromSnapshot: boolean;
+  };
   capabilitiesRequest?: Promise<DaemonCapabilities>;
   attachmentCapabilities?: { chunked: boolean; expiresAt: number };
   attachmentCapabilitiesRequest?: Promise<boolean>;
@@ -84,21 +86,27 @@ export function applyCapabilitiesCacheUpdate(
   capabilities: DaemonCapabilities,
   generation: number,
   attachmentGeneration: number,
+  source: 'live' | 'snapshot' = 'live',
 ): void {
   const update = extractCapabilitiesCacheUpdate(capabilities);
   if (generation === state.capabilitiesGeneration) {
-    state.capabilityFeatures = update.capabilityFeatures;
+    state.capabilityFeatures = {
+      ...update.capabilityFeatures,
+      fromSnapshot: source === 'snapshot',
+    };
   }
   if (generation > state.restoreBudgetGeneration) {
     state.restoreBudgetGeneration = generation;
     state.cachedSessionRestoreTimeoutMs = update.sessionRestoreTimeoutMs;
   }
   if (
-    generation === state.capabilitiesGeneration &&
     attachmentGeneration === state.attachmentCapabilitiesGeneration &&
     update.attachmentCapabilities
   ) {
-    state.attachmentCapabilities = update.attachmentCapabilities;
+    state.attachmentCapabilities =
+      source === 'snapshot' && !update.attachmentCapabilities.chunked
+        ? undefined
+        : update.attachmentCapabilities;
   }
 }
 
@@ -108,11 +116,15 @@ export function seedCapabilitiesCache(
 ): void {
   if (!isSeedableDaemonCapabilities(capabilities)) return;
   const generation = ++state.capabilitiesGeneration;
+  const attachmentGeneration = ++state.attachmentCapabilitiesGeneration;
+  state.capabilitiesRequest = undefined;
+  state.attachmentCapabilitiesRequest = undefined;
   applyCapabilitiesCacheUpdate(
     state,
     capabilities,
     generation,
-    state.attachmentCapabilitiesGeneration,
+    attachmentGeneration,
+    'snapshot',
   );
 }
 

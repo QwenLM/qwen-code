@@ -417,7 +417,7 @@ it('updates the SDK capability cache when availability recovers with new capabil
       mode: 'native',
       features: ['health', 'capabilities'],
       modelServices: ['qwen'],
-      workspaces: [{ id: 'ws-1', cwd: '/work', primary: true }],
+      workspaces: [{ id: 'ws-1', cwd: '/work', primary: true, trusted: true }],
     },
   };
   await act(async () =>
@@ -443,7 +443,9 @@ it('updates the SDK capability cache when availability recovers with new capabil
         mode: 'native',
         features: ['health', 'capabilities', 'session_last_user_prompt_sort'],
         modelServices: ['qwen'],
-        workspaces: [{ id: 'ws-1', cwd: '/work', primary: true }],
+        workspaces: [
+          { id: 'ws-1', cwd: '/work', primary: true, trusted: true },
+        ],
       });
     }
     if (path === '/brand') return Response.json({});

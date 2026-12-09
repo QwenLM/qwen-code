@@ -542,30 +542,94 @@ describe('session attachment chunk client', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('uses initialCapabilities to skip attachment capability discovery on first upload', async () => {
-    const { fetch, calls } = setup();
-    const client = new DaemonClient({
-      baseUrl: 'http://daemon',
-      token: 'secret',
-      fetch: fetch as typeof globalThis.fetch,
-      initialCapabilities: {
+  it.each([
+    { features: ['session_attachment_chunk_upload'], probes: 0 },
+    { features: [], probes: 1 },
+  ])(
+    'discovers attachment chunk support with $probes live probes given a seed',
+    async ({ features, probes }) => {
+      const { fetch, calls } = setup();
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        token: 'secret',
+        fetch: fetch as typeof globalThis.fetch,
+        initialCapabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features,
+          modelServices: [],
+        },
+      });
+      await expect(
+        client.uploadSessionAttachment(
+          'session 1',
+          large,
+          'file.bin',
+          'application/octet-stream',
+        ),
+      ).resolves.toEqual(reference);
+      expect(
+        calls.filter(({ url }) => url.endsWith('/capabilities')),
+      ).toHaveLength(probes);
+      expect(calls[probes]!.url).toContain('/attachment-uploads');
+    },
+  );
+
+  it.each(['capabilities', 'attachment probe'] as const)(
+    'keeps newer chunk support when an older %s finishes last',
+    async (older) => {
+      const olderResponse = Promise.withResolvers<Response>();
+      const { client, upload, calls } = setup(({ url }, index) =>
+        index === 0 && url.endsWith('/capabilities')
+          ? olderResponse.promise
+          : undefined,
+      );
+      const readCapabilities = () => client.capabilities();
+      const [readOlder, readNewer] =
+        older === 'capabilities'
+          ? [readCapabilities, upload]
+          : [upload, readCapabilities];
+      const olderRequest = readOlder();
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      await readNewer();
+      olderResponse.resolve(json({ features: [] }));
+      await olderRequest;
+      const latestUploadStart = calls.length;
+      await upload();
+
+      expect(
+        calls.filter(({ url }) => url.endsWith('/capabilities')),
+      ).toHaveLength(2);
+      expect(calls[latestUploadStart]?.url).toContain('/attachment-uploads');
+    },
+  );
+
+  it('starts a fresh attachment probe when a seed supersedes a probe during dispatch', async () => {
+    const olderResponse = Promise.withResolvers<Response>();
+    const { client, upload, calls } = setup(({ url }, index) => {
+      if (index !== 0 || !url.endsWith('/capabilities')) return undefined;
+      client.seedCapabilities({
         v: 1,
         mode: 'http-bridge',
-        features: ['session_attachment_chunk_upload'],
+        features: [],
         modelServices: [],
-      },
+      });
+      return olderResponse.promise;
     });
-    await expect(
-      client.uploadSessionAttachment(
-        'session 1',
-        large,
-        'file.bin',
-        'application/octet-stream',
-      ),
-    ).resolves.toEqual(reference);
+
+    const olderUpload = upload();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const newerUpload = upload();
+    try {
+      await vi.waitFor(() => {
+        expect(calls[1]?.url).toBe('http://daemon/capabilities');
+      });
+    } finally {
+      olderResponse.resolve(json({ features: [] }));
+      await Promise.all([olderUpload, newerUpload]);
+    }
     expect(
-      calls.filter(({ url }) => url.endsWith('/capabilities')),
-    ).toHaveLength(0);
-    expect(calls[0]!.url).toContain('/attachment-uploads');
+      calls.filter(({ url }) => url.endsWith('/attachment-uploads')),
+    ).toHaveLength(1);
   });
 });

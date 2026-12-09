@@ -15,6 +15,7 @@ import {
   DaemonWorkspaceProvider,
   useDaemonWorkspace,
   useOptionalDaemonWorkspace,
+  type DaemonInitialCapabilities,
   type DaemonWorkspaceActions,
   type DaemonWorkspaceContextValue,
 } from './DaemonWorkspaceProvider.js';
@@ -2377,34 +2378,58 @@ describe('DaemonWorkspaceProvider', () => {
       }
     });
 
+    const validSnapshot = {
+      baseUrl: 'http://127.0.0.1:4170',
+      data: validSeed,
+    };
     it.each([
       {
         name: 'empty workspaces array',
-        data: { ...validSeed, workspaces: [] },
+        snapshot: { ...validSnapshot, data: { ...validSeed, workspaces: [] } },
       },
       {
         name: 'missing workspaces and workspaceCwd',
-        data: {
-          v: 1 as const,
-          mode: 'native' as const,
-          features: ['health'],
-          modelServices: [],
+        snapshot: {
+          ...validSnapshot,
+          data: {
+            v: 1,
+            mode: 'native',
+            features: ['health'],
+            modelServices: [],
+          },
         },
       },
       {
         name: 'malformed workspace entry',
-        data: {
-          ...validSeed,
-          workspaces: [{ id: '', cwd: '/seed/primary', primary: true }],
+        snapshot: {
+          ...validSnapshot,
+          data: {
+            ...validSeed,
+            workspaces: [{ ...validSeed.workspaces[0], id: '' }],
+          },
+        },
+      },
+      {
+        name: 'workspace without trusted',
+        snapshot: {
+          ...validSnapshot,
+          data: {
+            ...validSeed,
+            workspaces: [
+              { id: 'ws-primary', cwd: '/seed/primary', primary: true },
+            ],
+          },
         },
       },
       {
         name: 'unsupported version',
-        data: { ...validSeed, v: 2 as unknown as 1 },
+        snapshot: { ...validSnapshot, data: { ...validSeed, v: 2 } },
       },
+      { name: 'missing baseUrl', snapshot: { data: validSeed } },
+      { name: 'null baseUrl', snapshot: { ...validSnapshot, baseUrl: null } },
     ])(
       'rejects incomplete initialCapabilities ($name) and falls back to live fetch',
-      async ({ data }) => {
+      async ({ snapshot }) => {
         let context: DaemonWorkspaceContextValue | undefined;
 
         function Harness() {
@@ -2414,11 +2439,8 @@ describe('DaemonWorkspaceProvider', () => {
 
         mountProvider(
           <DaemonWorkspaceProvider
-            baseUrl="http://127.0.0.1:4170"
-            initialCapabilities={{
-              baseUrl: 'http://127.0.0.1:4170',
-              data,
-            }}
+            baseUrl={validSnapshot.baseUrl}
+            initialCapabilities={snapshot as DaemonInitialCapabilities}
           >
             <Harness />
           </DaemonWorkspaceProvider>,
@@ -2430,6 +2452,7 @@ describe('DaemonWorkspaceProvider', () => {
           await new Promise((r) => setTimeout(r, 0));
         });
         expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+        expect(context?.status).toBe('connected');
       },
     );
   });
