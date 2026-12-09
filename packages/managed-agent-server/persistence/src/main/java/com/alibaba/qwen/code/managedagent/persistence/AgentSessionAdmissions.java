@@ -104,7 +104,7 @@ final class AgentSessionAdmissions {
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
         this.createdRoots = createdRoots;
-        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock, storeRows, eventJournal, sessionCommands, configRecords, modelConfigs, creationSkills, definitions, workspaceFilesEnabled);
+        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock, storeRows, eventJournal, sessionCommands, configRecords, modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
     }
 
     Admission insertSessionCommand(String tenantId, String actorId,

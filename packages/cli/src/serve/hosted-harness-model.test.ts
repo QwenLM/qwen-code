@@ -16,6 +16,8 @@ import {
   type LlmPreparedRequestCallback,
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import * as agentLoop from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
@@ -43,6 +45,7 @@ import {
   HostedModelRoundLimitError,
   applyHostedPublicChildModelPin,
   HostedImageInputUnsupportedError,
+  resolveHostedMaxRounds,
   runHostedHarnessTextTurn,
   createHostedLoopFireClassifier,
 } from './hosted-harness-model.js';
@@ -1472,6 +1475,202 @@ describe('Hosted Harness model boundary', () => {
     expect(model.shutdown).toHaveBeenCalledOnce();
   });
 
+  it('resolves effective model round caps by honoring stricter runtime limits and preserving defaults', () => {
+    expect(resolveHostedMaxRounds(-1, undefined)).toBe(-1);
+    expect(resolveHostedMaxRounds(5, undefined)).toBe(5);
+    expect(resolveHostedMaxRounds(-1, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(0, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(5, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(1, 2)).toBe(1);
+    expect(resolveHostedMaxRounds(5, 0)).toBe(5);
+    expect(resolveHostedMaxRounds(-1, -3)).toBe(-1);
+  });
+
+  it.each([
+    {
+      name: 'stops after maxRounds when runtime is unlimited',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 2,
+    },
+    {
+      name: 'honors a stricter runtime limit over maxRounds',
+      runtimeLimit: 1,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 1,
+    },
+    {
+      name: 'honors maxRounds when looser runtime limit is configured',
+      runtimeLimit: 10,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 2,
+    },
+    {
+      name: 'preserves consumed rounds on recovery with initialRound',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: 1,
+      expectedModelCalls: 1,
+    },
+    {
+      name: 'stops immediately on recovery when initialRound already reached maxRounds',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: 2,
+      expectedModelCalls: 0,
+    },
+  ])(
+    'enforces per-turn maxRounds: $name',
+    async ({ runtimeLimit, maxRounds, initialRound, expectedModelCalls }) => {
+      const model = config([]);
+      state.config['getMaxSessionTurns'] = () => runtimeLimit;
+      let callsMade = 0;
+      let output: Content = { role: 'model', parts: [] };
+      const client = state.config.getLlmClient();
+      state.config.getLlmClient = () => ({
+        ...client,
+        getHistory: () => [output],
+        async *sendMessageStream() {
+          callsMade++;
+          output = {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file' } }],
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: `call-${callsMade}`,
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: input.promptId,
+            },
+          };
+          yield { type: LlmEventType.Finished };
+        },
+      });
+      const execute = vi.fn(async () => [
+        {
+          functionResponse: {
+            id: `call-${callsMade}`,
+            name: 'read_file',
+            response: { output: 'file contents' },
+          },
+        },
+      ]);
+      await expect(
+        runHostedHarnessTextTurn({
+          ...input,
+          maxRounds,
+          ...(initialRound !== undefined
+            ? {
+                initialRound,
+                resumeFromToolResults: [
+                  {
+                    functionResponse: {
+                      id: 'prior-call',
+                      name: 'read_file',
+                      response: { output: 'prior contents' },
+                    },
+                  },
+                ],
+              }
+            : {}),
+          toolTurn: {
+            declarations: async () => [{ name: 'read_file' }],
+            consumeResults: async () => undefined,
+            setPromptHookRunner: () => undefined,
+            execute,
+          },
+        }),
+      ).rejects.toBeInstanceOf(HostedModelRoundLimitError);
+      expect(callsMade).toBe(expectedModelCalls);
+      expect(execute).toHaveBeenCalledTimes(expectedModelCalls);
+      expect(model.shutdown).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('completes cleanly within maxRounds when the final allowed round answers without tool calls', async () => {
+    const model = config([]);
+    state.config['getMaxSessionTurns'] = () => -1;
+    let round = 0;
+    let output: Content = { role: 'model', parts: [] };
+    const client = state.config.getLlmClient();
+    state.config.getLlmClient = () => ({
+      ...client,
+      getHistory: () => [output],
+      async *sendMessageStream() {
+        round++;
+        if (round === 1) {
+          output = {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file' } }],
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'call-1',
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: input.promptId,
+            },
+          };
+        } else {
+          output = { role: 'model', parts: [{ text: 'summary' }] };
+          yield { type: LlmEventType.Content, value: 'summary' };
+        }
+        yield { type: LlmEventType.Finished };
+      },
+    });
+    const result = await runHostedHarnessTextTurn({
+      ...input,
+      maxRounds: 2,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        consumeResults: async () => undefined,
+        setPromptHookRunner: () => undefined,
+        execute: vi.fn(async () => [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'contents' },
+            },
+          },
+        ]),
+      },
+    });
+    expect(result.text).toBe('summary');
+    expect(round).toBe(2);
+    expect(model.shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('enforces maxRounds across resumeModel recovery using the saved round', async () => {
+    const model = config([]);
+    state.config['getMaxSessionTurns'] = () => -1;
+    const prepared = {
+      request: { model: 'test-model', contents: [], config: {} },
+      history: [],
+      completedToolCallIds: [],
+      routeSelector: 'resume-test',
+      providerPin: { model: 'test-model' },
+      promptTokensForClamp: 0,
+    };
+    await expect(
+      runHostedHarnessTextTurn({
+        ...input,
+        maxRounds: 2,
+        resumeModel: { round: 2, prepared } as unknown as HostedModelRequest,
+      }),
+    ).rejects.toBeInstanceOf(HostedModelRoundLimitError);
+    expect(model.sendMessageStream).not.toHaveBeenCalled();
+    expect(model.shutdown).toHaveBeenCalledOnce();
+  });
+
   it('removes local tools before a text model request', async () => {
     const hooks = config([
       { type: LlmEventType.Content, value: 'hello back' },
@@ -2704,6 +2903,7 @@ describe('Hosted Harness model boundary', () => {
       });
       const textDeltas = {
         delta: vi.fn(),
+        flush: vi.fn(async () => undefined),
         retract: vi.fn(async () => undefined),
       };
       hooks.fire.mockImplementation(async (event) =>
@@ -2761,6 +2961,7 @@ describe('Hosted Harness model boundary', () => {
     );
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
@@ -2777,6 +2978,69 @@ describe('Hosted Harness model boundary', () => {
     expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
+  it('counts a Stop-hook continuation round in the round of the next tool batch', async () => {
+    const model = config([]);
+    const hooks = hostedHooks([HookEventName.Stop]);
+    let attempts = 0;
+    model.sendMessageStream.mockImplementation(async function* () {
+      if (++attempts === 2) {
+        model.getHistory.mockReturnValue([
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file', args: {} } }],
+          },
+        ]);
+        yield {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'call-1',
+            name: 'read_file',
+            args: {},
+            isClientInitiated: false,
+            prompt_id: input.promptId,
+          },
+        };
+      } else {
+        model.getHistory.mockReturnValue([
+          { role: 'model', parts: [{ text: 'answer' }] },
+        ]);
+        yield { type: LlmEventType.Content, value: 'answer' };
+      }
+      yield { type: LlmEventType.Finished };
+    });
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.Stop && attempts === 1
+        ? { decision: 'block', reason: 'Continue' }
+        : undefined,
+    );
+    const setModelRound = vi.fn();
+    const execute = vi.fn(async () => {
+      expect(setModelRound).toHaveBeenLastCalledWith(1);
+      return [
+        {
+          functionResponse: {
+            id: 'call-1',
+            name: 'read_file',
+            response: { output: 'content' },
+          },
+        },
+      ];
+    });
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      toolTurn: {
+        execute,
+        setModelRound,
+        consumeResults: vi.fn(async () => undefined),
+        declarations: vi.fn(async () => []),
+        setPromptHookRunner: vi.fn(),
+      },
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(3);
+  });
+
   it('streams text when the Hook catalog has no output policy', async () => {
     config([
       { type: LlmEventType.Content, value: 'answer' },
@@ -2785,6 +3049,7 @@ describe('Hosted Harness model boundary', () => {
     const hooks = hostedHooks([HookEventName.Notification]);
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await runHostedHarnessTextTurn({
@@ -3583,6 +3848,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3613,6 +3879,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3631,6 +3898,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3653,6 +3921,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3664,7 +3933,7 @@ describe('Hosted Harness resume and retraction', () => {
     expect(textDeltas.retract).toHaveBeenCalledOnce();
   });
 
-  it('commits every Content chunk through the delta stream as it arrives', async () => {
+  it('passes every Content chunk to the delta stream as it arrives', async () => {
     config([
       { type: LlmEventType.Content, value: 'chunk one' },
       { type: LlmEventType.Content, value: ' and two' },
@@ -3672,6 +3941,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async (_text: string) => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -3683,6 +3953,47 @@ describe('Hosted Harness resume and retraction', () => {
       ' and two',
     ]);
   });
+
+  it.each(['success', 'model error', 'model error and a failed commit'])(
+    'flushes buffered text before the attempt completes: %s',
+    async (outcome) => {
+      const order: string[] = [];
+      config([
+        { type: LlmEventType.Content, value: 'answer' },
+        outcome === 'success'
+          ? { type: LlmEventType.Finished }
+          : {
+              type: LlmEventType.Error,
+              value: { error: { message: 'provider failed' } },
+            },
+      ]);
+      const textDeltas = {
+        delta: vi.fn(async () => undefined),
+        flush: vi.fn(async () => {
+          order.push('flush');
+          if (outcome === 'model error and a failed commit')
+            throw new Error('store failed');
+        }),
+        retract: vi.fn(async () => undefined),
+      };
+      const complete = vi.fn(async (finished: boolean) => {
+        order.push(`complete:${finished}`);
+      });
+      const turn = runHostedHarnessTextTurn({
+        ...input,
+        textDeltas,
+        modelScope: {
+          bindBudget: vi.fn(),
+          evaluate: vi.fn(),
+          diagnosticsEnabled: false,
+          beginMainAttempt: vi.fn().mockResolvedValue(complete),
+        },
+      });
+      if (outcome === 'success') await turn;
+      else await expect(turn).rejects.toThrow('provider failed');
+      expect(order).toEqual(['flush', `complete:${outcome === 'success'}`]);
+    },
+  );
 });
 
 it('uses the unique configured route for a definition model', async () => {
@@ -4148,6 +4459,34 @@ describe('createHostedLoopFireClassifier', () => {
 describe('Hosted model-round-only migration parity (#17248)', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it.each([false, true])(
+    'hands the route interaction span to the model call (unified loop: %s)',
+    async (unified) => {
+      const span = {} as Span;
+      const active = vi
+        .spyOn(sessionTracing, 'getActiveInteractionSpan')
+        .mockImplementation((promptId) =>
+          promptId === input.promptId ? span : undefined,
+        );
+      try {
+        const model = config([
+          { type: LlmEventType.Content, value: 'done' },
+          { type: LlmEventType.Finished },
+        ]);
+        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
+        await runHostedHarnessTextTurn(input);
+        expect(model.sendOptions).toEqual([
+          expect.objectContaining({
+            type: SendMessageType.UserQuery,
+            interactionSpan: span,
+          }),
+        ]);
+      } finally {
+        active.mockRestore();
+      }
+    },
+  );
+
   it('runs the shared round with the setting on and matches the legacy text round', async () => {
     const events = [
       { type: LlmEventType.Content, value: 'hello ' },
@@ -4228,6 +4567,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     ];
     const offDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);
@@ -4237,6 +4577,7 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
     });
     const onDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     config(events);

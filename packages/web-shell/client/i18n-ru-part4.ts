@@ -310,6 +310,12 @@ export const RU_PART4: Record<
   'error.loopDetected.providerDuplicateId':
     'Служба модели отправила вызов инструмента, который уже выполнялся, поэтому ход остановлен вместо повторного запуска. Сессия по-прежнему открыта — отправьте новое сообщение, чтобы продолжить.',
   'shell.command': 'Команда shell',
+  'managed.shell.unavailable': 'Команды shell недоступны в этой сессии.',
+  'managed.shell.idle':
+    'Дождитесь завершения текущей операции перед запуском команды shell.',
+  'managed.shell.textOnly': 'Введите команду без вложений.',
+  'managed.userShell.timedOut': 'Время ожидания истекло',
+  'managed.userShell.exitCode': (v) => `Код выхода: ${v?.code}`,
   'shell.result.timedOut': 'Время ожидания истекло',
   'shell.result.notices': 'Замечания',
   'shell.result.truncated': 'Предпросмотр вывода обрезан',

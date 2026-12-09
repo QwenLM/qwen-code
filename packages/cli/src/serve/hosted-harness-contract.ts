@@ -135,6 +135,7 @@ export function createHostedHarnessContract(
       'session-extension-packages/1',
       'skill-allowed-tools/1',
       'mcp-trust/1',
+      'subagent-approval-mode/1',
       'managed-package-preparation/1',
       'managed-runtime-skill-import/1',
       'recovery-cleanup/1',

@@ -72,6 +72,8 @@ class ExternalRuntimeProvisionerTest {
             assertEquals("/workspace", scope.get("workspaceCwd"));
             assertEquals("session", scope.get("isolationClass"));
             assertEquals("harness", scope.get("isolationKey"));
+            assertTrue(ExternalRuntimeProvisioner.WORKER_VERSION.matches("\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?"));
+            assertEquals(ExternalRuntimeProvisioner.WORKER_VERSION, api.provisionRequest.get("workerVersion"));
         }
         try (var restored = provisioner(api)) {
             var observed = join(restored.reconcile(request, seed, handle, lease));

@@ -434,6 +434,9 @@ export function registerHostedPackagePreparation(
               manifest: prepared.manifest,
               inspection: prepared.inspection,
               standaloneSkill: prepared.standaloneSkill,
+              ...(prepared.subagentApprovalModes
+                ? { subagentApprovalModes: prepared.subagentApprovalModes }
+                : {}),
               byteLength: prepared.byteLength,
             });
             return;
@@ -461,6 +464,9 @@ export function registerHostedPackagePreparation(
             manifest: prepared.manifest,
             inspection: prepared.inspection,
             standaloneSkill: prepared.standaloneSkill,
+            ...(prepared.subagentApprovalModes
+              ? { subagentApprovalModes: prepared.subagentApprovalModes }
+              : {}),
             byteLength: prepared.byteLength,
           });
         }

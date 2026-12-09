@@ -19,16 +19,11 @@ import { hostedToolProgress } from '../hosted-tool-progress.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type { HostedRuntimeOwnership } from './runtime-ownership.js';
 import { error, identity, object } from './session-http.js';
-import type {
-  HostedHarnessSessionOptions,
-  HostedSession,
+import {
+  awaitHostedSettling,
+  type HostedHarnessSessionOptions,
+  type HostedSession,
 } from './session-state.js';
-
-/**
- * How long a status read waits for a finished Turn's cleanup; a longer
- * cleanup is still reported busy.
- */
-const HOSTED_SETTLING_WAIT_MS = 2_000;
 
 export async function eventEnvelope(
   session: HostedSession,
@@ -396,16 +391,7 @@ export function registerHostedObservationRoutes({
       promptId === undefined && !unattached
         ? session.active?.settling
         : undefined;
-    if (settling) {
-      let timer: NodeJS.Timeout | undefined;
-      await Promise.race([
-        settling,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, HOSTED_SETTLING_WAIT_MS);
-        }),
-      ]);
-      clearTimeout(timer);
-    }
+    if (settling) await awaitHostedSettling(settling);
     const recovery = await inspectHostedRecovery(session, promptId);
     if (identity(req, sessions, unattached) !== session)
       return error(res, 404, 'hosted_session_not_found');

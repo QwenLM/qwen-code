@@ -1,3 +1,6 @@
+import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import { splitComposerTagContentByAnnotations } from './composerTag';
+
 const MAX_PROMPT_TITLE_LENGTH = 40;
 const MIN_PROMPT_TITLE_LENGTH = 4;
 // C1 controls (U+0080–U+009F), built from a string so the source stays free of
@@ -12,6 +15,13 @@ const BIDI_CONTROL_MARKS = new RegExp(
   '[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]',
   'g',
 );
+const BUILTIN_COMPOSER_TAG_KINDS = new Set<string | undefined>([
+  'extension',
+  'file',
+  'mcp',
+  'session',
+  'skill',
+]);
 
 export interface TitleFromPromptOptions {
   /** Minimum title length in code points (default: 4). */
@@ -48,13 +58,19 @@ export interface TitleFromPromptOptions {
    * naming prompts that carry C1; C0 and DEL are still rejected.
    */
   foldC1Controls?: boolean;
+  /**
+   * Composer input annotations; when a prompt references a custom
+   * (non-builtin) tag among them, the prompt is left for the fast-model
+   * title instead.
+   */
+  inputAnnotations?: readonly DaemonInputAnnotation[];
 }
 
 /**
  * Derive a session title from the first prompt when the prompt itself is
  * already a usable short title. Returns undefined for anything the fast-model
  * title should handle instead: multi-line prompts, long prompts, and a bare
- * slash command with no arguments.
+ * slash command with no arguments, or a custom tag.
  *
  * Options let other title consumers relax the main-session rules without
  * forking the sanitization (side tasks derive the tab title and the daemon
@@ -77,6 +93,7 @@ export function titleFromPrompt(
     truncate = false,
     stripQuoteFences = false,
     foldC1Controls = false,
+    inputAnnotations,
   } = options;
 
   let trimmed = text.trim();
@@ -149,5 +166,15 @@ export function titleFromPrompt(
   if (!truncate && codePoints.length > maxTitleLength) return undefined;
   // `/verify-pr 15361` is already a title; `/review` alone is not.
   if (/^\/\S+$/.test(retained)) return undefined;
+  if (
+    inputAnnotations?.length &&
+    splitComposerTagContentByAnnotations(text, inputAnnotations).some(
+      (segment) =>
+        segment.type === 'reference' &&
+        !BUILTIN_COMPOSER_TAG_KINDS.has(segment.tag.kind),
+    )
+  ) {
+    return undefined;
+  }
   return retained;
 }
