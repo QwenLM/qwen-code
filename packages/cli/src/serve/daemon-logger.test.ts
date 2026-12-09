@@ -25,10 +25,15 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { trace, TraceFlags, type Span } from '@opentelemetry/api';
 import {
   buildDaemonLogLine,
-  DAEMON_ACCESS_LOG_MESSAGE,
   initDaemonLogger,
   type DaemonLogger,
 } from './daemon-logger.js';
+
+// The access log's message text. The mirror policy keys on the emitter's
+// explicit opt-in, not on this string, so one case below logs the same text
+// without the flag and must still reach stderr.
+const DAEMON_ACCESS_LOG_MESSAGE = 'request completed';
+const ACCESS_LOG_OPTIONS = { accessLog: true } as const;
 
 const openLoggers = new Set<DaemonLogger>();
 const TRACE_ID = '1'.repeat(32);
@@ -750,7 +755,7 @@ describe('access-log stderr mirror policy', () => {
     });
     expect(logger.getStatus()).toMatchObject({ mode: 'stable', health: 'ok' });
 
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
     logger.info('prompt enqueued', { sessionId: 's-1' });
     await logger.flush();
 
@@ -767,6 +772,95 @@ describe('access-log stderr mirror policy', () => {
     );
   });
 
+  it('mirrors an unrelated caller that logs the same message text', async () => {
+    const stderr: string[] = [];
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: (line) => stderr.push(line),
+    });
+
+    // Same text, no opt-in: the policy is keyed on the emitter, not the string.
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    await logger.flush();
+
+    expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('keeps the file copy when the stderr write throws', async () => {
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      stderr: () => {
+        throw new Error('EPIPE: broken pipe');
+      },
+    });
+
+    // A suppressed record never writes stderr at emit time, so a dead
+    // supervisor pipe cannot cost it the file copy.
+    expect(() =>
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS),
+    ).not.toThrow();
+    await logger.flush();
+
+    expect(readFileSync(logger.getLogPath(), 'utf8')).toContain(
+      DAEMON_ACCESS_LOG_MESSAGE,
+    );
+  });
+
+  it('does not propagate a throwing stderr write from the drop-point fallback', async () => {
+    let releaseAppend: (() => void) | undefined;
+    let blockAppends = false;
+    const gate = new Promise<void>((resolve) => {
+      releaseAppend = resolve;
+    });
+    const logger = await createLogger({
+      boundWorkspace: '/w',
+      pid: 1,
+      baseDir: tmp,
+      // Only the record's own line fails; the one-time queue-limit banner
+      // still lands, so the fallback is the write under test.
+      stderr: (line) => {
+        if (line.includes(DAEMON_ACCESS_LOG_MESSAGE)) {
+          throw new Error('EPIPE: broken pipe');
+        }
+      },
+      fs: {
+        ...fsPromises,
+        appendFile: async (...args) => {
+          if (blockAppends) await gate;
+          return fsPromises.appendFile(...args);
+        },
+      },
+      policy: {
+        maxBytes: 4 * 1024,
+        maxRecordBytes: 256,
+        maxPendingBytes: 400,
+      },
+    });
+    blockAppends = true;
+    // The third record overflows the queue synchronously and its fallback
+    // writes to a stderr that throws; the caller must not see that throw.
+    expect(() => {
+      for (let i = 0; i < 3; i += 1) {
+        logger.info(
+          DAEMON_ACCESS_LOG_MESSAGE,
+          { route: `GET /probe/${i}`, status: 200 },
+          ACCESS_LOG_OPTIONS,
+        );
+      }
+    }).not.toThrow();
+    expect(logger.getStatus().issues).toContain('queue_overflow');
+
+    releaseAppend?.();
+    await expect(logger.flush()).resolves.toBeUndefined();
+  });
+
   it('keeps the active trace context on the file-only access record', async () => {
     vi.spyOn(trace, 'getActiveSpan').mockReturnValue(fakeSpan());
     const stderr: string[] = [];
@@ -777,7 +871,7 @@ describe('access-log stderr mirror policy', () => {
       stderr: (line) => stderr.push(line),
     });
 
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
     await logger.flush();
 
     expect(
@@ -830,7 +924,7 @@ describe('access-log stderr mirror policy', () => {
       health: 'degraded',
     });
 
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
     await logger.flush();
 
     expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
@@ -848,7 +942,7 @@ describe('access-log stderr mirror policy', () => {
     // The transition record: health is still ok when tee decides, and the
     // append only fails afterwards.
     rmSync(path.dirname(logger.getLogPath()), { recursive: true, force: true });
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
     await logger.flush();
 
     expect(logger.getStatus().issues).toContain('write_failed');
@@ -883,7 +977,11 @@ describe('access-log stderr mirror policy', () => {
     blockAppends = true;
     const routes = Array.from({ length: 6 }, (_, i) => `GET /probe/${i}`);
     for (const route of routes) {
-      logger.info(DAEMON_ACCESS_LOG_MESSAGE, { route, status: 200 });
+      logger.info(
+        DAEMON_ACCESS_LOG_MESSAGE,
+        { route, status: 200 },
+        ACCESS_LOG_OPTIONS,
+      );
     }
     expect(logger.getStatus().issues).toContain('queue_overflow');
 
@@ -923,7 +1021,11 @@ describe('access-log stderr mirror policy', () => {
     blockAppends = true;
     const routes = Array.from({ length: 3 }, (_, i) => `GET /queued/${i}`);
     for (const route of routes) {
-      logger.info(DAEMON_ACCESS_LOG_MESSAGE, { route, status: 200 });
+      logger.info(
+        DAEMON_ACCESS_LOG_MESSAGE,
+        { route, status: 200 },
+        ACCESS_LOG_OPTIONS,
+      );
     }
     // All three are in flight and the sink still reports healthy.
     expect(logger.getStatus().health).toBe('ok');
@@ -958,10 +1060,11 @@ describe('access-log stderr mirror policy', () => {
       },
     });
 
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, {
-      ...accessCtx,
-      note: 'x'.repeat(200),
-    });
+    logger.info(
+      DAEMON_ACCESS_LOG_MESSAGE,
+      { ...accessCtx, note: 'x'.repeat(200) },
+      ACCESS_LOG_OPTIONS,
+    );
     await logger.flush();
 
     const status = logger.getStatus();
@@ -1041,7 +1144,7 @@ describe('access-log stderr mirror policy', () => {
     expect(logger.getStatus().issues).toContain('retention_failed');
     expect(logger.getStatus().issues).not.toContain('write_failed');
 
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
     await logger.flush();
 
     expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
@@ -1074,7 +1177,7 @@ describe('access-log stderr mirror policy', () => {
     });
     expect(owner.getStatus().mode).toBe('stable');
 
-    contender.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    contender.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
     await contender.flush();
 
     expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
@@ -1096,7 +1199,7 @@ describe('access-log stderr mirror policy', () => {
       });
       expect(logger.getStatus()).toMatchObject({ mode: 'stderr-only' });
 
-      logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+      logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
 
       expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
       expect(logger.getLogPath()).toBe('');
@@ -1116,7 +1219,7 @@ describe('access-log stderr mirror policy', () => {
     });
     await logger.close();
 
-    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx);
+    logger.info(DAEMON_ACCESS_LOG_MESSAGE, accessCtx, ACCESS_LOG_OPTIONS);
 
     expect(stderr.join('\n')).toContain(DAEMON_ACCESS_LOG_MESSAGE);
   });

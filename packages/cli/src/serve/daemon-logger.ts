@@ -50,10 +50,14 @@ interface DaemonTraceContext {
   spanId: string;
 }
 
-// The access log's routine per-request record. The stderr mirror policy in
-// createConcreteLogger keys on this message, so the emitter and the policy
-// share one literal instead of drifting apart.
-export const DAEMON_ACCESS_LOG_MESSAGE = 'request completed';
+export interface DaemonLogInfoOptions {
+  /**
+   * Marks the access log's routine per-request record. The emitter opts in
+   * explicitly, so the stderr mirror policy cannot be triggered by an
+   * unrelated caller that happens to log the same message text.
+   */
+  accessLog?: boolean;
+}
 
 const FIXED_CTX_ORDER = [
   'route',
@@ -239,7 +243,11 @@ function buildDaemonFileLogLine(
 }
 
 export interface DaemonLogger {
-  info(message: string, ctx?: DaemonLogContext): void;
+  info(
+    message: string,
+    ctx?: DaemonLogContext,
+    options?: DaemonLogInfoOptions,
+  ): void;
   warn(message: string, ctx?: DaemonLogContext): void;
   error(message: string, err?: Error | null, ctx?: DaemonLogContext): void;
   raw(line: string, level?: 'info' | 'warn' | 'error'): void;
@@ -1386,21 +1394,23 @@ function createConcreteLogger(input: {
     message: string,
     ctx?: DaemonLogContext,
     err?: Error,
+    options?: DaemonLogInfoOptions,
   ): void => {
     const timestamp = input.now();
     const traceContext = getActiveTraceContext();
     // Steady-state polling must not grow an external supervisor's unrotated
     // stderr capture (launchd/systemd/shell redirection), so the access log's
     // routine INFO record stays file-only while the stable sink is healthy
-    // and still accepting records. WARN/ERROR access records, every other
-    // INFO record, fallback runs, and a degraded stable run keep their stderr
-    // copy. Health at emit time is not enough: the file copy can still be
-    // refused or lost afterwards, so a suppressed record carries a drop-point
+    // and still accepting records. Only `info` accepts the `accessLog`
+    // opt-in, so WARN/ERROR records and every caller that does not pass it
+    // keep their stderr copy, as do fallback runs and a degraded stable run.
+    // Health at emit time is not enough: the file copy can still be refused
+    // or lost afterwards, so a suppressed record carries a drop-point
     // fallback — a loss the daemon observes must not cost the record its only
-    // copy. A record still queued at process exit has no second copy.
+    // copy. A record still queued at process exit has no second copy, and
+    // neither does one whose stderr write itself fails.
     const mirrorToStderr =
-      level !== 'INFO' ||
-      message !== DAEMON_ACCESS_LOG_MESSAGE ||
+      options?.accessLog !== true ||
       input.family.mode !== 'stable' ||
       input.issues.size > 0 ||
       !acceptingFileRecords;
@@ -1430,8 +1440,18 @@ function createConcreteLogger(input: {
       ),
       // Only suppressed records get the fallback, so every other record keeps
       // its synchronous stderr order; a recovered copy lands after the records
-      // queued behind it.
-      mirrorToStderr ? undefined : () => input.stderr(stderrLine()),
+      // queued behind it. It is best-effort: stderr is this record's last
+      // resort, and a dead supervisor pipe must not turn a logging call into
+      // an exception in the request path.
+      mirrorToStderr
+        ? undefined
+        : () => {
+            try {
+              input.stderr(stderrLine());
+            } catch {
+              // Both sinks are gone; there is nowhere left to report it.
+            }
+          },
     );
   };
 
@@ -1462,7 +1482,8 @@ function createConcreteLogger(input: {
   };
 
   const logger: DaemonLogger = {
-    info: (message, ctx) => tee('INFO', message, ctx),
+    info: (message, ctx, options) =>
+      tee('INFO', message, ctx, undefined, options),
     warn: (message, ctx) => tee('WARN', message, ctx),
     error: (message, err, ctx) => tee('ERROR', message, ctx, err ?? undefined),
     raw: (line, level = 'info') => {
