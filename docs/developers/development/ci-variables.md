@@ -98,7 +98,7 @@ before the script does (`chown -R`, `mktemp`, the disk sampler), so the script's
 own `SECONDS` is not the step's clock, and passing the step's start in from the
 workflow would be more new surface than the one truncation it would avoid. The
 accepted cost: a re-run issued late enough can be killed by the step's
-`timeout-minutes: 45`. When that happens the job fails and the first attempt's
+`timeout-minutes: 55`. When that happens the job fails and the first attempt's
 log is still there, because the first attempt is teed to a file — a truncation
 that keeps the evidence, rather than a refusal that throws away a retry while a
 quarter of the budget is unused.
@@ -117,7 +117,7 @@ gate beside it admits on free bytes and inodes, which say nothing about CPU
 contention; on 2026-11-11 the hk1 pool ran 64-CPU hosts at load 53-98 with 28-140
 concurrent Vitest processes, and that occupancy is what expires the 60-second
 test budgets, Vitest's worker-to-main RPC budget, and the test step's whole
-45-minute budget. Refusing costs the install already spent and returns that
+55-minute budget. Refusing costs the install already spent and returns that
 budget, with a message that says to re-run instead of a test failure no branch
 authored.
 

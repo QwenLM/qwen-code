@@ -931,6 +931,13 @@ jobs:
     # old 45-minute step cap cleared by under four minutes. Raising only the
     # step would let this cap cancel the job first, and a cancelled job skips
     # the failure-gated collectors this job exists to run.
+    #
+    # This one stays a literal rather than an event expression for a reason
+    # that applies here and not to the step below: `.ci-budget` measures
+    # job-level `timeout-minutes` only, and counts an expression-valued one as
+    # an unbounded job. An expression here would drop 75 out of the declared
+    # total (345 -> 270) and raise the unbounded count 3 -> 4, hiding this
+    # ceiling from the ratchet that exists to track it.
     timeout-minutes: 75
     outputs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
@@ -1413,10 +1420,10 @@ jobs:
         # an idle host and ~36 on a contended one (#10490). A 1/2 slice does
         # more file work but the slowest leg is still bounded by single test
         # files, and cutting the shard count to two cuts the burst concurrency
-        # that produced the contended tail. 45 leaves room for retries while
-        # still firing before this job's 60-minute cap, which this step enters
-        # around minute 10 — a step timeout keeps the diagnostic steps below
-        # alive, a job timeout does not.
+        # that produced the contended tail. The cap leaves room for retries
+        # while still firing before this job's 75-minute cap, which this step
+        # enters around minute 10 — a step timeout keeps the diagnostic steps
+        # below alive, a job timeout does not.
         #
         # That pricing predates the coverage switch and the current suite
         # size. The main lane runs the CLI and core suites one after the other,
@@ -1431,13 +1438,15 @@ jobs:
         # ordinary contention on the shared pool read as a timeout.
         #
         # 55 restores roughly the headroom the old cap had over the honest
-        # pull-request lane, and stays a fixed number rather than an event
-        # expression: `.ci-budget` counts an expression as an unbounded job,
-        # which would hide this ceiling from the budget ratchet. The cost is
-        # that a genuine pull-request hang now burns ten more minutes before
-        # it is called — still well above that lane's measured 34.5min, and
-        # still inside the job cap above, which is what keeps the diagnostic
-        # steps below alive.
+        # pull-request lane. It is one literal for both events rather than an
+        # event split (55 on push, 45 on the cheaper pull-request lane): the
+        # split is allowed — the budget ratchet reads job-level keys only, so
+        # a step expression is invisible to it either way — but one number is
+        # what a reviewer reads off this file and what the two workflow
+        # meta-tests pin. The cost of that choice is that a genuine
+        # pull-request hang burns ten more minutes before it is called, still
+        # well above that lane's measured 34.5min and still inside the job cap
+        # above, which is what keeps the diagnostic steps below alive.
         timeout-minutes: 55
         env:
           NO_COLOR: true

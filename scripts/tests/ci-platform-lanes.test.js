@@ -375,9 +375,11 @@ it('prices the test step above the coverage-bearing main lane', () => {
   // 34.5min on pull_request de66bf803a8 without coverage and 41.1min on push
   // fd77fae7a92 with it; push 2efb2f55276 was killed at the old flat 45 with
   // the CLI leg alone at 34.7min and every reported test passing. The cap has
-  // to clear the coverage run's honest cost with headroom for contention,
-  // and stay a fixed number: `.ci-budget` counts an expression as an
-  // unbounded job, which would hide this ceiling from the budget ratchet.
+  // to clear the coverage run's honest cost with headroom for contention.
+  // It is one literal for both events by choice, not because the ratchet
+  // forbids a split: `.ci-budget` measures job-level keys only, so a step
+  // expression is invisible to it either way. The literal is what this pin
+  // and the package-scripts pin read, and what a reviewer reads off ci.yml.
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );

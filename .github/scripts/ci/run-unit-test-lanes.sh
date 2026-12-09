@@ -122,7 +122,7 @@ side_threads="$(half_cap "${VITEST_MAX_THREADS:-}")"
 
 # A re-run is bounded by the count in QWEN_CI_RPC_RETRY (default 1) and by
 # nothing else: no time condition survives here. A late re-run can be killed by
-# the step's `timeout-minutes: 45`, and when that happens the job fails with the
+# the step's `timeout-minutes: 55`, and when that happens the job fails with the
 # first attempt's report still teed to the suite log. That is an accepted
 # degradation, and it is deliberately the whole of the behaviour: the guard that
 # skipped a re-run once less than half the step budget remained refused one at
