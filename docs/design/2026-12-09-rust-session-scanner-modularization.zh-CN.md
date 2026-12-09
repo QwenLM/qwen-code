@@ -72,13 +72,13 @@
 
 ## 设计决策与权衡
 
-| 决策项           | 采用方案                                                                     | 原因                                                                                                                                                                                             |
-| ---------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Crate 根目录位置 | `packages/core/vendor/session-scan/Cargo.toml` + `src/*.rs`                  | 标准 Cargo 布局，`cargo`、`rust-analyzer` 与 IDE 开箱即用，同时完整保留原有 `packages/core/vendor/session-scan/<target>/` 预编译二进制路径。                                                     |
-| Release 编译配置 | `opt-level = 2`、`debug = 0`、`strip = "symbols"`                            | 与原 `rustc -O -C debuginfo=0 -C strip=symbols` 完全一致，保持四平台二进制体积接近基线（`x64-linux` `-1,184` B、`riscv64-linux` `-20,288` B、`arm64-linux` `0` B、`arm64-darwin` `+33,296` B）。 |
-| Lockfile 策略    | 提交 7 行零依赖 `Cargo.lock` 并强制 `--frozen`                               | 保证离线确定性构建，避免执行 `build_session_scan.mjs` 或 CI 时在工作树中产生未跟踪的 `Cargo.lock`。                                                                                              |
-| 源码树摘要分帧   | 以 NUL 字节分隔路径、字节长度与文件内容                                      | 消除跨文件拼接碰撞，并确保修改 `Cargo.toml`、`Cargo.lock` 或任意 `.rs` 模块都能使旧预编译二进制摘要失效。                                                                                        |
-| 独立校验口径     | Workflow 与核心单测各自独立重算树哈希，而非直接复用 `build_session_scan.mjs` | 防止构建脚本自身缺陷被同源复用掩盖，同时由 `scripts/tests/session-scan-build.test.js` 直接锁定构建辅助函数的边界行为。                                                                           |
+| 决策项           | 采用方案                                                                     | 原因                                                                                                                                                                                                                |
+| ---------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Crate 根目录位置 | `packages/core/vendor/session-scan/Cargo.toml` + `src/*.rs`                  | 标准 Cargo 布局，`cargo`、`rust-analyzer` 与 IDE 开箱即用，同时完整保留原有 `packages/core/vendor/session-scan/<target>/` 预编译二进制路径。                                                                        |
+| Release 编译配置 | `opt-level = 2`、`debug = 0`、`strip = "symbols"`                            | 与原 `rustc -O -C debuginfo=0 -C strip=symbols` 完全一致，保持四平台二进制体积接近基线（`x64-linux` `-23,296` B、`riscv64-linux` `-20,376` B、`arm64-linux` `0` B、`arm64-darwin` `+33,312` B；总计 `-10,360` B）。 |
+| Lockfile 策略    | 提交 7 行零依赖 `Cargo.lock` 并强制 `--frozen`                               | 保证离线确定性构建，避免执行 `build_session_scan.mjs` 或 CI 时在工作树中产生未跟踪的 `Cargo.lock`。                                                                                                                 |
+| 源码树摘要分帧   | 以 NUL 字节分隔路径、字节长度与文件内容                                      | 消除跨文件拼接碰撞，并确保修改 `Cargo.toml`、`Cargo.lock` 或任意 `.rs` 模块都能使旧预编译二进制摘要失效。                                                                                                           |
+| 独立校验口径     | Workflow 与核心单测各自独立重算树哈希，而非直接复用 `build_session_scan.mjs` | 防止构建脚本自身缺陷被同源复用掩盖，同时由 `scripts/tests/session-scan-build.test.js` 直接锁定构建辅助函数的边界行为。                                                                                              |
 
 ## 约束与风险
 
