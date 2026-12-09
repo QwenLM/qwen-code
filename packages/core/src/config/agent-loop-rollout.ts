@@ -43,7 +43,7 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   ink: true,
   opentui: true,
   'agent-core': true,
-  speculation: false,
+  speculation: true,
   hosted: false,
 };
 

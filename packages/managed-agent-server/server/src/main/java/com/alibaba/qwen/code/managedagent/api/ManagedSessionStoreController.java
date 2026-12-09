@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.TransactionPage;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedSkillGrantAuthorizer;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -312,7 +313,10 @@ public class ManagedSessionStoreController {
             @Valid @RequestBody CommitTransactionRequest request,
             @RequestHeader HttpHeaders headers) {
         RuntimeLifecycleAuthority authority = lifecycleAuthority(headers);
+        TraceContext inboundParent = tracer.currentContext().isEmpty()
+                ? tracer.extract(headers::getFirst) : null;
         try (var span = tracer.spanBuilder("managed_agent.session_store.commit")
+                .parent(inboundParent)
                 .attribute("managed_agent.tenant_id", tenant.tenantId())
                 .attribute("session.id", sessionId)
                 .start()) {
