@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { findBlockingMcpExcludedPatterns } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  findBlockingMcpExcludedPatterns,
+  isWildcardExemptFirstPartyMcpServer,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
@@ -328,17 +331,26 @@ function registerFor(
               action === 'enable'
                 ? affectedRuntimes(deps.workspaceRegistry, target, scope)
                 : [];
-            const evaluationTargets =
-              action !== 'enable'
-                ? []
-                : runtimes.length > 0
-                  ? runtimes.map((runtime) => ({
-                      workspaceCwd: runtime.workspaceCwd,
-                      runtime,
-                    }))
-                  : [target];
+            const isWildcardExempt =
+              isWildcardExemptFirstPartyMcpServer(serverName);
+            const evaluationTargets: McpConfigTarget[] = runtimes.map(
+              (runtime) => ({
+                workspaceCwd: runtime.workspaceCwd,
+                runtime,
+              }),
+            );
+            if (
+              action === 'enable' &&
+              !evaluationTargets.some(
+                (candidate) => candidate.workspaceCwd === target.workspaceCwd,
+              )
+            ) {
+              evaluationTargets.push(target);
+            }
             const workspaceStatuses = await Promise.all(
               evaluationTargets.map(async (evalTarget) => {
+                if (!isWildcardExempt)
+                  return { evalTarget, mcpStatus: undefined };
                 let mcpStatus;
                 try {
                   mcpStatus =
@@ -401,23 +413,17 @@ function registerFor(
                         )
                       : undefined;
                     const hasNonFirstPartyDefinition =
-                      liveServer !== undefined ||
-                      (evalSettings
-                        ? Object.hasOwn(
-                            evalSettings.merged.mcpServers ?? {},
-                            serverName,
-                          )
-                        : blockingScopes.some((candidateScope) =>
-                            Object.hasOwn(
-                              settings.forScope(candidateScope).settings
-                                .mcpServers ?? {},
-                              serverName,
-                            ),
-                          )) ||
-                      hasProjectMcpServerDefinition(
-                        evalTarget.workspaceCwd,
-                        serverName,
-                      );
+                      isWildcardExempt &&
+                      (liveServer !== undefined ||
+                        evalSettings === undefined ||
+                        Object.hasOwn(
+                          evalSettings.merged.mcpServers ?? {},
+                          serverName,
+                        ) ||
+                        hasProjectMcpServerDefinition(
+                          evalTarget.workspaceCwd,
+                          serverName,
+                        ));
                     const candidatePatterns = blockingScopes.flatMap(
                       (candidateScope) =>
                         (

@@ -2242,7 +2242,7 @@ export type RuntimeMcpServerAddResult =
   | {
       name: string;
       skipped: true;
-      reason: 'budget_warning_only' | 'runtime_name_conflict';
+      reason: 'budget_warning_only' | 'runtime_name_conflict' | 'not_present';
     };
 
 export type RuntimeMcpServerRemoveResult =

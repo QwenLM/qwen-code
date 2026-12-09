@@ -39412,6 +39412,40 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     await agentPromise;
   });
 
+  it('does not fan out a skipped workspace runtime add to active sessions', async () => {
+    const skipped = { name: 'my-srv', skipped: true, reason: 'not_present' };
+    mockManager.addRuntimeMcpServer.mockResolvedValue(skipped);
+    const { agent, agentPromise } = await getAgent();
+    const sessionAdd = vi.fn().mockResolvedValue(undefined);
+    const internals = agent as unknown as {
+      getActiveSessions: () => Array<{ getConfig: () => Config }>;
+    };
+    const sessionConfig = {
+      ...mockConfig,
+      getToolRegistry: () => ({
+        getMcpClientManager: () => ({ addRuntimeMcpServer: sessionAdd }),
+      }),
+    } as unknown as Config;
+    const activeSessions = vi
+      .spyOn(internals, 'getActiveSessions')
+      .mockReturnValue([{ getConfig: () => sessionConfig }]);
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd, {
+          name: 'my-srv',
+          config: { command: 'node' },
+          originatorClientId: 'client-1',
+        }),
+      ).resolves.toEqual(skipped);
+      expect(mockManager.addRuntimeMcpServer).toHaveBeenCalledOnce();
+      expect(sessionAdd).not.toHaveBeenCalled();
+    } finally {
+      activeSessions.mockRestore();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('manages the workspace MCP discovery config used by status', async () => {
     const server = {
       httpUrl: 'https://example.com/mcp',
@@ -39782,6 +39816,32 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('skips workspace settings restoration when a runtime replacement owns the name', async () => {
+    const name = 'channel_loop';
+    const removed = { name, removed: true, wasShadowingSettings: true };
+    mockManager.removeRuntimeMcpServer.mockResolvedValue(removed);
+    vi.mocked(mockConfig.getRuntimeMcpServers).mockReturnValue({
+      [name]: { type: 'sdk' },
+    });
+    const discoverMcpToolsForServer = vi.fn().mockResolvedValue(undefined);
+    Object.assign(mockManager, { discoverMcpToolsForServer });
+
+    const { agent, agentPromise } = await getAgent();
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove, {
+          name,
+          originatorClientId: 'client-2',
+        }),
+      ).resolves.toEqual(removed);
+      expect(mockManager.removeRuntimeMcpServer).toHaveBeenCalledOnce();
+      expect(discoverMcpToolsForServer).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('runtime-add propagates McpBudgetWouldExceedError with code field', async () => {

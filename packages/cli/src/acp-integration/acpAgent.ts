@@ -3220,6 +3220,7 @@ async function restoreShadowedSettingsMcpServers(
   const restoreAll = Promise.all(
     targets.map(async ({ manager, config, label }) => {
       try {
+        if (Object.hasOwn(config.getRuntimeMcpServers?.() ?? {}, name)) return;
         await manager.discoverMcpToolsForServer?.(name, config);
         const llmClient = config.getLlmClient?.();
         if (llmClient?.isInitialized?.()) {
@@ -15629,6 +15630,7 @@ class QwenAgent implements Agent {
           getRuntimeMcpManager(this.config),
           request,
         );
+        if ('skipped' in result && result['skipped']) return result;
         await Promise.all(
           this.getActiveSessions().map(async (session) => {
             const sessionManager = session

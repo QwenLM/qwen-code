@@ -145,6 +145,7 @@ type TestableAcpBridge = AcpBridge & {
   channelLoopMcpServer: unknown;
   channelLoopToolHandlers: ChannelLoopToolHandler[];
   channelLoopMcpBoundSessions: Set<string>;
+  channelLoopMcpBindClaims: Map<string, object>;
   channelLoopMcpWarnedReasonBySession: Map<string, Set<string>>;
   pendingChannelLoopMcpNoticeBySession: Map<string, string>;
   channelLoopMcpBindings: Map<string, Promise<boolean>>;
@@ -991,6 +992,34 @@ describe('AcpBridge', () => {
     expect(bridge.channelLoopMcpBoundSessions.has('s-resume')).toBe(true);
   });
 
+  it('re-arms channel loop bind warnings on loadSession', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const extMethod = vi
+      .fn()
+      .mockResolvedValue({ skipped: true, reason: 'budget_warning_only' });
+    const bridge = new AcpBridge({
+      cliEntryPath: '/tmp/qwen',
+      cwd: '/tmp',
+    }) as unknown as TestableAcpBridge;
+    bridge.child = { killed: false, exitCode: null };
+    bridge.connection = {
+      extMethod,
+      unstable_resumeSession: vi.fn().mockResolvedValue({}),
+    };
+    bridge.channelLoopMcpServer = {};
+    try {
+      await bridge.registerChannelLoopMcpServer('s-1');
+      await bridge.loadSession('s-1', '/tmp');
+      expect(
+        stderr.mock.calls.filter(([message]) =>
+          String(message).includes('budget_warning_only'),
+        ),
+      ).toHaveLength(2);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it('unbinds a discarded session through the runtime remove', async () => {
     const extMethod = vi.fn().mockResolvedValue({});
     const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
@@ -1003,8 +1032,18 @@ describe('AcpBridge', () => {
     bridge.channelLoopMcpServer = {};
 
     await bridge.newSession('/tmp');
+    expect(bridge.channelLoopMcpBindClaims.has('s-1')).toBe(true);
+    expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
+    bridge.channelLoopMcpWarnedReasonBySession.set(
+      's-1',
+      new Set(['excluded']),
+    );
+    bridge.pendingChannelLoopMcpNoticeBySession.set('s-1', 'pending warning');
     await bridge.discardSession('s-1');
 
+    expect(bridge.channelLoopMcpWarnedReasonBySession.has('s-1')).toBe(false);
+    expect(bridge.pendingChannelLoopMcpNoticeBySession.has('s-1')).toBe(false);
+    expect(bridge.channelLoopMcpBindClaims.has('s-1')).toBe(false);
     expect(extMethod).toHaveBeenCalledWith(
       SESSION_MCP_RUNTIME_REMOVE_METHOD,
       expect.objectContaining({ sessionId: 's-1', firstParty: true }),

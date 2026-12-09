@@ -199,6 +199,16 @@ export class WorkspaceMcpBudget {
     return this.lastRefusedServerNames;
   }
 
+  dropRefusal(serverName: string): void {
+    if (this.lastRefusedServerNames.includes(serverName)) {
+      this.lastRefusedServerNames = Object.freeze(
+        this.lastRefusedServerNames.filter((name) => name !== serverName),
+      );
+    }
+    this.pendingRefusalNames.delete(serverName);
+    this.pendingRefusalTransports.delete(serverName);
+  }
+
   /** Live count of reserved server names (== `reservedSlots.size`). */
   getReservedCount(): number {
     return this.reservedSlots.size;

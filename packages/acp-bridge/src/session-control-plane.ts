@@ -17782,7 +17782,7 @@ export function createSessionControlPlane(
     async addRuntimeMcpServer(name, config, originatorClientId) {
       // Round-trip the runtime-add ext-method through the
       // live ACP child and broadcast an `mcp_server_added` event on
-      // success. Soft-refuse (`budget_warning_only`) returns the skip
+      // success. A skipped add returns the skip
       // shape without emitting — the caller (HTTP route) decides how to
       // surface the skip to the SDK consumer.
       const info = liveChannelInfo();
@@ -17792,19 +17792,6 @@ export function createSessionControlPlane(
           { data: { errorKind: 'acp_channel_unavailable' } },
         );
       }
-      type AddOk = {
-        name: string;
-        transport: 'stdio' | 'sse' | 'http' | 'tcp' | 'sdk';
-        replaced: boolean;
-        shadowedSettings: boolean;
-        toolCount: number;
-        originatorClientId: string;
-      };
-      type AddSkip = {
-        name: string;
-        skipped: true;
-        reason: 'budget_warning_only' | 'runtime_name_conflict';
-      };
       return await harness.withWorkspaceControl(info.harness, async () => {
         const response = (await raceLongLived(
           withTimeout(
@@ -17816,26 +17803,24 @@ export function createSessionControlPlane(
             SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
           ),
           getChannelClosedReject(info),
-        )) as AddOk | AddSkip;
-        const addSkipped = (response as { skipped?: boolean }).skipped === true;
-        if (!addSkipped) {
-          const ok = response as AddOk;
+        )) as RuntimeMcpServerAddResult;
+        if (!('skipped' in response)) {
           // Names recorded on a replaced child are gone with it; do not let
           // a later add on the new child inherit them.
           if (runtimeMcpServerChannelId !== info.id) {
             runtimeMcpServerNames.clear();
             runtimeMcpServerChannelId = info.id;
           }
-          runtimeMcpServerNames.add(ok.name);
+          runtimeMcpServerNames.add(response.name);
           broadcastWorkspaceEvent({
             type: 'mcp_server_added',
             data: {
-              name: ok.name,
-              transport: ok.transport,
-              replaced: ok.replaced,
-              shadowedSettings: ok.shadowedSettings,
-              toolCount: ok.toolCount,
-              originatorClientId: ok.originatorClientId,
+              name: response.name,
+              transport: response.transport,
+              replaced: response.replaced,
+              shadowedSettings: response.shadowedSettings,
+              toolCount: response.toolCount,
+              originatorClientId: response.originatorClientId,
             },
             ...(originatorClientId ? { originatorClientId } : {}),
           });

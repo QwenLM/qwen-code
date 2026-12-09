@@ -852,6 +852,9 @@ export class McpClient {
   /**
    * Disconnects from the MCP server.
    *
+   * Use `opts?.publishStatus === false` only when a superseding client for
+   * the same server name has already published its status.
+   *
    * The intentional DISCONNECTED status update must reach the global
    * registry — `getFailedMcpServerNames()` filters on `status !== CONNECTED`
    * and the Footer's MCP health pill subscribes to the registry. Going

@@ -33993,40 +33993,43 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
-    it('does not emit event when result is skipped (budget_warning_only)', async () => {
-      const bridge = makeBridge({
-        channelFactory: runtimeAddFactory(() => ({
+    it.each(['budget_warning_only', 'not_present'] as const)(
+      'does not emit event when result is skipped (%s)',
+      async (reason) => {
+        const bridge = makeBridge({
+          channelFactory: runtimeAddFactory(() => ({
+            name: 'test-server',
+            skipped: true,
+            reason,
+          })),
+        });
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const abort = new AbortController();
+        const it = bridge
+          .subscribeEvents(session.sessionId, { signal: abort.signal })
+          [Symbol.asyncIterator]();
+        const result = await bridge.addRuntimeMcpServer(
+          'test-server',
+          { command: 'node', args: ['server.js'] },
+          'client-1',
+        );
+        expect(result).toEqual({
           name: 'test-server',
           skipped: true,
-          reason: 'budget_warning_only',
-        })),
-      });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const abort = new AbortController();
-      const it = bridge
-        .subscribeEvents(session.sessionId, { signal: abort.signal })
-        [Symbol.asyncIterator]();
-      const result = await bridge.addRuntimeMcpServer(
-        'test-server',
-        { command: 'node', args: ['server.js'] },
-        'client-1',
-      );
-      expect(result).toEqual({
-        name: 'test-server',
-        skipped: true,
-        reason: 'budget_warning_only',
-      });
-      // No event should have been emitted — verify by checking that
-      // the async iterator has nothing ready (next() would hang).
-      // Use Promise.race with a short timeout to confirm no event.
-      const noEvent = await Promise.race([
-        it.next().then(() => 'got_event'),
-        new Promise<string>((r) => setTimeout(() => r('timeout'), 50)),
-      ]);
-      expect(noEvent).toBe('timeout');
-      abort.abort();
-      await bridge.shutdown();
-    });
+          reason,
+        });
+        // No event should have been emitted — verify by checking that
+        // the async iterator has nothing ready (next() would hang).
+        // Use Promise.race with a short timeout to confirm no event.
+        const noEvent = await Promise.race([
+          it.next().then(() => 'got_event'),
+          new Promise<string>((r) => setTimeout(() => r('timeout'), 50)),
+        ]);
+        expect(noEvent).toBe('timeout');
+        abort.abort();
+        await bridge.shutdown();
+      },
+    );
 
     it('throws with errorKind acp_channel_unavailable when no ACP channel is live', async () => {
       // Create a bridge but do NOT spawn any session

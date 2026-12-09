@@ -2472,13 +2472,27 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
-  it.each(['deliver', 'defer', 'cancelled', 'recover'] as const)(
+  it.each([
+    'deliver',
+    'defer',
+    'cancelled',
+    'recover',
+    'shadowedSettings',
+  ] as const)(
     'handles a pending reconcile turn notice: %s',
     async (scenario) => {
       const sessionId = 'session-1';
       const events = new EventQueue();
       const session = createFakeSession(events);
-      const register = vi.fn().mockRejectedValue(new Error('excluded'));
+      const register = vi
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            scenario === 'shadowedSettings'
+              ? "client MCP server 'channel_loop' conflicts with a configured MCP server"
+              : 'excluded',
+          ),
+        );
       const bridge = new DaemonChannelBridge({
         cwd: '/repo',
         sessionFactory: vi.fn().mockResolvedValue(session),
@@ -2542,6 +2556,15 @@ describe('DaemonChannelBridge', () => {
         const reply = await bridge.prompt(sessionId, 'hello');
         expect(notice.mock.calls).toEqual([[sessionId, warning]]);
         expect(reply).toBe(notice.mock.calls[0]![1] + '\n\nModel text');
+        if (scenario === 'shadowedSettings') {
+          expect(reply).toContain('conflicts with a configured MCP server');
+          await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
+            'Model text',
+          );
+          expect(notice).toHaveBeenCalledOnce();
+          expect(register).toHaveBeenCalledOnce();
+          return;
+        }
         bridge.registerChannelLoopToolHandler(handler);
         await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
         await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(

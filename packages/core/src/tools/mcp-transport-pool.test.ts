@@ -26,12 +26,14 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
 import {
   WorkspaceMcpBudget,
+  hasSdkBudgetHolders,
   recordSdkBudgetHold,
   releaseSdkBudgetHold,
 } from './mcp-workspace-budget.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import {
   McpTransportPool,
+  SupersededPoolAcquireError,
   type McpTransportPoolOptions,
 } from './mcp-transport-pool.js';
 import { SessionMcpView } from './session-mcp-view.js';
@@ -600,6 +602,35 @@ describe('McpTransportPool', () => {
       const c2 = await acquire(pool, 'srv', cfg, 's2');
       expect(c2).toBeDefined();
       expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
+    });
+
+    it('rejects a superseded warm acquire without keeping a reference', async () => {
+      const { pool, cfg } = await acquireOne({ pool: { drainDelayMs: 100 } });
+      pool.releaseSession('s1');
+      const { tools, prompts, resources } = mkSessionRegistries();
+      await expect(
+        pool.acquire('srv', cfg, 's2', tools, prompts, resources, {
+          shouldCommit: () => false,
+        }),
+      ).rejects.toBeInstanceOf(SupersededPoolAcquireError);
+      expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(0);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+    });
+
+    it('retains the budget while either SDK holder remains', () => {
+      const budget = new WorkspaceMcpBudget({
+        mode: 'enforce',
+        clientBudget: 1,
+      });
+      const holderA = {};
+      const holderB = {};
+      recordSdkBudgetHold(budget, 'srvA', holderA);
+      recordSdkBudgetHold(budget, 'srvA', holderB);
+      expect(releaseSdkBudgetHold(budget, 'srvA', holderA)).toBe(false);
+      expect(hasSdkBudgetHolders(budget, 'srvA')).toBe(true);
+      expect(releaseSdkBudgetHold(budget, 'srvA', holderB)).toBe(true);
+      expect(hasSdkBudgetHolders(budget, 'srvA')).toBe(false);
     });
 
     it.each(['pooled', 'unpooled'])(

@@ -2148,6 +2148,87 @@ describe('workspace-qualified core REST', () => {
     },
   );
 
+  it('skips live workspace MCP status calls on a user-scope docs enable', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    try {
+      const response = await request(h.app)
+        .post('/workspace/config/mcp/docs/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' });
+      expect(response.status).toBe(200);
+      expect(
+        h.primaryWorkspaceService.getWorkspaceMcpStatus,
+      ).not.toHaveBeenCalled();
+      expect(
+        h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+      ).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['runtime-less primary', 'unreadable sibling'])(
+    'blocks user-scope channel_loop enable under a wildcard with a %s',
+    async (scenario) => {
+      const runtimeLess = scenario === 'runtime-less primary';
+      const h = await makeHarness({
+        token: 'secret',
+      });
+      if (runtimeLess) {
+        const managed = h.workspaceRegistry.listManaged();
+        vi.spyOn(h.workspaceRegistry, 'listManaged').mockReturnValue(
+          managed.filter((runtime) => runtime.workspaceCwd !== h.primaryCwd),
+        );
+      }
+      const qwenHome = path.join(h.scratch, 'qwen-home');
+      vi.stubEnv('QWEN_HOME', qwenHome);
+      const siblingSettings = path.join(
+        h.secondaryCwd,
+        '.qwen',
+        'settings.json',
+      );
+      const invalidSettings = '{ "mcpServers": ';
+      try {
+        await fsp.mkdir(qwenHome);
+        await fsp.writeFile(
+          path.join(qwenHome, 'settings.json'),
+          JSON.stringify({ mcp: { excluded: ['*'] } }),
+        );
+        if (runtimeLess) {
+          await fsp.writeFile(
+            path.join(h.primaryCwd, '.mcp.json'),
+            JSON.stringify({
+              mcpServers: { channel_loop: { command: 'node' } },
+            }),
+          );
+        } else {
+          await fsp.mkdir(path.dirname(siblingSettings), { recursive: true });
+          await fsp.writeFile(siblingSettings, invalidSettings);
+        }
+        const response = await request(h.app)
+          .post('/workspace/config/mcp/channel_loop/enable')
+          .set('Authorization', 'Bearer secret')
+          .set('Host', host())
+          .send({ scope: 'user' });
+        expect(response.status).toBe(409);
+        expect(response.body).toMatchObject({
+          code: 'mcp_excluded_by_pattern',
+          patterns: ['*'],
+        });
+        expect(h.persistSetting).not.toHaveBeenCalled();
+        if (!runtimeLess) {
+          expect(await fsp.readFile(siblingSettings, 'utf8')).toBe(
+            invalidSettings,
+          );
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        await fsp.rm(h.scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('samples both trusted workspace MCP statuses before either resolves', async () => {
     const h = await makeHarness({ token: 'secret' });
     const status = h.primaryWorkspaceService.getWorkspaceMcpStatus;
