@@ -14,7 +14,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import { XIcon } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowUpIcon, XIcon } from 'lucide-react';
 import type { DaemonVoiceMode } from '@qwen-code/sdk';
 import {
   useConnection,
@@ -35,6 +36,7 @@ import styles from './VoiceButton.module.css';
 
 /** Live waveform bar count in the recording pill. */
 const BAR_COUNT = 16;
+const COLLAPSED_BAR_COUNT = 8;
 const NOTICE_TIMEOUT_MS = 2_000;
 const HOLD_THRESHOLD_MS = 250;
 
@@ -42,9 +44,16 @@ export interface VoiceButtonProps {
   /** Insert the final transcript into the composer (user reviews, then sends). */
   onInsert: (text: string) => void;
   onActiveChange?: (active: boolean) => void;
+  onAvailableChange?: (available: boolean) => void;
   disabled?: boolean;
   target: VoiceWorkspaceTarget | undefined;
   statusRevision?: VoiceStatusRevision;
+  portalContainer?: HTMLElement | null;
+  portalVariant?: 'collapsed';
+  /** Direct send while recording in collapsed mode (flushes and submits). */
+  onSend?: () => void;
+  sendDisabled?: boolean;
+  sendLoading?: boolean;
 }
 
 export interface VoiceButtonHandle {
@@ -93,9 +102,15 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     {
       onInsert,
       onActiveChange,
+      onAvailableChange,
       disabled,
       target,
       statusRevision = { user: 0, workspace: 0 },
+      portalContainer,
+      portalVariant,
+      onSend,
+      sendDisabled,
+      sendLoading,
     },
     ref,
   ): React.JSX.Element | null {
@@ -314,6 +329,17 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       [onActiveChange],
     );
 
+    useEffect(() => {
+      onAvailableChange?.(voiceEnabled);
+    }, [onAvailableChange, voiceEnabled]);
+
+    useEffect(
+      () => () => {
+        onAvailableChange?.(false);
+      },
+      [onAvailableChange],
+    );
+
     // Rolling waveform history, fed by the live RMS meter while recording.
     const [levels, setLevels] = useState<number[]>(() =>
       new Array(BAR_COUNT).fill(0),
@@ -451,6 +477,19 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       abort();
     };
 
+    const handleContextMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (voiceGate.mode === 'hold') {
+        event.preventDefault();
+      }
+    };
+
+    const isCollapsed = Boolean(
+      portalContainer && portalVariant === 'collapsed',
+    );
+    const visibleLevels = isCollapsed
+      ? levels.slice(-COLLAPSED_BAR_COUNT)
+      : levels;
+
     const label = isRecording
       ? t('voice.stopDictation')
       : isTranscribing
@@ -463,17 +502,22 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
               ? t('voice.noSpeechRetry')
               : t('voice.startDictation');
 
+    // Keep the primary interactive <button> at child index 0 across idle,
+    // connecting, and recording so React reuses the DOM node and preserves
+    // active setPointerCapture during hold-to-talk on touch browsers.
     let control: React.JSX.Element;
     if (isRecording) {
       control = (
         <button
           ref={controlRef}
           type="button"
-          className={styles.pill}
+          className={`${styles.pill}${isCollapsed ? ` ${styles.collapsedPill}` : ''}`}
           onClick={handleClick}
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
+          data-web-shell-collapsed-voice-pill={isCollapsed ? '' : undefined}
           aria-label={label}
           title={label}
         >
@@ -483,7 +527,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
             data-web-shell-voice-waveform
             aria-hidden="true"
           >
-            {levels.map((lvl, i) => (
+            {visibleLevels.map((lvl, i) => (
               <span
                 key={i}
                 className={styles.bar}
@@ -500,7 +544,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     } else if (isTranscribing) {
       control = (
         <span
-          className={`${styles.pill} ${styles.transcribing}`}
+          className={`${styles.pill} ${styles.transcribing}${isCollapsed ? ` ${styles.collapsedPill}` : ''}`}
           role="status"
           aria-label={label}
         >
@@ -512,6 +556,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       // idle / connecting / error / notice → icon button
       const iconClass = [
         styles.iconBtn,
+        isCollapsed ? styles.collapsedIconBtn : '',
         isError ? styles.error : '',
         isConnecting ? styles.connecting : '',
       ]
@@ -526,7 +571,9 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onContextMenu={handleContextMenu}
           disabled={Boolean(disabled) && !canCancel}
+          data-web-shell-collapsed-voice-trigger={isCollapsed ? '' : undefined}
           aria-label={label}
           title={localizedError ?? noticeMessage ?? label}
         >
@@ -536,10 +583,34 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
     }
 
     const showInterim = (isRecording && interimText) || isError || isNotice;
+    const showCollapsedSend = isCollapsed && isRecording && Boolean(onSend);
+    const sendLabel = sendLoading ? t('common.loading') : t('editor.send');
 
-    return (
-      <span className={styles.root}>
+    const content = (
+      <span
+        className={`${styles.root}${isCollapsed ? ` ${styles.collapsedRoot}` : ''}`}
+      >
         {control}
+        {showCollapsedSend && (
+          <button
+            type="button"
+            className={styles.collapsedSendBtn}
+            disabled={Boolean(sendDisabled || sendLoading)}
+            data-web-shell-collapsed-voice-send
+            aria-label={sendLabel}
+            title={sendLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (!sendDisabled && !sendLoading) onSend?.();
+            }}
+          >
+            {sendLoading ? (
+              <span className={styles.sendSpinner} aria-hidden="true" />
+            ) : (
+              <ArrowUpIcon size={18} aria-hidden="true" />
+            )}
+          </button>
+        )}
         {showInterim && (
           <span
             className={`${styles.interim}${isError ? ` ${styles.error}` : ''}${isError || isNotice ? ` ${styles.feedback}` : ''}`}
@@ -572,5 +643,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
         )}
       </span>
     );
+
+    return portalContainer ? createPortal(content, portalContainer) : content;
   },
 );

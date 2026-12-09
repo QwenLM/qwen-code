@@ -3314,3 +3314,401 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
     await desktopContext.close();
   }
 });
+
+async function installFakeAudioCapture(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const createdDuringClick: number[] = [];
+    let inClick = false;
+    window.addEventListener(
+      'click',
+      () => {
+        inClick = true;
+      },
+      true,
+    );
+    window.addEventListener(
+      'click',
+      () => {
+        inClick = false;
+      },
+      false,
+    );
+    (
+      window as unknown as {
+        __audioContextsCreatedInClick: number[];
+      }
+    ).__audioContextsCreatedInClick = createdDuringClick;
+
+    class FakeAudioContext {
+      sampleRate: number;
+      state: AudioContextState = 'running';
+      destination = {};
+      currentTime = 0;
+      constructor(options?: AudioContextOptions) {
+        this.sampleRate = options?.sampleRate ?? 16_000;
+        if (inClick) {
+          createdDuringClick.push(this.sampleRate);
+        }
+      }
+      resume() {
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      close() {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        return { connect() {}, disconnect() {}, onaudioprocess: null };
+      }
+      createGain() {
+        return { gain: { value: 0 }, connect() {}, disconnect() {} };
+      }
+      createBuffer(_channels: number, length: number, sampleRate: number) {
+        return {
+          duration: length / sampleRate,
+          getChannelData: () => new Float32Array(length),
+        };
+      }
+      createBufferSource() {
+        return {
+          buffer: null,
+          connect() {},
+          disconnect() {},
+          start() {},
+          stop() {},
+          onended: null,
+        };
+      }
+    }
+
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: FakeAudioContext,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () =>
+          Promise.resolve({
+            getTracks: () => [{ stop() {} }],
+            getAudioTracks: () => [{ stop() {} }],
+          }),
+      },
+    });
+  });
+}
+
+test('collapsed mobile composer surfaces voice dictation and active Live Voice capsule with zero overlap at 320px and 240px @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFakeAudioCapture(page);
+
+  let voiceTurn = 0;
+  await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
+    const turn = ++voiceTurn;
+    ws.send(JSON.stringify({ type: 'ready' }));
+    if (turn === 1) {
+      ws.send(
+        JSON.stringify({
+          type: 'interim',
+          text: 'Check the diff on line 42',
+        }),
+      );
+    }
+    ws.onMessage((message) => {
+      if (typeof message !== 'string') return;
+      if (message.includes('"stop"')) {
+        const finalText =
+          turn === 1 ? 'Check the diff on line 42' : 'Review before sending';
+        ws.send(JSON.stringify({ type: 'final', text: finalText }));
+        ws.close();
+      }
+    });
+  });
+
+  const historyEvents = Array.from({ length: 14 }, (_, index) => [
+    userTextEvent(`Voice history prompt ${index + 1}`, { id: index * 3 + 1 }),
+    assistantTextEvent(
+      `Voice history answer ${index + 1} with enough vertical prose to make the mobile transcript scrollable while collapsed.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-voice-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      features: [
+        'voice_transcribe',
+        'workspace_voice',
+        'realtime_voice',
+        'realtime_voice_web',
+      ],
+    },
+    voice: { enabled: true, mode: 'tap' },
+    events: historyEvents,
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+
+  let liveStatus: Record<string, unknown> = {
+    v: 1,
+    available: true,
+    state: 'idle',
+    shortcut: '',
+    inputMuted: false,
+    host: { kind: 'native' },
+    requirements: { host: 'ready', provider: 'ready' },
+  };
+  const muteBodies: Array<Record<string, unknown>> = [];
+  await page.route('**/live/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/live/status') {
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    if (url.pathname === '/live/new' || url.pathname === '/live/start') {
+      liveStatus = { ...liveStatus, state: 'speaking', inputMuted: false };
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    if (url.pathname === '/live/mute') {
+      const body = JSON.parse(route.request().postData() ?? '{}') as Record<
+        string,
+        unknown
+      >;
+      muteBodies.push(body);
+      liveStatus = { ...liveStatus, ...body };
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    if (url.pathname === '/live/stop') {
+      liveStatus = { ...liveStatus, state: 'idle', inputMuted: false };
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await gotoSession(page, scenario, daemon);
+
+  // Wait for both voice and live probes before collapsing.
+  await expect(
+    page.getByRole('button', { name: 'Start voice dictation' }),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+
+  const bar = page.locator('[data-web-shell-collapsed-composer-fab]');
+  const liveTrigger = page.locator('[data-web-shell-collapsed-live-trigger]');
+  const voiceTrigger = page.locator('[data-web-shell-collapsed-voice-trigger]');
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+
+  await expect(bar).toHaveAttribute('data-collapsed-multi-slot', 'true');
+  await expect(liveTrigger).toBeVisible();
+  await expect(voiceTrigger).toBeVisible();
+  await expect(expandButton).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-stop]'),
+  ).toHaveCount(0);
+  await expect(bar.locator('[data-live-hangup]')).toHaveCount(0);
+
+  for (const control of [liveTrigger, voiceTrigger, expandButton]) {
+    const box = (await control.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.screenshot({
+    path: testInfo.outputPath('collapsed-capsule-390-idle.png'),
+  });
+
+  // 1) Collapsed Direct Send: tap voice -> interim + recording pill + direct send
+  //    render in place while hiding inactive Live trigger, and tapping Send
+  //    submits while staying collapsed.
+  await voiceTrigger.tap();
+  const voicePill = page.locator('[data-web-shell-collapsed-voice-pill]');
+  const directSend = page.locator('[data-web-shell-collapsed-voice-send]');
+  await expect(voicePill).toBeVisible();
+  await expect(directSend).toBeVisible();
+  await expect(page.getByText('Check the diff on line 42')).toBeVisible();
+  await expect(liveTrigger).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath('collapsed-capsule-390-recording.png'),
+  });
+
+  await directSend.tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(JSON.stringify(daemon.promptRequests()[0]?.body)).toContain(
+    'Check the diff on line 42',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  const sentMeta = (
+    daemon.promptRequests()[0]?.body as { _meta?: { promptId?: string } }
+  )?._meta;
+  await daemon.sendEvent(
+    turnCompleteEvent(sentMeta?.promptId ?? 'prompt-e2e', { id: 100 }),
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
+  ).toHaveCount(0);
+
+  // 2) Collapsed stop-to-review: tap voice -> tap recording pill to stop ->
+  //    composer auto-expands with transcript and does NOT focus the textarea.
+  await voiceTrigger.tap();
+  await expect(voicePill).toBeVisible();
+  await voicePill.tap();
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).toHaveValue('Review before sending ');
+  await expect(textarea).not.toBeFocused();
+
+  // Clear draft and re-collapse to verify active Live Voice capsule.
+  await textarea.fill('');
+  await textarea.evaluate((el) => el.blur());
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(liveTrigger).toBeVisible();
+
+  // Start Live call from collapsed trigger, then close dialog to read transcript.
+  await liveTrigger.tap();
+  await expect(page.locator('[data-live-hangup]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-live-hangup]')).toHaveCount(0);
+
+  const liveActiveGroup = page.locator(
+    '[data-web-shell-collapsed-live-active]',
+  );
+  const liveMute = page.locator('[data-web-shell-collapsed-live-mute]');
+  await expect(liveActiveGroup).toBeVisible();
+  await expect(voiceTrigger).toBeHidden();
+  await expect(liveTrigger).toHaveAttribute('data-active', 'true');
+  await expect(liveTrigger).toHaveAttribute('data-state', 'speaking');
+  await expect(liveMute).toHaveAttribute('aria-pressed', 'false');
+  await expect(bar.locator('[data-live-hangup]')).toHaveCount(0);
+
+  await liveMute.tap();
+  await expect.poll(() => muteBodies.length).toBe(1);
+  expect(muteBodies[0]).toEqual({ inputMuted: true });
+  await expect(liveMute).toHaveAttribute('aria-pressed', 'true');
+
+  // Verify zero overlap with scroll-to-bottom and zero horizontal overflow at
+  // both 320px and 240px portrait widths.
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const scrollToBottom = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+
+  for (const width of [320, 240] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect
+      .poll(async () => {
+        await messageList.evaluate((el) => {
+          el.dispatchEvent(new Event('touchstart', { bubbles: true }));
+          el.scrollTop = 0;
+          el.dispatchEvent(new Event('scroll'));
+        });
+        return scrollToBottom.isVisible();
+      })
+      .toBe(true);
+    const barBox = (await bar.boundingBox())!;
+    const scrollBox = (await scrollToBottom.boundingBox())!;
+    expect(boxesOverlap(barBox, scrollBox)).toBe(false);
+    expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(barBox.y + 1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(width);
+    await page.screenshot({
+      path: testInfo.outputPath(`collapsed-capsule-${width}-live-active.png`),
+    });
+  }
+
+  // Tapping the active Live status trigger opens the dialog with Hangup inside.
+  await liveTrigger.tap();
+  await expect(page.locator('[data-live-hangup]')).toBeVisible();
+});
+
+test('collapsed Live trigger and mobile AddMenu construct browser AudioContext synchronously inside tap gesture @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFakeAudioCapture(page);
+
+  await page.routeWebSocket(/\/live\/web(?:\?|$)/, (ws) => {
+    ws.onMessage(() => {});
+  });
+
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      features: ['realtime_voice', 'realtime_voice_web'],
+    },
+    events: [
+      userTextEvent('Hello Live', { id: 1 }),
+      assistantTextEvent('Ready to talk.', { id: 2 }),
+      turnCompleteEvent('prompt-live-sync', { id: 3 }),
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/live/status', async (route) => {
+    await route.fulfill({
+      json: {
+        v: 1,
+        available: false,
+        state: 'unavailable',
+        shortcut: '',
+        blocker: 'host_missing',
+        requirements: { host: 'missing', provider: 'ready' },
+      },
+    });
+  });
+
+  await gotoSession(page, scenario, daemon);
+
+  // 1) Collapsed Live trigger connects synchronously inside the click gesture.
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const collapsedLive = page.locator('[data-web-shell-collapsed-live-trigger]');
+  await expect(collapsedLive).toBeVisible();
+  await collapsedLive.tap();
+  const collapsedRates = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __audioContextsCreatedInClick: number[];
+      }
+    ).__audioContextsCreatedInClick.slice(),
+  );
+  expect(collapsedRates).toEqual([16_000, 24_000]);
+
+  // Close dialog, expand composer, clear log, and verify AddMenu Live row
+  // ALSO connects synchronously inside the tap gesture before drawer close.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-web-shell-collapsed-composer-expand]').tap();
+  await page.evaluate(() => {
+    (
+      window as unknown as { __audioContextsCreatedInClick: number[] }
+    ).__audioContextsCreatedInClick.length = 0;
+  });
+
+  await page.getByTestId('composer-add-menu-trigger').tap();
+  const liveRow = page.getByRole('button', { name: 'Open Live Voice' });
+  await expect(liveRow).toBeVisible();
+  await liveRow.tap();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as unknown as {
+            __audioContextsCreatedInClick: number[];
+          }
+        ).__audioContextsCreatedInClick.slice(),
+      ),
+    )
+    .toEqual([16_000, 24_000]);
+});

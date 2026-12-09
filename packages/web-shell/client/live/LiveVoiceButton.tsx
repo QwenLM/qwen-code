@@ -15,7 +15,13 @@ import {
 } from 'lucide-react';
 import type React from 'react';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 import type { DaemonLiveStatus } from '@qwen-code/sdk';
 import { Button } from '../components/ui/button';
 import {
@@ -90,21 +96,42 @@ function liveStateLabel(
   return t(`live.state.${status?.state ?? 'unavailable'}`);
 }
 
-export function LiveVoiceButton({
-  hideInactiveTrigger = false,
-  portalContainer,
-  open,
-  onOpenChange,
-  onSupportedChange,
-  onRequestFocusFallback,
-}: {
+export interface LiveVoiceButtonProps {
   hideInactiveTrigger?: boolean;
   portalContainer?: HTMLElement | null;
+  portalVariant?: 'sidebar' | 'collapsed';
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   onSupportedChange?: (supported: boolean) => void;
+  onActiveChange?: (active: boolean) => void;
   onRequestFocusFallback?: () => void;
-} = {}): React.JSX.Element | null {
+}
+
+export interface LiveVoiceButtonHandle {
+  /**
+   * Synchronously initiate browser-host connection inside a user tap gesture
+   * (e.g. before a mobile drawer finishes closing and opens the Live dialog),
+   * keeping iOS Safari AudioContext construction & resume unlocked.
+   */
+  prepareOpenFromGesture: () => void;
+}
+
+export const LiveVoiceButton = forwardRef<
+  LiveVoiceButtonHandle,
+  LiveVoiceButtonProps
+>(function LiveVoiceButton(
+  {
+    hideInactiveTrigger = false,
+    portalContainer,
+    portalVariant = 'sidebar',
+    open,
+    onOpenChange,
+    onSupportedChange,
+    onActiveChange,
+    onRequestFocusFallback,
+  },
+  ref,
+): React.JSX.Element | null {
   const { t } = useI18n();
   const {
     supported,
@@ -131,6 +158,13 @@ export function LiveVoiceButton({
   const reconnectOwnHost = useRef(false);
   const dialogOpen = open ?? internalOpen;
   const statusActive = isActive(status);
+  const mode: LiveHostMode = !status?.host
+    ? 'none'
+    : status.host.kind !== 'browser'
+      ? 'native'
+      : browserHost.phase === 'connected'
+        ? 'self'
+        : 'other-tab';
   // Held briefly so a look is legible, then cleared so the region is empty
   // again and the next look announces as a change rather than as more of the
   // same text.
@@ -149,7 +183,82 @@ export function LiveVoiceButton({
     onSupportedChange?.(supported);
   }, [onSupportedChange, supported]);
   useEffect(() => {
-    if (status?.state === 'listening' || status?.state === 'error') {
+    onActiveChange?.(supported && statusActive);
+  }, [onActiveChange, statusActive, supported]);
+  useEffect(
+    () => () => {
+      onActiveChange?.(false);
+    },
+    [onActiveChange],
+  );
+  useEffect(() => {
+    if (!statusActive) {
+      setInputDropping(false);
+    }
+  }, [statusActive]);
+  useEffect(() => {
+    if (
+      !(
+        portalContainer &&
+        portalVariant === 'collapsed' &&
+        statusActive &&
+        mode === 'self' &&
+        !dialogOpen
+      )
+    ) {
+      return undefined;
+    }
+    const sync = () => {
+      const next = browserHost.inputLevel.current.dropping === true;
+      setInputDropping((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    const id = window.setInterval(sync, 250);
+    return () => window.clearInterval(id);
+  }, [
+    browserHost.inputLevel,
+    dialogOpen,
+    mode,
+    portalContainer,
+    portalVariant,
+    statusActive,
+  ]);
+  useImperativeHandle(
+    ref,
+    () => ({
+      prepareOpenFromGesture: () => {
+        if (!supported) return;
+        if (!statusActive && (browserSupported || status?.available === true)) {
+          begin();
+        }
+        if (
+          browserSupported &&
+          (mode === 'none' ||
+            (mode === 'other-tab' && reconnectOwnHost.current))
+        ) {
+          autoConnectRequested.current = true;
+          reconnectOwnHost.current = false;
+          browserHost.connect();
+        }
+      },
+    }),
+    [
+      begin,
+      browserHost,
+      browserSupported,
+      mode,
+      status?.available,
+      statusActive,
+      supported,
+    ],
+  );
+  useEffect(() => {
+    if (
+      status?.state === 'listening' ||
+      status?.state === 'thinking' ||
+      status?.state === 'speaking' ||
+      status?.state === 'error'
+    ) {
       setStarting(false);
     }
   }, [status?.state]);
@@ -231,13 +340,11 @@ export function LiveVoiceButton({
   const active = statusActive;
   const busy = loading || mutating;
   const label = active ? t('live.manage') : t('live.open');
-  const mode: LiveHostMode = !status?.host
-    ? 'none'
-    : status.host.kind !== 'browser'
-      ? 'native'
-      : browserHost.phase === 'connected'
-        ? 'self'
-        : 'other-tab';
+  const closedMessage = browserHost.closeReason
+    ? browserHost.closeReason === 'microphone' && browserHost.errorMessage
+      ? browserHost.errorMessage
+      : t(CLOSE_REASON_MESSAGES[browserHost.closeReason])
+    : undefined;
   const connecting = browserHost.phase === 'connecting';
   const establishing =
     dialogOpen &&
@@ -286,19 +393,104 @@ export function LiveVoiceButton({
   return (
     <Dialog open={dialogOpen} onOpenChange={changeOpen}>
       {portalContainer
-        ? createPortal(
-            <DialogTrigger asChild>
-              <Button
-                variant="ghost"
-                className="w-full justify-start gap-2"
-                data-active={active}
-              >
-                <LiveIcon />
-                {label}
-              </Button>
-            </DialogTrigger>,
-            portalContainer,
-          )
+        ? portalVariant === 'collapsed'
+          ? createPortal(
+              active ? (
+                <span
+                  className={styles.collapsedLiveGroup}
+                  data-web-shell-collapsed-live-active=""
+                  data-state={status?.state ?? 'unavailable'}
+                >
+                  <DialogTrigger asChild>
+                    <button
+                      type="button"
+                      className={styles.collapsedTrigger}
+                      aria-label={`${label} — ${liveStateLabel(status, t)}`}
+                      title={liveStateLabel(status, t)}
+                      data-web-shell-collapsed-live-trigger=""
+                      data-active="true"
+                      data-state={status?.state ?? 'unavailable'}
+                      data-available={status?.available === true}
+                      data-dropping={inputDropping ? 'true' : undefined}
+                    >
+                      <span
+                        className={styles.collapsedLiveOrb}
+                        data-state={status?.state ?? 'unavailable'}
+                        data-dropping={inputDropping ? 'true' : undefined}
+                        aria-hidden="true"
+                      />
+                      <LiveIcon />
+                    </button>
+                  </DialogTrigger>
+                  <button
+                    type="button"
+                    className={styles.collapsedMuteBtn}
+                    disabled={busy}
+                    aria-label={t(
+                      status?.inputMuted
+                        ? 'live.unmuteInput'
+                        : 'live.muteInput',
+                    )}
+                    title={t(
+                      status?.inputMuted
+                        ? 'live.unmuteInput'
+                        : 'live.muteInput',
+                    )}
+                    aria-pressed={status?.inputMuted === true}
+                    data-web-shell-collapsed-live-mute=""
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void setMute({ inputMuted: !status?.inputMuted });
+                    }}
+                  >
+                    {status?.inputMuted ? (
+                      <MicOffIcon size={17} aria-hidden="true" />
+                    ) : (
+                      <MicIcon size={17} aria-hidden="true" />
+                    )}
+                  </button>
+                </span>
+              ) : (
+                <DialogTrigger asChild>
+                  <button
+                    type="button"
+                    className={styles.collapsedTrigger}
+                    aria-label={
+                      closedMessage ? `${label}: ${closedMessage}` : label
+                    }
+                    title={closedMessage ?? label}
+                    data-web-shell-collapsed-live-trigger=""
+                    data-active="false"
+                    data-state={status?.state ?? 'unavailable'}
+                    data-available={status?.available === true}
+                    data-closed-reason={browserHost.closeReason}
+                  >
+                    <LiveIcon />
+                    {browserHost.closeReason && (
+                      <span
+                        className={styles.collapsedClosedDot}
+                        data-web-shell-collapsed-live-closed-dot=""
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                </DialogTrigger>
+              ),
+              portalContainer,
+            )
+          : createPortal(
+              <DialogTrigger asChild>
+                <Button
+                  variant="ghost"
+                  className="w-full justify-start gap-2"
+                  data-active={active}
+                >
+                  <LiveIcon />
+                  {label}
+                </Button>
+              </DialogTrigger>,
+              portalContainer,
+            )
         : (!hideInactiveTrigger || active) && (
             <DialogTrigger asChild>
               <button
@@ -631,4 +823,4 @@ export function LiveVoiceButton({
       </DialogContent>
     </Dialog>
   );
-}
+});

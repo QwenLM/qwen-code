@@ -23,6 +23,10 @@
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transition:
     background 0.15s,
     color 0.15s,
@@ -66,6 +70,10 @@
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transition: filter 0.15s;
 }
 
@@ -178,6 +186,72 @@
 .dismiss:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: -2px;
+}
+
+.collapsedRoot {
+  gap: 2px;
+}
+
+.collapsedIconBtn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--foreground);
+}
+
+.collapsedPill {
+  height: 44px;
+  gap: 6px;
+  padding-inline: 10px 10px;
+  border-radius: 999px;
+}
+
+.collapsedSendBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: opacity 0.15s;
+}
+
+.collapsedSendBtn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.collapsedSendBtn:focus-visible {
+  outline: 2px solid var(--agent-blue-500, #4a9eff);
+  outline-offset: 1px;
+}
+
+.sendSpinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: voiceSpin 0.8s linear infinite;
+}
+
+.collapsedRoot .interim {
+  inset-inline-end: -46px;
+  bottom: calc(100% + 10px);
+  max-width: min(280px, calc(100vw - 32px));
+}
+
+@media (max-width: 300px) {
+  .collapsedPill .wave {
+    display: none;
+  }
 }
 
 @keyframes voicePulse {

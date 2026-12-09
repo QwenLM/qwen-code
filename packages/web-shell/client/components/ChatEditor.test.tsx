@@ -35,6 +35,7 @@ import {
 import { ChatEditor, type ComposerToolbarAction } from './ChatEditor';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import styles from './ChatEditor.module.css';
+import type { LiveVoiceButtonHandle } from '../live/LiveVoiceButton';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   WebShellUnavailableModel,
@@ -219,6 +220,11 @@ const uploadWorkspaceState = vi.hoisted(() => ({
 
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
+  onAvailableChange: undefined as ((available: boolean) => void) | undefined,
+  onInsert: undefined as ((text: string) => void) | undefined,
+  onSend: undefined as (() => void) | undefined,
+  portalContainer: undefined as HTMLElement | null | undefined,
+  portalVariant: undefined as 'collapsed' | undefined,
   flush: vi.fn(async () => ''),
 }));
 
@@ -359,7 +365,12 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
   };
 });
 
-const liveVoiceState = { supported: false };
+const liveVoiceState = {
+  supported: false,
+  active: false,
+  portalVariant: undefined as 'sidebar' | 'collapsed' | undefined,
+  prepareOpenFromGesture: vi.fn(),
+};
 
 const TestBranchPickerPopover: NonNullable<
   ComposerIntegrations['BranchPickerPopover']
@@ -376,21 +387,50 @@ const TestBranchPickerPopover: NonNullable<
 const TestVoiceButton = forwardRef<
   VoiceButtonHandle,
   ComponentProps<NonNullable<ComposerIntegrations['VoiceButton']>>
->(function TestVoiceButton({ onActiveChange }, ref) {
+>(function TestVoiceButton(
+  {
+    onActiveChange,
+    onAvailableChange,
+    onInsert,
+    onSend,
+    portalContainer,
+    portalVariant,
+  },
+  ref,
+) {
   voiceButtonState.onActiveChange = onActiveChange;
+  voiceButtonState.onAvailableChange = onAvailableChange;
+  voiceButtonState.onInsert = onInsert;
+  voiceButtonState.onSend = onSend;
+  voiceButtonState.portalContainer = portalContainer;
+  voiceButtonState.portalVariant = portalVariant;
   useImperativeHandle(ref, () => ({ flush: voiceButtonState.flush }), []);
   return <span data-testid="voice-button" />;
 });
 
-const TestLiveVoiceButton: NonNullable<
-  ComposerIntegrations['LiveVoiceButton']
-> = ({ open, onSupportedChange }) => {
+const TestLiveVoiceButton = forwardRef<
+  LiveVoiceButtonHandle,
+  ComponentProps<NonNullable<ComposerIntegrations['LiveVoiceButton']>>
+>(function TestLiveVoiceButton(
+  { open, onSupportedChange, onActiveChange, portalVariant },
+  ref,
+) {
   const supported = liveVoiceState.supported;
+  const active = liveVoiceState.active;
+  liveVoiceState.portalVariant = portalVariant;
+  useImperativeHandle(
+    ref,
+    () => ({ prepareOpenFromGesture: liveVoiceState.prepareOpenFromGesture }),
+    [],
+  );
   useEffect(() => {
     onSupportedChange?.(supported);
   }, [onSupportedChange, supported]);
+  useEffect(() => {
+    onActiveChange?.(supported && active);
+  }, [onActiveChange, active, supported]);
   return <span data-testid="live-voice-button" data-open={open} />;
-};
+});
 
 const TEST_COMPOSER_INTEGRATIONS: ComposerIntegrations = {
   BranchPickerPopover: TestBranchPickerPopover,
@@ -441,8 +481,16 @@ afterEach(() => {
   composerCoreState.imageDragActive = false;
   composerCoreState.onFileUploadRequest = undefined;
   voiceButtonState.onActiveChange = undefined;
+  voiceButtonState.onAvailableChange = undefined;
+  voiceButtonState.onInsert = undefined;
+  voiceButtonState.onSend = undefined;
+  voiceButtonState.portalContainer = undefined;
+  voiceButtonState.portalVariant = undefined;
   voiceButtonState.flush.mockReset().mockResolvedValue('');
   liveVoiceState.supported = false;
+  liveVoiceState.active = false;
+  liveVoiceState.portalVariant = undefined;
+  liveVoiceState.prepareOpenFromGesture.mockReset();
   for (const { root, container, portalRoot } of mounted.splice(0)) {
     act(() => root.unmount());
     container.remove();
@@ -9827,5 +9875,76 @@ describe('ChatEditor composerIntegrations boundary', () => {
     act(() => entry.root.unmount());
     mounted.splice(mounted.indexOf(entry), 1);
     expect(onSubmitBlockedChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('bridges collapsed voice availability, inserts without focusing to auto-expand, and keeps Direct Send collapsed via flush', async () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onStateChange = vi.fn();
+    const onTranscriptInserted = vi.fn();
+    liveVoiceState.supported = true;
+    liveVoiceState.active = true;
+
+    renderChatEditor({
+      visibleToolbarActions: ['voice'],
+      composerIntegrations: TEST_COMPOSER_INTEGRATIONS,
+      liveVoicePortalContainer: slot,
+      collapsedVoice: {
+        livePortalVariant: 'collapsed',
+        voicePortalContainer: slot,
+        onStateChange,
+        onTranscriptInserted,
+      },
+    });
+
+    expect(liveVoiceState.portalVariant).toBe('collapsed');
+    expect(voiceButtonState.portalContainer).toBe(slot);
+    expect(voiceButtonState.portalVariant).toBe('collapsed');
+
+    act(() => {
+      voiceButtonState.onAvailableChange?.(true);
+      voiceButtonState.onActiveChange?.(true);
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith({
+      voiceAvailable: true,
+      voiceActive: true,
+      liveAvailable: true,
+      liveActive: true,
+    });
+
+    // Normal dictation stop while collapsed: insert text WITHOUT focusing the
+    // textarea and invoke onTranscriptInserted to expand the composer.
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    act(() => voiceButtonState.onInsert?.('hello from collapsed mic'));
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'hello from collapsed mic ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).toHaveBeenCalledOnce();
+
+    // Collapsed Direct Send: calls core.submitText, and prepareSubmit flushes
+    // without focusing or expanding.
+    onTranscriptInserted.mockClear();
+    composerCoreState.focus.mockClear();
+    composerCoreState.insertText.mockClear();
+    voiceButtonState.flush.mockResolvedValue('direct send phrase');
+    act(() => voiceButtonState.onSend?.());
+    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    const prepareSubmit = latestComposerCoreOptions.current?.prepareSubmit as
+      | (() => Promise<void>)
+      | undefined;
+    expect(prepareSubmit).toBeTypeOf('function');
+    await act(async () => {
+      await prepareSubmit!();
+    });
+    expect(voiceButtonState.flush).toHaveBeenCalledOnce();
+    expect(composerCoreState.insertText).toHaveBeenCalledWith(
+      'direct send phrase ',
+    );
+    expect(composerCoreState.focus).not.toHaveBeenCalled();
+    expect(onTranscriptInserted).not.toHaveBeenCalled();
+
+    slot.remove();
   });
 });

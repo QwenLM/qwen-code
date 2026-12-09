@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1236,5 +1239,129 @@ describe('VoiceButton', () => {
       expect(await pending).toBe('');
     });
     expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('portals into the collapsed slot, preserves the button element across hold capture, suppresses hold contextmenu, and wires collapsed Direct Send', async () => {
+    mocks.workspace.client.workspaceVoice.mockResolvedValue(
+      voiceStatus(true, '/tmp/workspace', 'hold'),
+    );
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onAvailableChange = vi.fn();
+    const onSend = vi.fn();
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const renderCollapsed = (opts?: {
+      sendDisabled?: boolean;
+      sendLoading?: boolean;
+    }) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <VoiceButton
+              disabled={false}
+              onInsert={() => {}}
+              onAvailableChange={onAvailableChange}
+              target={legacyTarget}
+              portalContainer={slot}
+              portalVariant="collapsed"
+              onSend={onSend}
+              sendDisabled={opts?.sendDisabled}
+              sendLoading={opts?.sendLoading}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderCollapsed();
+    await flush();
+
+    expect(onAvailableChange).toHaveBeenLastCalledWith(true);
+    expect(container.querySelector('button')).toBeNull();
+    const idleBtn = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-voice-trigger]',
+    );
+    expect(idleBtn).not.toBeNull();
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-voice-send]'),
+    ).toBeNull();
+
+    // Suppresses long-press contextmenu in hold mode.
+    const ctxEvent = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      idleBtn!.dispatchEvent(ctxEvent);
+    });
+    expect(ctxEvent.defaultPrevented).toBe(true);
+
+    // Transition idle -> connecting -> recording while preserving the exact
+    // same DOM <button> node so setPointerCapture survives mid-hold on iOS.
+    act(() => {
+      pointer(idleBtn!, 'pointerdown', 7, 0, 100);
+    });
+    expect(mocks.capture.start).toHaveBeenCalledOnce();
+    mocks.capture.status = 'connecting';
+    renderCollapsed();
+    expect(slot.querySelector('button')).toBe(idleBtn);
+
+    mocks.capture.status = 'recording';
+    renderCollapsed();
+    const recordingBtn = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-voice-pill]',
+    );
+    expect(recordingBtn).toBe(idleBtn);
+    expect(
+      slot.querySelectorAll('[data-web-shell-voice-waveform] > span').length,
+    ).toBe(8);
+
+    // Direct Send renders beside the recording pill and forwards clicks.
+    const sendBtn = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-voice-send]',
+    );
+    expect(sendBtn).not.toBeNull();
+    expect(sendBtn!.disabled).toBe(false);
+    click(sendBtn!);
+    expect(onSend).toHaveBeenCalledOnce();
+
+    // sendDisabled / sendLoading disable Direct Send cleanly.
+    renderCollapsed({ sendDisabled: true });
+    expect(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-send]',
+      )!.disabled,
+    ).toBe(true);
+    renderCollapsed({ sendLoading: true });
+    expect(
+      slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-voice-send]',
+      )!.disabled,
+    ).toBe(true);
+
+    act(() => root.unmount());
+    mounted.pop();
+    container.remove();
+    slot.remove();
+    expect(onAvailableChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('hardens VoiceButton.module.css against iOS Safari long-press text selection and callouts', () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), 'VoiceButton.module.css'),
+      'utf8',
+    );
+    const iconBlock = css.match(/\.iconBtn\s*\{[^}]*\}/)?.[0] ?? '';
+    const pillBlock = css.match(/\.pill\s*\{[^}]*\}/)?.[0] ?? '';
+    for (const block of [iconBlock, pillBlock]) {
+      expect(block).toContain('touch-action: none');
+      expect(block).toContain('user-select: none');
+      expect(block).toContain('-webkit-user-select: none');
+      expect(block).toContain('-webkit-touch-callout: none');
+    }
   });
 });
