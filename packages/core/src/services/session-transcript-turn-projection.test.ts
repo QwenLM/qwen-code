@@ -1536,4 +1536,54 @@ describe('session-transcript-turn-projection', () => {
     );
     expect(afterAppend).toEqual(coldAfter);
   });
+
+  it('bounds per-identity retention for mid-write snapshots with no appendState, keeping the newest and the newest extendable', () => {
+    const identity = { dev: 7, ino: 4242 };
+    const mk = (
+      size: number,
+      extendable: boolean,
+    ): CompactTurnHookProjection => ({
+      filePath,
+      fileIdentity: identity,
+      snapshotSize: size,
+      lastUpdated: new Date(1700000000000 + size).toISOString(),
+      startTime: '2026-12-09T10:00:00.000Z',
+      leafUuid: `leaf-${size}`,
+      sourceReadComplete: true,
+      hasGaps: false,
+      hasManagedHeader: false,
+      replayLength: 1,
+      physicalRecordCount: 1,
+      navigationTurns: [],
+      turnPromptIds: new Set<string>(),
+      hookRecordsByPromptId: new Map(),
+      ...(extendable
+        ? {
+            appendState: {
+              endsWithNewline: true,
+              prefixSha256: 'a'.repeat(64),
+              uuidBloom: {
+                buffer: Buffer.alloc(1024),
+                hashes: 14,
+                count: 1,
+              },
+            },
+          }
+        : {}),
+    });
+
+    // An extendable base at 100, then a non-extendable mid-write read at 150.
+    putCachedTurnProjection(mk(100, true));
+    putCachedTurnProjection(mk(150, false));
+    // Ten further mid-write polls at growing sizes must not accumulate: the
+    // sweep runs even though none of them can extend anything.
+    for (let size = 200; size <= 650; size += 50) {
+      putCachedTurnProjection(mk(size, false));
+    }
+    // Bounded at three: the just-admitted 650, the newest shorter snapshot (600,
+    // for a backward frozen cursor) and the newest extendable one (100).
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      3,
+    );
+  });
 });

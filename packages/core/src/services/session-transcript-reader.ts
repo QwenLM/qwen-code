@@ -3253,10 +3253,15 @@ async function buildIndex(params: {
     if (!finalizedHash) {
       let jsVerifiedBase = verifiedBase;
       const deltaBytes = snapshotSize - scanStartOffset;
+      // Only midstate bases take this recovery. A chunk_only base is deliberately
+      // left on the incremental path: resetting it would drop its chunkState, so
+      // the persisted state would carry a linear SHA only and every later append
+      // would lose the parallel chunk-root verify for good. On scanner-less hosts
+      // a large delta therefore still hashes in pure JS — a known cost, bounded by
+      // shouldAvoidPureJsMidstateDelta, not a silent permanent downgrade.
       if (
         usedBase &&
-        (jsVerifiedBase?.kind === 'midstate' ||
-          jsVerifiedBase?.kind === 'chunk_only') &&
+        jsVerifiedBase?.kind === 'midstate' &&
         shouldAvoidPureJsMidstateDelta(deltaBytes, scanStartOffset)
       ) {
         // Mirror the base-side pure-JS size guard when the delta is both above
@@ -3272,28 +3277,21 @@ async function buildIndex(params: {
           acc = createScanAccumulators();
           jsVerifiedBase = undefined;
         };
-        if (jsVerifiedBase.kind === 'chunk_only') {
-          // A chunk-only base persists no linear SHA, so TranscriptDeltaHasher
-          // would hash the whole delta with the pure-JS accumulator. Rescan from
-          // zero instead so the base and delta are both hashed natively.
-          resetToFull('reset_to_full_chunk_only');
-        } else {
-          const reverifyScheduler = new CooperativeReadScheduler();
-          const nativeHash = await verifyPrefixSha256(
-            filePath,
-            scanStartOffset,
-            usedBase.state.prefixSha256,
-            signal,
-            (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
+        const reverifyScheduler = new CooperativeReadScheduler();
+        const nativeHash = await verifyPrefixSha256(
+          filePath,
+          scanStartOffset,
+          usedBase.state.prefixSha256,
+          signal,
+          (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
+        );
+        if (nativeHash) {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=legacy`,
           );
-          if (nativeHash) {
-            debugLogger.debug(
-              `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=legacy`,
-            );
-            jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
-          } else {
-            resetToFull('reset_to_full');
-          }
+          jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
+        } else {
+          resetToFull('reset_to_full');
         }
       }
       const deltaHasher = new TranscriptDeltaHasher(jsVerifiedBase);

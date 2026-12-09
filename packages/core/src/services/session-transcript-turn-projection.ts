@@ -417,31 +417,48 @@ export function putCachedTurnProjection(
     projection.lastUpdated,
   );
   deleteTurnProjectionCacheEntry(key);
-  // Bound retention per live file identity instead of clearing it: an actively
-  // appending session must not fill the 64-entry / 32 MiB LRU with its own older
-  // snapshots, but the newest shorter snapshot has to survive so a backward
-  // frozen cursor keeps its projection and an extendable base is not lost.
-  // A snapshot without appendState (mid-write read) cannot extend anything, so
-  // it must not evict the older snapshots that can.
-  if (projection.fileIdentity.ino !== 0 && projection.appendState) {
+  // Bound retention per live file identity instead of clearing it. The sweep
+  // runs for every admission — including mid-write snapshots with no
+  // appendState, which otherwise accumulate one entry per polled size until the
+  // global LRU evicts other sessions. Retention is chosen by capability, not
+  // size alone: keep the newest shorter snapshot (a backward frozen cursor) and
+  // the newest shorter snapshot findExtendableTurnProjectionBase would accept.
+  if (projection.fileIdentity.ino !== 0) {
     const sameIdentity = (candidate: CompactTurnHookProjection): boolean =>
       candidate.filePath === projection.filePath &&
       candidate.fileIdentity.dev === projection.fileIdentity.dev &&
       candidate.fileIdentity.ino === projection.fileIdentity.ino &&
       candidate.snapshotSize < projection.snapshotSize;
-    let retainedKey: string | undefined;
-    let retainedSize = -1;
+    const extendable = (candidate: CompactTurnHookProjection): boolean => {
+      const st = candidate.appendState;
+      return (
+        !candidate.hasManagedHeader &&
+        !!st &&
+        st.endsWithNewline &&
+        !!st.uuidBloom &&
+        (st.prefixSha256.length > 0 ||
+          st.chunkState !== undefined ||
+          st.chunkDigest !== undefined)
+      );
+    };
+    let newestKey: string | undefined;
+    let newestSize = -1;
+    let extendableKey: string | undefined;
+    let extendableSize = -1;
     for (const [existingKey, existing] of turnProjectionCache) {
-      if (
-        sameIdentity(existing.projection) &&
-        existing.projection.snapshotSize > retainedSize
-      ) {
-        retainedSize = existing.projection.snapshotSize;
-        retainedKey = existingKey;
+      const candidate = existing.projection;
+      if (!sameIdentity(candidate)) continue;
+      if (candidate.snapshotSize > newestSize) {
+        newestSize = candidate.snapshotSize;
+        newestKey = existingKey;
+      }
+      if (extendable(candidate) && candidate.snapshotSize > extendableSize) {
+        extendableSize = candidate.snapshotSize;
+        extendableKey = existingKey;
       }
     }
     for (const [existingKey, existing] of turnProjectionCache) {
-      if (existingKey === retainedKey) continue;
+      if (existingKey === newestKey || existingKey === extendableKey) continue;
       if (sameIdentity(existing.projection)) {
         deleteTurnProjectionCacheEntry(existingKey);
       }
