@@ -42,7 +42,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 现有 PR watch state 保留全部变迁字段，并增加可供 UI 使用的观察数据：
 
 - `detailObservedAt`：最近一次成功的完整详情观察，区别于 slim 生命周期 listing 的 `observedAt`。
-- `commentsObservedAt`：最近一次成功的评论活动查询时间；评论读取失败时不推进，从而明确区分「没有评论」「从未读取」与「读取失败」。
+- `commentsObservedAt`：最近一次成功的完整评论与行内线程查询时间；评论读取失败或遇到缺少 `reviewThreads` 的部分/schema 漂移载荷时均不推进，从而明确区分「没有评论/线程」「从未读取」与「读取失败/不完整」。
 - `isDraft`：GitHub 上报的草稿状态（转为 ready for review 后清除；生命周期 `state` 仍保持 `open`）。
 - `mergeableObserved`：最新原始解释，包含 `unknown`。现有保留型 `mergeable` 仍是边沿检测基线；新 head 的 mergeability 还是 `UNKNOWN` 时，不把旧值展示成新值。
 - `mergeStateStatus`：GitHub 服务端权威合并门禁状态（`behind`、`blocked`、`clean`、`dirty`、`draft`、`has_hooks`、`unknown`、`unstable`）；当视图未返回该字段时显式清除，确保旧的 `clean` 绝不跨提交滞留。
@@ -153,4 +153,5 @@ mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验
 - **2026-12-08（跟进）：** 将五种语言的待完成检查文案统一对齐为 `Checks pending` / 「检查待完成」（准确涵盖排队、等待、预期上报与运行中检查，并将 `GitHubPrsDialog` 的简/繁体文案同步对齐），并将 Playwright 无动画守卫扩展为覆盖叶子 `<svg>`、`[data-pr-signal="ci_pending"]` 容器、`[data-web-shell-pr-attention]` 信号组与徽章链接四层全链路的 `animationName === 'none'` 校验。
 - **2026-12-09（跟进）：** 将三份形状已分叉的静态图标探测拷贝收敛为一个共享 helper：从图标起逐级向上遍历到各渲染点自己的边界选择器，使三处渲染点共用同一条规则，而不再各自维护层级清单。徽章遍历到徽章链接，tooltip 图例遍历到 tooltip body，会话详情列表遍历到明细列表根；遍历止于 Radix tooltip content 节点之下，因为该节点带有有意的 enter/exit 动画。helper 同时在未触达边界时失败，避免容器改名后覆盖面被静默缩小。
 - **2026-12-08：** 零额外 GitHub API 请求地补齐未解决行内评审线程计数（在现有 GraphQL 评论查询内并入 `reviewThreads(last: 100)`，跳过 `PENDING` 草稿评审线程并支持 `N+` 截断提示）以及结构化可合并/草稿状态（在现有 `gh pr view` 中并入 `mergeStateStatus` 与 `isDraft`）。刻意不通过扫描评论正文关键词（如 "Merge Ready"）驱动状态灯，以避免过期评论造成虚假绿灯及单仓规则耦合；改由 GitHub 权威 `clean`/`has_hooks` 门禁状态叠加本地阻断项守卫派生 `ready_to_merge`，紧凑徽章上自动收敛替代 `approved`、详情清单保留完整信息，无其他明确阻断原因的 `blocked` 与 `behind` 仅展示于详情清单，草稿 PR 复原为灰色 `GitPullRequestDraft` 状态图标。
-- **2026-12-09：** 跟进 #19564 评审与验证发现：为 `isMergeReady` 与无其他明确阻断原因的 `isMergeBlocked` 补齐新鲜评论/线程观测门控（存在 `commentsObservedAt` 且 `>= observedAt`），使从未观测或评论滞后的快照保持保守而不当作 0 条未解决线程；从派生状态 `PrAttentionState` 移除无人读取的 `mergeStateStatus`；将持久化与协议层的 `unresolvedReviewThreadsTruncated` 类型声明收窄为字面量 `true` 以与全部运行时校验保持一致；并在单测中固定未截断正整数计数形态（不带截断标记的未解决线程数）、`isDraft` bridge 往返与截断标记清除。
+- **2026-12-09：** 随 #19564（`b35b1253282`）合入 `main`。跟进 #19564 评审与验证发现：为 `isMergeReady` 与无其他明确阻断原因的 `isMergeBlocked` 补齐新鲜评论/线程观测门控（存在 `commentsObservedAt` 且 `>= observedAt`），使从未观测或评论滞后的快照保持保守而不当作 0 条未解决线程；从派生状态 `PrAttentionState` 移除无人读取的 `mergeStateStatus`；将持久化与协议层的 `unresolvedReviewThreadsTruncated` 类型声明收窄为字面量 `true` 以与全部运行时校验保持一致；并在单测中固定未截断正整数计数形态（不带截断标记的未解决线程数）、`isDraft` bridge 往返与截断标记清除。
+- **2026-12-09（合入后跟进）：** 闭合 #19564 遗留的非阻塞 P3 评审注记：`detectPrTransitions` 现要求具备有限的 `unresolvedReviewThreads` 观测后才推进 `commentsObservedAt`，使携带 `latestComment` 却省略 `reviewThreads` 的部分或 schema 漂移载荷保留既有新鲜度时间戳与未解决线程数，避免在未读到线程数据时对 `CLEAN` PR 误亮「可合并」。
