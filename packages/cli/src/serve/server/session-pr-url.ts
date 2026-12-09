@@ -49,8 +49,9 @@ export function pullRequestKey(
  * included, and it is the gate every state/issue snapshot write passes — so a
  * port-bearing binding only accepts an answer spelled with the same port.
  *
- * Normalised as the resolve route normalises a URL host: lowercased, `www.`
- * stripped, with `URL.host`'s own default-port elision (`:443` on https).
+ * Normalised as an endpoint host (`canonicalGhRepoHost`): lowercased, default
+ * port elided (`:443` on https), non-default port kept, and `www.` folded only
+ * for `github.com` (an enterprise `www.` host is a distinct endpoint).
  */
 export function pullRequestRepoSelector(url: string): string | undefined {
   const key = pullRequestKey(url);
