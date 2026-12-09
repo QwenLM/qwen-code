@@ -692,6 +692,33 @@ describe('aggregateChecks', () => {
     });
     expect(aggregateChecks([undatedJobFail, undatedJobPass])).toBe('passing');
     expect(aggregateChecks([undatedJobPass, undatedJobFail])).toBe('passing');
+    // All-undated pool with no shared repo prefix: the job-ID rule does not
+    // apply, so the rollup-index fallback decides in both directions.
+    const undatedJobPassOtherRepo = run('SUCCESS', {
+      startedAt: '0001-01-01T00:00:00Z',
+      completedAt: '0001-01-01T00:00:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/20/job/200',
+    });
+    expect(aggregateChecks([undatedJobFail, undatedJobPassOtherRepo])).toBe(
+      'passing',
+    );
+    expect(aggregateChecks([undatedJobPassOtherRepo, undatedJobFail])).toBe(
+      'failing',
+    );
+    // The shared-prefix test runs over the pool left after the non-decisive
+    // partition: a dated CANCELLED attempt from another repo must not defeat
+    // the job-ID rule for an all-undated decisive pool.
+    const datedCancelledOtherRepo = run('CANCELLED', {
+      startedAt: '2026-12-08T11:00:00Z',
+      detailsUrl: 'https://github.com/other/repo/actions/runs/30/job/900',
+    });
+    for (const perm of [
+      [datedCancelledOtherRepo, undatedJobFail, undatedJobPass],
+      [undatedJobFail, undatedJobPass, datedCancelledOtherRepo],
+      [undatedJobPass, datedCancelledOtherRepo, undatedJobFail],
+    ]) {
+      expect(aggregateChecks(perm)).toBe('passing');
+    }
 
     // Real execution timestamps beat Actions job-creation IDs when creation and
     // execution order invert (earlier-created job queued, ran later and failed).
