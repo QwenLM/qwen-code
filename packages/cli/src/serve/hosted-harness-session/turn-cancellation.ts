@@ -34,7 +34,10 @@ import {
   type HostedFileHistoryRecord,
   readHostedFileHistory,
 } from '../hosted-file-history.js';
-import { hostedHookOccurrenceId } from '../hosted-hook-session.js';
+import {
+  hostedHookOccurrenceId,
+  readHostedHookInput,
+} from '../hosted-hook-session.js';
 import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';
 import { answerCommittedTurnCalls } from '../hosted-runtime-recovery.js';
 import { resolveHostedAction } from '../hosted-tool-approval.js';
@@ -108,7 +111,7 @@ async function readHookInput(
 ): Promise<Record<string, unknown> | null> {
   try {
     return object(
-      JSON.parse((await session.managed.resources.read(ref)).toString()),
+      await readHostedHookInput<unknown>(session.managed.resources, ref),
     );
   } catch {
     return null;

@@ -12,6 +12,59 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const timeoutMinutes = Number(process.env['TB_TIMEOUT_MINUTES'] || '5');
 const testTimeoutMs = timeoutMinutes * 60 * 1000;
 const isSelfHostedRunner = process.env['RUNNER_ENVIRONMENT'] === 'self-hosted';
+const configuredMaxForks = Number(process.env['VITEST_MAX_FORKS']);
+const maxForks =
+  Number.isInteger(configuredMaxForks) && configuredMaxForks > 0
+    ? configuredMaxForks
+    : isSelfHostedRunner
+      ? 1
+      : 4;
+const minForks = isSelfHostedRunner ? 1 : Math.min(2, maxForks);
+const sandboxMode = process.env['QWEN_SANDBOX']?.toLowerCase().trim();
+const isContainerSandbox = sandboxMode === 'docker' || sandboxMode === 'podman';
+
+// Suites that never enter a container sandbox: they either force
+// QWEN_SANDBOX='false' / InteractiveSession({ inheritEnv: false }), run pure
+// host-process harnesses, or already describe.skipIf under container sandboxes.
+// Excluding them here avoids both redundant host-only execution and ~70s of
+// serial Vitest module collection on Docker/Podman CI lanes.
+//
+// Keep honest: this list is hand-maintained and its failure mode is silent — a
+// suite that needs the container but matches an entry is removed from the
+// Docker/Podman lane and the job still passes. Re-derive it by listing the
+// suites that force QWEN_SANDBOX='false' /
+// InteractiveSession({ inheritEnv: false }) and diffing them against
+// `git ls-files 'integration-tests/**/*.test.ts'`.
+const containerSandboxExcludes = isContainerSandbox
+  ? [
+      '**/interactive/mods-*.test.ts',
+      '**/interactive/tui-*.test.ts',
+      '**/interactive/statusline-parity.test.ts',
+      '**/cli/mods-*.test.ts',
+      '**/cli/daemon-invocation-context.test.ts',
+      '**/cli/daemon-workflow-background.test.ts',
+      '**/cli/daemon-workflow-intent.test.ts',
+      '**/cli/daemon-workflow-mode.test.ts',
+      '**/cli/external-context-mem0-daemon-*.test.ts',
+      '**/cli/qwen-serve-liveness-grace.test.ts',
+      '**/cli/qwen-serve-generated-ui-state.test.ts',
+      '**/cli/qwen-serve-mod-rows.test.ts',
+      '**/cli/qwen-serve-scheduled-task-delete.test.ts',
+      '**/cli/qwen-serve-tool-timing.test.ts',
+      '**/cli/qwen-serve-baseline.test.ts',
+      '**/cli/qwen-serve-conversations-root.test.ts',
+      '**/cli/qwen-serve-feedback.test.ts',
+      '**/cli/qwen-serve-restart-recovery.test.ts',
+      '**/cli/qwen-serve-standalone-concurrency.test.ts',
+      '**/cli/qwen-serve-streaming.test.ts',
+      '**/cli/qwen-serve-turn-resources.test.ts',
+      '**/cli/qwen-daemon-vs-cli-benchmark.test.ts',
+      '**/cli/qwen-daemon-startup-benchmark.test.ts',
+      '**/cli/hosted-harness-process.test.ts',
+      '**/cli/hosted-latency-baseline.test.ts',
+      '**/cli/update-target-version.test.ts',
+    ]
+  : [];
 
 export default defineConfig({
   test: {
@@ -27,6 +80,7 @@ export default defineConfig({
       '**/qwen-daemon-loadtest*',
       '**/qwen-daemon-first-output-benchmark*',
       '**/node_modules/**',
+      ...containerSandboxExcludes,
     ],
     retry: 2,
     fileParallelism: true,
@@ -34,10 +88,13 @@ export default defineConfig({
     poolOptions: {
       forks: {
         // Each ECS host runs several Actions runners. Keep every E2E shard to
-        // one child process there so concurrent jobs cannot multiply the host
-        // load and starve latency-sensitive integration paths.
-        minForks: isSelfHostedRunner ? 1 : 2,
-        maxForks: isSelfHostedRunner ? 1 : 4,
+        // one child process there by default so concurrent jobs cannot
+        // multiply the host load and starve latency-sensitive integration
+        // paths. The release integration jobs raise the cap to two forks via
+        // the QWEN_RELEASE_INTEGRATION_MAX_FORKS variable (exported as
+        // VITEST_MAX_FORKS above).
+        minForks,
+        maxForks,
       },
     },
     // The worker->main `onTaskUpdate` RPC runs on a 60s budget; under

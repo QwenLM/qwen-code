@@ -8,6 +8,7 @@ import {
   DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS,
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  hostedHarnessMaxTurns,
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
@@ -182,6 +183,23 @@ describe('Hosted Harness profile', () => {
         vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_SESSIONS', value);
         expect(() => validateHostedHarnessProfile(hosted)).toThrow(
           'QWEN_HOSTED_HARNESS_MAX_SESSIONS must be a positive integer',
+        );
+      },
+    );
+
+    it('reads an optional positive Turn limit', () => {
+      expect(hostedHarnessMaxTurns()).toBeUndefined();
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_TURNS', '450');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedHarnessMaxTurns()).toBe(450);
+    });
+
+    it.each(['', '0', '-1', '1.5', 'ten'])(
+      'rejects the Turn limit %j',
+      (value) => {
+        vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_TURNS', value);
+        expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+          'QWEN_HOSTED_HARNESS_MAX_TURNS must be a positive integer',
         );
       },
     );

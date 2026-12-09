@@ -66,6 +66,7 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
+import { useFollowupTranscriptTail } from './FollowupSuggestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import { isNamedSubSessionApproval } from '../adapters/toolClassification';
@@ -134,6 +135,7 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -169,6 +171,7 @@ import {
   getFileChangesByTurn,
   getScheduledTasksByTurn,
 } from './artifacts/turnOutputSelectors';
+import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import styles from './ChatPane.module.css';
@@ -832,6 +835,22 @@ export function ChatPane({
     [voiceTarget, voiceUserRevision, voiceWorkspaceRevisions],
   );
   const isResponding = streamingState !== 'idle';
+  const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
+  const { tailContent: followupTailContent, tailKey: followupTailKey } =
+    useFollowupTranscriptTail({
+      suggestions: followupSuggestions,
+      hidden: readOnly,
+      disabled:
+        composerSubmitBlocked ||
+        approvalActive ||
+        connection.runtimeStopped ||
+        shouldBlockComposerSubmit({
+          connectionStatus: connection.status,
+          hasSession: Boolean(connection.sessionId),
+        }),
+      editorRef,
+      onCommitFollowup: clearFollowup,
+    });
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(messages, artifacts, connection.workspaceCwd || ''),
@@ -1954,11 +1973,11 @@ export function ChatPane({
           !isModelSetupCommand(`/${command.name}`, connection.commands),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
@@ -2219,6 +2238,13 @@ export function ChatPane({
             <SessionDetailsTooltip
               session={{
                 ...sessionSummary,
+                ...(connection.sessionContext?.kind !== 'standalone'
+                  ? {
+                      workspaceCwd:
+                        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+                        nonEmptyCwd(paneWorkspaceCwd),
+                    }
+                  : {}),
                 hasActivePrompt: sessionHasActivePrompt,
               }}
               label={headerLabel}
@@ -2374,6 +2400,8 @@ export function ChatPane({
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
+                      tailContent: followupTailContent,
+                      tailKey: followupTailKey,
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
                         : undefined,
@@ -2588,13 +2616,13 @@ export function ChatPane({
                       reasoning: connection.reasoning,
                       onSelectReasoningEffort: handleSelectReasoningEffort,
                       disabled: approvalActive,
+                      onSubmitBlockedChange: setComposerSubmitBlocked,
                       voiceTarget: hidden ? undefined : voiceTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
                       followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
-                      followupSuggestions,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,

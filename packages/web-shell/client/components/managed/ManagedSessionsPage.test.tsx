@@ -639,6 +639,71 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
+  it('runs composer shell input directly and displays its completed result', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    mocks.client.subscribeEvents.mockImplementation(async function* () {
+      yield {
+        id: 3,
+        at: 30,
+        type: 'user_shell',
+        sessionId: 's1',
+        turnId: '',
+        data: { command: 'printf marker', output: 'marker', exitCode: 0 },
+      };
+    });
+    await render('s1');
+    expect(mocks.editorProps?.shellModeEnabled).toBe(true);
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        '!printf marker',
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+      );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledExactlyOnceWith(
+      's1',
+      'printf marker',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('marker');
+  });
+
+  it('keeps the draft on shell refusal without starting a model turn', async () => {
+    const runUserShell = vi.fn().mockRejectedValue(new Error('Shell refused'));
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        '!printf marker',
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+      );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledOnce();
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Shell refused');
+  });
+
   it('keeps the terminal mounted across transient interactive and summary dips', async () => {
     vi.useFakeTimers();
     const sent: unknown[] = [];

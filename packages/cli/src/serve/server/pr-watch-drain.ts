@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
@@ -20,14 +20,14 @@ import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { prWatchIdentityFromUrl } from './pr-watch-observation.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
-  claimPrWatchOwnershipSync,
-  deletePrWatchStateSync,
+  claimPrWatchOwnership,
+  deletePrWatchState,
   parsePrWatchState,
   PR_WATCH_DELIVERED_CAP,
   prWatchFilePath,
-  readPrWatchStateSync,
-  releaseOwnedPrWatchSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  writePrWatchState,
   type PrWatchIdentity,
   type PrWatchPendingEntry,
   type PrWatchRoleGroup,
@@ -142,6 +142,8 @@ export interface PrWatchDrainState {
    * its shutdown deadline.
    */
   idle: () => Promise<void>;
+  /** Whether a drain tick or off-tick restore is currently in flight. */
+  isBusy?: () => boolean;
 }
 
 interface PrWatchDrainLiveness {
@@ -183,6 +185,10 @@ export function createPrWatchDrainState(): PrWatchDrainState {
         }
         liveness.waiters.add(resolve);
       }),
+    isBusy: () => {
+      const liveness = livenessOf(state);
+      return liveness.activeTicks > 0 || state.restoring.size > 0;
+    },
   };
   livenessOf(state);
   return state;
@@ -206,7 +212,7 @@ export const PR_WATCH_SHUTDOWN_WAIT_MS = 5_000;
 
 export interface PrWatchShutdownOptions {
   state: PrWatchDrainState;
-  watchDir: string;
+  watchDir: string | (() => string | undefined);
   /** Stops the refresh timer so no new tick can start. */
   stopTimer: () => void;
   /**
@@ -266,7 +272,12 @@ export async function stopPrWatch(
     );
     return;
   }
-  const outcome = releaseOwnedPrWatchSync(options.watchDir);
+  const watchDir =
+    typeof options.watchDir === 'function'
+      ? options.watchDir()
+      : options.watchDir;
+  if (watchDir === undefined) return;
+  const outcome = await releaseOwnedPrWatch(watchDir);
   if (outcome === 'released') {
     log('PR watch: released the owner record on shutdown');
   } else if (outcome !== 'absent') {
@@ -500,13 +511,13 @@ interface WatchedFile {
 }
 
 /** Enumerate watch files, recovering each identity from its validated content. */
-function listWatchedFiles(
+async function listWatchedFiles(
   watchDir: string,
   log: (message: string) => void,
-): WatchedFile[] {
+): Promise<WatchedFile[]> {
   let names: string[];
   try {
-    names = readdirSync(watchDir);
+    names = await readdir(watchDir);
   } catch {
     return [];
   }
@@ -515,13 +526,13 @@ function listWatchedFiles(
     if (!name.endsWith('.json') || name.startsWith('.')) continue;
     const filePath = path.join(watchDir, name);
     try {
-      const stats = lstatSync(filePath);
+      const stats = await lstat(filePath);
       if (!stats.isFile()) {
         log(`PR watch drain: ${filePath} is not a regular file; skipping`);
         continue;
       }
       const parsed = parsePrWatchState(
-        JSON.parse(readFileSync(filePath, 'utf-8')),
+        JSON.parse(await readFile(filePath, 'utf-8')),
       );
       if (!parsed) {
         log(`PR watch drain: invalid watch file ${filePath}; skipping`);
@@ -570,7 +581,7 @@ async function drainTick(
 ): Promise<PrWatchDrainResult> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const claim = claimPrWatchOwnershipSync(deps.watchDir, log);
+  const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     return { claimed: false, delivered: 0, dropped: 0, deleted: 0 };
   }
@@ -604,7 +615,7 @@ async function drainTick(
   let delivered = 0;
   let dropped = 0;
   let deleted = 0;
-  for (const file of listWatchedFiles(deps.watchDir, log)) {
+  for (const file of await listWatchedFiles(deps.watchDir, log)) {
     try {
       const outcome = await drainOnePr(
         file.identity,
@@ -645,7 +656,7 @@ async function drainOnePr(
   let dropped = 0;
   let deleted = false;
   await deps.locks.runExclusive(filePath, async () => {
-    const read = readPrWatchStateSync(deps.watchDir, identity);
+    const read = await readPrWatchState(deps.watchDir, identity);
     if (read.kind === 'error') {
       log(`PR watch drain: read error for ${filePath}; skipping this tick`);
       return;
@@ -657,21 +668,31 @@ async function drainOnePr(
     if (hasBinder) {
       current = { ...current, lastBoundAt: new Date(now()).toISOString() };
     } else if (!partial) {
-      deletePrWatchStateSync(deps.watchDir, identity);
-      log(
-        `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
-      );
-      deleted = true;
+      if (
+        await deletePrWatchState(deps.watchDir, identity, {
+          expectedDigest: read.rawDigest,
+        })
+      ) {
+        log(
+          `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
+        );
+        deleted = true;
+      }
       return;
     } else if (
       current.lastBoundAt !== undefined &&
       now() - Date.parse(current.lastBoundAt) > PR_WATCH_UNBOUND_AGE_MS
     ) {
-      deletePrWatchStateSync(deps.watchDir, identity);
-      log(
-        `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
-      );
-      deleted = true;
+      if (
+        await deletePrWatchState(deps.watchDir, identity, {
+          expectedDigest: read.rawDigest,
+        })
+      ) {
+        log(
+          `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
+        );
+        deleted = true;
+      }
       return;
     }
 
@@ -700,7 +721,7 @@ async function drainOnePr(
     if (remaining.length > 0) current.pending = remaining;
     else delete current.pending;
     try {
-      writePrWatchStateSync(deps.watchDir, identity, current);
+      await writePrWatchState(deps.watchDir, identity, current);
       // The write landed: every key now in `delivered` is persisted, so its
       // in-flight mark is no longer needed (master §5 clears the mark after
       // the recording write). A failed write below keeps the marks instead.
@@ -963,7 +984,7 @@ async function restoreAndAdmit(
       }
       const filePath = prWatchFilePath(deps.watchDir, identity);
       await deps.locks.runExclusive(filePath, async () => {
-        const read = readPrWatchStateSync(deps.watchDir, identity);
+        const read = await readPrWatchState(deps.watchDir, identity);
         if (read.kind !== 'state') {
           state.inFlight.delete(key);
           return;
@@ -1033,7 +1054,7 @@ async function restoreAndAdmit(
           ];
         }
         try {
-          writePrWatchStateSync(deps.watchDir, identity, next);
+          await writePrWatchState(deps.watchDir, identity, next);
           state.inFlight.delete(key);
         } catch (error) {
           log(
