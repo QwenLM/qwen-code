@@ -124,16 +124,19 @@ export const NON_CONVERSATION_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   ...MANAGED_SESSION_RECORD_SUBTYPES,
 ]);
 
-const KNOWN_RECORD_SUBTYPES = new Set([
+export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'chat_compression',
+  'microcompaction',
   'memory_catalog_snapshot',
   'permission_context_snapshot',
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'attribution_snapshot',
   'notification',
   'background_task_completed',
+  'background_notification_delivery',
   'cron',
   'mid_turn_user_message',
   'realtime_message',

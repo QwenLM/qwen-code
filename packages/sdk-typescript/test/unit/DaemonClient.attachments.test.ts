@@ -62,13 +62,16 @@ function setup(
     token: 'secret',
     fetch: fetch as typeof globalThis.fetch,
   });
-  const upload = (signal?: AbortSignal) =>
+  const upload = (
+    signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
+  ) =>
     client.uploadSessionAttachment(
       'session 1',
       large,
       'file.bin',
       'application/octet-stream',
-      { signal, clientId: 'client-1' },
+      { signal, clientId: 'client-1', onProgress },
     );
   return { client, upload, calls, fetch };
 }
@@ -77,7 +80,9 @@ afterEach(() => vi.useRealTimers());
 describe('session attachment chunk client', () => {
   it('sends byte-exact sequential chunks with identity and validates completion', async () => {
     const { upload, calls } = setup();
-    await expect(upload()).resolves.toEqual(reference);
+    const onProgress = vi.fn();
+    await expect(upload(undefined, onProgress)).resolves.toEqual(reference);
+    expect(onProgress.mock.calls).toEqual([[CHUNK], [large.size]]);
     expect(calls).toHaveLength(5);
     expect(JSON.parse(calls[1]!.init.body as string)).toEqual({
       name: 'file.bin',
