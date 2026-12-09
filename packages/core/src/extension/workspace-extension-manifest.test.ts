@@ -23,6 +23,7 @@ import {
 import {
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
+  upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
   type WorkspaceExtensionsManifest,
@@ -173,6 +174,31 @@ describe('workspace-extension-manifest', () => {
     await expect(
       writeWorkspaceExtensionsManifest(ws, { version: 1, extensions: {} }),
     ).rejects.toThrow(/symlink outside the workspace/i);
+  });
+
+  it('preserves a prior enabled:false declaration when reinstalling', async () => {
+    const ws = await makeTempDir('qwen-ws-upsert-enabled-');
+    const source = {
+      type: 'npm' as const,
+      source: '@acme/foo',
+      releaseTag: '1.0.0',
+    };
+    const versionKey = 'npm:default:foo@1.0.0';
+    await writeWorkspaceExtensionsManifest(ws, {
+      version: 1,
+      extensions: {
+        foo: { source, versionKey, enabled: false },
+      },
+    });
+
+    await upsertWorkspaceExtensionDeclaration(ws, 'foo', {
+      source,
+      versionKey,
+      enabled: true,
+    });
+
+    const manifest = readWorkspaceExtensionsManifest(ws).manifest;
+    expect(manifest?.extensions['foo']?.enabled).toBe(false);
   });
 });
 

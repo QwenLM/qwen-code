@@ -467,11 +467,15 @@ export async function upsertWorkspaceExtensionDeclaration(
   const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
   const preservedSettings =
     declaration.settings ?? previous?.declaration.settings;
+  // `enabled` is a user preference managed by enable/disable; a reinstall must
+  // not flip a deliberately disabled declaration back to enabled.
+  const preservedEnabled = previous?.declaration.enabled ?? declaration.enabled;
   if (previous && previous.name !== name) {
     delete extensions[previous.name];
   }
   extensions[name] = {
     ...declaration,
+    enabled: preservedEnabled,
     ...(preservedSettings ? { settings: preservedSettings } : {}),
   };
   const next: WorkspaceExtensionsManifest = {
