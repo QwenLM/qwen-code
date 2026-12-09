@@ -468,3 +468,53 @@ it('updates the SDK capability cache when availability recovers with new capabil
   ).length;
   expect(capCallsAfter).toBe(capCallsBefore);
 });
+
+it('loads a workspace session without rechecking unsupported source metadata after recovery', async () => {
+  let failCapabilities = false;
+  fetchMock.mockImplementation(async (input) => {
+    if (offline) throw new TypeError('offline');
+    const path = new URL(String(input)).pathname;
+    if (path === '/health') return Response.json({ status: 'ok' });
+    if (path === '/capabilities') {
+      if (failCapabilities) throw new TypeError('capabilities unavailable');
+      return Response.json({ v: 1, mode: 'native', features: [] });
+    }
+    if (path === '/session/existing/load') {
+      return Response.json({ sessionId: 'existing' });
+    }
+    return Response.json({});
+  });
+  await act(async () => root.render(provider('restore')));
+  const { availability, client } = connections.get('restore')!;
+  await expect(
+    client.requireCapability('session_source_metadata'),
+  ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+
+  offline = true;
+  await act(async () => availability.check());
+  expect(availability.getSnapshot()).toBe('unavailable');
+  offline = false;
+  await act(async () => availability.check(true));
+  expect(availability.getSnapshot()).toBe('available');
+
+  failCapabilities = true;
+  fetchMock.mockClear();
+  await expect(
+    client.loadSession('existing', {
+      workspaceCwd: '/work',
+      sourceType: 'default',
+    }),
+  ).resolves.toMatchObject({ sessionId: 'existing' });
+  expect(fetchMock).toHaveBeenCalledWith(
+    'https://daemon.example/session/existing/load',
+    expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ cwd: '/work' }),
+    }),
+  );
+  expect(
+    fetchMock.mock.calls.some(([input]) =>
+      String(input).endsWith('/capabilities'),
+    ),
+  ).toBe(false);
+});

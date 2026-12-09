@@ -1553,8 +1553,12 @@ export class DaemonClient {
     );
   }
 
-  seedCapabilities(capabilities: DaemonCapabilities): void {
-    seedCapabilitiesCache(this.capabilitiesCache, capabilities);
+  /** @internal Recovery probes pass live data, while host snapshots seed a hint. */
+  seedCapabilities(
+    capabilities: DaemonCapabilities,
+    source: 'live' | 'snapshot' = 'snapshot',
+  ): void {
+    seedCapabilitiesCache(this.capabilitiesCache, capabilities, source);
   }
 
   async capabilities(): Promise<DaemonCapabilities> {

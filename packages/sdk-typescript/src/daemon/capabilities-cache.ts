@@ -113,6 +113,7 @@ export function applyCapabilitiesCacheUpdate(
 export function seedCapabilitiesCache(
   state: CapabilitiesCacheState,
   capabilities: DaemonCapabilities,
+  source: 'live' | 'snapshot',
 ): void {
   if (!isSeedableDaemonCapabilities(capabilities)) return;
   const generation = ++state.capabilitiesGeneration;
@@ -124,7 +125,7 @@ export function seedCapabilitiesCache(
     capabilities,
     generation,
     attachmentGeneration,
-    'snapshot',
+    source,
   );
 }
 

@@ -595,7 +595,7 @@ export function DaemonWorkspaceProvider({
       // snapshot overwrite a newer refreshCapabilities result. Only a probe
       // that repairs the connection may replace the cached capabilities.
       if (caps && (recovered || statusRef.current !== 'connected')) {
-        client.seedCapabilities?.(caps);
+        client.seedCapabilities?.(caps, 'live');
         capabilitiesClientRef.current = client;
         capabilitiesGenerationRef.current++;
         capabilitiesPromiseRef.current = Promise.resolve(caps);
