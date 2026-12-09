@@ -17,6 +17,7 @@ import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
 import type {
   SessionPrCommentActivity,
+  SessionPrMergeStateStatus,
   SessionPrState,
 } from '../services/session-pr-service.js';
 
@@ -1284,12 +1285,13 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup';
+  'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
 
 export type GitHubPullRequestMergeable = 'mergeable' | 'conflicting';
+export type GitHubPullRequestMergeStateStatus = SessionPrMergeStateStatus;
 
 /** One PR as `gh pr view <url>` reports it, for the daemon's PR-state watch. */
 export interface GitHubPullRequestView {
@@ -1299,10 +1301,14 @@ export interface GitHubPullRequestView {
   title: string;
   /** `headRefOid`: the PR head commit. */
   headSha: string;
-  /** Draft PRs are `open`: the watch does not distinguish them. */
+  /** Draft PRs are `open` for watch lifecycle transitions; `isDraft` carries draft status for UI. */
   state: SessionPrState;
+  /** Present when GitHub reports `isDraft`; absent on legacy fixtures. */
+  isDraft?: boolean;
   /** Absent for `UNKNOWN` (GitHub still computing) or any unrecognised value. */
   mergeable?: GitHubPullRequestMergeable;
+  /** GitHub merge-gate status (`CLEAN`, `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN`, `UNSTABLE`). */
+  mergeStateStatus?: GitHubPullRequestMergeStateStatus;
   /** Absent when GitHub reports no decision or an unrecognised value. */
   reviewDecision?: GitHubPullRequestReviewDecision;
   checks: GitHubPullRequestChecks;
@@ -1354,10 +1360,38 @@ interface GhPrViewEntry {
   url?: unknown;
   title?: unknown;
   headRefOid?: unknown;
+  isDraft?: unknown;
   mergeable?: unknown;
+  mergeStateStatus?: unknown;
   reviewDecision?: unknown;
   state?: unknown;
   statusCheckRollup?: unknown;
+}
+
+function mapMergeStateStatus(
+  value: unknown,
+): GitHubPullRequestMergeStateStatus | null {
+  if (typeof value !== 'string') return null;
+  switch (value.toUpperCase()) {
+    case 'BEHIND':
+      return 'behind';
+    case 'BLOCKED':
+      return 'blocked';
+    case 'CLEAN':
+      return 'clean';
+    case 'DIRTY':
+      return 'dirty';
+    case 'DRAFT':
+      return 'draft';
+    case 'HAS_HOOKS':
+      return 'has_hooks';
+    case 'UNKNOWN':
+      return 'unknown';
+    case 'UNSTABLE':
+      return 'unstable';
+    default:
+      return null;
+  }
 }
 
 /**
@@ -1457,6 +1491,9 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
+  if (typeof entry.isDraft === 'boolean') view.isDraft = entry.isDraft;
+  const mergeStateStatus = mapMergeStateStatus(entry.mergeStateStatus);
+  if (mergeStateStatus !== null) view.mergeStateStatus = mergeStateStatus;
   const reviewDecision = mapReviewDecision(entry.reviewDecision);
   if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
@@ -1794,10 +1831,12 @@ export async function fetchGitHubPullRequestFiles(
 
 // ── Latest PR comment activity ─────────────────────────────
 
-// Bounded window: `comments(last: 1)` is the latest conversation comment, and
+// Bounded window: `comments(last: 1)` is the latest conversation comment,
 // `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
-// and inline comments (~221 max GraphQL nodes instead of 10,100). `body` is
-// checked for emptiness in memory only and is never returned or persisted.
+// and inline comments, and `reviewThreads(last: 100)` with each thread's first
+// comment review state counts unresolved submitted inline threads (~421 max
+// GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
+// only and is never returned or persisted.
 const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
@@ -1812,12 +1851,25 @@ const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $nu
           }
         }
       }
+      reviewThreads(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          isResolved
+          comments(first: 1) {
+            nodes { pullRequestReview { state } }
+          }
+        }
+      }
     }
   }
 }`;
 
 export interface GitHubPullRequestCommentActivity {
   latestComment?: SessionPrCommentActivity;
+  /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
+  unresolvedReviewThreads?: number;
+  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export type FetchGitHubPullRequestCommentActivityResult =
@@ -1925,7 +1977,61 @@ export function parseGhPrCommentActivity(
       left.id.localeCompare(right.id),
   );
   const latestComment = candidates.at(-1);
-  return latestComment ? { latestComment } : {};
+
+  const threadsContainer = record['reviewThreads'];
+  let unresolvedReviewThreads: number | undefined;
+  let unresolvedReviewThreadsTruncated: true | undefined;
+  if (
+    threadsContainer !== null &&
+    typeof threadsContainer === 'object' &&
+    !Array.isArray(threadsContainer)
+  ) {
+    const rawThreads = (threadsContainer as Record<string, unknown>)['nodes'];
+    if (Array.isArray(rawThreads)) {
+      let count = 0;
+      for (const thread of rawThreads) {
+        if (thread === null || typeof thread !== 'object') continue;
+        const threadRecord = thread as Record<string, unknown>;
+        if (threadRecord['isResolved'] !== false) continue;
+        const firstComment = commentNodes(threadRecord['comments'])[0];
+        if (firstComment !== null && typeof firstComment === 'object') {
+          const reviewNode = (firstComment as Record<string, unknown>)[
+            'pullRequestReview'
+          ];
+          if (
+            reviewNode !== null &&
+            typeof reviewNode === 'object' &&
+            (reviewNode as Record<string, unknown>)['state'] === 'PENDING'
+          ) {
+            continue;
+          }
+        }
+        count += 1;
+      }
+      unresolvedReviewThreads = count;
+      const pageInfo = (threadsContainer as Record<string, unknown>)[
+        'pageInfo'
+      ];
+      if (
+        count > 0 &&
+        pageInfo !== null &&
+        typeof pageInfo === 'object' &&
+        (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
+      ) {
+        unresolvedReviewThreadsTruncated = true;
+      }
+    }
+  }
+
+  return {
+    ...(latestComment ? { latestComment } : {}),
+    ...(unresolvedReviewThreads !== undefined
+      ? { unresolvedReviewThreads }
+      : {}),
+    ...(unresolvedReviewThreadsTruncated
+      ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+  };
 }
 
 /**

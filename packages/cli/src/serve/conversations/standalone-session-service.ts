@@ -62,7 +62,7 @@ import {
   parseCallerSuppliedSessionId,
   normalizeSessionIdForLookup,
   type CallerSuppliedSessionIdParseResult,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,

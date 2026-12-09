@@ -42829,6 +42829,7 @@ describe('createServeApp', () => {
       expect(daemonLog.info).toHaveBeenCalledWith(
         'request completed',
         expect.objectContaining({ route: 'GET /capabilities', status: 200 }),
+        { accessLog: true },
       );
       // Wall rejects are still individually logged — from their own budget.
       expect(
@@ -42869,6 +42870,7 @@ describe('createServeApp', () => {
       expect(daemonLog.info).toHaveBeenCalledWith(
         'request completed',
         expect.objectContaining({ route: 'GET /capabilities', status: 200 }),
+        { accessLog: true },
       );
       expect(
         vi
