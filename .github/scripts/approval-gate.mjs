@@ -179,11 +179,17 @@ function diffHunksComplete(diffText) {
 // Compute a verbatim semantic hash of a unified `git diff` so approvals can
 // survive no-op base-branch merges or clean rebases without weakening review
 // guarantees. Strips ONLY blob index SHAs (keeping trailing file modes) and
-// hunk line-number offsets (keeping function/section headers and every context,
-// added, removed, mode, and rename line verbatim with all whitespace intact).
-// Fails closed (returns null) on empty diffs, binary files, incomplete or
-// truncated sections, or file-count mismatches (such as GitHub compare
-// truncation).
+// hunk start line numbers (keeping hunk counts, function/section headers, and
+// every context, added, removed, mode, and rename line verbatim with all
+// whitespace intact). Fails closed (returns null) on empty diffs, binary
+// files, incomplete or truncated sections, or file-count mismatches (such as
+// GitHub compare truncation).
+//
+// Known boundary: stripping start offsets means an approval can survive the
+// approved edit being relocated into a byte-identical duplicated block (the
+// normalized hunks collide), and an edit within ~3 lines of a file's top
+// fails closed when a base merge inserts lines above it. Both are the safe
+// fail-closed direction.
 export function canonicalDiffHash(diffText, expectedFileCount) {
   if (typeof diffText !== 'string' || !diffText.startsWith('diff --git ')) {
     return null;

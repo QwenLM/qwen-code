@@ -1062,6 +1062,7 @@ describe('workflow wiring', () => {
     assert.deepEqual(extractIndentedMap(gateYml, /^permissions:\s*$/), {
       contents: "'read'",
       'pull-requests': "'read'",
+      issues: "'read'",
       statuses: "'write'",
     });
     assert.match(
@@ -1486,6 +1487,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
       ],
       diffs: { [HEAD]: tooLargeErr, [OLD]: makeDiff() },
     });
+    let sleepCalls = 0;
     assert.equal(
       runGate({
         repo: 'QwenLM/qwen-code',
@@ -1493,13 +1495,14 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
         permissionToken: 'pat',
         gh: compare406.gh,
         sleep: () => {
-          throw new Error('must not retry HTTP 406');
+          sleepCalls += 1;
         },
         log: () => {},
       }).state,
       'pending',
     );
     assert.equal(compare406.compareCalls.length, 1);
+    assert.equal(sleepCalls, 0);
 
     // 5. changed_files exceeds MAX_COMPARE_DIFF_FILES
     assert.deepEqual(
