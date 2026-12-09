@@ -35,7 +35,7 @@
   cursor: pointer;
 }
 
-.chip:not([aria-disabled='true']):hover,
+.chip:where(:not([aria-disabled='true'])):hover,
 .chip:focus-visible,
 .chip[aria-expanded='true'] {
   background: var(--accent);
@@ -129,7 +129,7 @@
    covers the full row height, and the row keeps the accent only as the
    ancestor focus cue. No handler-less strip is left lit. */
 .listRowMain:not([aria-disabled='true']):hover,
-.listRow:focus-within {
+.listRow:has(> :not([aria-disabled='true']):focus) {
   background: var(--accent);
 }
 
@@ -152,6 +152,12 @@
 
 .listRowMain:focus-visible {
   outline: none;
+}
+
+.listRowMain[aria-disabled='true']:focus-visible {
+  border-radius: 8px;
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
 }
 
 .explainButton {
