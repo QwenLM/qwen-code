@@ -36,11 +36,13 @@
 
 行为必须保持不变，因此证据是差分的而非断言式的。
 
-- Rust 单测：13 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。抽取面的覆盖由**穷尽子句扫描**判定，而非评审意见：两个 helper 所集中的每个子句都逐一单独变异——字符串起始偏移、转义跳进长度、转义标记、key 切片边界、游标推进、`at_key` 的键位合项、`at_depth1` 的方括号合项、`clean_close` 的两个合项、逗号深度守卫、孤立 `]` 守卫、花括号/方括号自增。**13 个变异体全部被击杀，无一存活。** 其中七个只被本 PR 新增的测试击杀——这正是「若不补测，抽取会留下多少无守卫面」的度量。直接删除孤立 `]` 守卫还会被 `-D warnings` 在编译期拒绝，故行为变异是在屏蔽该 dead-code lint 后测的。六条断言还各自单独对其守卫的变异体做过隔离核验，六条全部承重；孤立 `]` 用例的 fork 夹具刻意在孤立 `]` 之后重新打开一个方括号，否则回绕减法会落回零、由 `clean_close` 拒绝该行，使该断言无法区分这两个守卫。
-- 消费该扫描器的 core 套件：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service` 合计 `417 / 417`，另加 `session-search-scanner` 的 `25 / 25`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
+- Rust 单测：14 passed、0 failed（`rustc --edition=2021 -O -D warnings --test`）。覆盖由对**两个**面的穷尽变异扫描判定，而非评审意见。第一个面是 helper 所集中的子句：字符串起始偏移、转义跳进长度、转义标记、key 切片边界、游标推进、`at_key` 的键位合项、`at_depth1` 的方括号合项、`clean_close` 的两个合项、逗号深度守卫、孤立 `]` 守卫、花括号/方括号自增——13 格。第二个面是各调用方对这些 helper 的**接线**：它从 `clean_close` 返回的值（每个调用方三种变体）、初始 `expect_key`、以及 `Malformed` 映射——15 格。**28 格全部击杀，无一存活。**
+- 接线面是在评审者指出「只扫共享谓词会漏掉每个调用点」之后补上的：`verify_disqualified_tail` 的两条夹具都是负向的，因此把它的 `clean_close(i, len)` 换成 `bracket == 0`、或换成常量 `false`，都能存活全套——前者会接受粘连尾并静默丢掉第二条记录，后者会杀掉这个函数赖以存在的 ~95% 快路径。两者现在都死在一条「干净尾必须接受、粘连尾必须拒绝、重复顶层 `type` 必须拒绝」的测试上。该调用方初始 `expect_key` 的第三个存活格由一条缺逗号的畸形尾钉住；该断言记录的是本重构所保持的行为，而非背书其合理性，「接受这样的尾部是否可取」是另一个问题。
+- 若干变异体在任何测试跑起来之前就被 `-D warnings` 在编译期拒绝（dead code、未用赋值、未用参数）。编译错误不等于测试覆盖，故逐一在屏蔽该 lint 或把参数下划线化后重测；它们也都被测试击杀。每条新断言还各自单独对其守卫的变异体做过隔离核验，均承重；孤立 `]` 用例的 fork 夹具刻意在孤立 `]` 之后重新打开一个方括号，否则回绕减法会落回零、由 `clean_close` 拒绝该行，使该断言无法区分这两个守卫。
+- 消费该扫描器的 core 套件：`session-scanner`、`usage-scanner`、`usageHistoryService`、`tokenUsageService`、`usage-dashboard-service`、`session-search-scanner` 合计 `442 / 442`。`session-scanner.test.ts` 含源码摘要漂移守卫，因此它同时证明重编后的 helper 与改后的源码一致。
 - 全仓 typecheck 干净。
-- **冻结真实语料上的逐字节 A/B。** 把 253 个项目目录下的 9,909 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。改前与改后的 x64-linux helper 对同一快照运行：
-  - `summarize-usage --files-stdin --threads 1`：一致，52,199,944 字节，sha256 相同。
+- **冻结真实语料上的逐字节 A/B。** 把 269 个项目目录下的 9,997 份转录（16 GiB）复制成快照，使活跃会话写入无法在两臂之间移动输入。改前与改后的 x64-linux helper 对同一快照运行：
+  - `summarize-usage --files-stdin --threads 1`：一致，52,481,552 字节，sha256 相同。
   - 对每个项目的 chats 目录以三个查询（`timestamp`、`forkedFrom`、`assistant`）跑 `search-sessions`：三者全部一致。
   - 默认线程数下的 `summarize-usage --files-stdin`：字节数相同、行多重集相同，字节顺序不同。**对照：** 改前的 helper 对自己连跑两次同样逐字节不同而行多重集相同，故该顺序是多线程完成顺序的固有属性，非本次引入。
 - 性能：同一快照、`--threads 1`、三轮交错计时，中位数改前 82.6 s、改后 79.5 s。逐轮区间重叠（改前 81.1–86.8 s，改后 78.0–83.8 s），因此读作无回归，而非实测提速。

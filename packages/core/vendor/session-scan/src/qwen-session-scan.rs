@@ -11922,6 +11922,24 @@ mod tests {
     }
 
     #[test]
+    fn disqualified_tail_accepts_clean_and_rejects_glued() {
+        // The caller's own close wiring, not just the shared predicate: a clean
+        // tail must be accepted (this is the ~95% fast path the function exists
+        // for), a glued tail must be rejected so JS keeps the second record, and
+        // a duplicate top-level `type` must be rejected as an override.
+        // Offsets start right after the disqualified `"subtype":"x"` value.
+        assert!(verify_disqualified_tail(br#""subtype":"x","message":{"a":1}}"#, 13));
+        assert!(!verify_disqualified_tail(br#""subtype":"x"}{"type":"user"}"#, 13));
+        assert!(!verify_disqualified_tail(br#""subtype":"x","type":"user"}"#, 13));
+        // The walk starts right after a value, so `expect_key` must begin false.
+        // On a malformed missing-comma tail the next string is therefore not a
+        // key and the duplicate-`type` check does not fire. This pins the
+        // behaviour the refactor preserves, not a claim that accepting such a
+        // tail is desirable; changing it is a separate question.
+        assert!(verify_disqualified_tail(br#""subtype":"x" "type":"user"}"#, 13));
+    }
+
+    #[test]
     fn depth_one_excludes_strings_inside_a_top_level_array() {
         // `at_depth1` must require bracket == 0 as well as brace == 1: a
         // `"timestamp"` string sitting inside a top-level array is not a
