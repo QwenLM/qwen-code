@@ -74,7 +74,6 @@ import type {
   ToolConfig,
 } from './agent-types.js';
 import { AgentTerminateMode } from './agent-types.js';
-import { AgentCore } from './agent-core.js';
 import { AgentInteractive } from './agent-interactive.js';
 import { runAgentLoop } from '../../core/agent-loop.js';
 import { beginRetryWait } from '../../utils/retry-wait.js';
@@ -263,15 +262,11 @@ const createMockStream = (
   });
 };
 
-/**
- * The loops a test runs on: the current loop, the shared loop, and the shared
- * loop on the event-bus kernel.
- */
-type Loop = { name: string; shared: boolean; kernel: boolean };
+/** The loops a test runs on: the shared loop and the event-bus kernel. */
+type Loop = { name: string; kernel: boolean };
 const LOOPS: Loop[] = [
-  { name: 'current', shared: false, kernel: false },
-  { name: 'shared', shared: true, kernel: false },
-  { name: 'kernel', shared: true, kernel: true },
+  { name: 'shared', kernel: false },
+  { name: 'kernel', kernel: true },
 ];
 
 const contextWith = (values: Record<string, unknown> = {}) => {
@@ -582,30 +577,23 @@ describe('subagent.ts', () => {
     const sentParts = (n: number) =>
       mockSendMessageStream.mock.calls[n][1].message as Part[];
     /**
-     * Sets `experimental.unifiedAgentLoop` for the test. The returned check
-     * asserts that the run took the loop it was set to: on the shared loop
-     * each round, its model request on a `Turn` and its tool batch, runs in
-     * one `runAgentLoop` call, and the current tool step never runs; on the
-     * current loop neither the loop nor a `Turn` runs.
+     * Sets `experimental.eventBusAgentLoop` for the test. The returned check
+     * asserts that each round, its model request on a `Turn` and its tool
+     * batch, ran in one `runAgentLoop` call on the loop it was set to.
      */
-    const useAgentLoop = ({ shared, kernel }: Loop) => {
-      vi.spyOn(Config.prototype, 'isUnifiedAgentLoopEnabled').mockReturnValue(
-        shared,
-      );
+    const useAgentLoop = ({ kernel }: Loop) => {
       vi.spyOn(Config.prototype, 'isEventBusAgentLoopEnabled').mockReturnValue(
         kernel,
       );
       const turn = vi.spyOn(Turn.prototype, 'run');
-      const toolSteps = vi.spyOn(AgentCore.prototype, 'processFunctionCalls');
       vi.mocked(runAgentLoop).mockClear();
       return () => {
-        const rounds = shared ? mockSendMessageStream.mock.calls.length : 0;
+        const rounds = mockSendMessageStream.mock.calls.length;
         expect(turn).toHaveBeenCalledTimes(rounds);
         expect(vi.mocked(runAgentLoop)).toHaveBeenCalledTimes(rounds);
         for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
           expect(options.useEventBus).toBe(kernel);
         }
-        if (shared) expect(toolSteps).not.toHaveBeenCalled();
       };
     };
     const expectExecuteError = async (
@@ -1889,13 +1877,7 @@ describe('subagent.ts', () => {
           expect(errorFor(sentParts(1), 'call_1')).toContain(
             'Tool "write_file" not found',
           );
-          if (loop.shared) {
-            expectDuplicateResponse(3, 'call_1__qwen_dup_3');
-          } else {
-            expect(errorFor(sentParts(3), 'call_1__qwen_dup_3')).toContain(
-              'Tool "write_file" not found',
-            );
-          }
+          expectDuplicateResponse(3, 'call_1__qwen_dup_3');
           expectDuplicateResponse(4, 'call_1__qwen_dup_4');
           expect(scope.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
         });
@@ -2523,60 +2505,46 @@ describe('subagent.ts', () => {
           return { result, attempts: () => attempts };
         };
 
-        it.each([false, true])(
-          'renews the stall window after preparing a follow-up stream (shared=%s)',
-          async (shared) => {
-            const { scope, emitter } = await createScope({ max_turns: 3 });
-            vi.stubEnv(
-              'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-              shared ? '1' : '0',
-            );
-            const turn = vi.spyOn(Turn.prototype, 'run');
-            vi.mocked(runAgentLoop).mockClear();
-            const controller = new AbortController();
-            vi.useFakeTimers();
-            const watchdog = attachStallWatchdog(emitter, controller, 350);
-            try {
-              let startPreparation!: () => void;
-              const preparing = new Promise<void>((resolve) => {
-                startPreparation = resolve;
-              });
-              mockSendMessageStream
-                .mockResolvedValueOnce(
-                  streamOf(callsChunk([call('missing_tool', {}, 'call_1')])),
-                )
-                .mockImplementation(async () => {
-                  startPreparation();
+        it('renews the stall window after preparing a follow-up stream', async () => {
+          const { scope, emitter } = await createScope({ max_turns: 3 });
+          const turn = vi.spyOn(Turn.prototype, 'run');
+          vi.mocked(runAgentLoop).mockClear();
+          const controller = new AbortController();
+          vi.useFakeTimers();
+          const watchdog = attachStallWatchdog(emitter, controller, 350);
+          try {
+            let startPreparation!: () => void;
+            const preparing = new Promise<void>((resolve) => {
+              startPreparation = resolve;
+            });
+            mockSendMessageStream
+              .mockResolvedValueOnce(
+                streamOf(callsChunk([call('missing_tool', {}, 'call_1')])),
+              )
+              .mockImplementation(async () => {
+                startPreparation();
+                await new Promise((resolve) => setTimeout(resolve, 220));
+                return (async function* () {
                   await new Promise((resolve) => setTimeout(resolve, 220));
-                  return (async function* () {
-                    await new Promise((resolve) => setTimeout(resolve, 220));
-                    yield doneChunk;
-                  })();
-                });
-              const run = scope.execute(new ContextState(), controller.signal);
-              await Promise.race([preparing, run]);
-              await vi.advanceTimersByTimeAsync(440);
-              await run;
-              expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
-              // Pin the arm identity: the shared arm runs each round through
-              // runAgentLoop/Turn, the forced-off arm never touches them, so a
-              // future default flip cannot silently turn this into shared-vs-
-              // shared.
-              const rounds = shared
-                ? mockSendMessageStream.mock.calls.length
-                : 0;
-              expect(turn).toHaveBeenCalledTimes(rounds);
-              expect(vi.mocked(runAgentLoop)).toHaveBeenCalledTimes(rounds);
-              expect(watchdog.stalled()).toBe(false);
-              expect(scope.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
-              expect(scope.getFinalText()).toBe('Done.');
-            } finally {
-              watchdog.dispose();
-              vi.useRealTimers();
-              vi.unstubAllEnvs();
-            }
-          },
-        );
+                  yield doneChunk;
+                })();
+              });
+            const run = scope.execute(new ContextState(), controller.signal);
+            await Promise.race([preparing, run]);
+            await vi.advanceTimersByTimeAsync(440);
+            await run;
+            expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
+            // Each round runs through runAgentLoop on a Turn.
+            expect(turn).toHaveBeenCalledTimes(2);
+            expect(vi.mocked(runAgentLoop)).toHaveBeenCalledTimes(2);
+            expect(watchdog.stalled()).toBe(false);
+            expect(scope.getTerminateMode()).toBe(AgentTerminateMode.GOAL);
+            expect(scope.getFinalText()).toBe('Done.');
+          } finally {
+            watchdog.dispose();
+            vi.useRealTimers();
+          }
+        });
 
         it('keeps a backoff longer than stallMs on one attempt', async () => {
           vi.useFakeTimers();
@@ -3614,11 +3582,7 @@ describe('subagent.ts', () => {
       ): Promise<Outcome[]> => {
         const outcomes: Outcome[] = [];
         try {
-          for (const { shared, kernel } of LOOPS) {
-            vi.stubEnv(
-              'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-              shared ? '1' : '0',
-            );
+          for (const { kernel } of LOOPS) {
             vi.stubEnv(
               'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
               kernel ? '1' : undefined,
@@ -3646,7 +3610,7 @@ describe('subagent.ts', () => {
                 error = e instanceof Error ? e.message : String(e);
               });
             expect(turn).toHaveBeenCalledTimes(
-              shared ? mockSendMessageStream.mock.calls.length : 0,
+              mockSendMessageStream.mock.calls.length,
             );
             turn.mockRestore();
             outcomes.push({
@@ -3678,7 +3642,7 @@ describe('subagent.ts', () => {
       );
 
       it('sends each round on a Turn with the same requests and events', async () => {
-        const [current, shared, kernel] = await onEachLoop(() =>
+        const [shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream
             .mockImplementationOnce(async () =>
               streamOf<object>(
@@ -3691,12 +3655,11 @@ describe('subagent.ts', () => {
             .mockImplementation(async () => streamOf(answer)),
         );
         expect(shared.turns).toBe(2);
-        expect(shared).toEqual(current);
         expect(kernel).toEqual(shared);
       });
 
-      it('keeps the escalated output limit and drops a retried attempt as before', async () => {
-        const [current, shared, kernel] = await onEachLoop(() =>
+      it('keeps the escalated output limit and drops a retried attempt', async () => {
+        const [shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream
             .mockImplementationOnce(async () =>
               streamOf<object>(
@@ -3709,7 +3672,6 @@ describe('subagent.ts', () => {
         );
         expect(shared.requests[1]).toMatchObject({ maxOutputTokens: 65_536 });
         expect(JSON.stringify(shared.requests[1])).not.toContain('call_stale');
-        expect(shared).toEqual(current);
         expect(kernel).toEqual(shared);
       });
 
@@ -3750,7 +3712,7 @@ describe('subagent.ts', () => {
       );
 
       it('ends the run with the failure the request threw', async () => {
-        const [current, shared, kernel] = await onEachLoop(() =>
+        const [shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream.mockImplementation(async () =>
             (async function* () {
               yield partsChunk([{ text: 'Partial' }]);
@@ -3762,13 +3724,12 @@ describe('subagent.ts', () => {
           terminateMode: AgentTerminateMode.ERROR,
           error: 'upstream exploded',
         });
-        expect(shared).toEqual(current);
         expect(kernel).toEqual(shared);
       });
 
       it('stops the round at a tool call past the cap, and closes the stream', async () => {
         const closed: boolean[] = [];
-        const [current, shared, kernel] = await onEachLoop(() => {
+        const [shared, kernel] = await onEachLoop(() => {
           vi.spyOn(TurnToolCallCap.prototype, 'check').mockImplementation(
             (event) => event.type === LlmEventType.ToolCallRequest,
           );
@@ -3786,12 +3747,11 @@ describe('subagent.ts', () => {
         expect(shared.terminateMode).toBe(AgentTerminateMode.LOOP_DETECTED);
         expect(shared.turns).toBe(1);
         expect(closed).toEqual(LOOPS.map(() => true));
-        expect(shared).toEqual(current);
         expect(kernel).toEqual(shared);
       });
 
       it('cancels the run when its signal aborts mid-stream', async () => {
-        const [current, shared, kernel] = await onEachLoop((run) =>
+        const [shared, kernel] = await onEachLoop((run) =>
           mockSendMessageStream.mockImplementation(async () =>
             (async function* () {
               yield partsChunk([{ text: 'Started.' }]);
@@ -3802,13 +3762,12 @@ describe('subagent.ts', () => {
           ),
         );
         expect(shared.terminateMode).toBe(AgentTerminateMode.CANCELLED);
-        expect(shared).toEqual(current);
         expect(kernel).toEqual(shared);
       });
 
       it('cancels the run when its signal aborts during a tool batch', async () => {
         const schedule = CoreToolScheduler.prototype.schedule;
-        const [current, shared, kernel] = await onEachLoop((run) => {
+        const [shared, kernel] = await onEachLoop((run) => {
           mockSendMessageStream.mockImplementation(async () =>
             streamOf(callsChunk([listFiles('call_1')])),
           );
@@ -3821,12 +3780,11 @@ describe('subagent.ts', () => {
           );
         });
         expect(shared.terminateMode).toBe(AgentTerminateMode.CANCELLED);
-        expect(shared).toEqual(current);
         expect(kernel).toEqual(shared);
       });
 
-      it('drops the calls of a model the fallback replaced (intended difference)', async () => {
-        const [current, shared, kernel] = await onEachLoop(() =>
+      it('drops the calls of a model the fallback replaced', async () => {
+        const [shared, kernel] = await onEachLoop(() =>
           mockSendMessageStream
             .mockImplementationOnce(async () =>
               streamOf<object>(
@@ -3842,7 +3800,6 @@ describe('subagent.ts', () => {
         );
         const sentIds = (outcome: Outcome) =>
           JSON.stringify(outcome.requests[1]).match(/call_\w+/g);
-        expect(sentIds(current)).toEqual(['call_failed_model', 'call_1']);
         expect(sentIds(shared)).toEqual(['call_1']);
         expect(kernel).toEqual(shared);
       });

@@ -4,19 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  ChatRecord,
+  Config,
+  GoalSnapshotV2,
+  GoalStateCause,
+  HistoryGap,
+  SessionTranscriptCursorState,
+  SessionTranscriptRecordPage,
+} from '@qwen-code/qwen-code-core';
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
+} from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
+import {
   lastHistoryContentFromRecords,
   restorableAskUserQuestionCallIds,
-  type ChatRecord,
-  type Config,
-  type GoalSnapshotV2,
-  type GoalStateCause,
-  type HistoryGap,
-  type SessionTranscriptCursorState,
-  type SessionTranscriptRecordPage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { TranscriptReplayStateV1 } from '@qwen-code/acp-bridge/transcriptReplay';
 import { Buffer } from 'node:buffer';

@@ -16,7 +16,7 @@ import { applyModelReasoningEffort } from '../../config/model-preferences.js';
 import {
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { formatEffortChangeMessage } from './effort-utils.js';
 import {
   getReasoningEffortsForConfig,

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,7 +56,7 @@ class ManagedSkillActivationProjectionTest {
                 + " VALUES ('tenant', 'workspace', ?, ?, 'managed-skill_activation', 1, ?, ?, 'INLINE', ?, 'COMMITTED', 1000)",
                 sessionId, res1Id, bytes1.length, digest1, bytes1);
 
-        store.apply("tenant", "workspace", sessionId, 1, 1,
+        apply(store, sessionId, 1,
                 event1.getBytes(StandardCharsets.UTF_8), Map.of(res1Id, res1)::get, 1000L);
 
         var ref = store.diagnosticSkillActivationRef("tenant", sessionId);
@@ -86,7 +88,7 @@ class ManagedSkillActivationProjectionTest {
                 + " VALUES ('tenant', 'workspace', ?, ?, 'managed-skill_activation', 1, ?, ?, 'INLINE', ?, 'COMMITTED', 2000)",
                 sessionId, res2Id, bytes2.length, digest2, bytes2);
 
-        store.apply("tenant", "workspace", sessionId, 2, 1,
+        apply(store, sessionId, 2,
                 event2.getBytes(StandardCharsets.UTF_8), Map.of(res1Id, res1, res2Id, res2)::get, 2000L);
 
         var ref2 = store.diagnosticSkillActivationRef("tenant", sessionId);
@@ -130,7 +132,7 @@ class ManagedSkillActivationProjectionTest {
                 + "\"operationId\":\"skill-activation:p1:c1\",\"revision\":1,\"previousRecordRef\":null}";
         StoredResource res1 = insertResource(sessionId, "res-skill-1", raw1, 1000L);
         String ref1Json = refJson(res1);
-        store.apply("tenant", "workspace", sessionId, 1, 1,
+        apply(store, sessionId, 1,
                 domainEvent(sessionId, 1, "skill-activation:p1:c1", ref1Json, 1000L),
                 Map.of(res1.resourceId(), res1)::get, 1000L);
         assertHeadIntact(sessionId, res1.resourceId(), 1);
@@ -236,8 +238,7 @@ class ManagedSkillActivationProjectionTest {
         Map<String, StoredResource> lookup = new HashMap<>(existingResources);
         lookup.put(candidate.resourceId(), candidate);
         byte[] event = domainEvent(sessionId, sequence, operationId, refJson(candidate), 2000L + sequence);
-        assertThatThrownBy(() -> store.apply(
-                "tenant", "workspace", sessionId, sequence, 1, event, lookup::get, 2000L + sequence))
+        assertThatThrownBy(() -> apply(store, sessionId, sequence, event, lookup::get, 2000L + sequence))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(409);
                     assertThat(error.getMessage()).containsIgnoringCase(expectedMessageFragment);
@@ -266,5 +267,11 @@ class ManagedSkillActivationProjectionTest {
         return jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_resource_ref WHERE tenant_id = 'tenant' AND session_id = ? AND resource_id = ?",
                 Integer.class, sessionId, resourceId);
+    }
+
+    private static void apply(JdbcManagedExtensionRecordStore store, String sessionId, long sequence, byte[] event,
+            Function<String, StoredResource> resources, long committedAt) {
+        store.apply("tenant", "workspace", sessionId, sequence, 1, event, ManagedExtensionRecordStore.parseRecords(event),
+                resources, committedAt);
     }
 }

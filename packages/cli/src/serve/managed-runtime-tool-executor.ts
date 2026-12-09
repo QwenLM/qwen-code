@@ -368,7 +368,7 @@ export interface ManagedShellCapturePublisher {
     result: ToolResultEnvelope,
   ): Promise<void>;
   /** Releases a prepared run that never started, so no terminal will retire it. */
-  discardWorkerRun?(executionCallId: string): void;
+  discardWorkerRun?(executionCallId: string): void | Promise<void>;
   /**
    * Whether this lane's retirement is proven by the publisher itself rather
    * than by an acknowledgement naming the worker's own manifest. The external
@@ -2684,18 +2684,18 @@ export class ManagedToolExecutor {
                 throw error;
               }
             };
-            if (
-              entry.toolName === ShellTool.Name &&
-              (ledger || entry.captureSink)
-            ) {
+            if (entry.toolName === ShellTool.Name) {
+              // The runtime receives the effective input after Hosted hooks.
+              // Keep its command receipt while that protocol carries one input.
               return (invocation as ShellToolInvocation).execute(
                 entry.controller.signal,
                 undefined,
                 undefined,
-                trackGroup,
+                ledger || entry.captureSink ? trackGroup : undefined,
                 undefined,
                 undefined,
                 entry.captureSink,
+                { legacyCommandEcho: true },
               );
             }
             // A gate probe's command is a Shell's too: the same group
@@ -3016,6 +3016,10 @@ export class ManagedToolExecutor {
               historyRevision: receipt.historyRevision,
             };
           }
+        } else if (entry.v3Result.executionStatus === 'not_started') {
+          await entry.capturePublisher!.discardWorkerRun?.(
+            entry.v3Capture!.executionCallId,
+          );
         }
       } catch {
         entry.state = 'unknown';

@@ -105,6 +105,22 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     @Override
+    public boolean requiresSubagentApprovalModeCapability(String tenant, String workspace, List<Pin> pins) {
+        return skillGrantAuthorizer != null
+                && skillGrantAuthorizer.hasDeclaredSubagentApprovalMode(tenant, workspace, pins);
+    }
+
+    @Override
+    public String resolveSubagentMaxApprovalMode(
+            String tenant, String workspace, String sessionId, Pin pin, String agentName, String declaredMode) {
+        if (skillGrantAuthorizer == null) {
+            return "default";
+        }
+        return skillGrantAuthorizer.evaluatePackageSubagentApprovalMode(
+                tenant, workspace, sessionId, pin, agentName, declaredMode).maxApprovalMode();
+    }
+
+    @Override
     public boolean defaultImportsSupported(String tenant, String actor, String workspace) {
         if (!supported() || !selfServiceSupported()) {
             return false;

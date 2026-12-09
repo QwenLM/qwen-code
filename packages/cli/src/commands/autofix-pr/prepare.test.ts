@@ -54,22 +54,27 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureAuthenticated: () => {},
 }));
 
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../review/lib/remote-match.js')>();
-  return {
-    ...original,
-    matchRemotes: (
-      remoteV: string,
-      input: Parameters<typeof original.matchRemotes>[1],
-    ) => {
-      const steered = mocks.matched(input.owner, remoteV);
-      return steered === null
-        ? original.matchRemotes(remoteV, input)
-        : { matched: steered };
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+      >();
+    return {
+      ...original,
+      matchRemotes: (
+        remoteV: string,
+        input: Parameters<typeof original.matchRemotes>[1],
+      ) => {
+        const steered = mocks.matched(input.owner, remoteV);
+        return steered === null
+          ? original.matchRemotes(remoteV, input)
+          : { matched: steered };
+      },
+    };
+  },
+);
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
@@ -1627,7 +1632,17 @@ describe('runPrepare (real git)', () => {
     runPrepare({ pr: 7, repo: 'o/r' });
     const paths = autofixPrPaths(clone, 7);
     const ended = { at: '2026-10-25T00:00:00.000Z', reason: 'kept' };
-    writeState(paths.statePath, { ...readState(paths.statePath)!, ended });
+    const lastWatch = {
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    };
+    writeState(paths.statePath, {
+      ...readState(paths.statePath)!,
+      ended,
+      lastWatch,
+    });
     run(clone, 'worktree', 'remove', '--force', paths.worktreePath);
     runPrepare({ pr: 7, repo: 'o/r' });
     expect(lastReport()).toMatchObject({
@@ -1636,6 +1651,7 @@ describe('runPrepare (real git)', () => {
       wasEnded: ended,
     });
     expect(readState(paths.statePath)!.ended).toBeUndefined();
+    expect(readState(paths.statePath)!.lastWatch).toEqual(lastWatch);
   });
 
   it('takes over a watch whose worktree was removed only once the PR passed its checks', () => {

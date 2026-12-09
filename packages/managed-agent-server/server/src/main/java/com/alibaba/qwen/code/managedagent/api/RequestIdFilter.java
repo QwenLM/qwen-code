@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,6 +20,7 @@ import java.util.regex.Pattern;
 public class RequestIdFilter extends OncePerRequestFilter {
     public static final String HEADER = "X-Request-Id";
     private static final String MDC_KEY = "requestId";
+    private static final String TRACE_ID_MDC_KEY = "traceId";
     private static final String ATTRIBUTE = RequestIdFilter.class.getName();
     // Header-safe and log-safe: visible ASCII only, up to the contract's 128.
     private static final Pattern SAFE = Pattern.compile("[\\x21-\\x7E]{1,128}");
@@ -31,10 +33,23 @@ public class RequestIdFilter extends OncePerRequestFilter {
         use(request, response, supplied != null
                 && SAFE.matcher(supplied).matches() ? supplied
                 : UUID.randomUUID().toString());
+        boolean putTraceId = false;
+        if (MDC.get(TRACE_ID_MDC_KEY) == null) {
+            TraceContext inbound = TraceContext.parse(
+                    request.getHeader(TraceContext.TRACEPARENT),
+                    request.getHeader(TraceContext.TRACESTATE));
+            if (inbound != null) {
+                MDC.put(TRACE_ID_MDC_KEY, inbound.traceId());
+                putTraceId = true;
+            }
+        }
         try {
             chain.doFilter(request, response);
         } finally {
             MDC.remove(MDC_KEY);
+            if (putTraceId) {
+                MDC.remove(TRACE_ID_MDC_KEY);
+            }
         }
     }
 
