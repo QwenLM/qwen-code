@@ -39,10 +39,10 @@ async function realLogger(
   extra: Parameters<typeof initDaemonLogger>[0] = { boundWorkspace: '/w' },
 ): Promise<DaemonLogger> {
   const logger = await initDaemonLogger({
+    ...extra,
     pid: 1,
     baseDir: tmp,
     stderr,
-    ...extra,
   });
   openLoggers.add(logger);
   return logger;
