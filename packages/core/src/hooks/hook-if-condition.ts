@@ -5,6 +5,7 @@
  */
 
 import path from 'node:path';
+import type { ResolvePreToolUseParams } from '../confirmation-bus/types.js';
 import { buildPermissionCheckContext } from '../core/permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import type { PermissionManagerConfig } from '../permissions/permission-manager.js';
@@ -56,10 +57,17 @@ const FILE_TOOL_PATH_PARAMETERS: ReadonlyMap<string, string> = new Map([
   [ToolNames.LS, 'path'],
 ]);
 
+const MEDIA_PATH_PARAMETERS: ReadonlySet<string> = new Set([
+  'inputPath',
+  'outputDir',
+]);
+
 const FILE_PATH_PARAMETERS: ReadonlySet<string> = new Set([
   ...FILE_TOOL_PATH_PARAMETERS.values(),
+  ...MEDIA_PATH_PARAMETERS,
   'filePath',
   'scriptPath',
+  'working_dir',
   'workspacePath',
 ]);
 
@@ -71,6 +79,7 @@ export type HookPermissionContext = Pick<
     projectRoot?: string;
     getWorkspaceDirectories?: () => readonly string[];
     getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
+    resolvePreToolUseParams?: ResolvePreToolUseParams;
     readFileUsesResolvedPath?: () => boolean;
   };
 
@@ -149,31 +158,44 @@ export function hookIfMatches(
   const projectRoot = permissionContext?.projectRoot ?? defaultProjectRoot;
   const toolName = resolveToolName(input.tool_name);
   const effectiveToolParams = permissionContext?.toolParams;
-  const derivedParameter = DERIVED_PARAMETERS.get(toolName);
-  if (
-    effectiveToolParams === undefined &&
-    derivedParameter !== undefined &&
-    rule.toolParamMatchers?.some(({ key }) => key === derivedParameter)
-  ) {
-    // Before an invocation has computed its own parameters, a raw argument
-    // cannot answer this predicate. Keep the remaining predicates in scope,
-    // but require an exact match for hooks that can approve a request.
-    if (eventName === HookEventName.PermissionRequest) return false;
-    const knownSpecifiers = [
-      rule.specifier,
-      ...rule.toolParamMatchers
-        .filter(({ key }) => key !== derivedParameter)
-        .map(({ key, valuePattern }) => `${key}:${valuePattern}`),
-    ].filter(Boolean);
-    condition = knownSpecifiers.length
-      ? `${rule.toolName}(${knownSpecifiers.join(',')})`
-      : rule.toolName;
-  }
   let toolInput =
     effectiveToolParams ??
     (input.tool_input !== null && typeof input.tool_input === 'object'
       ? (input.tool_input as Record<string, unknown>)
       : {});
+  const resolvePreToolUseParams =
+    eventName === HookEventName.PreToolUse
+      ? permissionContext?.resolvePreToolUseParams
+      : undefined;
+  const projectedParams = resolvePreToolUseParams?.(toolInput);
+  if (projectedParams) toolInput = { ...toolInput, ...projectedParams };
+
+  const derivedParameter = DERIVED_PARAMETERS.get(toolName);
+  const knownMatchers = rule.toolParamMatchers?.filter(({ key }) => {
+    if (effectiveToolParams === undefined && key === derivedParameter) {
+      return false;
+    }
+    if (resolvePreToolUseParams && MEDIA_PATH_PARAMETERS.has(key)) {
+      const resolvedPath = projectedParams?.[key];
+      return typeof resolvedPath === 'string' && resolvedPath.trim() !== '';
+    }
+    return true;
+  });
+  if (
+    knownMatchers &&
+    knownMatchers.length !== rule.toolParamMatchers?.length
+  ) {
+    // An unknown parameter can still be relevant to a check, while a
+    // PermissionRequest hook needs a confirmed match to approve.
+    if (eventName === HookEventName.PermissionRequest) return false;
+    const knownSpecifiers = [
+      rule.specifier,
+      ...knownMatchers.map(({ key, valuePattern }) => `${key}:${valuePattern}`),
+    ].filter(Boolean);
+    condition = knownSpecifiers.length
+      ? `${rule.toolName}(${knownSpecifiers.join(',')})`
+      : rule.toolName;
+  }
   const url = toolInput['url'];
   if (
     eventName === HookEventName.PreToolUse &&

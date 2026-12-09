@@ -113,6 +113,11 @@ export type RegisterHookTimeoutOutput = (
   getOutput: () => HookOutput | undefined,
 ) => void;
 
+/** Projects the current input for PreToolUse condition matching. */
+export type ResolvePreToolUseParams = (
+  input: Record<string, unknown>,
+) => Record<string, unknown> | undefined;
+
 export type GetHookPermissionContext = () =>
   | (PermissionCheckContext & {
       config?: Pick<
@@ -123,6 +128,7 @@ export type GetHookPermissionContext = () =>
         | 'getToolRegistry'
       >;
       getWorkspaceSearchDirectories?: () => readonly string[] | undefined;
+      resolvePreToolUseParams?: ResolvePreToolUseParams;
     })
   | undefined;
 

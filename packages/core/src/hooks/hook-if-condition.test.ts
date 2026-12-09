@@ -233,6 +233,44 @@ describe('hookIfMatches', () => {
     expect(matches('Artifact(title:overview)', 'approval')).toBe(true);
   });
 
+  it.each(['inputPath', 'outputDir', 'working_dir'])(
+    'leaves approval for the %s parameter in the normal permission flow',
+    (key) => {
+      const location = '/repo/notes';
+      const input = {
+        cwd: root,
+        tool_name: 'preview_example',
+        tool_input: { [key]: location },
+      };
+      const event = HookEventName.PermissionRequest;
+      const condition = `preview_example(${key}:${location})`;
+
+      expect(hookIfMatches(condition, event, input, root)).toBe(true);
+      expect(
+        hookIfMatches(condition, event, input, root, undefined, 'approval'),
+      ).toBe(false);
+    },
+  );
+
+  it('keeps checks eligible for unknown media paths and still checks known parameters', () => {
+    const input = {
+      cwd: root,
+      tool_name: 'preview_example',
+      tool_input: { format: 'preview' },
+    };
+    const context = { resolvePreToolUseParams: () => undefined };
+    const matches = (condition: string) =>
+      hookIfMatches(condition, HookEventName.PreToolUse, input, root, context);
+
+    expect(
+      matches('preview_example(inputPath:/repo/notes,format:preview)'),
+    ).toBe(true);
+    expect(matches('preview_example(inputPath:/repo/notes,format:full)')).toBe(
+      false,
+    );
+    expect(matches('unrelated_example(inputPath:/repo/notes)')).toBe(false);
+  });
+
   it('does not match another tool', () => {
     expect(runs('Bash(git *)', 'edit', { file_path: '/repo/a.ts' })).toBe(
       false,

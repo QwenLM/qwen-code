@@ -112,7 +112,10 @@ import {
   appendAsyncHookContextPart,
   drainAsyncHookContextPart,
 } from '@qwen-code/qwen-code-core/hooks/async-hook-context.js';
-import { evaluateMediaPolicyToolCall } from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
+import {
+  createMediaPolicyPreToolUseResolver,
+  evaluateMediaPolicyToolCall,
+} from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
 
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
@@ -18316,6 +18319,11 @@ export class Session implements SessionContext {
         const getPreToolPermissionContext: GetHookPermissionContext = () => ({
           toolName: policyToolName,
           config: this.config,
+          resolvePreToolUseParams: createMediaPolicyPreToolUseResolver({
+            config: this.config,
+            tool,
+            executionOrigin: { kind: 'model' },
+          }),
           ...(appExecution && {
             toolAliases: appExecution.tool.permissionAliases,
             mcpIdentity: {

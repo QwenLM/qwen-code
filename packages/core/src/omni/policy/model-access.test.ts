@@ -11,6 +11,7 @@ import type {
   OmniPolicyToolsSettings,
 } from './types.js';
 import {
+  createMediaPolicyPreToolUseResolver,
   evaluateMediaPolicyToolCall,
   isMediaPolicyToolHiddenFromModel,
   projectMediaPolicyToolDeclaration,
@@ -307,6 +308,54 @@ describe('isMediaPolicyToolHiddenFromModel', () => {
   it('reveals media-policy tools when modelAccess.enabled is true', () => {
     const config = accessConfig({ enabled: true });
     expect(isMediaPolicyToolHiddenFromModel(config, policyTool())).toBe(false);
+  });
+});
+
+describe('createMediaPolicyPreToolUseResolver', () => {
+  it('projects and reprojects media parameters without changing the supplied input', () => {
+    const tool = policyTool('fixture_media');
+    const config = accessConfig(
+      {
+        enabled: true,
+        defaultArguments: { quality: 70 },
+        lockedArguments: { outputDir: '/fixture/output' },
+      },
+      tool.name,
+    );
+    const context = {
+      config,
+      tool,
+      executionOrigin: { kind: 'model' } as const,
+    };
+    const resolve = createMediaPolicyPreToolUseResolver(context);
+    const original = { inputPath: '/fixture/original.png' };
+    const replacement = { inputPath: '/fixture/replacement.png', quality: 85 };
+
+    expect(resolve?.(original)).toEqual({
+      ...original,
+      quality: 70,
+      outputDir: '/fixture/output',
+    });
+    expect(resolve?.(replacement)).toEqual({
+      ...replacement,
+      outputDir: '/fixture/output',
+    });
+    expect(original).toEqual({ inputPath: '/fixture/original.png' });
+    expect(replacement).toEqual({
+      inputPath: '/fixture/replacement.png',
+      quality: 85,
+    });
+    expect(
+      createMediaPolicyPreToolUseResolver({ ...context, config: {} })?.(
+        original,
+      ),
+    ).toBeUndefined();
+    expect(
+      createMediaPolicyPreToolUseResolver({
+        ...context,
+        tool: { name: 'fixture' },
+      }),
+    ).toBeUndefined();
   });
 });
 

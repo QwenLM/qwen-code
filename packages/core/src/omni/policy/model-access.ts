@@ -352,3 +352,15 @@ export function evaluateMediaPolicyToolCall(params: {
     args: { ...access.defaultArguments, ...args, ...access.lockedArguments },
   };
 }
+
+/** Project the current candidate input for media PreToolUse conditions. */
+export function createMediaPolicyPreToolUseResolver(
+  params: Omit<Parameters<typeof evaluateMediaPolicyToolCall>[0], 'args'>,
+) {
+  if (!params.tool.mediaPolicyDescriptor) return undefined;
+
+  return (args: Record<string, unknown>) => {
+    const result = evaluateMediaPolicyToolCall({ ...params, args });
+    return result.outcome === 'pass' ? result.args : undefined;
+  };
+}

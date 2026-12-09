@@ -1164,6 +1164,72 @@ describe('HookEventHandler', () => {
       });
     });
 
+    it('matches effective media parameters before and after an input replacement', async () => {
+      const toolName = 'preview_example';
+      const original = { resourceId: 'mock-source' };
+      const replacement = { resourceId: 'mock-replacement' };
+      const before = guard(
+        `${toolName}(inputPath:/test/cwd/first.txt)`,
+        'before',
+      );
+      const update = commandHook('replace-input');
+      const stale = guard(
+        `${toolName}(inputPath:/test/cwd/first.txt)`,
+        'stale',
+      );
+      const after = guard(
+        `${toolName}(inputPath:/test/cwd/second.txt,format:preview)`,
+        'after',
+      );
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === update && {
+            output: { hookSpecificOutput: { updatedInput: replacement } },
+          }),
+        }));
+      arrange([before, update, stale, after], { sequential: true });
+
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        toolName,
+        original,
+        'toolu_123',
+        PermissionMode.Default,
+        undefined,
+        undefined,
+        undefined,
+        () => ({
+          toolName,
+          resolvePreToolUseParams: (input) => ({
+            inputPath:
+              input['resourceId'] === 'mock-source'
+                ? '/test/cwd/first.txt'
+                : '/test/cwd/second.txt',
+            format: 'preview',
+          }),
+        }),
+      );
+
+      expect(execute.mock.calls.map(([config]) => config)).toEqual([
+        before,
+        update,
+        after,
+      ]);
+      expect(execute.mock.calls[0]?.[2]).toEqual(
+        expect.objectContaining({ tool_input: { resourceId: 'mock-source' } }),
+      );
+      expect(execute.mock.calls[2]?.[2]).toEqual(
+        expect.objectContaining({
+          tool_input: { resourceId: 'mock-replacement' },
+        }),
+      );
+    });
+
     it.skipIf(process.platform === 'win32')(
       'matches the original terminal path until a sequential hook replaces it',
       async () => {

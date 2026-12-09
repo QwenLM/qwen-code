@@ -1064,6 +1064,8 @@ export class HookEventHandler {
               toolConfig.getWorkspaceContext().getDirectories(),
             getWorkspaceSearchDirectories:
               checked?.getWorkspaceSearchDirectories,
+            resolvePreToolUseParams:
+              originalPreToolUseContext?.resolvePreToolUseParams,
             readFileUsesResolvedPath: () =>
               Boolean(toolConfig.getFileSystemService?.().withReadFile),
             toolAliases:
